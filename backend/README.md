@@ -1,0 +1,39 @@
+# Backend
+
+`app.py` собирает приложение; пакет Python — `platform_backend`.
+`PLATFORM_MODE=mock|control` явно выбирает режим. Старый `PLATFORM_ENABLE_CONTROL=1`
+сохранён для действующего compose. В control рабочие VPS-маршруты имеют приоритет,
+остальные разделы используют моки.
+
+HTTP-разделы в `api/`: overview, projects, applications, vps, deployments, data,
+observability, operations, users, secrets, settings, auth. В каждом есть routers.py
+и mock.py; requests.py присутствует только при наличии входных моделей.
+Пагинация, обёртки ответов, fixtures и подключение моков находятся в api/common.
+Моки валидируют общие предметные модели; новых копий сущностей для них нет.
+
+Предметные модули: projects, vps, delivery, data, identity, secrets,
+observability, system. Направление зависимостей: api → modules → common.
+Projects содержит Application, Service, Environment, Project; delivery содержит
+репозитории, сборки, релизы, конфигурации, деплои и экземпляры; system содержит
+настройки, интеграции, обзор и операции. Service/repository добавляются по необходимости.
+
+`unsorted/` содержит оставшиеся адаптеры VPS, которые предстоит разбирать.
+Старый сценарный mock-движок и его изменяемое хранилище удалены.
+Моки HTTP-разделов используют статические fixtures из api/common/fixtures.py
+и канонические предметные модели через api/common/contracts.py.
+Определений предметных моделей в прежнем unsorted/platform_api/models больше нет.
+Рабочие VPS service/repository/schema уже находятся в modules/vps.
+
+Контекстные REST-ресурсы: /projects/{projectId}/applications,
+/projects/{projectId}/services, /projects/{projectId}/services/{serviceId},
+/applications/{id}, /applications/{applicationId}/environments и
+/applications/{applicationId}/services. Принадлежность проверяет ProjectCatalog;
+для отсутствующего или чужого ресурса HTTP-слой возвращает 404. Моки используют
+этот же сервис и синтетический каталог. Остальные control-обработчики остаются
+пустыми контрактами до реализации соответствующих модулей.
+
+Работники находятся в workers/vps. Отдельные очереди/таблицы будущих workers
+пока не проектировались. Тесты и OpenAPI-снимки будут восстановлены после
+рефакторинга. Приложение, сборки и тесты на этом этапе не запускались.
+
+План оставшегося разделения control: [control-refactoring.md](../docs/control-refactoring.md).
