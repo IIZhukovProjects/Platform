@@ -1,0 +1,14 @@
+services:
+  api:
+    volumes:
+      - ./backend:/app/backend:ro
+      - ./backend:/usr/local/lib/python3.12/site-packages/platform_backend:ro
+      - ./agent:/usr/local/lib/python3.12/site-packages/agent:ro
+      - ./scripts:/app/scripts:ro
+  worker:
+    volumes:
+      - ./backend:/app/backend:ro
+      - ./backend:/usr/local/lib/python3.12/site-packages/platform_backend:ro
+      - ./backend/workers/vps/src:/usr/local/lib/python3.12/site-packages/platform_vps_worker:ro
+      - ./agent:/usr/local/lib/python3.12/site-packages/agent:ro
+      - ./scripts:/app/scripts:ro

@@ -1,0 +1,151 @@
+"""Process configuration, captured once during application/worker startup."""
+
+from dataclasses import dataclass, field
+import os
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class Settings:
+    database_url: str | None = None
+    encryption_key: str | None = field(default=None, repr=False)
+    state_dir: Path = Path(".local/platform")
+    control_token: str | None = field(default=None, repr=False)
+    ssh_fallback: bool = False
+    origins: frozenset[str] = frozenset(
+        {
+            "http://localhost:8080",
+            "http://127.0.0.1:8080",
+            "http://localhost:8000",
+            "http://127.0.0.1:8000",
+        }
+    )
+    public_url: str = "http://localhost:8080"
+    secure_cookies: bool = True
+    session_seconds: int = 604800
+    session_idle_seconds: int = 86400
+    invitation_seconds: int = 86400
+    telegram_bot_token: str | None = field(default=None, repr=False)
+    telegram_bot_name: str | None = None
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_user: str | None = None
+    smtp_password: str | None = field(default=None, repr=False)
+    smtp_sender: str | None = None
+    smtp_starttls: bool = True
+    command_wait_seconds: int = 900
+    worker_poll_seconds: float = 1.0
+    heartbeat_seconds: float = 20
+    agent_source: str | None = None
+    github_app_id: str | None = None
+    github_installation_id: str | None = None
+    github_private_key_file: str | None = field(default=None, repr=False)
+    data_allowed_networks: str = "10.77.0.0/16"
+    project_sync_seconds: int = 600
+    secret_keyring_file: str | None = field(default=None, repr=False)
+
+    vpn_endpoint: str | None = None
+    vpn_cidr: str = "10.78.0.0/24"
+    vpn_address: str = "10.78.0.1"
+    vpn_lease_seconds: int = 28800
+
+    @classmethod
+    def load(cls, env=None):
+        e = dict(os.environ if env is None else env)
+
+        def boolean(key, default):
+            value = e.get(key, str(default)).lower()
+            if value not in ("true", "false"):
+                raise ValueError("Invalid boolean setting: " + key)
+            return value == "true"
+
+        public_url = e.get("PLATFORM_PUBLIC_URL", "http://localhost:8080").rstrip("/")
+        from urllib.parse import urlsplit
+
+        parsed = urlsplit(public_url)
+        if (
+            parsed.scheme not in ("https", "http")
+            or not parsed.hostname
+            or parsed.username
+            or parsed.password
+            or parsed.query
+            or parsed.fragment
+            or any(c in public_url for c in "\r\n")
+        ):
+            raise ValueError("Invalid PLATFORM_PUBLIC_URL")
+        default_origins = public_url
+        if parsed.hostname in ("localhost", "127.0.0.1"):
+            default_origins += ",http://localhost:8000,http://127.0.0.1:8000"
+        settings = cls(
+            vpn_endpoint=e.get("PLATFORM_VPN_ENDPOINT") or None,
+            vpn_cidr=e.get("PLATFORM_VPN_CIDR", "10.78.0.0/24"),
+            vpn_address=e.get("PLATFORM_VPN_ADDRESS", "10.78.0.1"),
+            vpn_lease_seconds=int(e.get("PLATFORM_VPN_LEASE_SECONDS", 28800)),
+            database_url=e.get("DATABASE_URL"),
+            data_allowed_networks=e.get("PLATFORM_DATA_ALLOWED_NETWORKS", "10.77.0.0/16"),
+            secret_keyring_file=e.get("PLATFORM_SECRET_KEYRING_FILE"),
+            encryption_key=e.get("PLATFORM_ENCRYPTION_KEY"),
+            state_dir=Path(e.get("PLATFORM_STATE_DIR", ".local/platform")),
+            control_token=e.get("PLATFORM_CONTROL_TOKEN"),
+            ssh_fallback=boolean("PLATFORM_AGENT_SSH_FALLBACK", False),
+            origins=frozenset(
+                e.get(
+                    "PLATFORM_ALLOWED_ORIGINS",
+                    e.get(
+                        "PLATFORM_TERMINAL_ORIGINS",
+                        default_origins,
+                    ),
+                ).split(",")
+            ),
+            public_url=public_url,
+            secure_cookies=boolean("PLATFORM_SECURE_COOKIES", True),
+            session_seconds=int(e.get("PLATFORM_SESSION_SECONDS", 604800)),
+            session_idle_seconds=int(e.get("PLATFORM_SESSION_IDLE_SECONDS", 86400)),
+            invitation_seconds=int(e.get("PLATFORM_INVITATION_SECONDS", 86400)),
+            telegram_bot_token=e.get("PLATFORM_TELEGRAM_BOT_TOKEN"),
+            telegram_bot_name=e.get("PLATFORM_TELEGRAM_BOT_NAME"),
+            smtp_host=e.get("PLATFORM_SMTP_HOST"),
+            smtp_port=int(e.get("PLATFORM_SMTP_PORT", 587)),
+            smtp_user=e.get("PLATFORM_SMTP_USER"),
+            smtp_password=e.get("PLATFORM_SMTP_PASSWORD"),
+            smtp_sender=e.get("PLATFORM_SMTP_SENDER"),
+            smtp_starttls=boolean("PLATFORM_SMTP_STARTTLS", True),
+            command_wait_seconds=int(e.get("PLATFORM_COMMAND_WAIT_SECONDS", 900)),
+            worker_poll_seconds=float(e.get("PLATFORM_WORKER_POLL_SECONDS", 1)),
+            heartbeat_seconds=float(e.get("PLATFORM_HEARTBEAT_SECONDS", 20)),
+            agent_source=e.get("PLATFORM_AGENT_SOURCE"),
+            github_app_id=e.get("PLATFORM_GITHUB_APP_ID") or None,
+            github_installation_id=e.get("PLATFORM_GITHUB_INSTALLATION_ID") or None,
+            github_private_key_file=e.get("PLATFORM_GITHUB_PRIVATE_KEY_FILE"),
+            project_sync_seconds=int(e.get("PLATFORM_PROJECT_SYNC_SECONDS", 600)),
+        )
+        if (
+            min(
+                settings.session_seconds,
+                settings.session_idle_seconds,
+                settings.invitation_seconds,
+                settings.command_wait_seconds,
+            )
+            <= 0
+        ):
+            raise ValueError("Expiration and wait budgets must be positive")
+        if not 0 < settings.heartbeat_seconds < 45 or settings.worker_poll_seconds <= 0:
+            raise ValueError("Invalid worker intervals")
+        if settings.project_sync_seconds <= 0:
+            raise ValueError("Project sync interval must be positive")
+        if any(value is not None and (not value.isdigit() or int(value) <= 0)
+               for value in (settings.github_app_id, settings.github_installation_id)):
+            raise ValueError("GitHub App and installation IDs must be positive integers")
+        import ipaddress
+        import re
+        pool = ipaddress.ip_network(settings.vpn_cidr)
+        address = ipaddress.ip_address(settings.vpn_address)
+        if pool.version != 4 or not pool.is_private or not 24 <= pool.prefixlen <= 28 or address not in pool.hosts():
+            raise ValueError("VPN requires a private IPv4 /24 through /28 and usable gateway address")
+        if pool.overlaps(ipaddress.ip_network("10.77.0.0/16")):
+            raise ValueError("Client VPN must be separate from the server mesh")
+        if not 60 <= settings.vpn_lease_seconds <= 86400:
+            raise ValueError("VPN lease must be 60..86400 seconds")
+        if settings.vpn_endpoint and not re.fullmatch(r"[A-Za-z0-9.-]+:51821", settings.vpn_endpoint):
+            raise ValueError("VPN endpoint must be hostname-or-IPv4:51821")
+        return settings

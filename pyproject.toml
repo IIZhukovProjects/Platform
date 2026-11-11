@@ -7,23 +7,29 @@ name = "platform-workspace"
 version = "0.1.0"
 description = "Development workspace for the Platform monorepo"
 requires-python = ">=3.12"
-dependencies = ["fastapi>=0.115,<1", "pydantic>=2.10,<3", "uvicorn>=0.32,<1", "httpx>=0.27,<1", "SQLAlchemy>=2,<3", "psycopg[binary]>=3,<4", "cryptography>=44", "paramiko>=3,<6", "psutil>=6,<8", "PyYAML>=6,<7", "websockets>=14,<18"]
+dependencies = ["fastapi>=0.115,<1", "pydantic>=2.10,<3", "uvicorn>=0.32,<1", "httpx>=0.27,<1", "SQLAlchemy>=2,<3", "psycopg[binary]>=3,<4", "cryptography>=44", "paramiko>=3,<6", "psutil>=6,<8", "PyYAML>=6,<7", "redis>=5,<7", "boto3>=1.35,<2", "croniter>=6,<7", "websockets>=14,<18"]
+
+[project.scripts]
+platform-vps-worker = "platform_vps_worker.main:main"
+platform-vps-agent = "agent.main:main"
+platform = "platform_cli.main:main"
 
 [project.optional-dependencies]
-dev = ["pytest>=8,<10", "httpx>=0.27,<1", "PyYAML>=6,<7"]
+dev = ["pytest>=8,<10", "httpx>=0.27,<1", "PyYAML>=6,<7", "redis>=5,<7", "boto3>=1.35,<2", "croniter>=6,<7"]
 
 [tool.setuptools]
-packages = ["platform_backend", "platform_backend.api", "platform_backend.api.applications", "platform_backend.api.auth", "platform_backend.api.common", "platform_backend.api.data", "platform_backend.api.deployments", "platform_backend.api.observability", "platform_backend.api.operations", "platform_backend.api.overview", "platform_backend.api.projects", "platform_backend.api.secrets", "platform_backend.api.settings", "platform_backend.api.users", "platform_backend.api.vps", "platform_backend.common", "platform_backend.modules", "platform_backend.modules.data", "platform_backend.modules.delivery", "platform_backend.modules.identity", "platform_backend.modules.observability", "platform_backend.modules.projects", "platform_backend.modules.secrets", "platform_backend.modules.system", "platform_backend.modules.vps", "platform_backend.unsorted", "platform_backend.unsorted.platform_control", "platform_control", "platform_vps_worker", "platform_agent"]
+packages = ["platform_cli", "platform_backend", "platform_backend.api", "platform_backend.api.applications", "platform_backend.api.auth", "platform_backend.api.network", "platform_backend.api.common", "platform_backend.api.data", "platform_backend.api.deployments", "platform_backend.api.observability", "platform_backend.api.operations", "platform_backend.api.overview", "platform_backend.api.projects", "platform_backend.api.secrets", "platform_backend.api.settings", "platform_backend.api.users", "platform_backend.api.vps", "platform_backend.common", "platform_backend.infrastructure", "platform_backend.infrastructure.vps", "platform_backend.infrastructure.data", "platform_backend.modules", "platform_backend.modules.data", "platform_backend.modules.delivery", "platform_backend.modules.identity", "platform_backend.modules.network", "platform_backend.modules.observability", "platform_backend.modules.projects", "platform_backend.modules.secrets", "platform_backend.modules.system", "platform_backend.modules.vps", "platform_vpn_gateway", "platform_vps_worker", "platform_projects_worker", "platform_data_access_worker", "platform_data_infra_worker", "agent", "agent.src", "agent.src.api", "agent.src.tasks", "agent.src.modules", "agent.src.infrastructure"]
 
 [tool.pytest.ini_options]
-pythonpath = ["backend/unsorted", "backend/workers/vps/src", "agent/src"]
-testpaths = ["tests"]
-
-[tool.setuptools.package-data]
-"platform_backend.api.common" = ["*.json"]
+testpaths = ["backend/modules", "backend/api/tests", "backend/infrastructure/tests", "backend/workers/vps/tests", "backend/workers/projects/tests", "agent/tests", "scripts/tests", "mock/tests", "backend/workers/vpn/tests", "cli/tests"]
+addopts = "--import-mode=importlib"
 
 [tool.setuptools.package-dir]
+platform_cli = "cli/src/platform_cli"
 platform_backend = "backend"
-platform_control = "backend/unsorted/platform_control"
-platform_vps_worker = "backend/workers/vps/src/platform_vps_worker"
-platform_agent = "agent/src/platform_agent"
+platform_vpn_gateway = "backend/workers/vpn/src"
+platform_vps_worker = "backend/workers/vps/src"
+platform_projects_worker = "backend/workers/projects/src"
+platform_data_access_worker = "backend/workers/data_access/src"
+platform_data_infra_worker = "backend/workers/data_infra/src"
+agent = "agent"

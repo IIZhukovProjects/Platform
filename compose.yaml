@@ -1,0 +1,171 @@
+name: platform
+x-control: &control
+  build:
+    context: .
+    dockerfile: backend/Dockerfile
+    target: api
+  image: platform-api:dev
+  init: true
+  environment: &environment
+    DATABASE_URL: postgresql+psycopg://platform:${POSTGRES_PASSWORD:?Run scripts/init_local.py}@postgres/platform
+    PLATFORM_ENCRYPTION_KEY: ${PLATFORM_ENCRYPTION_KEY:?Run scripts/init_local.py}
+    PLATFORM_CONTROL_TOKEN: ${PLATFORM_CONTROL_TOKEN:-}
+    PLATFORM_VPN_ENDPOINT: ${PLATFORM_VPN_ENDPOINT:-}
+    PLATFORM_VPN_CIDR: ${PLATFORM_VPN_CIDR:-10.78.0.0/24}
+    PLATFORM_VPN_ADDRESS: ${PLATFORM_VPN_ADDRESS:-10.78.0.1}
+    PLATFORM_VPN_LEASE_SECONDS: ${PLATFORM_VPN_LEASE_SECONDS:-28800}
+    PLATFORM_STATE_DIR: /state
+    PLATFORM_DATA_ALLOWED_NETWORKS: ${PLATFORM_DATA_ALLOWED_NETWORKS:-10.77.0.0/16}
+    PLATFORM_SECRET_KEYRING_FILE: ${PLATFORM_SECRET_KEYRING_FILE:-}
+    PLATFORM_PUBLIC_URL: ${PLATFORM_PUBLIC_URL:-http://localhost:8080}
+    PLATFORM_SECURE_COOKIES: ${PLATFORM_SECURE_COOKIES:-true}
+    PLATFORM_TELEGRAM_BOT_TOKEN: ${PLATFORM_TELEGRAM_BOT_TOKEN:-}
+    PLATFORM_TELEGRAM_BOT_NAME: ${PLATFORM_TELEGRAM_BOT_NAME:-}
+    PLATFORM_SMTP_HOST: ${PLATFORM_SMTP_HOST:-}
+    PLATFORM_SMTP_PORT: ${PLATFORM_SMTP_PORT:-587}
+    PLATFORM_SMTP_USER: ${PLATFORM_SMTP_USER:-}
+    PLATFORM_SMTP_PASSWORD: ${PLATFORM_SMTP_PASSWORD:-}
+    PLATFORM_SMTP_SENDER: ${PLATFORM_SMTP_SENDER:-}
+    PLATFORM_SMTP_STARTTLS: ${PLATFORM_SMTP_STARTTLS:-true}
+    PLATFORM_AGENT_SSH_FALLBACK: ${PLATFORM_AGENT_SSH_FALLBACK:-false}
+    PLATFORM_ALLOWED_ORIGINS: ${PLATFORM_ALLOWED_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080,http://localhost:8000,http://127.0.0.1:8000}
+    PLATFORM_TERMINAL_ORIGINS: ${PLATFORM_TERMINAL_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080,http://localhost:8000,http://127.0.0.1:8000}
+  volumes:
+    - ${PLATFORM_STATE_DIRECTORY:-./.local/platform}:/state
+  depends_on:
+    postgres:
+      condition: service_healthy
+    mesh:
+      condition: service_started
+  network_mode: service:mesh
+  security_opt:
+    - no-new-privileges:true
+services:
+  frontend:
+    build:
+      context: ./frontend
+    image: platform-frontend:dev
+    init: true
+    ports:
+      - 127.0.0.1:${PLATFORM_FRONTEND_PORT:-8080}:80
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1/']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: platform
+      POSTGRES_DB: platform
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run scripts/init_local.py}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U platform -d platform']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  mesh:
+    build:
+      context: .
+      dockerfile: deploy/mesh/Dockerfile
+    cap_add: [NET_ADMIN]
+    devices: [/dev/net/tun:/dev/net/tun]
+    volumes:
+      - ${PLATFORM_STATE_DIRECTORY:-./.local/platform}:/state:ro
+    ports:
+      - 127.0.0.1:8000:8000
+      - ${PLATFORM_VPN_BIND_ADDRESS:-0.0.0.0}:51821:51821/udp
+    dns: [10.77.0.1, 1.1.1.1]
+  api:
+    <<: *control
+    command: [uvicorn, 'platform_backend.app:create_app', --factory, --host, 0.0.0.0, --port, '8000']
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  vpn-gateway:
+    <<: *control
+    profiles: [vpn]
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: vpn_gateway
+    image: platform-vpn-gateway:dev
+    command: [python, -m, platform_vpn_gateway.main]
+    cap_add: [NET_ADMIN]
+    devices: [/dev/net/tun:/dev/net/tun]
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, python, -c, "import time,pathlib; assert time.time()-pathlib.Path('/tmp/platform-vpn-ready').stat().st_mtime < 15"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+  projects-worker:
+    <<: *control
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: projects_worker
+    image: platform-projects-worker:dev
+    command: [python, -m, platform_projects_worker.main]
+    environment:
+      <<: *environment
+      PLATFORM_GITHUB_APP_ID: ${PLATFORM_GITHUB_APP_ID:-}
+      PLATFORM_GITHUB_INSTALLATION_ID: ${PLATFORM_GITHUB_INSTALLATION_ID:-}
+      PLATFORM_GITHUB_PRIVATE_KEY_FILE: /run/secrets/github-app.pem
+      PLATFORM_PROJECT_SYNC_SECONDS: ${PLATFORM_PROJECT_SYNC_SECONDS:-600}
+    volumes:
+      - ${PLATFORM_STATE_DIRECTORY:-./.local/platform}:/state
+      - ${PLATFORM_GITHUB_PRIVATE_KEY_FILE:-./.secrets/github-app.pem}:/run/secrets/github-app.pem:ro
+    depends_on:
+      api:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      mesh:
+        condition: service_started
+  data-infra-worker:
+    <<: *control
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: data_infra_worker
+    image: platform-data-infra-worker:dev
+    command: [python, -m, platform_data_infra_worker.main]
+    environment:
+      <<: *environment
+      PLATFORM_DATA_ALLOWED_NETWORKS: ${PLATFORM_DATA_ALLOWED_NETWORKS:-10.77.0.0/16}
+  data-access-worker:
+    <<: *control
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: data_access_worker
+    image: platform-data-access-worker:dev
+    command: [python, -m, platform_data_access_worker.main]
+    environment:
+      <<: *environment
+      PLATFORM_DATA_ALLOWED_NETWORKS: ${PLATFORM_DATA_ALLOWED_NETWORKS:-10.77.0.0/16}
+  worker:
+    <<: *control
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: vps_worker
+    image: platform-vps-worker:dev
+    command: [python, -m, platform_vps_worker.main]
+    depends_on:
+      api:
+        condition: service_healthy
+      mesh:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+volumes:
+  postgres:

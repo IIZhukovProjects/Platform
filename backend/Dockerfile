@@ -1,13 +1,36 @@
-FROM python:3.12-slim AS api
+FROM postgres:17-bookworm AS postgres_tools
+
+FROM python:3.12-slim-bookworm AS api
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY agent /app/agent
 COPY backend /app/backend
 RUN pip install --no-cache-dir ./agent ./backend
 EXPOSE 8000
-CMD ["uvicorn", "platform_backend.app:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "platform_backend.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
 
 FROM api AS vps_worker
 COPY backend/workers/vps /app/backend/workers/vps
 RUN pip install --no-cache-dir ./backend/workers/vps
-CMD ["python", "-m", "platform_vps_worker"]
+CMD ["python", "-m", "platform_vps_worker.main"]
+
+FROM api AS projects_worker
+RUN pip install --no-cache-dir ./backend/workers/projects
+CMD ["python", "-m", "platform_projects_worker.main"]
+
+FROM api AS data_access_worker
+RUN pip install --no-cache-dir ./backend/workers/data_access
+CMD ["python", "-m", "platform_data_access_worker.main"]
+
+FROM api AS data_infra_worker
+COPY --from=postgres_tools /usr/lib/postgresql/17/bin/pg_dump /usr/local/bin/pg_dump
+COPY --from=postgres_tools /usr/lib/postgresql/17/bin/pg_restore /usr/local/bin/pg_restore
+COPY --from=postgres_tools /usr/lib/*-linux-gnu/libpq.so.* /usr/local/lib/
+RUN apt-get update && apt-get install -y --no-install-recommends libgssapi-krb5-2 libldap-2.5-0 liblz4-1 libzstd1 && ldconfig && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir ./backend/workers/data_infra
+CMD ["python", "-m", "platform_data_infra_worker.main"]
+
+FROM api AS vpn_gateway
+RUN apt-get update && apt-get install -y --no-install-recommends wireguard-tools wireguard-go iproute2 iptables ipset dnsmasq-base && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir ./backend/workers/vpn
+CMD ["python", "-m", "platform_vpn_gateway.main"]

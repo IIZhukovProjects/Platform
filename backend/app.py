@@ -1,40 +1,125 @@
-"""Platform application composition. Run uvicorn platform_backend.app:app."""
-from importlib import import_module
-import os
+"""Production API composition. Run uvicorn platform_backend.app:create_app --factory."""
+
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
-from .api import SECTIONS
+from .settings import Settings
+from .infrastructure.vps.client import agent_connection_scope
+from .infrastructure.vps.endpoints import AgentEndpointResolver, resolver_scope
+from .modules.vps.repository import agent_relay_credentials
+from .modules.vps.repository import Store
+from .modules.identity.repository import IdentityRepository
+from .modules.identity.service import IdentityService
+from .api.common.security import install_security, authenticated
+from .api.common.errors import install_domain_errors
+from .api.vps import routers
+from .api.auth.routers import create_router as auth_router
+from .api.users.routers import create_router as users_router
+from .api.projects.routers import create_router as projects_router
+from .modules.projects.repository import ProjectRepository
+from .modules.projects.service import ProjectService
+from .infrastructure.github import normalize_url
+from .modules.secrets.repository import SecretRepository
+from .modules.secrets.service import SecretService
+from .infrastructure.secret_storage import EncryptedSecretStorage
+from .api.secrets.routers import create_router as secrets_router
+from .api.observability.routers import create_router as observability_router
+from .modules.observability.repository import ZoneRepository
+from .modules.observability.service import ZoneService, WorkloadService
 
 
-def create_mock_app():
-    app = FastAPI(title="Platform frontend mocks", version="0.3.0")
-    for name in SECTIONS:
-        mock = import_module("platform_backend.api." + name + ".mock")
-        app.include_router(mock.create_router())
+def create_app(
+    store=None,
+    token=None,
+    *,
+    settings=None,
+    agent_connection_factory=None,
+    host_key_inspector=None,
+    invitation_delivery=None,
+    observability_client_factory=None,
+):
+    settings = settings or (store.config if store is not None else Settings.load())
+    database = store or Store(config=settings)
+    identity = IdentityService(
+        IdentityRepository(database.engine), settings, invitation_delivery
+    )
+    resolver = AgentEndpointResolver(
+        lambda url: agent_relay_credentials(database, url),
+        enabled=settings.ssh_fallback,
+    )
 
-    @app.get("/healthz", tags=["system"])
-    def health():
-        return {"status": "ok", "mode": "mock"}
+    @asynccontextmanager
+    async def lifespan(app):
+        try:
+            yield
+        finally:
+            resolver.close()
+            if store is None:
+                database.engine.dispose()
+
+    app = FastAPI(title="Platform API", version="0.4.0", lifespan=lifespan)
+    app.state.identity, app.state.config = identity, settings
+    app.state.agent_resolver = resolver
+    routers.install(
+        app,
+        store=database,
+        token=token or settings.control_token,
+        auth_dependency=authenticated,
+        host_key_inspector=host_key_inspector,
+    )
+    app.router.routes.extend(auth_router(identity, settings).routes)
+    app.router.routes.extend(users_router(identity).routes)
+    projects = ProjectService(
+        ProjectRepository(database.engine),
+        {"github": normalize_url},
+        settings.project_sync_seconds,
+    )
+    app.state.projects = projects
+    app.router.routes.extend(projects_router(projects).routes)
+    observability = ZoneService(
+        ZoneRepository(database), projects.repository, database.host,
+        database.get_job, database.decrypt,
+    )
+    app.state.observability_workloads = WorkloadService(observability)
+    app.router.routes.extend(
+        observability_router(
+            observability, query_client_factory=observability_client_factory
+        ).routes
+    )
+    secrets = SecretService(
+        SecretRepository(database.engine),
+        ProjectRepository(database.engine),
+        EncryptedSecretStorage(settings, database.cipher),
+    )
+    app.state.secrets = secrets
+    app.router.routes.extend(secrets_router(secrets).routes)
+    from .modules.data.repository import DataRepository
+    from .modules.data.service import DataService
+    from .api.data.routers import create_router as data_router
+    data = DataService(DataRepository(database.engine), database.encrypt, database.decrypt, secrets.authorize_reference)
+    from .api.data.native import create_native_router
+    from .api.data.infrastructure import create_infrastructure_router
+    from .modules.data.repository import infrastructure_repository
+    from .modules.data.service import InfrastructureService
+    infrastructure=InfrastructureService(infrastructure_repository(database.engine),data,database)
+    app.state.data_infrastructure=infrastructure
+    app.router.routes.extend(create_native_router(data).routes)
+    app.router.routes.extend(create_infrastructure_router(infrastructure).routes)
+    from .infrastructure.data.transfers import TransferProxy
+    app.state.data_transfer_proxy=TransferProxy(data,settings.data_allowed_networks)
+    app.state.data = data
+    app.router.routes.extend(data_router(data).routes)
+    from .modules.network.repository import NetworkRepository
+    from .modules.network.service import NetworkService
+    from .api.network.routers import create_router as network_router
+    network = NetworkService(NetworkRepository(database.engine), identity.repository, settings, database.encrypt, database.decrypt)
+    app.state.network_access = network
+    app.router.routes.extend(network_router(network).routes)
+    install_domain_errors(app)
+    install_security(app, identity, database, settings, token or settings.control_token)
+
+    @app.middleware("http")
+    async def relay_context(request, call_next):
+        with resolver_scope(resolver), agent_connection_scope(agent_connection_factory):
+            return await call_next(request)
 
     return app
-
-
-def create_app(store=None, token=None, *, mode=None):
-    mode = mode or os.getenv("PLATFORM_MODE") or ("control" if store is not None or token is not None or os.getenv("PLATFORM_ENABLE_CONTROL") == "1" else "mock")
-    mock = create_mock_app()
-    if mode == "mock":
-        return mock
-    if mode != "control":
-        raise ValueError("Unsupported application mode")
-    from .api.vps import routers
-    app = FastAPI(title="Platform API", version="0.3.0")
-    routers.install(app, store=store, token=token, mock=mock)
-    occupied = {(route.path, method) for route in app.routes for method in getattr(route, "methods", set())}
-    for route in mock.routes:
-        if route.path in ("/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc", "/healthz"):
-            continue
-        if not any((route.path, method) in occupied for method in getattr(route, "methods", set())):
-            app.router.routes.append(route)
-    return app
-
-
-app = create_app()
