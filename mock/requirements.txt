@@ -1,0 +1,3 @@
+# Run pip from the monorepo root. HTTP/domain contracts are shared with backend.
+-e ./agent
+-e ./backend
