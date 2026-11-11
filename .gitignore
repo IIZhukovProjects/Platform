@@ -13,3 +13,10 @@ node_modules/
 dist/
 build/
 .env.*
+
+/vps/
+venv/
+
+.secrets/
+
+*.private-key.pem

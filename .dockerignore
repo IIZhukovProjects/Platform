@@ -19,3 +19,9 @@ vps
 
 **/*.egg-info
 **/__pycache__
+
+.secrets/
+**/.secrets/
+
+*.private-key.pem
+**/*.private-key.pem
