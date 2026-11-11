@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "platform-vpn-gateway"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["platform-backend-api==0.1.0"]
+
+[tool.setuptools]
+packages = ["platform_vpn_gateway"]
+[tool.setuptools.package-dir]
+platform_vpn_gateway = "src"
