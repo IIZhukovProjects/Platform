@@ -1,0 +1,406 @@
+"""Catalog persistence and durable sync leases; public results are domain models."""
+
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import time
+from uuid import uuid4
+
+from sqlalchemy import (
+    Table,
+    Column,
+    String,
+    Text,
+    Integer,
+    Float,
+    ForeignKey,
+    UniqueConstraint,
+    Index,
+    select,
+    insert,
+    update,
+    delete,
+)
+from sqlalchemy.exc import IntegrityError
+from platform_backend.infrastructure.database import metadata
+from platform_backend.common.errors import DomainError
+from .models import Project, Application, Repository, Environment, Service, SyncJob
+
+projects = Table(
+    "catalog_projects",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("slug", String, nullable=False, unique=True),
+    Column("observability_zone_id", ForeignKey("observability_zones.id")),
+    Column("payload", Text, nullable=False),
+)
+repositories = Table(
+    "catalog_repositories",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("payload", Text, nullable=False),
+    Column("next_sync_at", Float, nullable=False),
+)
+applications = Table(
+    "catalog_applications",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("project_id", ForeignKey(projects.c.id), nullable=False),
+    Column("repository_id", ForeignKey(repositories.c.id), nullable=False, unique=True),
+    Column("slug", String, nullable=False),
+    Column("payload", Text, nullable=False),
+    UniqueConstraint("project_id", "slug"),
+)
+environments = Table(
+    "catalog_environments",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("application_id", ForeignKey(applications.c.id), nullable=False),
+    Column("kind", String, nullable=False),
+    Column("payload", Text, nullable=False),
+    UniqueConstraint("application_id", "kind"),
+)
+services = Table(
+    "catalog_services",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("application_id", ForeignKey(applications.c.id), nullable=False),
+    Column("key", String, nullable=False),
+    Column("payload", Text, nullable=False),
+    UniqueConstraint("application_id", "key"),
+)
+jobs = Table(
+    "catalog_sync_jobs",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("repository_id", ForeignKey(repositories.c.id), nullable=False),
+    Column("status", String, nullable=False),
+    Column("payload", Text, nullable=False),
+    Column("requested_at", Float, nullable=False),
+    Column("repository_revision", Integer, nullable=False),
+    Column("owner", String),
+    Column("fence", Integer, nullable=False, default=0),
+    Column("lease_until", Float),
+)
+Index("ix_catalog_jobs_claim", jobs.c.status, jobs.c.requested_at)
+Index("ix_catalog_repositories_poll", repositories.c.next_sync_at)
+TABLES = {
+    "projects": (projects, Project),
+    "applications": (applications, Application),
+    "repositories": (repositories, Repository),
+    "environments": (environments, Environment),
+    "services": (services, Service),
+    "jobs": (jobs, SyncJob),
+}
+
+
+def identifier(prefix):
+    return prefix + "_" + uuid4().hex
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+class Records:
+    def __init__(self, connection):
+        self.connection = connection
+
+    def all(self, kind, **filters):
+        table, model = TABLES[kind]
+        query = select(table.c.payload)
+        for key, value in filters.items():
+            query = query.where(table.c[key] == value)
+        return [
+            model.model_validate_json(row)
+            for row in self.connection.execute(query.order_by(table.c.id)).scalars()
+        ]
+
+    def one(self, kind, identity):
+        values = self.all(kind, id=identity)
+        if not values:
+            raise DomainError("not_found", "Catalog resource not found")
+        return values[0]
+
+    def save(self, entity, model, *, new=False, **columns):
+        table, _ = TABLES[entity]
+        values = dict(payload=model.model_dump_json(), **columns)
+        if new:
+            self.connection.execute(insert(table).values(id=model.id, **values))
+        else:
+            self.connection.execute(
+                update(table).where(table.c.id == model.id).values(**values)
+            )
+        return model
+
+    def remove(self, kind, identity):
+        self.connection.execute(
+            delete(TABLES[kind][0]).where(TABLES[kind][0].c.id == identity)
+        )
+
+    def observability_zone(self, project_id):
+        row = self.connection.execute(
+            select(projects.c.observability_zone_id).where(projects.c.id == project_id)
+        ).one_or_none()
+        if row is None:
+            raise DomainError("not_found", "Project not found")
+        return row[0]
+
+    def assign_observability_zone(self, project_id, zone_id):
+        self.observability_zone(project_id)
+        self.connection.execute(
+            update(projects)
+            .where(projects.c.id == project_id)
+            .values(observability_zone_id=zone_id)
+        )
+
+    def enqueue(self, repository_id, force=False, interval=600):
+        repository = self.one("repositories", repository_id)
+        active = self.all(
+            "jobs", repository_id=repository_id, status="queued"
+        ) + self.all("jobs", repository_id=repository_id, status="running")
+        if active:
+            job = active[0]
+            if force and not job.force:
+                job = job.model_copy(update={"force": True})
+                self.save("jobs", job)
+            return job
+        job = SyncJob(
+            id=identifier("sync"),
+            repositoryId=repository_id,
+            status="queued",
+            force=force,
+            requestedAt=now(),
+        )
+        self.save(
+            "jobs",
+            job,
+            new=True,
+            repository_id=repository_id,
+            status="queued",
+            requested_at=time.time(),
+            repository_revision=repository.revision,
+            fence=0,
+        )
+        self.save(
+            "repositories",
+            repository.model_copy(update={"syncStatus": "queued"}),
+            next_sync_at=time.time() + interval,
+        )
+        return job
+
+
+class ProjectRepository:
+    def __init__(self, engine):
+        self.engine = engine
+
+    @contextmanager
+    def transaction(self):
+        try:
+            with self.engine.begin() as connection:
+                if self.engine.dialect.name == "postgresql":
+                    connection.exec_driver_sql("SELECT pg_advisory_xact_lock(721411)")
+                elif self.engine.dialect.name == "sqlite":
+                    connection.exec_driver_sql("BEGIN IMMEDIATE")
+                yield Records(connection)
+        except IntegrityError as exc:
+            raise DomainError(
+                "conflict", "Catalog resource already exists or is referenced"
+            ) from exc
+
+    def all(self, kind, **filters):
+        with self.engine.connect() as connection:
+            return Records(connection).all(kind, **filters)
+
+    def one(self, kind, identity):
+        with self.engine.connect() as connection:
+            return Records(connection).one(kind, identity)
+
+    def schedule(self, interval):
+        with self.transaction() as records:
+            ids = (
+                records.connection.execute(
+                    select(repositories.c.id).where(
+                        repositories.c.next_sync_at <= time.time()
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for ident in ids:
+                records.enqueue(ident, interval=interval)
+                records.connection.execute(
+                    update(repositories)
+                    .where(repositories.c.id == ident)
+                    .values(next_sync_at=time.time() + interval)
+                )
+        return len(ids)
+
+    def claim(self, owner, lease=90):
+        with self.transaction() as records:
+            row = (
+                records.connection.execute(
+                    select(jobs)
+                    .where(
+                        (jobs.c.status == "queued")
+                        | (
+                            (jobs.c.status == "running")
+                            & (jobs.c.lease_until < time.time())
+                        )
+                    )
+                    .order_by(jobs.c.requested_at, jobs.c.id)
+                    .limit(1)
+                )
+                .mappings()
+                .first()
+            )
+            if row is None:
+                return None
+            job = SyncJob.model_validate_json(row["payload"]).model_copy(
+                update={"status": "running"}
+            )
+            fence = row["fence"] + 1
+            records.save(
+                "jobs",
+                job,
+                status="running",
+                owner=owner,
+                fence=fence,
+                lease_until=time.time() + lease,
+            )
+            repository = records.one("repositories", job.repositoryId)
+            records.save(
+                "repositories", repository.model_copy(update={"syncStatus": "running"})
+            )
+            return {
+                "job": job,
+                "repository": repository,
+                "owner": owner,
+                "fence": fence,
+                "revision": row["repository_revision"],
+            }
+
+    def renew(self, claim, lease=90):
+        with self.transaction() as records:
+            return (
+                records.connection.execute(
+                    update(jobs)
+                    .where(
+                        jobs.c.id == claim["job"].id,
+                        jobs.c.owner == claim["owner"],
+                        jobs.c.fence == claim["fence"],
+                        jobs.c.status == "running",
+                        jobs.c.lease_until > time.time(),
+                    )
+                    .values(lease_until=time.time() + lease)
+                ).rowcount
+                == 1
+            )
+
+    def finish(self, claim, commit=None, discovered=None, warnings=(), error=None):
+        with self.transaction() as records:
+            row = (
+                records.connection.execute(
+                    select(jobs).where(jobs.c.id == claim["job"].id)
+                )
+                .mappings()
+                .first()
+            )
+            if (
+                not row
+                or row["owner"] != claim["owner"]
+                or row["fence"] != claim["fence"]
+                or row["status"] != "running"
+                or row["lease_until"] <= time.time()
+            ):
+                return False
+            repository = records.one("repositories", claim["job"].repositoryId)
+            job = SyncJob.model_validate_json(row["payload"])
+            if repository.revision != claim["revision"]:
+                records.save(
+                    "jobs",
+                    job.model_copy(
+                        update={"status": "superseded", "finishedAt": now()}
+                    ),
+                    status="superseded",
+                    lease_until=None,
+                )
+                records.enqueue(repository.id, force=True)
+                return True
+            if discovered is not None and not error:
+                application = records.all("applications", repository_id=repository.id)[
+                    0
+                ]
+                existing = records.all("services", application_id=application.id)
+                by_key = {item.key: item for item in existing}
+                if any(
+                    item.key in by_key and by_key[item.key].source == "manual"
+                    for item in discovered
+                ):
+                    error = "Manifest conflicts with a manually created service"
+                else:
+                    timestamp = now()
+                    found = set()
+                    for item in discovered:
+                        found.add(item.key)
+                        previous = by_key.get(item.key)
+                        service = Service(
+                            id=previous.id if previous else identifier("svc"),
+                            applicationId=application.id,
+                            key=item.key,
+                            name=item.name,
+                            description=item.description,
+                            source="manifest",
+                            sourcePath=item.sourcePath,
+                            manifestPath=item.manifestPath,
+                            definition=item.definition,
+                            labels=previous.labels if previous else {},
+                            createdAt=previous.createdAt if previous else timestamp,
+                            updatedAt=timestamp,
+                            revision=previous.revision + 1 if previous else 1,
+                        )
+                        records.save(
+                            "services",
+                            service,
+                            new=previous is None,
+                            application_id=application.id,
+                            key=service.key,
+                        )
+                    for item in existing:
+                        if (
+                            item.source == "manifest"
+                            and item.key not in found
+                            and item.discoveryStatus != "missing"
+                        ):
+                            records.save(
+                                "services",
+                                item.model_copy(
+                                    update={
+                                        "discoveryStatus": "missing",
+                                        "updatedAt": timestamp,
+                                        "revision": item.revision + 1,
+                                    }
+                                ),
+                            )
+            status = "failed" if error else "succeeded"
+            fields = dict(syncStatus=status, syncError=error, lastCheckedAt=now())
+            if not error:
+                fields.update(
+                    lastCommit=commit,
+                    lastSyncedAt=now(),
+                    warnings=list(warnings)
+                    if discovered is not None
+                    else repository.warnings,
+                )
+            records.save("repositories", repository.model_copy(update=fields))
+            job = job.model_copy(
+                update={
+                    "status": status,
+                    "finishedAt": now(),
+                    "commit": commit,
+                    "changed": discovered is not None and not error,
+                    "error": error,
+                    "warnings": list(warnings),
+                }
+            )
+            records.save("jobs", job, status=status, lease_until=None)
+            return True

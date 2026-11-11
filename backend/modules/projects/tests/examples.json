@@ -1,0 +1,62 @@
+{
+  "Project": {
+    "id": "prj_lectify",
+    "name": "Lectify",
+    "slug": "lectify",
+    "description": "",
+    "labels": {},
+    "createdAt": "2026-11-03T00:24:00Z",
+    "updatedAt": "2026-11-03T00:24:00Z",
+    "revision": 1
+  },
+  "Repository": {
+    "id": "repo_backend",
+    "provider": "github",
+    "url": "https://github.com/example/lectify",
+    "ref": null,
+    "revision": 1,
+    "lastCommit": null,
+    "lastSyncedAt": null,
+    "lastCheckedAt": null,
+    "syncStatus": "never",
+    "syncError": null,
+    "warnings": []
+  },
+  "Application": {
+    "id": "app_lectify",
+    "name": "Lectify backend",
+    "projectId": "prj_lectify",
+    "repositoryId": "repo_backend",
+    "slug": "lectify-backend",
+    "description": "",
+    "labels": {},
+    "createdAt": "2026-11-03T00:24:00Z",
+    "updatedAt": "2026-11-03T00:24:00Z",
+    "revision": 1
+  },
+  "Environment": {
+    "id": "env_prod",
+    "name": "Production",
+    "applicationId": "app_lectify",
+    "kind": "prod",
+    "createdAt": "2026-11-03T00:24:00Z",
+    "updatedAt": "2026-11-03T00:24:00Z",
+    "revision": 1
+  },
+  "Service": {
+    "id": "svc_api",
+    "name": "API",
+    "applicationId": "app_lectify",
+    "key": "api",
+    "description": "",
+    "source": "manifest",
+    "sourcePath": "services/api",
+    "manifestPath": "services/api/service.yaml",
+    "labels": {},
+    "createdAt": "2026-11-03T00:24:00Z",
+    "updatedAt": "2026-11-03T00:24:00Z",
+    "revision": 1,
+    "discoveryStatus": "present",
+    "definition": {}
+  }
+}

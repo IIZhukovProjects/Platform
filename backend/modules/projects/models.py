@@ -1,132 +1,110 @@
-"""projects domain models; no HTTP or mock dependencies."""
-from __future__ import annotations
+"""Project catalog, independent of deployment and infrastructure state."""
+
 from typing import Annotated, Literal
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, SecretStr, model_validator
-from platform_backend.common.models import Count, Error, Health, Id, MissingMetric, Model, OperationStatus, Ratio
+
+from pydantic import AwareDatetime, Field, JsonValue, model_validator
+
+from platform_backend.common.models import Count, Id, Model
+
+Name = Annotated[str, Field(min_length=1, max_length=256)]
 
 
-class Application(Model):
+class CatalogEntity(Model):
     id: Id
+    name: Name
+    createdAt: AwareDatetime
+    updatedAt: AwareDatetime
+    revision: Count
+
+
+class Project(CatalogEntity):
+    slug: Name
+    description: str = ""
+    labels: dict[str, str] = Field(default_factory=dict)
+
+
+class Repository(Model):
+    id: Id
+    # Open provider identifier: adapters can add providers without changing this model.
+    provider: Name
+    url: Annotated[str, Field(min_length=1, max_length=2048)]
+    ref: Name | None = None
+    revision: Count = 1
+    lastCommit: str | None = None
+    lastSyncedAt: AwareDatetime | None = None
+    lastCheckedAt: AwareDatetime | None = None
+    syncStatus: Literal["never", "queued", "running", "succeeded", "failed"] = "never"
+    syncError: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+
+class Application(CatalogEntity):
     projectId: Id
-    name: str
-    slug: str
-    description: str
-    iconKey: str
-    repositoryIds: list[Id]
-    environmentIds: list[Id]
-    serviceIds: list[Id]
-    defaultEnvironmentId: Id
-    health: Health
-    activeAlertCount: Count
-    lastDeploymentId: Id | None
-    labels: dict[str, str]
-    createdAt: AwareDatetime
-    updatedAt: AwareDatetime
-    revision: Count
-    allowedActions: list[str]
-
-class EnvironmentServiceStatesItemPlacementItem(Model):
-    vpsId: Id
-    replicas: Count
-
-class EnvironmentServiceStatesItemMetrics(Model):
-    observedAt: AwareDatetime
-    windowSeconds: Count
-    availability: str
-    requestsPerSecond: float
-    latencyP95Ms: float
-    errorRate: Ratio
-    cpuRatio: Ratio
-    memoryUsedBytes: Count
-    memoryLimitBytes: Count
-    missingMetrics: list[MissingMetric]
-
-class EnvironmentServiceStatesItemObservation(Model):
-    observedAt: AwareDatetime
-    freshness: Literal['fresh', 'stale', 'unknown']
-    staleAfterSeconds: Count
-    source: str
-
-class EnvironmentMetrics(Model):
-    observedAt: AwareDatetime
-    windowSeconds: Count
-    availability: str
-    requestsPerSecond: float
-    latencyP95Ms: float
-    errorRate: Ratio
-    cpuRatio: Ratio
-    memoryUsedBytes: Count
-    memoryLimitBytes: Count
-    missingMetrics: list[MissingMetric]
-
-class EnvironmentObservation(Model):
-    observedAt: AwareDatetime
-    freshness: Literal['fresh', 'stale', 'unknown']
-    staleAfterSeconds: Count
-    source: str
-
-class Project(Model):
-    id: Id
-    name: str
-    slug: str
-    description: str
-    applicationIds: list[Id]
-    labels: dict[str, str]
-    createdAt: AwareDatetime
-    updatedAt: AwareDatetime
-    revision: Count
-    allowedActions: list[str]
-
-class Service(Model):
-    id: Id
-    applicationId: Id
-    key: str
-    name: str
-    description: str
-    kind: str
     repositoryId: Id
-    sourcePath: str
-    dependsOnServiceIds: list[str]
-    protocols: list[str]
-    labels: dict[str, str]
-    createdAt: AwareDatetime
-    updatedAt: AwareDatetime
-    revision: Count
-    allowedActions: list[str]
+    slug: Name
+    description: str = ""
+    labels: dict[str, str] = Field(default_factory=dict)
 
-class EnvironmentServiceStatesItem(Model):
-    serviceId: Id
-    health: Health
-    desiredReplicas: Count
-    readyReplicas: Count
-    runningReplicas: Count
-    failedReplicas: Count
-    desiredReleaseId: Id | None
-    observedReleaseIds: list[Id]
-    placement: list[EnvironmentServiceStatesItemPlacementItem]
-    metrics: EnvironmentServiceStatesItemMetrics
-    observation: EnvironmentServiceStatesItemObservation
 
-class Environment(Model):
-    id: Id
+class Environment(CatalogEntity):
     applicationId: Id
-    name: str
-    slug: str
-    kind: str
-    health: Health
-    desiredReleaseId: Id | None
-    appliedReleaseIds: list[Id]
-    configurationVersionId: Id | None
-    lastSuccessfulDeploymentId: Id | None
-    lastDeploymentId: Id | None
-    activeDeploymentId: str | None
-    serviceStates: list[EnvironmentServiceStatesItem]
-    resourceBindingIds: list[Id]
-    secretBindingIds: list[Id]
-    publicUrls: list[str]
-    metrics: EnvironmentMetrics
-    observation: EnvironmentObservation
-    createdAt: AwareDatetime
-    updatedAt: AwareDatetime
-    revision: Count
-    allowedActions: list[str]
+    kind: Literal["test", "prod"]
+
+
+class Service(CatalogEntity):
+    applicationId: Id
+    key: Name
+    description: str = ""
+    source: Literal["manifest", "manual"]
+    discoveryStatus: Literal["present", "missing"] = "present"
+    definition: dict[str, JsonValue] = Field(default_factory=dict)
+    sourcePath: str | None = None
+    manifestPath: str | None = None
+    labels: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_manifest_origin(self):
+        if self.source == "manifest" and not self.manifestPath:
+            raise ValueError("Manifest services require manifestPath")
+        if self.source == "manual" and self.manifestPath is not None:
+            raise ValueError("Manual services cannot have manifestPath")
+        return self
+
+
+class DiscoveredService(Model):
+    key: Name
+    name: Name
+    description: str = ""
+    sourcePath: str
+    manifestPath: str
+    definition: dict[str, JsonValue]
+
+
+class SyncJob(Model):
+    id: Id
+    repositoryId: Id
+    status: Literal["queued", "running", "succeeded", "failed", "superseded"]
+    force: bool
+    requestedAt: AwareDatetime
+    finishedAt: AwareDatetime | None = None
+    commit: str | None = None
+    changed: bool = False
+    error: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+
+from dataclasses import dataclass
+from typing import Protocol
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    commit: str
+    files: dict[str, bytes]
+
+
+class RepositoryProvider(Protocol):
+    def head(self, repository: Repository) -> str: ...
+    def snapshot(
+        self, repository: Repository, commit: str, filenames: set[str]
+    ) -> Snapshot: ...
