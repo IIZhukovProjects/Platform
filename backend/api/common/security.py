@@ -1,0 +1,280 @@
+"""HTTP authentication and declarative action policies, separate from domain logic."""
+
+import hmac
+import time
+from uuid import uuid4
+
+from fastapi import Request
+from fastapi.responses import JSONResponse
+from platform_backend.common.errors import DomainError
+from platform_backend.modules.identity.service import Principal
+from platform_backend.modules.vps import repository as vps
+from starlette.concurrency import run_in_threadpool
+from starlette.routing import Match
+
+PUBLIC = {("POST", "/api/v1/auth/login"), ("POST", "/api/v1/auth/invitations/accept")}
+POLICIES = {
+    ("GET", "/vps"): "vps.read",
+    ("POST", "/vps"): "vps.create",
+    ("GET", "/vps/{id}"): "vps.read",
+    ("PATCH", "/vps/{id}"): "vps.update",
+    ("POST", "/vps/{id}/prepare"): "vps.prepare",
+    ("POST", "/vps/{id}/observations"): "vps.metrics.read",
+    ("GET", "/vps/{id}/metrics"): "vps.metrics.read",
+    ("GET", "/metrics"): "vps.metrics.read",
+    ("POST", "/vps/{id}/commands"): "vps.command",
+    ("GET", "/vps/{id}/commands/{command_id}"): "vps.operations.read",
+    ("GET", "/vps/{id}/commands/{command_id}/logs"): "vps.operations.read",
+    ("POST", "/vps/{id}/commands/{command_id}/cancel"): "vps.operations.cancel",
+    ("POST", "/vps/{id}/services/{name}/actions"): "vps.service-action",
+    ("POST", "/vps/{id}/projects/{project_id}/down"): "vps.command",
+    ("GET", "/vps/{id}/projects/{project_id}"): "vps.operations.read",
+    ("GET", "/vps/{id}/projects"): "vps.operations.read",
+    ("GET", "/vps/{id}/project-bindings"): "vps.read",
+    ("PUT", "/vps/{id}/project-bindings"): "vps.assign",
+    ("GET", "/operations"): "vps.operations.read",
+    ("GET", "/operations/{id}"): "vps.operations.read",
+    ("GET", "/operations/{id}/steps"): "vps.operations.read",
+    ("GET", "/operations/{id}/logs"): "vps.operations.read",
+    ("POST", "/operations/{id}/cancel"): "vps.operations.cancel",
+    ("GET", "/network"): "network.read",
+    ("POST", "/network/records"): "network.update",
+    ("POST", "/terminal-sessions"): "terminal.create",
+    ("GET", "/terminal-sessions/{id}"): "terminal.create",
+    ("DELETE", "/terminal-sessions/{id}"): "terminal.create",
+    ("GET", "/audit-events"): "vps.audit.read",
+}
+for path in ("connection-checks", "host-key-confirmations"):
+    POLICIES[("POST", "/vps/{id}/" + path)] = "vps.connection.update"
+POLICIES[("PATCH", "/vps/{id}/connection")] = "vps.connection.update"
+for path in ("detach-plans", "detach"):
+    POLICIES[("POST", "/vps/{id}/" + path)] = "vps.detach"
+for path in (
+    "configuration",
+    "configuration-versions",
+    "configuration/status",
+    "agent",
+    "routes",
+):
+    POLICIES[("GET", "/vps/{id}/" + path)] = "vps.agent.manage"
+POLICIES[("PUT", "/vps/{id}/configuration")] = "vps.prepare"
+for path in ("observations", "observation-history", "audit-events"):
+    POLICIES[("GET", "/vps/{id}/" + path)] = "vps.audit.read"
+for path in (
+    "/agents",
+    "/agents/{id}",
+    "/agents/{id}/configuration-versions",
+    "/agents/{id}/observations",
+    "/agents/{id}/audit-events",
+):
+    POLICIES[("GET", path)] = "vps.agent.manage"
+for action in (
+    "check",
+    "restart",
+    "upgrade",
+    "rotate-credential",
+    "revoke",
+    "re-enroll",
+):
+    POLICIES[("POST", "/vps/{id}/agent/" + action)] = "vps.agent.manage"
+IDENTITY_PREFIXES = (
+    "/users",
+    "/roles",
+    "/permissions",
+    "/memberships",
+    "/invitations",
+    "/identity/audit-events",
+    "/observability/zones",
+    # Catalog services perform project ownership checks; middleware still handles auth/CSRF.
+    "/data-placement-plans",
+    "/data-infra-jobs",
+    "/backup-targets",
+    "/backups",
+    "/data-grants",
+    "/data-clusters",
+    "/data-connections",
+    "/data-resources",
+    "/data-access-jobs",
+    "/data-audit-events",
+    "/secrets",
+    "/projects",
+    "/applications",
+    "/environments",
+    "/services",
+    "/repositories",
+    "/repository-syncs",
+    "/vpn/audit-events",
+    "/me/",
+    "/session",
+    "/bootstrap",
+)
+STATUS = {
+    "unauthenticated": 401,
+    "forbidden": 403,
+    "not_found": 404,
+    "conflict": 409,
+    "revision_mismatch": 412,
+    "invalid_input": 422,
+    "rate_limited": 429,
+    "upstream_unavailable": 502,
+    "unavailable": 503,
+}
+
+
+def error_response(exc):
+    status = STATUS[exc.code]
+    return JSONResponse(
+        {
+            "error": {
+                "code": exc.code.upper(),
+                "message": str(exc),
+                "fieldErrors": [],
+                "retryable": status >= 500,
+                "operationId": None,
+            }
+        },
+        status_code=status,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def authenticated(request: Request):
+    return request.state.principal
+
+
+def install_security(app, identity, store, settings, control_token):
+    def authorize(request, route_path, parameters):
+        if request.method == "POST" and route_path == "/api/v1/observability/workload-token":
+            record = app.state.observability_workloads.authenticate(
+                request.headers.get("authorization", "")
+            )
+            request.state.observability_workload = record
+            request.state.principal = Principal("workload:" + record["id"], False)
+            return
+        authorization = request.headers.get("authorization", "")
+        if authorization:
+            supplied = authorization.removeprefix("Bearer ")
+            if (
+                not control_token
+                or not authorization.startswith("Bearer ")
+                or not hmac.compare_digest(supplied, control_token)
+            ):
+                raise DomainError("unauthenticated", "Invalid control token")
+            principal = Principal("service:control", True)
+        else:
+            principal = identity.sessions.authenticate(
+                request.cookies.get("platform_session", "")
+            )
+            request.state.principal = principal
+            if request.method not in (
+                "GET",
+                "HEAD",
+                "OPTIONS",
+            ) and not hmac.compare_digest(
+                request.headers.get("x-csrf-token", ""), principal.csrf or ""
+            ):
+                raise DomainError("forbidden", "CSRF token required")
+        request.state.principal = principal
+        device_id = request.headers.get("x-platform-device-id")
+        if device_id:
+            app.state.network_access.authorize(
+                principal, device_id, request.client.host if request.client else ""
+            )
+        path = route_path.removeprefix("/api/v1")
+        if any(
+            path == prefix or path.startswith(prefix + "/")
+            for prefix in IDENTITY_PREFIXES
+            if not prefix.endswith("/")
+        ) or path.startswith("/me/"):
+            return
+        permission = POLICIES.get((request.method, path))
+        if permission is None:
+            raise DomainError("forbidden", "Route has no authorization policy")
+        host_id = (
+            parameters.get("id")
+            if path.startswith("/vps/{id}")
+            else request.query_params.get("targetId")
+            if path == "/metrics"
+            else None
+        )
+        projects = (
+            vps.host_project_ids(store, host_id)
+            if host_id
+            else tuple(
+                project for scope, project, _ in principal.grants if scope == "project"
+            )
+            if path == "/vps"
+            else ()
+        )
+        if host_id:
+            principal.require("vps.read", projects)
+        principal.require(permission, projects)
+
+    @app.middleware("http")
+    async def security(request, call_next):
+        if not request.url.path.startswith("/api/v1"):
+            return await call_next(request)
+        route_path = "unmatched"
+        parameters = {}
+        for route in app.routes:
+            match, child = route.matches(request.scope)
+            if match is Match.FULL:
+                route_path = route.path
+                parameters = child.get("path_params", {})
+                break
+        audit_id = "request_" + uuid4().hex
+        journal = app.state.network_access.repository
+        status = 500
+        operation_id = parameters.get("command_id")
+        if route_path.startswith("/api/v1/operations/{id}"):
+            operation_id = parameters.get("id")
+        try:
+            denial = None
+            try:
+                origin = request.headers.get("origin")
+                if (
+                    request.method not in ("GET", "HEAD", "OPTIONS")
+                    and origin
+                    and origin not in settings.origins
+                ):
+                    raise DomainError("forbidden", "Origin is not allowed")
+                if (request.method, request.url.path) in PUBLIC:
+                    if (
+                        request.headers.get("content-type", "").split(";")[0]
+                        != "application/json"
+                    ):
+                        raise DomainError("invalid_input", "JSON body is required")
+                elif route_path != "unmatched":
+                    await run_in_threadpool(authorize, request, route_path, parameters)
+            except DomainError as exc:
+                denial = exc
+            principal = getattr(request.state, "principal", None)
+            await run_in_threadpool(
+                journal.journal,
+                id=audit_id,
+                actor_user_id=principal.user_id if principal else None,
+                device_id=(request.headers.get("x-platform-device-id") or "")[:100]
+                or None,
+                source_ip=request.client.host if request.client else None,
+                method=request.method,
+                route=route_path,
+                target_id=str(parameters.get("id", ""))[:200] or None,
+                created_at=time.time(),
+                status=None,
+                finished_at=None,
+                operation_id=operation_id,
+            )
+            response = error_response(denial) if denial else await call_next(request)
+            status = response.status_code
+            operation_id = (
+                response.headers.get("x-platform-operation-id") or operation_id
+            )
+            response.headers["X-Request-Id"] = audit_id
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Referrer-Policy"] = "no-referrer"
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            return response
+        finally:
+            await run_in_threadpool(
+                journal.finish, audit_id, status, time.time(), operation_id
+            )

@@ -1,39 +1,49 @@
-"""HTTP input models."""
-from __future__ import annotations
-from typing import Annotated, Literal
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, SecretStr, model_validator
-from platform_backend.common.models import Count, Error, Health, Id, MissingMetric, Model, OperationStatus, Ratio
+from typing import Literal
+from pydantic import Field, model_validator
+from platform_backend.common.models import Model
 
 
-class PostUsersInputMembershipsItemScope(Model):
-    type: str
-    projectId: Id
+class Scope(Model):
+    type: Literal["platform", "project"]
+    projectId: str | None = Field(default=None, pattern="^[a-zA-Z0-9_-]{1,100}$")
 
-class PostUsersInputMembershipsItem(Model):
-    roleId: Id
-    scope: PostUsersInputMembershipsItemScope
+    @model_validator(mode="after")
+    def valid_scope(self):
+        if (self.type == "project") != bool(self.projectId):
+            raise ValueError("Only project scopes require projectId")
+        return self
 
-class PostUsersInput(Model):
-    name: str
-    email: str
-    memberships: list[PostUsersInputMembershipsItem]
-    sendInvitation: Literal[False]
 
-class PostUsersIdInvitationsInput(Model):
-    delivery: Literal['email']
+class Grant(Model):
+    roleId: str = Field(min_length=1, max_length=100)
+    scope: Scope
 
-class PatchUsersIdInput(Model):
-    name: str | None = None
-    status: str | None = None
 
-class PostMembershipsInput(Model):
-    userId: Id
-    roleId: Id
-    scope: str
+class Invitation(Model):
+    email: str | None = Field(default=None, max_length=254)
+    userId: str | None = Field(default=None, max_length=100)
+    memberships: list[Grant] = Field(default_factory=list, max_length=64)
+    delivery: Literal["link", "email"] = "link"
+    purpose: Literal["enroll", "reset"] = "enroll"
 
-class PatchMembershipsIdInput(Model):
-    roleId: Id
-    scope: str
 
-class DeleteMembershipsIdInput(Model):
-    pass
+class CreateUser(Model):
+    email: str = Field(min_length=3, max_length=254)
+    name: str = Field(default="", max_length=100)
+
+
+class UpdateUser(Model):
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    status: Literal["active", "disabled"] | None = None
+
+
+class RoleInput(Model):
+    key: str = Field(pattern="^[a-z][a-z0-9_.-]{0,99}$")
+    name: str = Field(min_length=1, max_length=100)
+    description: str = Field(default="", max_length=1000)
+    permissions: list[str] = Field(min_length=1, max_length=100)
+    scopeTypes: list[Literal["platform", "project"]] = Field(min_length=1, max_length=2)
+
+
+class MembershipInput(Grant):
+    userId: str = Field(min_length=1, max_length=100)

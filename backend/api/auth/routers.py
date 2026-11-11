@@ -1,70 +1,99 @@
-"""HTTP resource contracts; pending control handlers are intentionally empty."""
-from __future__ import annotations
-from fastapi import APIRouter, Request, WebSocket
-from . import requests
+"""Cookie sessions for the SPA. Public signup does not exist."""
 
-router = APIRouter(prefix="/api/v1", tags=['auth'])
+from fastapi import APIRouter, Request, Response
+from .requests import (
+    Login,
+    AcceptInvitation,
+    ChangePassword,
+    LinkTelegram,
+    UnlinkTelegram,
+)
 
-@router.get('/bootstrap')
-async def get_bootstrap(request: Request):
-    pass
+COOKIE = "platform_session"
 
-@router.get('/session')
-async def get_session(request: Request):
-    pass
 
-@router.delete('/session')
-async def delete_session(request: Request, body: requests.DeleteSessionInput):
-    pass
+def create_router(identity, settings):
+    router = APIRouter(prefix="/api/v1", tags=["auth"])
 
-@router.post('/auth/passkeys/login/options')
-async def post_auth_passkeys_login_options(request: Request, body: requests.PostAuthPasskeysLoginOptionsInput):
-    pass
+    @router.post("/auth/login")
+    def login(body: Login, request: Request, response: Response):
+        token, result = identity.sessions.login(
+            body.login, body.password.get_secret_value(), request.client.host
+        )
+        response.set_cookie(
+            COOKIE,
+            token,
+            max_age=settings.session_seconds,
+            httponly=True,
+            secure=settings.secure_cookies,
+            samesite="lax",
+            path="/api/v1",
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return result
 
-@router.post('/auth/passkeys/login/verify')
-async def post_auth_passkeys_login_verify(request: Request, body: requests.PostAuthPasskeysLoginVerifyInput):
-    pass
+    @router.post("/auth/invitations/accept", status_code=201)
+    def accept_invitation(body: AcceptInvitation):
+        return identity.accounts.accept(
+            body.token.get_secret_value(),
+            body.password.get_secret_value(),
+            body.name,
+            body.login,
+            body.email,
+        )
 
-@router.post('/auth/passkeys/registration/options')
-async def post_auth_passkeys_registration_options(request: Request, body: requests.PostAuthPasskeysRegistrationOptionsInput):
-    pass
+    @router.get("/session")
+    @router.get("/bootstrap")
+    def session(request: Request):
+        result = identity.sessions.view(request.cookies.get(COOKIE, ""))
+        result["integrations"] = {
+            "telegramEnabled": bool(settings.telegram_bot_token),
+            "telegramBotName": settings.telegram_bot_name,
+        }
+        return result
 
-@router.post('/auth/passkeys/registration/verify')
-async def post_auth_passkeys_registration_verify(request: Request, body: requests.PostAuthPasskeysRegistrationVerifyInput):
-    pass
+    @router.delete("/session", status_code=204)
+    def logout(request: Request, response: Response):
+        identity.sessions.revoke(
+            request.state.principal, request.state.principal.session_id
+        )
+        response.delete_cookie(
+            COOKIE,
+            path="/api/v1",
+            secure=settings.secure_cookies,
+            httponly=True,
+            samesite="lax",
+        )
 
-@router.get('/auth/passkeys')
-async def get_auth_passkeys(request: Request):
-    pass
+    @router.get("/me/sessions")
+    def sessions(request: Request):
+        return identity.sessions.list(request.state.principal)
 
-@router.delete('/auth/passkeys/{id}')
-async def delete_auth_passkeys_id(request: Request, id: str, body: requests.DeleteAuthPasskeysIdInput):
-    pass
+    @router.delete("/me/sessions/{id}", status_code=204)
+    def revoke_session(id: str, request: Request):
+        identity.sessions.revoke(request.state.principal, id)
 
-@router.post('/auth/step-up/options')
-async def post_auth_step_up_options(request: Request, body: requests.PostAuthStepUpOptionsInput):
-    pass
+    @router.post("/me/password", status_code=204)
+    def password(body: ChangePassword, request: Request, response: Response):
+        identity.sessions.password(
+            request.state.principal,
+            body.currentPassword.get_secret_value(),
+            body.newPassword.get_secret_value(),
+        )
+        response.delete_cookie(COOKIE, path="/api/v1")
 
-@router.post('/auth/step-up/verify')
-async def post_auth_step_up_verify(request: Request, body: requests.PostAuthStepUpVerifyInput):
-    pass
+    @router.post("/me/telegram")
+    def telegram(body: LinkTelegram, request: Request):
+        return identity.accounts.telegram(
+            request.state.principal,
+            body.currentPassword.get_secret_value(),
+            body.telegram.model_dump(exclude_none=True),
+        )
 
-@router.post('/auth/enrollment/exchange')
-async def post_auth_enrollment_exchange(request: Request, body: requests.PostAuthEnrollmentExchangeInput):
-    pass
+    @router.delete("/me/telegram")
+    def unlink_telegram(body: UnlinkTelegram, request: Request):
+        return identity.accounts.telegram(
+            request.state.principal, body.currentPassword.get_secret_value()
+        )
 
-@router.post('/auth/recovery/start')
-async def post_auth_recovery_start(request: Request, body: requests.PostAuthRecoveryStartInput):
-    pass
-
-@router.post('/auth/recovery/verify')
-async def post_auth_recovery_verify(request: Request, body: requests.PostAuthRecoveryVerifyInput):
-    pass
-
-@router.post('/auth/github/connect')
-async def post_auth_github_connect(request: Request, body: requests.PostAuthGithubConnectInput):
-    pass
-
-@router.get('/auth/github/callback')
-async def get_auth_github_callback(request: Request):
-    pass
+    return router
