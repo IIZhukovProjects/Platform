@@ -1,0 +1,355 @@
+"""Persistence for observability zone desired state."""
+
+import json
+from secrets import token_hex, token_urlsafe
+
+from platform_backend.common.errors import DomainError
+from platform_backend.infrastructure.database import metadata
+from sqlalchemy import (
+    Column,
+    ForeignKey,
+    Integer,
+    String,
+    Table,
+    Text,
+    UniqueConstraint,
+    insert,
+    select,
+    update,
+)
+
+from .models import ObservabilityZone
+
+zones = Table(
+    "observability_zones",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("name", String, nullable=False, unique=True),
+    Column("payload", Text, nullable=False),
+)
+
+
+deployments = Table(
+    "observability_deployments",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("zone_id", ForeignKey(zones.c.id), nullable=False),
+    Column("site", String, nullable=False),
+    Column("host_id", String, nullable=False),
+    Column("mesh_ip", String, nullable=False),
+    Column("job_id", String, unique=True),
+    Column("generation", Integer, nullable=False, server_default="1"),
+    Column("credential", Text, nullable=False),
+    UniqueConstraint("zone_id", "site"),
+)
+
+
+signing_keys = Table(
+    "observability_signing_keys",
+    metadata,
+    Column("zone_id", ForeignKey(zones.c.id), primary_key=True),
+    Column("credential", Text, nullable=False),
+)
+INGEST_BUNDLE_VERSION = 3
+READ_BUNDLE_VERSION = 4
+HOST_BUNDLE_VERSION = 5
+JOURNAL_BUNDLE_VERSION = 6
+GRAFANA_TENANT_BUNDLE_VERSION = 7
+BUNDLE_VERSION = GRAFANA_TENANT_BUNDLE_VERSION
+
+
+def ingestion_port(deployment_id):
+    return 30000 + deployment_id
+
+
+def grafana_port(deployment_id):
+    return 19000 + deployment_id
+
+
+class ZoneRepository:
+    def __init__(self, store):
+        self.store = store
+        self.engine = store.engine
+
+    def signing_key(self, zone_id):
+        with self.engine.begin() as connection:
+            if self.engine.dialect.name == "sqlite":
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+            query = select(zones.c.id).where(zones.c.id == zone_id)
+            if self.engine.dialect.name == "postgresql":
+                query = query.with_for_update()
+            if connection.execute(query).scalar_one_or_none() is None:
+                raise DomainError("not_found", "Observability zone not found")
+            credential = connection.execute(
+                select(signing_keys.c.credential).where(
+                    signing_keys.c.zone_id == zone_id
+                )
+            ).scalar_one_or_none()
+            if credential is None:
+                key = token_hex(32)
+                connection.execute(
+                    insert(signing_keys).values(
+                        zone_id=zone_id, credential=self.store.encrypt({"key": key})
+                    )
+                )
+                return key
+            return self.store.decrypt(credential)["key"]
+
+    def _enqueue_sites(self, connection, zone_id, placements):
+        if self.engine.dialect.name == "postgresql":
+            connection.exec_driver_sql("SELECT pg_advisory_xact_lock(721422)")
+        for site, host in placements.items():
+            registered = connection.execute(
+                select(collectors.c.host_id)
+                .where(collectors.c.host_id == host["id"], collectors.c.enabled == 1)
+            ).first()
+            if registered:
+                raise DomainError("conflict", "Stop the standalone collector before deploying a zone site")
+            record = connection.execute(
+                insert(deployments)
+                .values(
+                    zone_id=zone_id,
+                    site=site,
+                    host_id=host["id"],
+                    mesh_ip=host["mesh_ip"],
+                    credential=self.store.encrypt({"password": token_urlsafe(32)}),
+                )
+                .returning(deployments.c.id)
+            ).scalar_one()
+            if grafana_port(record) >= 30000:
+                raise DomainError("conflict", "Observability port pool exhausted")
+            self._enqueue(connection, record, host["id"], zone_id, site, 1)
+
+    def _enqueue(self, connection, deployment_id, host_id, zone_id, site, generation):
+        job = self.store.enqueue(
+            host_id,
+            "observability.deploy",
+            {"zoneId": zone_id, "site": site, "bundleVersion": BUNDLE_VERSION},
+            f"{zone_id}:{site}:{generation}",
+            connection=connection,
+        )
+        connection.execute(
+            update(deployments)
+            .where(deployments.c.id == deployment_id)
+            .values(job_id=job["id"], generation=generation)
+        )
+
+    def retry(self, zone_id, site):
+        with self.engine.begin() as connection:
+            if self.engine.dialect.name == "sqlite":
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+            query = select(deployments).where(
+                deployments.c.zone_id == zone_id, deployments.c.site == site
+            )
+            if self.engine.dialect.name == "postgresql":
+                query = query.with_for_update()
+            row = connection.execute(query).mappings().one_or_none()
+            if row is None:
+                raise DomainError("not_found", "Deployment site not found")
+            job = self.store.get_job(row["job_id"])
+            if job is None or job["status"] in (
+                "failed",
+                "needs_attention",
+                "cancelled",
+            ):
+                self._enqueue(
+                    connection,
+                    row["id"],
+                    row["host_id"],
+                    zone_id,
+                    site,
+                    row["generation"] + 1,
+                )
+            elif job["status"] == "succeeded":
+                if json.loads(job["result"]).get("bundleVersion", 1) >= BUNDLE_VERSION:
+                    raise DomainError("conflict", "Deployment already succeeded")
+                self._enqueue(
+                    connection,
+                    row["id"],
+                    row["host_id"],
+                    zone_id,
+                    site,
+                    row["generation"] + 1,
+                )
+
+    def deployment_records(self, zone_id=None):
+        query = select(deployments).order_by(deployments.c.id)
+        if zone_id is not None:
+            query = query.where(deployments.c.zone_id == zone_id)
+        with self.engine.connect() as connection:
+            return [dict(row) for row in connection.execute(query).mappings()]
+
+    def create(self, zone, placements):
+        from sqlalchemy.exc import IntegrityError
+
+        try:
+            with self.engine.begin() as connection:
+                connection.execute(
+                    insert(zones).values(
+                        id=zone.id,
+                        name=zone.name.casefold(),
+                        payload=zone.model_dump_json(),
+                    )
+                )
+                self._enqueue_sites(connection, zone.id, placements)
+        except IntegrityError as exc:
+            raise DomainError("conflict", "Observability zone already exists") from exc
+        return zone
+
+    def ensure_deployments(self, zone_id, placements):
+        # Serialize site ownership with standalone collector changes before row locks.
+        with self.engine.begin() as connection:
+            if self.engine.dialect.name == "sqlite":
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+            else:
+                connection.exec_driver_sql("SELECT pg_advisory_xact_lock(721422)")
+            query = select(zones.c.id).where(zones.c.id == zone_id)
+            if self.engine.dialect.name == "postgresql":
+                query = query.with_for_update()
+            connection.execute(query).scalar_one()
+            exists = connection.execute(
+                select(deployments.c.id)
+                .where(deployments.c.zone_id == zone_id)
+                .limit(1)
+            ).first()
+            if not exists:
+                self._enqueue_sites(connection, zone_id, placements)
+
+    def one(self, zone_id):
+        with self.engine.connect() as connection:
+            payload = connection.execute(
+                select(zones.c.payload).where(zones.c.id == zone_id)
+            ).scalar_one_or_none()
+        if payload is None:
+            raise DomainError("not_found", "Observability zone not found")
+        return ObservabilityZone.model_validate_json(payload)
+
+    def list(self):
+        with self.engine.connect() as connection:
+            payloads = connection.execute(
+                select(zones.c.payload).order_by(zones.c.name)
+            ).scalars()
+            return [ObservabilityZone.model_validate_json(item) for item in payloads]
+
+
+collectors = Table(
+    "observability_host_collectors",
+    metadata,
+    Column("host_id", ForeignKey("control_hosts.id"), primary_key=True),
+    Column("zone_id", ForeignKey(zones.c.id), nullable=False, index=True),
+    Column("generation", Integer, nullable=False),
+    Column("enabled", Integer, nullable=False),
+    Column("job_id", String),
+)
+
+
+class CollectorRepository:
+    def __init__(self, store):
+        self.store = store
+
+    def get(self, host_id):
+        with self.store.engine.connect() as connection:
+            row = connection.execute(
+                select(collectors).where(collectors.c.host_id == host_id)
+            ).mappings().one_or_none()
+        return dict(row) if row else None
+
+    def list(self, zone_id):
+        with self.store.engine.connect() as connection:
+            return [
+                dict(row) for row in connection.execute(
+                    select(collectors).where(collectors.c.zone_id == zone_id)
+                    .order_by(collectors.c.host_id)
+                ).mappings()
+            ]
+
+    def configure(self, zone_id, host_id, enabled, revision, actor_id):
+        with self.store.engine.begin() as connection:
+            if self.store.engine.dialect.name == "postgresql":
+                connection.exec_driver_sql("SELECT pg_advisory_xact_lock(721422)")
+            else:
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+            row = connection.execute(
+                select(collectors).where(collectors.c.host_id == host_id)
+            ).mappings().one_or_none()
+            current = row["generation"] if row else 0
+            if revision != current:
+                raise DomainError("revision_mismatch", "Collector configuration changed")
+            if row and row["zone_id"] != zone_id:
+                previous = self.store.get_job(row["job_id"])
+                if row["enabled"] or not previous or previous["status"] != "succeeded":
+                    raise DomainError("conflict", "Stop the existing VPS collector before changing zone")
+            # A built-in site collector owns host log cursors for that machine.
+            built_in = connection.execute(
+                select(deployments.c.id).where(deployments.c.host_id == host_id).limit(1)
+            ).first()
+            if built_in:
+                raise DomainError("conflict", "VPS already has a zone site collector")
+            generation = current + 1
+            request = {
+                "zoneId": zone_id, "vpsId": host_id, "generation": generation,
+                "enabled": enabled, "requestedBy": actor_id,
+            }
+            job = self.store.enqueue(
+                host_id, "observability.collector", request,
+                f"collector:{generation}", connection=connection,
+            )
+            values = {
+                "zone_id": zone_id, "generation": generation,
+                "enabled": int(enabled), "job_id": job["id"],
+            }
+            if row:
+                connection.execute(
+                    update(collectors).where(collectors.c.host_id == host_id)
+                    .values(**values)
+                )
+            else:
+                connection.execute(insert(collectors).values(host_id=host_id, **values))
+        return self.get(host_id)
+
+
+workload_identities = Table(
+    "observability_workload_identities",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("project_id", String, nullable=False, index=True),
+    Column("application_id", String, nullable=False),
+    Column("environment_id", String, nullable=False),
+    Column("service_id", String, nullable=False),
+    Column("zone_id", ForeignKey(zones.c.id), nullable=False),
+    Column("secret_hash", String, nullable=False),
+    Column("revoked", Integer, nullable=False, server_default="0"),
+)
+
+
+class WorkloadRepository:
+    def __init__(self, engine):
+        self.engine = engine
+
+    def create(self, record):
+        with self.engine.begin() as connection:
+            connection.execute(insert(workload_identities).values(**record))
+
+    def get(self, ident):
+        with self.engine.connect() as connection:
+            row = connection.execute(
+                select(workload_identities).where(workload_identities.c.id == ident)
+            ).mappings().one_or_none()
+        return dict(row) if row else None
+
+    def list(self, application_id):
+        with self.engine.connect() as connection:
+            return [
+                dict(row) for row in connection.execute(
+                    select(workload_identities)
+                    .where(workload_identities.c.application_id == application_id)
+                    .order_by(workload_identities.c.id)
+                ).mappings()
+            ]
+
+    def revoke(self, ident):
+        with self.engine.begin() as connection:
+            connection.execute(
+                update(workload_identities).where(workload_identities.c.id == ident)
+                .values(revoked=1)
+            )

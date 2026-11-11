@@ -5,6 +5,62 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, Sec
 from platform_backend.common.models import Count, Error, Health, Id, MissingMetric, Model, OperationStatus, Ratio
 
 
+class ZonePlacement(Model):
+    vpsId: Id
+    failureDomain: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")]
+
+
+class ObservabilityZone(Model):
+    id: Id
+    name: Annotated[str, Field(min_length=1, max_length=120)]
+    primary: ZonePlacement
+    recovery: ZonePlacement | None = None
+    status: Literal["pending", "deploying", "deployed", "needs_attention"]
+    createdAt: AwareDatetime
+
+
+class ZoneDeployment(Model):
+    site: Literal["primary", "recovery"]
+    vpsId: Id
+    operationId: Id
+    status: OperationStatus
+    grafanaUrl: str | None = None
+    otlpUrl: str | None = None
+    dnsName: str | None = None
+
+
+class HostCollector(Model):
+    vpsId: Id
+    zoneId: Id
+    generation: Count
+    enabled: bool
+    operationId: Id
+    status: OperationStatus
+
+
+class ObservabilityWorkload(Model):
+    id: Id
+    applicationId: Id
+    environmentId: Id
+    serviceId: Id
+    zoneId: Id
+    revoked: bool
+
+
+class ObservabilityRuntime(Model):
+    zoneId: Id
+    expiresAt: AwareDatetime
+    endpoints: list[str]
+    fallbackEndpoints: list[str] = Field(default_factory=list)
+    dnsServers: list[str] = Field(default_factory=list)
+    environment: dict[str, str]
+
+
+class ProjectObservabilityZone(Model):
+    projectId: Id
+    zoneId: Id | None
+
+
 class AlertTarget(Model):
     type: str
     id: Id

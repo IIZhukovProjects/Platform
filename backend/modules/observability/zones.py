@@ -1,0 +1,255 @@
+"""Observability zone placement and exclusive project assignment."""
+
+import json
+from datetime import UTC, datetime, timedelta
+from ipaddress import IPv4Address
+from urllib.parse import quote
+from uuid import uuid4
+
+from platform_backend.common.errors import DomainError
+
+from .dns import published_site_name
+from .models import (
+    ObservabilityRuntime,
+    ObservabilityZone,
+    ProjectObservabilityZone,
+    ZoneDeployment,
+)
+from .otlp_gateway import issue_token
+from .repository import INGEST_BUNDLE_VERSION, grafana_port, ingestion_port
+
+
+class ZoneService:
+    def __init__(self, repository, projects, host_lookup, job_lookup, decrypt):
+        self.repository = repository
+        self.projects = projects
+        self.host_lookup = host_lookup
+        self.job_lookup = job_lookup
+        self.decrypt = decrypt
+
+    def create(self, actor, name, primary, recovery):
+        actor.require("observability.zone.manage")
+        if recovery and (
+            primary.vpsId == recovery.vpsId
+            or primary.failureDomain == recovery.failureDomain
+        ):
+            raise DomainError(
+                "invalid_input", "Recovery requires a different VPS and failure domain"
+            )
+        return self.repository.create(
+            ObservabilityZone(
+                id="obs_" + uuid4().hex,
+                name=name,
+                primary=primary,
+                recovery=recovery,
+                status="pending",
+                createdAt=datetime.now(UTC),
+            ),
+            self._placements(primary, recovery),
+        )
+
+    def _placements(self, primary, recovery):
+        hosts = {}
+        for site, placement in (("primary", primary), ("recovery", recovery)):
+            if placement is None:
+                continue
+            host = self.host_lookup(placement.vpsId)
+            if host is None:
+                raise DomainError("not_found", "Placement VPS not found")
+            if host["status"] != "ready" or not host["mesh_ip"]:
+                raise DomainError("conflict", "Placement VPS must be ready on the mesh")
+            try:
+                address = IPv4Address(host["mesh_ip"])
+            except ValueError:
+                raise DomainError(
+                    "conflict", "Placement VPS has an invalid mesh IP"
+                ) from None
+            if (
+                not address.is_private
+                or address.is_loopback
+                or address.is_link_local
+                or address.is_unspecified
+            ):
+                raise DomainError(
+                    "conflict", "Placement VPS must have a private mesh IP"
+                )
+            hosts[site] = host
+        return hosts
+
+    def deploy(self, actor, zone_id):
+        actor.require("observability.zone.manage")
+        zone = self.repository.one(zone_id)
+        if not self.repository.deployment_records(zone_id):
+            self.repository.ensure_deployments(
+                zone_id, self._placements(zone.primary, zone.recovery)
+            )
+        return self.deployments(actor, zone_id)
+
+    def retry(self, actor, zone_id, site):
+        actor.require("observability.zone.manage")
+        self.repository.retry(zone_id, site)
+        return self.deployments(actor, zone_id)
+
+    def deployments(self, actor, zone_id):
+        actor.require("observability.zone.manage")
+        self.repository.one(zone_id)
+        return [
+            self._deployment(row) for row in self.repository.deployment_records(zone_id)
+        ]
+
+    def _deployment(self, row, config=None):
+        job = self.job_lookup(row["job_id"])
+        status = job["status"] if job else "needs_attention"
+        name = (
+            published_site_name(
+                row, config if config is not None else self.repository.store.network()
+            )
+            if status == "succeeded"
+            else None
+        )
+        return ZoneDeployment(
+            dnsName=name,
+            site=row["site"],
+            vpsId=row["host_id"],
+            operationId=row["job_id"],
+            status=status,
+            otlpUrl=(
+                f"http://{row['mesh_ip']}:{ingestion_port(row['id'])}"
+                if status == "succeeded"
+                and json.loads(job["result"]).get("bundleVersion", 0)
+                >= INGEST_BUNDLE_VERSION
+                else None
+            ),
+            grafanaUrl=(
+                f"http://{row['mesh_ip']}:{grafana_port(row['id'])}"
+                if status == "succeeded"
+                else None
+            ),
+        )
+
+    def grafana_credentials(self, actor, zone_id, site):
+        actor.require("observability.zone.manage")
+        self.repository.one(zone_id)
+        for row in self.repository.deployment_records(zone_id):
+            if row["site"] == site:
+                deployment = self._deployment(row)
+                if not deployment.grafanaUrl:
+                    raise DomainError("conflict", "Grafana has not been deployed")
+                return {
+                    "url": deployment.grafanaUrl,
+                    "username": "admin",
+                    "password": self.decrypt(row["credential"])["password"],
+                }
+        raise DomainError("not_found", "Deployment site not found")
+
+    def list(self, actor):
+        actor.require("observability.zone.manage")
+        result = []
+        for zone in self.repository.list():
+            states = {
+                self._deployment(row).status
+                for row in self.repository.deployment_records(zone.id)
+            }
+            if not states or states == {"queued"}:
+                status = "pending"
+            elif states == {"succeeded"}:
+                status = "deployed"
+            elif states <= {"queued", "running", "succeeded"}:
+                status = "deploying"
+            else:
+                status = "needs_attention"
+            result.append(zone.model_copy(update={"status": status}))
+        return result
+
+    def runtime(
+        self,
+        actor,
+        application_id,
+        environment_id,
+        service_id,
+        *,
+        lifetime_seconds=86400,
+    ):
+        with self.projects.transaction() as records:
+            application = records.one("applications", application_id)
+            actor.require("application.deploy", [application.projectId])
+            environment = records.one("environments", environment_id)
+            service = records.one("services", service_id)
+            if (
+                environment.applicationId != application_id
+                or service.applicationId != application_id
+                or service.discoveryStatus == "missing"
+            ):
+                raise DomainError(
+                    "not_found", "Service or environment not found in application"
+                )
+            zone_id = records.observability_zone(application.projectId)
+        if zone_id is None:
+            raise DomainError("not_found", "Project has no observability zone")
+        config = self.repository.store.network()
+        endpoints, fallback_endpoints = [], []
+        for row in self.repository.deployment_records(zone_id):
+            deployment = self._deployment(row, config)
+            if not deployment.otlpUrl:
+                continue
+            fallback_endpoints.append(deployment.otlpUrl)
+            endpoints.append(
+                f"http://{deployment.dnsName}:{ingestion_port(row['id'])}"
+                if deployment.dnsName
+                else deployment.otlpUrl
+            )
+        expected_sites = 2 if self.repository.one(zone_id).recovery else 1
+        if len(endpoints) != expected_sites:
+            raise DomainError(
+                "unavailable", "Observability ingest sites are not deployed"
+            )
+        expires = datetime.now(UTC) + timedelta(seconds=lifetime_seconds)
+        token = issue_token(
+            bytes.fromhex(self.repository.signing_key(zone_id)),
+            application.projectId,
+            int(expires.timestamp()),
+        )
+        attributes = {
+            "platform.project.id": application.projectId,
+            "platform.application.id": application_id,
+            "platform.environment.id": environment_id,
+            "platform.service.id": service_id,
+            "deployment.environment.name": environment.kind,
+        }
+        return ObservabilityRuntime(
+            zoneId=zone_id,
+            expiresAt=expires,
+            endpoints=endpoints,
+            fallbackEndpoints=fallback_endpoints,
+            dnsServers=[config["mesh_hub_ip"]] if config.get("mesh_hub_ip") else [],
+            environment={
+                "OTEL_EXPORTER_OTLP_ENDPOINT": fallback_endpoints[0],
+                "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
+                "OTEL_EXPORTER_OTLP_HEADERS": "Authorization="
+                + quote("Bearer " + token, safe=""),
+                "OTEL_RESOURCE_ATTRIBUTES": ",".join(
+                    f"{key}={quote(value, safe='')}"
+                    for key, value in attributes.items()
+                ),
+                "OTEL_SERVICE_NAME": service.key,
+            },
+        )
+
+    def assignment(self, actor, project_id):
+        actor.require("observability.read", [project_id])
+        with self.projects.transaction() as records:
+            zone_id = records.observability_zone(project_id)
+        return ProjectObservabilityZone(projectId=project_id, zoneId=zone_id)
+
+    def assign(self, actor, project_id, zone_id):
+        actor.require("observability.zone.manage")
+        self.repository.one(zone_id)
+        with self.projects.transaction() as records:
+            existing = records.observability_zone(project_id)
+            if existing is not None and existing != zone_id:
+                raise DomainError(
+                    "conflict", "Project already belongs to another observability zone"
+                )
+            if existing is None:
+                records.assign_observability_zone(project_id, zone_id)
+        return ProjectObservabilityZone(projectId=project_id, zoneId=zone_id)

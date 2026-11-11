@@ -1,50 +1,277 @@
-"""HTTP resource contracts; pending control handlers are intentionally empty."""
-from __future__ import annotations
-from fastapi import APIRouter, Request, WebSocket
-from . import requests
+from fastapi import APIRouter, Header, Request, Response
+from platform_backend.modules.observability.models import (
+    HostCollector,
+    ObservabilityRuntime,
+    ObservabilityWorkload,
+    ObservabilityZone,
+    ProjectObservabilityZone,
+    ZoneDeployment,
+)
+from platform_backend.modules.observability.repository import CollectorRepository
+from platform_backend.modules.observability.service import (
+    BackupSchedules,
+    CollectorService,
+    JournalBackups,
+    ProjectQueries,
+)
 
-router = APIRouter(prefix="/api/v1", tags=['observability'])
+from .requests import (
+    AssignZone,
+    ConfigureHostCollector,
+    CreateZone,
+    JournalBackupRequest,
+    JournalBackupScheduleRequest,
+    JournalRestoreRequest,
+    LogsQuery,
+    MetricsQuery,
+    MetricsRangeQuery,
+)
 
-@router.get('/metrics')
-async def get_metrics(request: Request):
-    pass
 
-@router.get('/logs')
-async def get_logs(request: Request):
-    pass
+def create_router(service, *, query_client_factory=None):
+    collectors = CollectorService(
+        CollectorRepository(service.repository.store), service.repository
+    )
+    backups = JournalBackups(service.repository)
+    schedules = BackupSchedules(backups)
+    queries = ProjectQueries(service, query_client_factory)
+    router = APIRouter(prefix="/api/v1", tags=["observability"])
 
-@router.post('/observability/explore-links')
-async def post_observability_explore_links(request: Request, body: requests.PostObservabilityExploreLinksInput):
-    pass
+    @router.post(
+        "/observability/zones", response_model=ObservabilityZone, status_code=201
+    )
+    def create(body: CreateZone, request: Request):
+        return service.create(
+            request.state.principal, body.name, body.primary, body.recovery
+        )
 
-@router.get('/logs/stream')
-async def get_logs_stream(request: Request):
-    pass
+    @router.get("/observability/zones", response_model=list[ObservabilityZone])
+    def list_zones(request: Request):
+        return service.list(request.state.principal)
 
-@router.get('/alerts')
-async def get_alerts(request: Request):
-    pass
+    @router.get(
+        "/projects/{project_id}/observability-zone",
+        response_model=ProjectObservabilityZone,
+    )
+    def assignment(project_id: str, request: Request):
+        return service.assignment(request.state.principal, project_id)
 
-@router.get('/alerts/{id}')
-async def get_alerts_id(request: Request, id: str):
-    pass
+    @router.put(
+        "/projects/{project_id}/observability-zone",
+        response_model=ProjectObservabilityZone,
+    )
+    def assign(project_id: str, body: AssignZone, request: Request):
+        return service.assign(request.state.principal, project_id, body.zoneId)
 
-@router.post('/alerts/{id}/acknowledgements')
-async def post_alerts_id_acknowledgements(request: Request, id: str, body: requests.PostAlertsIdAcknowledgementsInput):
-    pass
+    @router.get(
+        "/observability/zones/{zone_id}/deployments",
+        response_model=list[ZoneDeployment],
+    )
+    def deployments(zone_id: str, request: Request):
+        return service.deployments(request.state.principal, zone_id)
 
-@router.get('/notifications')
-async def get_notifications(request: Request):
-    pass
+    @router.post(
+        "/observability/zones/{zone_id}/deployments",
+        response_model=list[ZoneDeployment],
+    )
+    def deploy(zone_id: str, request: Request):
+        return service.deploy(request.state.principal, zone_id)
 
-@router.post('/notifications/{id}/read')
-async def post_notifications_id_read(request: Request, id: str, body: requests.PostNotificationsIdReadInput):
-    pass
+    @router.post(
+        "/observability/zones/{zone_id}/deployments/{site}/retry",
+        response_model=list[ZoneDeployment],
+    )
+    def retry(zone_id: str, site: str, request: Request):
+        return service.retry(request.state.principal, zone_id, site)
 
-@router.post('/notifications/read')
-async def post_notifications_read(request: Request, body: requests.PostNotificationsReadInput):
-    pass
+    @router.post(
+        "/observability/zones/{zone_id}/deployments/{site}/grafana-credentials"
+    )
+    def grafana_credentials(
+        zone_id: str, site: str, request: Request, response: Response
+    ):
+        response.headers["Cache-Control"] = "no-store"
+        return service.grafana_credentials(request.state.principal, zone_id, site)
 
-@router.get('/audit-events')
-async def get_audit_events(request: Request):
-    pass
+    @router.post(
+        "/applications/{application_id}/environments/{environment_id}/services/{service_id}/observability-runtime",
+        response_model=ObservabilityRuntime,
+    )
+    def runtime(
+        application_id: str,
+        environment_id: str,
+        service_id: str,
+        request: Request,
+        response: Response,
+    ):
+        response.headers["Cache-Control"] = "no-store"
+        provisioned = request.app.state.observability_workloads.create(
+            request.state.principal, application_id, environment_id, service_id
+        )
+        return provisioned["runtime"]
+
+    @router.post("/observability/zones/{zone_id}/journal-backups", status_code=202)
+    def backup(
+        zone_id: str,
+        body: JournalBackupRequest,
+        request: Request,
+        idempotency_key: str = Header(min_length=1, max_length=128),
+    ):
+        return backups.backup(
+            request.state.principal,
+            zone_id,
+            body.site,
+            body.target,
+            idempotency_key,
+            include_history=body.includeHistory,
+        )
+
+    @router.get("/observability/zones/{zone_id}/journal-backups/{backup_id}")
+    def backup_status(zone_id: str, backup_id: str, request: Request):
+        return backups.status(request.state.principal, zone_id, backup_id)
+
+    @router.post(
+        "/observability/zones/{zone_id}/journal-backups/{backup_id}/restore",
+        status_code=202,
+    )
+    def restore(
+        zone_id: str,
+        backup_id: str,
+        body: JournalRestoreRequest,
+        request: Request,
+        idempotency_key: str = Header(min_length=1, max_length=128),
+    ):
+        return backups.restore(
+            request.state.principal,
+            zone_id,
+            body.site,
+            backup_id,
+            idempotency_key,
+            replace_history=body.replaceHistory,
+        )
+
+    @router.get("/observability/zones/{zone_id}/journal-backup-schedule")
+    def backup_schedule(zone_id: str, request: Request):
+        return schedules.status(request.state.principal, zone_id)
+
+    @router.put("/observability/zones/{zone_id}/journal-backup-schedule")
+    def configure_backup_schedule(
+        zone_id: str, body: JournalBackupScheduleRequest, request: Request
+    ):
+        return schedules.configure(
+            request.state.principal, zone_id, body.site, body.target, body.enabled
+        )
+
+    @router.post("/projects/{project_id}/observability/metrics")
+    def read_metrics(
+        project_id: str, body: MetricsQuery, request: Request, response: Response
+    ):
+        response.headers["Cache-Control"] = "no-store"
+        return queries.execute(
+            request.state.principal, project_id, "metrics", body.model_dump()
+        )
+
+    @router.post("/projects/{project_id}/observability/metrics/range")
+    def read_metrics_range(
+        project_id: str, body: MetricsRangeQuery, request: Request, response: Response
+    ):
+        response.headers["Cache-Control"] = "no-store"
+        return queries.execute(
+            request.state.principal, project_id, "metrics/range", body.model_dump()
+        )
+
+    @router.post("/projects/{project_id}/observability/logs")
+    def read_logs(
+        project_id: str, body: LogsQuery, request: Request, response: Response
+    ):
+        response.headers["Cache-Control"] = "no-store"
+        return queries.execute(
+            request.state.principal, project_id, "logs", body.model_dump()
+        )
+
+    @router.get("/projects/{project_id}/observability/traces/{trace_id}")
+    def read_trace(
+        project_id: str, trace_id: str, request: Request, response: Response
+    ):
+        response.headers["Cache-Control"] = "no-store"
+        return queries.execute(
+            request.state.principal, project_id, "traces/" + trace_id
+        )
+
+    @router.post("/observability/zones/{zone_id}/infrastructure/metrics")
+    def infrastructure_metrics(
+        zone_id: str, body: MetricsQuery, request: Request, response: Response
+    ):
+        response.headers["Cache-Control"] = "no-store"
+        return queries.infrastructure(
+            request.state.principal, zone_id, "metrics", body.model_dump()
+        )
+
+    @router.post("/observability/zones/{zone_id}/infrastructure/logs")
+    def infrastructure_logs(
+        zone_id: str, body: LogsQuery, request: Request, response: Response
+    ):
+        response.headers["Cache-Control"] = "no-store"
+        return queries.infrastructure(
+            request.state.principal, zone_id, "logs", body.model_dump()
+        )
+
+    @router.get(
+        "/observability/zones/{zone_id}/collectors", response_model=list[HostCollector]
+    )
+    def host_collectors(zone_id: str, request: Request):
+        return collectors.list(request.state.principal, zone_id)
+
+    @router.put(
+        "/observability/zones/{zone_id}/collectors/{vps_id}",
+        response_model=HostCollector,
+    )
+    def configure_host_collector(
+        zone_id: str, vps_id: str, body: ConfigureHostCollector, request: Request
+    ):
+        return collectors.configure(
+            request.state.principal, zone_id, vps_id, body.enabled, body.generation
+        )
+
+    @router.post(
+        "/applications/{application_id}/environments/{environment_id}/services/{service_id}/observability-identities",
+        status_code=201,
+    )
+    def create_workload(
+        application_id: str,
+        environment_id: str,
+        service_id: str,
+        request: Request,
+        response: Response,
+    ):
+        response.headers["Cache-Control"] = "no-store"
+        return request.app.state.observability_workloads.create(
+            request.state.principal, application_id, environment_id, service_id
+        )
+
+    @router.get(
+        "/applications/{application_id}/observability-identities",
+        response_model=list[ObservabilityWorkload],
+    )
+    def workloads(application_id: str, request: Request):
+        return request.app.state.observability_workloads.list(
+            request.state.principal, application_id
+        )
+
+    @router.delete(
+        "/applications/{application_id}/observability-identities/{identity_id}",
+        status_code=204,
+    )
+    def revoke_workload(application_id: str, identity_id: str, request: Request):
+        request.app.state.observability_workloads.revoke(
+            request.state.principal, application_id, identity_id
+        )
+
+    @router.post("/observability/workload-token", response_model=ObservabilityRuntime)
+    def refresh_workload(request: Request, response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        return request.app.state.observability_workloads.refresh(
+            request.state.observability_workload
+        )
+
+    return router
