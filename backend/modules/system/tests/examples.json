@@ -1,0 +1,136 @@
+{
+  "Operation": {
+    "id": "op_127",
+    "kind": "deployment.apply",
+    "target": {
+      "type": "deployment",
+      "id": "dep_127"
+    },
+    "projectId": "prj_lectify",
+    "applicationId": "app_lectify",
+    "environmentId": "env_prod",
+    "status": "succeeded",
+    "requestedByUserId": "usr_alex",
+    "progress": {
+      "completedSteps": 2,
+      "totalSteps": 2,
+      "currentStepId": null
+    },
+    "steps": [
+      {
+        "id": "step_pull",
+        "key": "pull_images",
+        "name": "Получение образов",
+        "status": "succeeded",
+        "attempt": 1,
+        "startedAt": "2026-11-03T00:10:18Z",
+        "finishedAt": "2026-11-03T00:10:36Z",
+        "durationMs": 18000,
+        "error": null
+      },
+      {
+        "id": "step_ready",
+        "key": "readiness",
+        "name": "Проверка готовности",
+        "status": "succeeded",
+        "attempt": 1,
+        "startedAt": "2026-11-03T00:10:36Z",
+        "finishedAt": "2026-11-03T00:12:00Z",
+        "durationMs": 84000,
+        "error": null
+      }
+    ],
+    "attempt": 1,
+    "maxAttempts": 3,
+    "nextAttemptAt": null,
+    "parentOperationId": null,
+    "retryOfOperationId": null,
+    "cancellation": {
+      "requestedAt": null,
+      "safePointAvailable": false
+    },
+    "queuedAt": "2026-11-03T00:10:00Z",
+    "startedAt": "2026-11-03T00:10:18Z",
+    "finishedAt": "2026-11-03T00:12:00Z",
+    "durationMs": 102000,
+    "error": null,
+    "result": {
+      "deploymentId": "dep_127"
+    },
+    "revision": 10,
+    "allowedActions": [
+      "operation.read"
+    ]
+  },
+  "Integration": {
+    "id": "int_github",
+    "kind": "github",
+    "name": "GitHub",
+    "status": "connected",
+    "displayTarget": "lectify",
+    "config": {
+      "organization": "lectify",
+      "installationId": "12345"
+    },
+    "capabilities": [
+      "repository.list",
+      "repository.read"
+    ],
+    "lastCheckedAt": "2026-11-03T00:24:00Z",
+    "lastSuccessfulAt": "2026-11-03T00:24:00Z",
+    "error": null,
+    "revision": 2,
+    "allowedActions": [
+      "integration.read",
+      "integration.check",
+      "integration.update"
+    ]
+  },
+  "Overview": {
+    "id": "overview_1",
+    "scope": {
+      "projectId": null,
+      "applicationId": null,
+      "environmentId": null
+    },
+    "counts": {
+      "applications": 3,
+      "environments": 4,
+      "healthyEnvironments": 3,
+      "reachableVps": 4,
+      "totalVps": 4,
+      "activeAlerts": 2,
+      "activeOperations": 2,
+      "deployments24h": 12,
+      "failedDeployments24h": 1,
+      "expectedBackups": 6,
+      "successfulBackups": 6
+    },
+    "lastSuccessfulBackupAt": "2026-11-03T00:24:00Z",
+    "problemEnvironmentIds": [
+      "env_gateway_prod"
+    ],
+    "recentDeploymentIds": [
+      "dep_127"
+    ],
+    "activeOperationIds": [
+      "op_build85"
+    ],
+    "recentNotificationIds": [
+      "notification_1"
+    ],
+    "metrics": {
+      "observedAt": "2026-11-03T00:24:00Z",
+      "windowSeconds": 900,
+      "availability": "available",
+      "requestsPerSecond": 128.0,
+      "latencyP95Ms": 84.0,
+      "errorRate": 0.0002,
+      "cpuRatio": 0.32,
+      "memoryUsedBytes": 1245540515,
+      "memoryLimitBytes": 2147483648,
+      "missingMetrics": []
+    },
+    "observedAt": "2026-11-03T00:24:00Z"
+  }
+}

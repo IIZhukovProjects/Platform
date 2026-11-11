@@ -1,0 +1,214 @@
+"""Queue leasing, retries and execution lanes for VPS operations."""
+
+import threading
+from contextlib import contextmanager
+from uuid import uuid4
+from platform_backend.modules.vps.repository import Store
+from platform_backend.infrastructure.vps.client import AgentClient
+from platform_backend.modules.vps import service as state
+from .dispatch import create_dispatcher
+from .jobs import AgentCommandFailure
+from platform_backend.infrastructure.execution import (
+    LeaseLost,
+    ReceiptWaitExpired,
+    guarded,
+)
+from .execution import JobExecution
+from platform_backend.infrastructure.vps.endpoints import (
+    AgentEndpointResolver,
+    resolver_scope,
+)
+from platform_backend.modules.vps.repository import agent_relay_credentials
+
+
+def run_job(store, job):
+    state.authorize_queued_command(store, job)
+    return create_dispatcher(AgentClient).execute(store, job)
+
+
+@contextmanager
+def lease_heartbeat(store, job):
+    """Always stop renewal, including when finalization or audit raises."""
+    stop = threading.Event()
+
+    execution = JobExecution(store, job)
+
+    def heartbeat():
+        while not stop.wait(store.config.heartbeat_seconds):
+            try:
+                if not store.heartbeat(job):
+                    execution.lost.set()
+                    return
+            except Exception:
+                execution.lost.set()
+                return
+
+    thread = threading.Thread(target=heartbeat, daemon=True)
+    thread.start()
+    try:
+        yield execution
+    finally:
+        stop.set()
+        thread.join(timeout=1)
+
+
+def once(store, owner, lane=None, *, resolver=None):
+    job = store.claim(owner, lane=lane)
+    if not job:
+        return False
+    with lease_heartbeat(store, job) as execution:
+        try:
+            with guarded(execution), resolver_scope(resolver):
+                state.ensure_agent(store, job["host_id"])
+                state.step(
+                    store, job["id"], job["kind"], "running", attempt=job["fence"]
+                )
+                result = run_job(store, job)
+            execution.check()
+            store.finish(job, "succeeded", result)
+        except LeaseLost:
+            return True
+        except ReceiptWaitExpired:
+            store.finish(
+                job,
+                "needs_attention",
+                {"commandId": job["id"], "remoteMayBeRunning": True},
+                error="RECEIPT_WAIT_EXPIRED",
+            )
+        except AgentCommandFailure as exc:
+            store.finish(
+                job, exc.status, exc.result, error="AGENT_COMMAND_" + exc.status.upper()
+            )
+        except Exception as exc:
+            import paramiko
+            import httpx
+
+            retryable = isinstance(
+                exc,
+                (
+                    paramiko.AuthenticationException,
+                    paramiko.SSHException,
+                    httpx.ConnectTimeout,
+                    httpx.ConnectError,
+                ),
+            )
+            if retryable and job["fence"] < 3:
+                store.retry(job, min(30, 2 ** job["fence"]), type(exc).__name__)
+            else:
+                store.finish(job, "needs_attention", error=type(exc).__name__)
+                if job["kind"] == "vps.onboard":
+                    store.save_host(job["host_id"], status="failed")
+        finally:
+            final = store.get_job(job["id"])
+            if (
+                final["fence"] != job["fence"]
+                or final["owner"] != job["owner"]
+                or final["status"] == "running"
+            ):
+                return True
+            state.step(
+                store,
+                job["id"],
+                job["kind"],
+                "succeeded"
+                if final["status"] == "succeeded"
+                else "queued"
+                if final["status"] == "queued"
+                else "failed",
+                attempt=job["fence"],
+            )
+            if (
+                final["status"] not in ("queued", "running")
+                and final["fence"] == job["fence"]
+            ):
+                for item in state.operation_steps(store, job["id"]):
+                    if item["status"] == "running" and item["attempt"] == job["fence"]:
+                        state.step(
+                            store,
+                            job["id"],
+                            item["key"],
+                            "needs_attention",
+                            attempt=job["fence"],
+                            details={"code": final["error"] or "WORKFLOW_INTERRUPTED"},
+                        )
+            state.audit(
+                store,
+                job["host_id"],
+                job["kind"] + ".finished",
+                actor="worker",
+                operation_id=job["id"],
+                details={"status": final["status"], "error": final["error"], "actorUserId": job.get("actor_user_id")},
+            )
+    return True
+
+
+def main():
+    import signal
+    import time
+
+    from .observability_dns import schedule_dns
+
+    store = Store()
+    resolver = AgentEndpointResolver(
+        lambda url: agent_relay_credentials(store, url),
+        enabled=store.config.ssh_fallback,
+    )
+    owner = "worker_" + uuid4().hex
+    stop = threading.Event()
+    for name in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(name, lambda *_: stop.set())
+
+    from platform_backend.modules.observability.backup_schedule import BackupSchedules
+    from platform_backend.modules.observability.journal_backups import JournalBackups
+    from platform_backend.modules.observability.repository import ZoneRepository
+
+    schedules = BackupSchedules(JournalBackups(ZoneRepository(store)))
+
+    def observations():
+        next_dns_check = 0
+        while not stop.is_set():
+            try:
+                if time.monotonic() >= next_dns_check:
+                    next_dns_check = time.monotonic() + 15
+                    schedule_dns(store)
+                schedules.tick()
+                store.schedule_observations()
+                if not once(
+                    store, owner + "_observe", lane="observe", resolver=resolver
+                ):
+                    stop.wait(store.config.worker_poll_seconds)
+            except Exception as exc:
+                print("Observation worker error: " + type(exc).__name__, flush=True)
+                stop.wait(2)
+
+    def journal_jobs():
+        while not stop.is_set():
+            try:
+                if not once(store, owner + "_backup", lane="obs-backup", resolver=resolver):
+                    stop.wait(store.config.worker_poll_seconds)
+            except Exception as exc:
+                print("Journal backup worker error: " + type(exc).__name__, flush=True)
+                stop.wait(2)
+
+    observer = threading.Thread(target=observations, daemon=True)
+    journal_worker = threading.Thread(target=journal_jobs, daemon=True)
+    journal_worker.start()
+    observer.start()
+    try:
+        while not stop.is_set():
+            try:
+                if not once(store, owner, lane="control", resolver=resolver):
+                    stop.wait(store.config.worker_poll_seconds)
+            except Exception as exc:
+                print("Control worker error: " + type(exc).__name__, flush=True)
+                stop.wait(2)
+    finally:
+        stop.set()
+        observer.join(timeout=5)
+        journal_worker.join(timeout=5)
+        resolver.close()
+        store.engine.dispose()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "platform-vps-agent"
+version = "0.2.0"
+requires-python = ">=3.10"
+dependencies = ["fastapi>=0.115,<1", "pydantic>=2.10,<3", "uvicorn>=0.32,<1", "psutil>=6,<8", "websockets>=14,<18"]
+
+[project.scripts]
+platform-vps-agent = "agent.main:main"
+
+[tool.setuptools]
+packages = ["agent", "agent.src", "agent.src.api", "agent.src.tasks", "agent.src.modules", "agent.src.infrastructure"]
+
+[tool.setuptools.package-dir]
+agent = "."
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--import-mode=importlib"

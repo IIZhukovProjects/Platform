@@ -1,0 +1,86 @@
+{
+  "Vps": {
+    "id": "vps_apps01",
+    "name": "apps-01",
+    "providerIntegrationId": "int_hetzner",
+    "providerName": "Hetzner",
+    "providerServerId": "srv_104",
+    "region": {
+      "code": "fsn1",
+      "name": "Фалькенштайн",
+      "countryCode": "DE"
+    },
+    "addresses": {
+      "publicIpv4": "192.0.2.24",
+      "publicIpv6": null,
+      "privateIpv4": "10.0.0.10"
+    },
+    "os": {
+      "name": "Ubuntu",
+      "version": "24.04 LTS",
+      "architecture": "amd64"
+    },
+    "capacity": {
+      "cpuCores": 2,
+      "memoryBytes": 2147483648,
+      "diskBytes": 42949672960
+    },
+    "usage": {
+      "cpuRatio": 0.32,
+      "memoryUsedBytes": 1245540515,
+      "diskUsedBytes": 17609365914,
+      "observedAt": "2026-11-03T00:24:00Z"
+    },
+    "availability": "reachable",
+    "preparationState": "ready",
+    "maintenance": false,
+    "schedulingEnabled": true,
+    "ssh": {
+      "host": "192.0.2.24",
+      "port": 22,
+      "username": "platform",
+      "credentialRef": "cred_ssh1",
+      "hostKeyFingerprint": "SHA256:exampleHostFingerprint",
+      "hostKeyState": "verified"
+    },
+    "runtime": {
+      "dockerVersion": "27.5.1",
+      "composeVersion": "2.32.4"
+    },
+    "uptimeSeconds": 2095200,
+    "runningInstanceCount": 3,
+    "labels": {
+      "role": "apps"
+    },
+    "lastSeenAt": "2026-11-03T00:24:00Z",
+    "observation": {
+      "observedAt": "2026-11-03T00:24:00Z",
+      "freshness": "fresh",
+      "staleAfterSeconds": 60,
+      "source": "host-poll"
+    },
+    "lastOperationId": "op_127",
+    "createdAt": "2026-11-03T00:24:00Z",
+    "updatedAt": "2026-11-03T00:24:00Z",
+    "revision": 8,
+    "allowedActions": [
+      "vps.read",
+      "vps.update",
+      "vps.prepare",
+      "terminal.create"
+    ]
+  },
+  "TerminalSession": {
+    "id": "terminal_1",
+    "vpsId": "vps_apps01",
+    "userId": "usr_alex",
+    "status": "ready",
+    "websocketPath": "/api/v1/terminal-sessions/terminal_1/stream",
+    "expiresAt": "2026-11-03T00:29:00Z",
+    "createdAt": "2026-11-03T00:24:00Z",
+    "startedAt": null,
+    "finishedAt": null,
+    "recordingEnabled": false,
+    "error": null
+  }
+}

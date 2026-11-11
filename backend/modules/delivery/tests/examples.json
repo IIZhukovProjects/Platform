@@ -1,0 +1,349 @@
+{
+  "Instance": {
+    "id": "ins_api1",
+    "applicationId": "app_lectify",
+    "environmentId": "env_prod",
+    "serviceId": "svc_api",
+    "vpsId": "vps_apps01",
+    "releaseId": "rel_182",
+    "deploymentId": "dep_127",
+    "configurationVersionId": "cfg_24",
+    "name": "api-1",
+    "runtime": {
+      "kind": "docker-compose",
+      "projectName": "lectify-prod",
+      "containerId": "ctr_a12",
+      "containerName": "lectify-prod-api-1"
+    },
+    "image": {
+      "reference": "ghcr.io/lectify/api",
+      "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "architecture": "amd64"
+    },
+    "desiredState": "running",
+    "actualState": "running",
+    "healthcheck": {
+      "status": "healthy",
+      "checkedAt": "2026-11-03T00:24:00Z",
+      "message": null
+    },
+    "network": {
+      "privateIp": "10.0.0.10",
+      "ports": [
+        {
+          "containerPort": 8080,
+          "hostPort": 18080,
+          "protocol": "tcp"
+        }
+      ]
+    },
+    "startedAt": "2026-11-03T00:12:00Z",
+    "finishedAt": null,
+    "restartCount": 0,
+    "exitCode": null,
+    "failureReason": null,
+    "metrics": {
+      "observedAt": "2026-11-03T00:24:00Z",
+      "windowSeconds": 900,
+      "availability": "available",
+      "requestsPerSecond": 128.0,
+      "latencyP95Ms": 84.0,
+      "errorRate": 0.0002,
+      "cpuRatio": 0.32,
+      "memoryUsedBytes": 1245540515,
+      "memoryLimitBytes": 2147483648,
+      "missingMetrics": []
+    },
+    "observation": {
+      "observedAt": "2026-11-03T00:24:00Z",
+      "freshness": "fresh",
+      "staleAfterSeconds": 60,
+      "source": "host-poll"
+    },
+    "allowedActions": [
+      "instance.read",
+      "instance.restart",
+      "logs.read"
+    ]
+  },
+  "Repository": {
+    "id": "repo_backend",
+    "applicationId": "app_lectify",
+    "integrationId": "int_github",
+    "provider": "github",
+    "name": "lectify/backend",
+    "cloneUrl": "https://github.com/lectify/backend.git",
+    "webUrl": "https://github.com/lectify/backend",
+    "defaultBranch": "main",
+    "selectedRef": "refs/heads/main",
+    "manifestPath": "platform.yaml",
+    "status": "connected",
+    "lastSyncedAt": "2026-11-03T00:24:00Z",
+    "revision": 2,
+    "allowedActions": [
+      "repository.read",
+      "repository.sync"
+    ]
+  },
+  "SourceSnapshot": {
+    "id": "src_84",
+    "applicationId": "app_lectify",
+    "repositories": [
+      {
+        "repositoryId": "repo_backend",
+        "commitSha": "7d4e9b2000000000000000000000000000000000",
+        "ref": "refs/heads/main",
+        "path": ".",
+        "commitMessage": "Update API",
+        "committedAt": "2026-11-03T00:24:00Z"
+      }
+    ],
+    "createdAt": "2026-11-03T00:24:00Z"
+  },
+  "Build": {
+    "id": "build_84",
+    "applicationId": "app_lectify",
+    "number": 84,
+    "sourceSnapshotId": "src_84",
+    "operationId": "op_build84",
+    "status": "succeeded",
+    "toolchain": {
+      "codegenVersion": "1.2.0",
+      "runnerVersion": "1.0.0",
+      "lockDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "runnerVpsId": "vps_apps01",
+    "checks": [
+      {
+        "name": "unit",
+        "status": "passed",
+        "artifactIds": [
+          "artifact_report"
+        ]
+      }
+    ],
+    "artifactIds": [
+      "artifact_image"
+    ],
+    "releaseId": "rel_182",
+    "requestedByUserId": "usr_alex",
+    "queuedAt": "2026-11-03T00:24:00Z",
+    "startedAt": "2026-11-03T00:24:00Z",
+    "finishedAt": "2026-11-03T00:26:00Z",
+    "durationMs": 120000,
+    "error": null,
+    "allowedActions": [
+      "build.read",
+      "build.retry"
+    ]
+  },
+  "Artifact": {
+    "id": "artifact_image",
+    "buildId": "build_84",
+    "kind": "container-image",
+    "name": "api",
+    "mediaType": "application/vnd.oci.image.manifest.v1+json",
+    "sizeBytes": 85144320,
+    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "location": {
+      "registryIntegrationId": "int_registry",
+      "repository": "lectify/api"
+    },
+    "createdAt": "2026-11-03T00:24:00Z",
+    "expiresAt": null,
+    "downloadAvailable": false
+  },
+  "Release": {
+    "id": "rel_182",
+    "applicationId": "app_lectify",
+    "version": "v1.8.2",
+    "buildId": "build_84",
+    "sourceSnapshotId": "src_84",
+    "serviceSpecs": [
+      {
+        "serviceId": "svc_api",
+        "image": {
+          "reference": "ghcr.io/lectify/api",
+          "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "platforms": [
+            "linux/amd64"
+          ]
+        },
+        "command": [
+          "node",
+          "server.js"
+        ],
+        "workingDirectory": "/app",
+        "ports": [
+          {
+            "port": 8080,
+            "protocol": "tcp"
+          }
+        ],
+        "resources": {
+          "cpuLimitCores": 0.5,
+          "memoryLimitBytes": 536870912
+        },
+        "healthcheck": {
+          "path": "/health",
+          "port": 8080,
+          "intervalSeconds": 10,
+          "timeoutSeconds": 2,
+          "retries": 9
+        },
+        "restartPolicy": "unless-stopped",
+        "environmentDefaults": {
+          "NODE_ENV": "production"
+        },
+        "requiredResourceKeys": [
+          "database"
+        ],
+        "requiredSecretKeys": [
+          "DATABASE_URL"
+        ]
+      }
+    ],
+    "migrations": [
+      {
+        "name": "0182_users_index",
+        "artifactId": "artifact_migration",
+        "requiresCompatibilityCheck": true
+      }
+    ],
+    "notes": "API improvements",
+    "createdAt": "2026-11-03T00:24:00Z",
+    "createdByUserId": "usr_alex",
+    "allowedActions": [
+      "release.read",
+      "deployment.create"
+    ]
+  },
+  "ConfigurationVersion": {
+    "id": "cfg_24",
+    "environmentId": "env_prod",
+    "number": 24,
+    "previousId": "cfg_23",
+    "variables": {
+      "LOG_LEVEL": "info",
+      "PORT": "8080"
+    },
+    "serviceOverrides": [
+      {
+        "serviceId": "svc_api",
+        "variables": {
+          "HTTP_TIMEOUT_MS": "5000"
+        },
+        "replicas": 2,
+        "placement": [
+          {
+            "vpsId": "vps_apps01",
+            "replicas": 2
+          }
+        ],
+        "publicRoutes": [
+          {
+            "domain": "lectify.example.com",
+            "path": "/",
+            "targetPort": 8080,
+            "tls": true
+          }
+        ]
+      }
+    ],
+    "resourceBindingIds": [
+      "rb_db"
+    ],
+    "secretBindingIds": [
+      "sb_db"
+    ],
+    "createdAt": "2026-11-03T00:24:00Z",
+    "createdByUserId": "usr_alex",
+    "changeReason": "Increase API replicas"
+  },
+  "DeploymentPlan": {
+    "id": "plan_127",
+    "environmentId": "env_prod",
+    "releaseId": "rel_182",
+    "configurationVersionId": "cfg_24",
+    "baseEnvironmentRevision": 24,
+    "status": "ready",
+    "changes": [
+      {
+        "action": "update",
+        "target": {
+          "type": "service",
+          "id": "svc_api"
+        },
+        "vpsId": "vps_apps01",
+        "before": {
+          "replicas": 1,
+          "releaseId": "rel_181"
+        },
+        "after": {
+          "replicas": 2,
+          "releaseId": "rel_182"
+        }
+      }
+    ],
+    "checks": [
+      {
+        "code": "capacity",
+        "status": "passed",
+        "message": "Ресурсов достаточно"
+      }
+    ],
+    "warnings": [
+      {
+        "code": "migration",
+        "message": "Будет применена миграция 0182_users_index"
+      }
+    ],
+    "requiresConfirmation": true,
+    "createdAt": "2026-11-03T00:24:00Z",
+    "expiresAt": "2026-11-03T00:34:00Z",
+    "allowedActions": [
+      "deployment.create"
+    ]
+  },
+  "Deployment": {
+    "id": "dep_127",
+    "number": 127,
+    "applicationId": "app_lectify",
+    "environmentId": "env_prod",
+    "releaseId": "rel_182",
+    "previousReleaseIds": [
+      "rel_181"
+    ],
+    "configurationVersionId": "cfg_24",
+    "planId": "plan_127",
+    "operationId": "op_127",
+    "status": "succeeded",
+    "trigger": "manual",
+    "requestedByUserId": "usr_alex",
+    "rollbackOfDeploymentId": null,
+    "placementSnapshot": [
+      {
+        "serviceId": "svc_api",
+        "vpsId": "vps_apps01",
+        "replicas": 2
+      }
+    ],
+    "result": {
+      "updatedInstanceIds": [
+        "ins_api1",
+        "ins_api2"
+      ],
+      "failedInstanceIds": [],
+      "mixedReleases": false
+    },
+    "queuedAt": "2026-11-03T00:10:00Z",
+    "startedAt": "2026-11-03T00:10:18Z",
+    "finishedAt": "2026-11-03T00:12:00Z",
+    "durationMs": 102000,
+    "error": null,
+    "allowedActions": [
+      "deployment.read",
+      "deployment.rollback"
+    ]
+  }
+}

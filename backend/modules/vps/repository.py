@@ -1,0 +1,756 @@
+"""Persistent control-plane state; PostgreSQL in Compose, SQLite for isolated tests."""
+
+import hashlib
+import json
+import os
+import secrets
+import time
+from pathlib import Path
+from uuid import uuid4
+from platform_backend.infrastructure.database import connect_database
+from platform_backend.infrastructure.encryption import (
+    create_cipher,
+    encrypt_json,
+    decrypt_json,
+)
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy import (
+    Table,
+    Column,
+    String,
+    Text,
+    Float,
+    Integer,
+    Index,
+    select,
+    update,
+    insert,
+)
+
+from platform_backend.infrastructure.database import metadata
+from platform_backend.settings import Settings
+from platform_backend.infrastructure.execution import checkpoint
+from sqlalchemy import event
+
+hosts = Table(
+    "control_hosts",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("name", String, unique=True),
+    Column("mesh_ip", String, unique=True),
+    Column("status", String),
+    Column("public", Text),
+    Column("credential", Text),
+    Column("observation", Text),
+    Column("updated_at", Float),
+)
+jobs = Table(
+    "control_jobs",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("host_id", String),
+    Column("kind", String),
+    Column("status", String),
+    Column("input", Text),
+    Column("result", Text),
+    Column("error", Text),
+    Column("created_at", Float),
+    Column("updated_at", Float),
+    Column("lease_until", Float),
+    Column("owner", String),
+    Column("fence", Integer),
+    Column("idempotency", String, unique=True),
+    Column("input_hash", String),
+    Column("actor_user_id", String),
+    Column("actor_session_id", String),
+)
+Index("ix_control_jobs_host_created", jobs.c.host_id, jobs.c.created_at, jobs.c.id)
+Index("ix_control_jobs_status_created", jobs.c.status, jobs.c.created_at, jobs.c.id)
+settings = Table(
+    "control_settings",
+    metadata,
+    Column("key", String, primary_key=True),
+    Column("value", Text),
+    Column("revision", Integer, nullable=False, server_default="0"),
+)
+
+
+def identifier(prefix):
+    return prefix + "_" + uuid4().hex
+
+
+class Store:
+    def __init__(self, url=None, key=None, state_dir=None, *, config=None):
+        self.config = config or Settings.load()
+        self.engine, self.state_dir = connect_database(
+            url or self.config.database_url, state_dir or self.config.state_dir
+        )
+        self.cipher = create_cipher(key or self.config.encryption_key)
+
+        def before_execute(connection, clause, multiparams, params, execution_options):
+            if getattr(clause, "is_dml", False):
+                checkpoint(connection)
+
+        event.listen(self.engine, "before_execute", before_execute)
+        from .schema import initialize
+
+        initialize(self.engine)
+
+    def encrypt(self, value):
+        return encrypt_json(self.cipher, value)
+
+    def decrypt(self, value):
+        return decrypt_json(self.cipher, value)
+
+    def host(self, ident):
+        with self.engine.connect() as c:
+            row = c.execute(select(hosts).where(hosts.c.id == ident)).mappings().first()
+        return dict(row) if row else None
+
+    def list_hosts(self):
+        with self.engine.connect() as c:
+            return [
+                dict(r)
+                for r in c.execute(select(hosts).order_by(hosts.c.id)).mappings()
+            ]
+
+    def save_host(self, ident, **values):
+        with self.engine.begin() as c:
+            c.execute(
+                update(hosts)
+                .where(hosts.c.id == ident)
+                .values(updated_at=time.time(), **values)
+            )
+
+    def network(self):
+        with self.engine.connect() as c:
+            row = (
+                c.execute(select(settings).where(settings.c.key == "network"))
+                .mappings()
+                .first()
+            )
+        value = self.decrypt(row["value"]) if row else {}
+        value["_network_revision"] = row["revision"] if row else 0
+        return value
+
+    def save_network(self, value):
+        expected = value.get("_network_revision")
+        payload = {key: item for key, item in value.items() if not key.startswith("_")}
+        with self.engine.begin() as c:
+            if self.engine.dialect.name == "sqlite":
+                c.exec_driver_sql("BEGIN IMMEDIATE")
+            row = (
+                c.execute(select(settings).where(settings.c.key == "network"))
+                .mappings()
+                .first()
+            )
+            revision = row["revision"] if row else 0
+            if expected is not None and expected != revision:
+                raise ValueError(
+                    "Network configuration changed concurrently; reconcile before retry"
+                )
+            if row:
+                changed = c.execute(
+                    update(settings)
+                    .where(settings.c.key == "network", settings.c.revision == revision)
+                    .values(value=self.encrypt(payload), revision=revision + 1)
+                ).rowcount
+                if changed != 1:
+                    raise ValueError(
+                        "Network configuration changed concurrently; reconcile before retry"
+                    )
+            else:
+                c.execute(
+                    insert(settings).values(
+                        key="network", value=self.encrypt(payload), revision=1
+                    )
+                )
+        value["_network_revision"] = revision + 1
+
+    def owns_lease(self, job, connection=None):
+        from contextlib import nullcontext
+
+        with (
+            nullcontext(connection)
+            if connection is not None
+            else self.engine.connect() as c
+        ):
+            query = select(jobs.c.id).where(
+                jobs.c.id == job["id"],
+                jobs.c.owner == job["owner"],
+                jobs.c.fence == job["fence"],
+                jobs.c.status == "running",
+                jobs.c.lease_until >= self.lease_time(c),
+            )
+            if connection is not None and self.engine.dialect.name == "postgresql":
+                query = query.with_for_update()
+            return c.execute(query).first() is not None
+
+    def enqueue(self, host_id, kind, payload, idem, connection=None, actor=None):
+        digest = hashlib.sha256(
+            json.dumps(payload, sort_keys=True).encode()
+        ).hexdigest()
+        scope = host_id + ":" + kind + ":" + (actor.user_id + ":" if actor else "") + idem
+        from contextlib import nullcontext
+
+        with (
+            nullcontext(connection)
+            if connection is not None
+            else self.engine.begin() as c
+        ):
+            if connection is None and self.engine.dialect.name == "sqlite":
+                c.exec_driver_sql("BEGIN IMMEDIATE")
+            previous = (
+                c.execute(select(jobs).where(jobs.c.idempotency == scope))
+                .mappings()
+                .first()
+            )
+            if previous:
+                if previous["input_hash"] != digest:
+                    raise ValueError("Idempotency key reused for different input")
+                return dict(previous)
+            now = time.time()
+            ident = identifier("ctrl_op")
+            try:
+                with c.begin_nested():
+                    c.execute(
+                        insert(jobs).values(
+                            id=ident,
+                            host_id=host_id,
+                            kind=kind,
+                            status="queued",
+                            input=json.dumps(payload),
+                            result="{}",
+                            error=None,
+                            created_at=now,
+                            updated_at=now,
+                            lease_until=0,
+                            owner=None,
+                            fence=0,
+                            idempotency=scope,
+                            input_hash=digest,
+                            actor_user_id=actor.user_id if actor else None,
+                            actor_session_id=actor.session_id if actor else None,
+                        )
+                    )
+            except IntegrityError:
+                previous = (
+                    c.execute(select(jobs).where(jobs.c.idempotency == scope))
+                    .mappings()
+                    .one()
+                )
+                if previous["input_hash"] != digest:
+                    raise ValueError("Idempotency key reused for different input")
+                return dict(previous)
+            return dict(
+                c.execute(select(jobs).where(jobs.c.id == ident)).mappings().one()
+            )
+
+    def get_job(self, ident):
+        with self.engine.connect() as c:
+            row = c.execute(select(jobs).where(jobs.c.id == ident)).mappings().first()
+        return dict(row) if row else None
+
+    def has_pending_job(self, host_id, kind):
+        with self.engine.connect() as connection:
+            return connection.execute(
+                select(jobs.c.id)
+                .where(
+                    jobs.c.host_id == host_id,
+                    jobs.c.kind == kind,
+                    jobs.c.status.in_(("queued", "running", "cancel_requested")),
+                )
+                .limit(1)
+            ).first() is not None
+
+    def list_jobs(self, host_id=None):
+        query = select(jobs).order_by(jobs.c.created_at.desc()).limit(100)
+        if host_id:
+            query = query.where(jobs.c.host_id == host_id)
+        with self.engine.connect() as c:
+            return [dict(r) for r in c.execute(query).mappings()]
+
+    def lease_time(self, connection):
+        if self.engine.dialect.name == "postgresql":
+            return float(
+                connection.exec_driver_sql(
+                    "SELECT extract(epoch from clock_timestamp())"
+                ).scalar_one()
+            )
+        return time.time()
+
+    def claim(self, owner, lane=None):
+        with self.engine.begin() as c:
+            now = self.lease_time(c)
+            if self.engine.dialect.name == "sqlite":
+                c.exec_driver_sql("BEGIN IMMEDIATE")
+            query = (
+                select(jobs)
+                .where(
+                    (jobs.c.status == "queued") & (jobs.c.lease_until < now)
+                    | (jobs.c.status == "running") & (jobs.c.lease_until < now)
+                )
+                .order_by(jobs.c.created_at)
+                .limit(1)
+            )
+            if self.engine.dialect.name == "postgresql":
+                c.exec_driver_sql("SELECT pg_advisory_xact_lock(721405)")
+                query = query.with_for_update(skip_locked=True)
+            active = (jobs.c.status == "running") & (jobs.c.lease_until >= now)
+            if lane == "observe":
+                busy_hosts = select(jobs.c.host_id).where(
+                    active, jobs.c.kind == "vps.observe"
+                )
+                query = query.where(
+                    jobs.c.kind == "vps.observe", jobs.c.host_id.not_in(busy_hosts)
+                )
+            elif lane in (None, "control", "obs-backup"):
+                busy_hosts = (
+                    select(jobs.c.host_id).where(active)
+                    if lane is None
+                    else select(jobs.c.host_id).where(
+                        active, jobs.c.kind != "vps.observe"
+                    )
+                )
+                query = query.where(jobs.c.host_id.not_in(busy_hosts))
+                backup_kinds = (
+                    "observability.journal-backup",
+                    "observability.journal-restore",
+                    "observability.journal-prune",
+                )
+                if lane == "control":
+                    query = query.where(
+                        jobs.c.kind != "vps.observe", jobs.c.kind.not_in(backup_kinds)
+                    )
+                elif lane == "obs-backup":
+                    query = query.where(jobs.c.kind.in_(backup_kinds))
+                network_kinds = (
+                    "vps.onboard",
+                    "vps.configure",
+                    "network.dns",
+                    "observability.dns",
+                    "vps.project-down",
+                    "vps.detach",
+                    "agent.upgrade",
+                    "agent.re-enroll",
+                )
+                if c.execute(
+                    select(jobs.c.id)
+                    .where(active, jobs.c.kind.in_(network_kinds))
+                    .limit(1)
+                ).first():
+                    query = query.where(jobs.c.kind.not_in(network_kinds))
+            else:
+                raise ValueError("Unsupported worker lane")
+            row = c.execute(query).mappings().first()
+            if not row:
+                return None
+            c.execute(
+                update(jobs)
+                .where(jobs.c.id == row["id"], jobs.c.fence == row["fence"])
+                .values(
+                    status="running",
+                    owner=owner,
+                    fence=row["fence"] + 1,
+                    lease_until=now + 90,
+                    updated_at=now,
+                )
+            )
+            return dict(
+                c.execute(select(jobs).where(jobs.c.id == row["id"])).mappings().one()
+            )
+
+    def heartbeat(self, job):
+        with self.engine.begin() as c:
+            now = self.lease_time(c)
+            return (
+                c.execute(
+                    update(jobs)
+                    .where(
+                        jobs.c.id == job["id"],
+                        jobs.c.owner == job["owner"],
+                        jobs.c.fence == job["fence"],
+                        jobs.c.status == "running",
+                        jobs.c.lease_until >= now,
+                    )
+                    .values(lease_until=now + 90, updated_at=now)
+                ).rowcount
+                == 1
+            )
+
+    def finish(self, job, status, result=None, error=None):
+        with self.engine.begin() as c:
+            now = self.lease_time(c)
+            return (
+                c.execute(
+                    update(jobs)
+                    .where(
+                        jobs.c.id == job["id"],
+                        jobs.c.owner == job["owner"],
+                        jobs.c.fence == job["fence"],
+                        jobs.c.status == "running",
+                        jobs.c.lease_until >= now,
+                    )
+                    .values(
+                        status=status,
+                        result=json.dumps(result or {}),
+                        error=error,
+                        lease_until=0,
+                        updated_at=now,
+                    )
+                ).rowcount
+                == 1
+            )
+
+    def retry(self, job, delay, error):
+        with self.engine.begin() as c:
+            now = self.lease_time(c)
+            return (
+                c.execute(
+                    update(jobs)
+                    .where(
+                        jobs.c.id == job["id"],
+                        jobs.c.owner == job["owner"],
+                        jobs.c.fence == job["fence"],
+                        jobs.c.status == "running",
+                        jobs.c.lease_until >= now,
+                    )
+                    .values(
+                        status="queued",
+                        owner=None,
+                        lease_until=now + delay,
+                        updated_at=now,
+                        error=error,
+                    )
+                ).rowcount
+                == 1
+            )
+
+    def schedule_observations(self, now=None, interval=15):
+        if now is None:
+            with self.engine.connect() as connection:
+                now = self.lease_time(connection)
+        for host in self.list_hosts():
+            if host["status"] != "ready":
+                continue
+            from .service import ensure_agent
+
+            agent_state = ensure_agent(self, host["id"])
+            if (
+                agent_state["status"] == "revoked"
+                or agent_state.get("desired_status") == "revoked"
+            ):
+                continue
+            with self.engine.connect() as c:
+                pending = c.execute(
+                    select(jobs.c.id)
+                    .where(
+                        jobs.c.host_id == host["id"],
+                        jobs.c.kind == "vps.observe",
+                        jobs.c.status.in_(["queued", "running"]),
+                    )
+                    .limit(1)
+                ).first()
+            if not pending:
+                self.enqueue(
+                    host["id"],
+                    "vps.observe",
+                    {},
+                    "scheduled-" + str(int(now // interval)),
+                )
+
+
+def initialize(store):
+    from .state_repository import initialize as implementation
+
+    return implementation(store)
+
+
+def ensure_agent(store, host_id):
+    from .state_repository import ensure_agent as implementation
+
+    return implementation(store, host_id)
+
+
+def get_agent(store, host_id):
+    from .state_repository import get_agent as implementation
+
+    return implementation(store, host_id)
+
+
+def set_desired(store, host_id, spec, expected_revision):
+    from .state_repository import set_desired as implementation
+
+    return implementation(store, host_id, spec, expected_revision)
+
+
+def persist_spec(store, host_id, spec):
+    from .state_repository import persist_spec as implementation
+
+    return implementation(store, host_id, spec)
+
+
+def mark_applied(store, host_id, generation):
+    from .state_repository import mark_applied as implementation
+
+    return implementation(store, host_id, generation)
+
+
+def observe_agent(
+    store, host_id, observation, limit=100, connection=None, allow_identity_change=False
+):
+    from .state_repository import observe_agent as implementation
+
+    return implementation(
+        store, host_id, observation, limit, connection, allow_identity_change
+    )
+
+
+def audit(
+    store, host_id, action, actor="administrator", operation_id=None, details=None
+):
+    from .state_repository import audit as implementation
+
+    return implementation(store, host_id, action, actor, operation_id, details)
+
+
+def step(store, operation_id, key, status, attempt=1, details=None):
+    from .state_repository import step as implementation
+
+    return implementation(store, operation_id, key, status, attempt, details)
+
+
+def operation_steps(store, operation_id):
+    from .state_repository import operation_steps as implementation
+
+    return implementation(store, operation_id)
+
+
+def agent_record(store, identity):
+    from .queries import agent_record as implementation
+
+    return implementation(store, identity)
+
+
+def agent_records(store):
+    from .queries import agent_records as implementation
+
+    return implementation(store)
+
+
+def latest_config(store, host_id):
+    from .queries import latest_config as implementation
+
+    return implementation(store, host_id)
+
+
+def configuration_records(store, host_id, limit=50):
+    from .queries import configuration_records as implementation
+
+    return implementation(store, host_id, limit)
+
+
+def observation_records(store, host_id, limit=50):
+    from .queries import observation_records as implementation
+
+    return implementation(store, host_id, limit)
+
+
+def audit_records(store, host_id, limit=50):
+    from .queries import audit_records as implementation
+
+    return implementation(store, host_id, limit)
+
+
+def step_records(store, operation_id, limit=None, deterministic=True):
+    from .queries import step_records as implementation
+
+    return implementation(store, operation_id, limit, deterministic)
+
+
+def metric_observations(store, host_id, low, high):
+    from .queries import metric_observations as implementation
+
+    return implementation(store, host_id, low, high)
+
+
+def secret_setting(store, key):
+    from .queries import secret_setting as implementation
+
+    return implementation(store, key)
+
+
+def create_secret_setting(store, key, value):
+    from .queries import create_secret_setting as implementation
+
+    return implementation(store, key, value)
+
+
+def replace_secret_setting(store, key, old, value):
+    from .queries import replace_secret_setting as implementation
+
+    return implementation(store, key, old, value)
+
+
+def find_idempotent_job(store, scope):
+    from .queries import find_idempotent_job as implementation
+
+    return implementation(store, scope)
+
+
+def update_agent(store, host_id, **values):
+    from .queries import update_agent as implementation
+
+    return implementation(store, host_id, **values)
+
+
+def cancel_queued_job(store, identity):
+    from .queries import cancel_queued_job as implementation
+
+    return implementation(store, identity)
+
+
+def patch_host_record(store, identity, expected_public, name, public, fields):
+    from .queries import patch_host_record as implementation
+
+    return implementation(store, identity, expected_public, name, public, fields)
+
+
+def replace_credentials(
+    store, identity, expected_public, expected_credential, public, credential
+):
+    from .queries import replace_credentials as implementation
+
+    return implementation(
+        store, identity, expected_public, expected_credential, public, credential
+    )
+
+
+def consume_host_key_challenge(
+    store,
+    identity,
+    challenge_id,
+    raw,
+    expected_public,
+    expected_credential,
+    public,
+    credential,
+):
+    from .queries import consume_host_key_challenge as implementation
+
+    return implementation(
+        store,
+        identity,
+        challenge_id,
+        raw,
+        expected_public,
+        expected_credential,
+        public,
+        credential,
+    )
+
+
+def enqueue_agent_action(store, host_id, action, version, revision, key):
+    from .queries import enqueue_agent_action as implementation
+
+    return implementation(store, host_id, action, version, revision, key)
+
+
+def enqueue_configuration(store, id, payload, if_match, idempotency_key):
+    from .queries import enqueue_configuration as implementation
+
+    return implementation(store, id, payload, if_match, idempotency_key)
+
+
+def operation_page(store, filters, cursor, limit):
+    from .queries import operation_page as implementation
+
+    return implementation(store, filters, cursor, limit)
+
+
+def audit_page(store, filters, cursor, limit):
+    from .queries import audit_page as implementation
+
+    return implementation(store, filters, cursor, limit)
+
+
+def persist_observation_receipt(store, host, job, result):
+    from .queries import persist_observation_receipt as implementation
+
+    return implementation(store, host, job, result)
+
+
+def register_host(store, name, incoming, labels, region, idempotency_key):
+    from .registration import register_host as implementation
+
+    return implementation(store, name, incoming, labels, region, idempotency_key)
+
+
+def last_control_operation_id(store, host_id):
+    with store.engine.connect() as connection:
+        return connection.execute(
+            select(jobs.c.id)
+            .where(jobs.c.host_id == host_id, jobs.c.kind != "vps.observe")
+            .order_by(jobs.c.created_at.desc(), jobs.c.id.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+
+
+host_projects = Table(
+    "control_host_projects",
+    metadata,
+    Column("host_id", String, primary_key=True),
+    Column("project_id", String, primary_key=True),
+)
+
+
+def host_project_ids(store, host_id):
+    with store.engine.connect() as c:
+        return list(
+            c.execute(
+                select(host_projects.c.project_id).where(
+                    host_projects.c.host_id == host_id
+                )
+            ).scalars()
+        )
+
+
+def set_host_projects(store, host_id, project_ids):
+    from sqlalchemy import delete
+
+    with store.engine.begin() as c:
+        c.execute(delete(host_projects).where(host_projects.c.host_id == host_id))
+        for project_id in sorted(set(project_ids)):
+            c.execute(
+                insert(host_projects).values(host_id=host_id, project_id=project_id)
+            )
+
+
+def agent_relay_credentials(store, url):
+    from urllib.parse import urlsplit
+
+    parsed = urlsplit(url)
+    host = next(
+        (
+            h
+            for h in store.list_hosts()
+            if h["mesh_ip"] == parsed.hostname and h["status"] != "detached"
+        ),
+        None,
+    )
+    if host is None:
+        raise ValueError("No enrolled VPS for private agent endpoint")
+    public = json.loads(host["public"])
+    configured = urlsplit(public.get("agentUrl") or "")
+    if configured.hostname != parsed.hostname or (configured.port or 80) != (
+        parsed.port or 80
+    ):
+        raise ValueError("Endpoint does not match enrolled agent")
+    agent = ensure_agent(store, host["id"])
+    if agent["status"] == "revoked" or agent["desired_status"] == "revoked":
+        raise ValueError("Agent credential has been revoked")
+    credentials = store.decrypt(host["credential"])
+    credentials["expected_fingerprint"] = public.get(
+        "hostKeyFingerprint"
+    ) or credentials.get("expected_fingerprint")
+    return credentials, store.state_dir

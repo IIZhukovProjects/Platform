@@ -1,0 +1,127 @@
+import httpx
+import pytest
+from platform_backend.infrastructure.vps import client
+
+def test_connect_failure_uses_enrolled_tcp_relay_and_marks_degraded(monkeypatch):
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        if len(calls) == 1:
+            raise httpx.ConnectTimeout('VPN unavailable', request=request)
+        return httpx.Response(202, json={'status': 'queued'})
+    monkeypatch.setattr(client, 'fallback_enabled', lambda: True)
+    monkeypatch.setattr(client, 'resolve_agent_endpoint', lambda url: 'http://127.0.0.1:49001')
+    connection = client.AgentClient('http://10.77.0.1:1111', 'private-test-token')
+    connection.client.close()
+    connection.client = httpx.Client(transport=httpx.MockTransport(respond), headers={'Authorization': 'Bearer private-test-token'})
+    try:
+        value = connection.request('POST', '/v1/commands', {'commandId': 'one', 'argv': ['true']})
+        assert value['_transport'] == {'mode': 'ssh-tunnel', 'degraded': True}
+        assert str(calls[1].url) == 'http://127.0.0.1:49001/v1/commands'
+        assert calls[0].content == calls[1].content
+        assert calls[1].headers['authorization'] == 'Bearer private-test-token'
+    finally:
+        connection.close()
+
+def test_ambiguous_read_timeout_is_never_replayed(monkeypatch):
+
+    def respond(request):
+        raise httpx.ReadTimeout('Response lost', request=request)
+    monkeypatch.setattr(client, 'fallback_enabled', lambda: True)
+
+    def forbidden(url):
+        raise AssertionError('A possibly delivered command must not be replayed')
+    monkeypatch.setattr(client, 'resolve_agent_endpoint', forbidden)
+    connection = client.AgentClient('http://10.77.0.1:1111', 'token')
+    connection.client.close()
+    connection.client = httpx.Client(transport=httpx.MockTransport(respond))
+    try:
+        with pytest.raises(httpx.ReadTimeout):
+            connection.request('POST', '/v1/commands', {'commandId': 'one'})
+    finally:
+        connection.close()
+
+def test_auth_rejection_never_bypasses_revocation_with_ssh(monkeypatch):
+    monkeypatch.setattr(client, 'fallback_enabled', lambda: True)
+    monkeypatch.setattr(client, 'resolve_agent_endpoint', lambda url: pytest.fail('401 must not trigger fallback'))
+    connection = client.AgentClient('http://10.77.0.1:1111', 'revoked-token')
+    connection.client.close()
+    connection.client = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(401, json={'detail': 'revoked'})))
+    try:
+        with pytest.raises(RuntimeError, match='401'):
+            connection.request('GET', '/v1/system')
+    finally:
+        connection.close()
+
+def test_read_only_polling_reconnects_stale_relay_once(monkeypatch):
+    calls, invalidated = ([], [])
+
+    def respond(request):
+        calls.append(request)
+        if len(calls) == 1:
+            raise httpx.ConnectError('private network unavailable', request=request)
+        if len(calls) == 2:
+            raise httpx.RemoteProtocolError('stale SSH channel', request=request)
+        return httpx.Response(200, json={'status': 'ready'})
+    monkeypatch.setattr(client, 'fallback_enabled', lambda: True)
+    monkeypatch.setattr(client, 'resolve_agent_endpoint', lambda url: 'http://127.0.0.1:49001')
+    monkeypatch.setattr(client, 'invalidate_agent_endpoint', invalidated.append)
+    connection = client.AgentClient('http://10.77.0.1:1111', 'token')
+    connection.client.close()
+    connection.client = httpx.Client(transport=httpx.MockTransport(respond))
+    try:
+        assert connection.request('GET', '/v1/identity')['status'] == 'ready'
+        assert len(calls) == 3 and invalidated == ['http://10.77.0.1:1111']
+    finally:
+        connection.close()
+
+def test_ambiguous_mutation_on_relay_is_not_replayed(monkeypatch):
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        if len(calls) == 1:
+            raise httpx.ConnectError('VPN unavailable', request=request)
+        raise httpx.ReadTimeout('lost receipt', request=request)
+    monkeypatch.setattr(client, 'fallback_enabled', lambda: True)
+    monkeypatch.setattr(client, 'resolve_agent_endpoint', lambda url: 'http://127.0.0.1:49001')
+    monkeypatch.setattr(client, 'invalidate_agent_endpoint', lambda url: pytest.fail('No blind POST retry'))
+    connection = client.AgentClient('http://10.77.0.1:1111', 'token')
+    connection.client.close()
+    connection.client = httpx.Client(transport=httpx.MockTransport(respond))
+    try:
+        with pytest.raises(httpx.ReadTimeout):
+            connection.request('POST', '/v1/commands', {'commandId': 'one'})
+        assert len(calls) == 2
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize("failure", [httpx.RemoteProtocolError, httpx.ReadTimeout])
+@pytest.mark.parametrize("failed_attempts", [1, 2])
+def test_direct_read_retries_transient_failure_at_most_once(monkeypatch, failure, failed_attempts):
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        if len(calls) <= failed_attempts:
+            raise failure("interrupted read", request=request)
+        return httpx.Response(200, json={"status": "running"})
+
+    monkeypatch.setattr(client, "fallback_enabled", lambda: False)
+    monkeypatch.setattr(client, "resolve_agent_endpoint", lambda _: pytest.fail("No transport change"))
+    connection = client.AgentClient("http://10.77.0.1:1111", "fixture-token")
+    connection.client.close()
+    connection.client = httpx.Client(transport=httpx.MockTransport(respond), headers={"Authorization": "Bearer fixture-token"})
+    try:
+        if failed_attempts == 2:
+            with pytest.raises(failure):
+                connection.request("GET", "/v1/data/tasks/fixture")
+        else:
+            assert connection.request("GET", "/v1/data/tasks/fixture")["status"] == "running"
+        assert len(calls) == 2
+        assert all(request.headers["Authorization"] == "Bearer fixture-token" for request in calls)
+        assert all(str(request.url) == "http://10.77.0.1:1111/v1/data/tasks/fixture" for request in calls)
+    finally:
+        connection.close()

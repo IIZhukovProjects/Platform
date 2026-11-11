@@ -1,0 +1,501 @@
+"""VPS SQL queries; only primitive records and values cross the public repository."""
+import hashlib
+import json
+import time
+from sqlalchemy import select, insert, update
+from platform_backend.common.errors import DomainError
+from .repository import hosts, jobs, settings, identifier
+from platform_backend.infrastructure.pagination import keyset_page
+from . import state_repository as state
+
+
+def _record(row):
+    return None if row is None else dict(row)
+
+
+def agent_record(store, identity):
+    with store.engine.connect() as c:
+        return _record(
+            c.execute(select(state.agents).where(state.agents.c.id == identity))
+            .mappings()
+            .first()
+        )
+
+
+def agent_records(store):
+    with store.engine.connect() as c:
+        return [
+            dict(row)
+            for row in c.execute(
+                select(state.agents).order_by(state.agents.c.id)
+            ).mappings()
+        ]
+
+
+def latest_config(store, host_id):
+    with store.engine.connect() as c:
+        return _record(
+            c.execute(
+                select(state.configs)
+                .where(state.configs.c.host_id == host_id)
+                .order_by(state.configs.c.generation.desc())
+                .limit(1)
+            )
+            .mappings()
+            .first()
+        )
+
+
+def configuration_records(store, host_id, limit=50):
+    with store.engine.connect() as c:
+        return [
+            dict(row)
+            for row in c.execute(
+                select(state.configs)
+                .where(state.configs.c.host_id == host_id)
+                .order_by(state.configs.c.generation.desc())
+                .limit(limit)
+            ).mappings()
+        ]
+
+
+def observation_records(store, host_id, limit=50):
+    with store.engine.connect() as c:
+        return [
+            dict(row)
+            for row in c.execute(
+                select(state.observations)
+                .where(state.observations.c.host_id == host_id)
+                .order_by(state.observations.c.received_at.desc())
+                .limit(limit)
+            ).mappings()
+        ]
+
+
+def audit_records(store, host_id, limit=50):
+    with store.engine.connect() as c:
+        return [
+            dict(row)
+            for row in c.execute(
+                select(state.audit_events)
+                .where(state.audit_events.c.host_id == host_id)
+                .order_by(state.audit_events.c.created_at.desc())
+                .limit(limit)
+            ).mappings()
+        ]
+
+
+def step_records(store, operation_id, limit=None, deterministic=True):
+    query = (
+        select(state.step_events)
+        .where(state.step_events.c.operation_id == operation_id)
+        .order_by(state.step_events.c.created_at)
+    )
+    if deterministic:
+        query = query.order_by(state.step_events.c.id)
+    if limit is not None:
+        query = query.limit(limit)
+    with store.engine.connect() as c:
+        return [dict(row) for row in c.execute(query).mappings()]
+
+
+def metric_observations(store, host_id, low, high):
+    with store.engine.connect() as c:
+        return [
+            dict(row)
+            for row in c.execute(
+                select(state.observations)
+                .where(
+                    state.observations.c.host_id == host_id,
+                    state.observations.c.received_at >= low,
+                    state.observations.c.received_at <= high,
+                )
+                .order_by(state.observations.c.received_at.desc())
+                .limit(1000)
+            ).mappings()
+        ]
+
+
+def secret_setting(store, key):
+    with store.engine.connect() as c:
+        return c.execute(
+            select(settings.c.value).where(settings.c.key == key)
+        ).scalar_one_or_none()
+
+
+def create_secret_setting(store, key, value):
+    with store.engine.begin() as c:
+        c.execute(insert(settings).values(key=key, value=store.encrypt(value)))
+
+
+def replace_secret_setting(store, key, old, value):
+    with store.engine.begin() as c:
+        return (
+            c.execute(
+                update(settings)
+                .where(settings.c.key == key, settings.c.value == old)
+                .values(value=store.encrypt(value))
+            ).rowcount
+            == 1
+        )
+
+
+def find_idempotent_job(store, scope):
+    with store.engine.connect() as c:
+        return _record(
+            c.execute(select(jobs).where(jobs.c.idempotency == scope))
+            .mappings()
+            .first()
+        )
+
+
+def update_agent(store, host_id, **values):
+    with store.engine.begin() as c:
+        c.execute(
+            update(state.agents)
+            .where(state.agents.c.host_id == host_id)
+            .values(**values)
+        )
+
+
+def cancel_queued_job(store, identity):
+    with store.engine.begin() as c:
+        return (
+            c.execute(
+                update(jobs)
+                .where(jobs.c.id == identity, jobs.c.status == "queued")
+                .values(status="cancelled", updated_at=time.time(), lease_until=0)
+            ).rowcount
+            == 1
+        )
+
+
+def patch_host_record(store, identity, expected_public, name, public, fields):
+    with store.engine.begin() as c:
+        changed = (
+            c.execute(
+                update(hosts)
+                .where(hosts.c.id == identity, hosts.c.public == expected_public)
+                .values(name=name, public=json.dumps(public), updated_at=time.time())
+            ).rowcount
+            == 1
+        )
+        if changed:
+            c.execute(
+                insert(state.audit_events).values(
+                    id=identifier("audit"),
+                    host_id=identity,
+                    action="vps.updated",
+                    actor="administrator",
+                    operation_id=None,
+                    created_at=time.time(),
+                    details=json.dumps({"fields": sorted(fields)}),
+                )
+            )
+        return changed
+
+
+def replace_credentials(
+    store, identity, expected_public, expected_credential, public, credential
+):
+    with store.engine.begin() as c:
+        return (
+            c.execute(
+                update(hosts)
+                .where(
+                    hosts.c.id == identity,
+                    hosts.c.public == expected_public,
+                    hosts.c.credential == expected_credential,
+                )
+                .values(
+                    public=json.dumps(public),
+                    credential=store.encrypt(credential),
+                    updated_at=time.time(),
+                )
+            ).rowcount
+            == 1
+        )
+
+
+def consume_host_key_challenge(
+    store,
+    identity,
+    challenge_id,
+    raw,
+    expected_public,
+    expected_credential,
+    public,
+    credential,
+):
+    with store.engine.begin() as c:
+        deleted = c.execute(
+            settings.delete().where(
+                settings.c.key == "hostkey:" + challenge_id, settings.c.value == raw
+            )
+        )
+        if deleted.rowcount != 1:
+            raise DomainError("conflict", "Host key challenge already consumed")
+        changed = c.execute(
+            update(hosts)
+            .where(
+                hosts.c.id == identity,
+                hosts.c.public == expected_public,
+                hosts.c.credential == expected_credential,
+            )
+            .values(
+                public=json.dumps(public),
+                credential=store.encrypt(credential),
+                updated_at=time.time(),
+            )
+        )
+        if changed.rowcount != 1:
+            raise DomainError(
+                "revision_mismatch",
+                "VPS credentials changed during host-key confirmation; retry",
+            )
+
+
+def enqueue_agent_action(store, host_id, action, version, revision, key):
+    kind = "agent." + action
+    payload = {"version": version}
+    scope = host_id + ":" + kind + ":" + key
+    with store.engine.begin() as c:
+        if store.engine.dialect.name == "sqlite":
+            c.exec_driver_sql("BEGIN IMMEDIATE")
+        current = (
+            c.execute(
+                select(state.agents)
+                .where(state.agents.c.host_id == host_id)
+                .with_for_update()
+            )
+            .mappings()
+            .one()
+        )
+        old = (
+            c.execute(select(jobs).where(jobs.c.idempotency == scope))
+            .mappings()
+            .first()
+        )
+        if old:
+            if json.loads(old["input"]) != payload:
+                raise DomainError("conflict", "Idempotency payload mismatch")
+            return dict(old)
+        if revision != f'''"{current['revision']}"''':
+            raise DomainError("revision_mismatch", "Agent revision mismatch")
+        if (
+            current["status"] == "revoked" or current["desired_status"] == "revoked"
+        ) and action != "re-enroll":
+            raise DomainError("conflict", "Agent revoked; SSH re-enrollment required")
+        now = time.time()
+        identity = identifier("ctrl_op")
+        c.execute(
+            insert(jobs).values(
+                id=identity,
+                host_id=host_id,
+                kind=kind,
+                status="queued",
+                input=json.dumps(payload),
+                result="{}",
+                error=None,
+                created_at=now,
+                updated_at=now,
+                lease_until=0,
+                owner=None,
+                fence=0,
+                idempotency=scope,
+                input_hash=hashlib.sha256(
+                    json.dumps(payload, sort_keys=True).encode()
+                ).hexdigest(),
+            )
+        )
+        c.execute(
+            update(state.agents)
+            .where(state.agents.c.host_id == host_id)
+            .values(
+                revision=current["revision"] + 1,
+                desired_version=version,
+                desired_status="revoked"
+                if action == "revoke"
+                else current["desired_status"],
+            )
+        )
+        job = dict(
+            c.execute(select(jobs).where(jobs.c.id == identity)).mappings().one()
+        )
+        c.execute(
+            insert(state.audit_events).values(
+                id=identifier("audit"),
+                host_id=host_id,
+                action=kind,
+                actor="administrator",
+                operation_id=identity,
+                created_at=now,
+                details=json.dumps({"version": version}),
+            )
+        )
+    return job
+
+
+def enqueue_configuration(store, id, payload, if_match, idempotency_key):
+    scope = id + ":vps.configure:" + idempotency_key
+    with store.engine.begin() as c:
+        if store.engine.dialect.name == "sqlite":
+            c.exec_driver_sql("BEGIN IMMEDIATE")
+        current = (
+            c.execute(
+                select(state.agents)
+                .where(state.agents.c.host_id == id)
+                .with_for_update()
+            )
+            .mappings()
+            .one()
+        )
+        previous = (
+            c.execute(select(jobs).where(jobs.c.idempotency == scope))
+            .mappings()
+            .first()
+        )
+        if previous:
+            if json.loads(previous["input"]) != payload:
+                raise DomainError("conflict", "Idempotency payload mismatch")
+            job = dict(previous)
+        else:
+            if (
+                current["status"] == "revoked"
+                or current.get("desired_status") == "revoked"
+            ):
+                raise DomainError("conflict", "Agent is revoked")
+            if if_match != f'''"{current['revision']}"''':
+                raise DomainError("revision_mismatch", "Agent revision mismatch")
+            now = time.time()
+            identity = identifier("ctrl_op")
+            c.execute(
+                insert(jobs).values(
+                    id=identity,
+                    host_id=id,
+                    kind="vps.configure",
+                    status="queued",
+                    input=json.dumps(payload),
+                    result="{}",
+                    error=None,
+                    created_at=now,
+                    updated_at=now,
+                    lease_until=0,
+                    owner=None,
+                    fence=0,
+                    idempotency=scope,
+                    input_hash=hashlib.sha256(
+                        json.dumps(payload, sort_keys=True).encode()
+                    ).hexdigest(),
+                )
+            )
+            c.execute(
+                update(state.agents)
+                .where(state.agents.c.host_id == id)
+                .values(revision=current["revision"] + 1)
+            )
+            c.execute(
+                insert(state.audit_events).values(
+                    id=identifier("audit"),
+                    host_id=id,
+                    action="configuration.requested",
+                    actor="administrator",
+                    operation_id=identity,
+                    created_at=now,
+                    details=json.dumps(state.sanitize(payload)),
+                )
+            )
+            job = dict(
+                c.execute(select(jobs).where(jobs.c.id == identity)).mappings().one()
+            )
+    return job
+
+
+def operation_page(store, filters, cursor, limit):
+    query = select(jobs)
+    for name, column in [
+        ("vpsId", jobs.c.host_id),
+        ("targetId", jobs.c.host_id),
+        ("kind", jobs.c.kind),
+        ("status", jobs.c.status),
+    ]:
+        if filters.get(name) is not None:
+            query = query.where(column == filters[name])
+    if filters.get("targetType") not in (None, "vps"):
+        query = query.where(False)
+    return keyset_page(
+        store, query, jobs.c.created_at, jobs.c.id, filters, cursor, limit
+    )
+
+
+def audit_page(store, filters, cursor, limit):
+    query = select(state.audit_events)
+    for key, column in [
+        ("targetId", state.audit_events.c.host_id),
+        ("action", state.audit_events.c.action),
+        ("actorKind", state.audit_events.c.actor),
+    ]:
+        if filters.get(key) is not None:
+            query = query.where(column == filters[key])
+    if filters.get("actorUserId"):
+        query = query.where(False)
+    if filters.get("fromAt") is not None:
+        query = query.where(state.audit_events.c.created_at >= filters["fromAt"])
+    if filters.get("toAt") is not None:
+        query = query.where(state.audit_events.c.created_at <= filters["toAt"])
+    return keyset_page(
+        store,
+        query,
+        state.audit_events.c.created_at,
+        state.audit_events.c.id,
+        filters,
+        cursor,
+        limit,
+    )
+
+
+def persist_observation_receipt(store, host, job, result):
+    with store.engine.begin() as connection:
+        current = (
+            connection.execute(
+                select(state.agents)
+                .where(state.agents.c.host_id == host["id"])
+                .with_for_update()
+            )
+            .mappings()
+            .one()
+        )
+        received = result.get("agent", {})
+        generation = received.get("configGeneration")
+        obsolete = (
+            received.get("identity") == current["remote_identity"]
+            and type(generation) is int
+            and (generation < current["applied_generation"])
+        )
+        owned = connection.execute(
+            select(jobs.c.id)
+            .where(
+                jobs.c.id == job["id"],
+                jobs.c.owner == job["owner"],
+                jobs.c.fence == job["fence"],
+                jobs.c.status == "running",
+                jobs.c.lease_until >= store.lease_time(connection),
+            )
+            .with_for_update()
+        ).first()
+        if not obsolete and owned:
+            changed = connection.execute(
+                update(hosts)
+                .where(
+                    hosts.c.id == host["id"],
+                    hosts.c.status == "ready",
+                    hosts.c.credential == host["credential"],
+                    hosts.c.observation == host["observation"],
+                )
+                .values(
+                    observation=json.dumps(result),
+                    updated_at=store.lease_time(connection),
+                )
+            )
+            if changed.rowcount:
+                state.observe_agent(store, host["id"], result, connection=connection)

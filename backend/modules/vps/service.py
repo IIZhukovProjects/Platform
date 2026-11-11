@@ -1,0 +1,59 @@
+"""Public VPS services. Internal helpers are not cross-module entry points."""
+
+from .models import AGENT_VERSION
+from .projections import sanitize, public_spec, public_agent, configuration_projection
+from .repository import (
+    initialize,
+    ensure_agent,
+    get_agent,
+    set_desired,
+    persist_spec,
+    mark_applied,
+    observe_agent,
+    audit,
+    step,
+    operation_steps,
+)
+from .naming import host_dns_label
+from .detachment import project_fingerprint
+from .access import require_host, active_host, agent_client, agent_request
+from .connections import confirm_host_key, change_connection
+from .hosts import (
+    request_operation,
+    filter_hosts,
+    register_host,
+    change_host,
+    create_detach_plan,
+    request_detach,
+    cancel_operation,
+)
+from .configuration import request_configuration
+from .agents import find_agent, agent_for_host, list_agents, request_agent_action
+from .connections import request_connection_check
+from .terminal import (
+    read_terminal,
+    replace_terminal,
+    create_terminal,
+    revoke_terminal,
+    claim_terminal,
+    terminal_credentials,
+    terminal_active,
+    close_terminal,
+)
+
+
+def authorize_queued_command(store, job):
+    """Queued user commands do not retain permissions revoked before dispatch."""
+    if not job.get("actor_user_id"):
+        return
+    from platform_backend.modules.identity.repository import IdentityRepository
+    from platform_backend.common.errors import DomainError
+    import time
+    identity = IdentityRepository(store.engine)
+    actor = identity.principal(job["actor_user_id"])
+    session = identity.one("sessions", id=job["actor_session_id"])
+    if not session or session["user_id"] != actor.user_id or session["revoked"] or session["expires_at"] <= time.time() or time.time()-session["last_seen_at"] > store.config.session_idle_seconds:
+        raise DomainError("forbidden", "Command owner session is no longer active")
+    from .repository import host_project_ids
+    actor.require("vps.read", host_project_ids(store, job["host_id"]))
+    actor.require("vps.command")

@@ -1,0 +1,96 @@
+"""Explicit operation registry; queue execution does not know workflow details."""
+
+from dataclasses import dataclass
+from functools import partial
+from typing import Mapping, Protocol
+from platform_backend.modules.vps import service as state
+from platform_backend.modules.vps.repository import Store
+from . import jobs
+from .agents import run_agent_job
+from .connections import run_check
+from .hosts import run_host_job
+from .observability import deploy_zone_site
+from .observability_host import configure_host_collector
+from .observability_dns import KIND as OBSERVABILITY_DNS
+from .observability_dns import publish_observability_dns
+from .observability_backups import prune_journal_backup, run_journal_job
+
+
+class JobHandler(Protocol):
+    def __call__(self, store: Store, job: dict) -> dict: ...
+
+
+@dataclass(frozen=True)
+class JobDefinition:
+    handler: JobHandler
+    check_access: bool = True
+    allow_detached: bool = False
+
+
+class JobDispatcher:
+    def __init__(self, definitions: Mapping[str, JobDefinition]):
+        self.definitions = dict(definitions)
+
+    def execute(self, store: Store, job: dict) -> dict:
+        definition = self.definitions.get(job["kind"])
+        if definition is None:
+            raise ValueError("Unknown control operation")
+        if definition.check_access:
+            host = store.host(job["host_id"])
+            agent = state.ensure_agent(store, host["id"])
+            if agent["status"] == "revoked" or agent.get("desired_status") == "revoked":
+                raise ValueError("Agent is revoked; explicit re-enrollment is required")
+            if host["status"] == "detached" and not definition.allow_detached:
+                raise ValueError("VPS is detached")
+        return definition.handler(store, job)
+
+
+def create_dispatcher(client_factory):
+    return JobDispatcher(
+        {
+            "vps.connection-check": JobDefinition(run_check, check_access=False),
+            "vps.detach": JobDefinition(run_host_job, allow_detached=True),
+            "vps.onboard": JobDefinition(
+                partial(jobs.onboard, client_factory=client_factory)
+            ),
+            "vps.configure": JobDefinition(jobs.configure),
+            "network.dns": JobDefinition(jobs.publish_dns),
+            OBSERVABILITY_DNS: JobDefinition(publish_observability_dns),
+            "observability.journal-prune": JobDefinition(prune_journal_backup),
+            "observability.journal-backup": JobDefinition(run_journal_job),
+            "observability.journal-restore": JobDefinition(run_journal_job),
+            "observability.collector": JobDefinition(configure_host_collector),
+            "observability.deploy": JobDefinition(deploy_zone_site),
+            "vps.observe": JobDefinition(jobs.ObserveJob(client_factory)),
+            "vps.command": JobDefinition(
+                jobs.CommandJob(client_factory, "/v1/commands")
+            ),
+            "vps.project-down": JobDefinition(
+                jobs.CommandJob(
+                    client_factory,
+                    "/v1/projects/{projectId}/down",
+                    ("projectId",),
+                    jobs.project_stopped,
+                )
+            ),
+            "vps.service-action": JobDefinition(
+                jobs.CommandJob(
+                    client_factory,
+                    "/v1/services/{serviceName}/actions",
+                    ("serviceName",),
+                )
+            ),
+            "vps.cancel-command": JobDefinition(jobs.CancelCommandJob(client_factory)),
+            **{
+                "agent." + action: JobDefinition(run_agent_job, check_access=False)
+                for action in (
+                    "upgrade",
+                    "re-enroll",
+                    "rotate-credential",
+                    "revoke",
+                    "restart",
+                    "check",
+                )
+            },
+        }
+    )

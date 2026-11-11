@@ -1,0 +1,1 @@
+"""VPS operation worker application."""

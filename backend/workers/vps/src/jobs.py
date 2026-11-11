@@ -1,0 +1,231 @@
+"""VPS operation implementations, independent of queue leasing and retry policy."""
+
+import json
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Protocol
+import agent
+from platform_backend.infrastructure.vps.client import AgentClient
+from platform_backend.modules.vps import repository, service as state
+from .readiness import await_identity
+from .dns import update_project_dns
+from platform_backend.infrastructure.execution import checkpoint, ReceiptWaitExpired
+
+
+class AgentConnection(Protocol):
+    def request(self, method: str, path: str, data: dict | None = None) -> dict: ...
+    def close(self) -> None: ...
+
+
+ClientFactory = Callable[[str, str], AgentConnection]
+
+
+def bootstrap_configuration(store, job, **overrides):
+    """Transient installer context; callbacks are not persisted in network JSON."""
+    config = store.network()
+    config.update(
+        state_dir=str(store.state_dir),
+        agent_source_dir=store.config.agent_source
+        or str(Path(agent.__file__).resolve().parent),
+        **overrides,
+    )
+    config["_operation_id"] = job["id"]
+    config["_persist_spec"] = lambda host_id, spec: state.persist_spec(
+        store, host_id, spec
+    )
+    config["_current_agent_token"] = lambda host_id: store.decrypt(
+        store.host(host_id)["credential"]
+    )["agent_token"]
+    return config
+
+
+def onboard(store, job, client_factory=AgentClient):
+    host = store.host(job["host_id"])
+    public = json.loads(host["public"])
+    credentials = store.decrypt(host["credential"])
+    from .bootstrap import bootstrap_host
+
+    config = bootstrap_configuration(store, job)
+    state.step(store, job["id"], "install-agent", "running", attempt=job["fence"])
+    result = bootstrap_host(
+        {
+            "id": host["id"],
+            "name": host["name"],
+            "dns_name": public.get("dnsName"),
+            "mesh_ip": host["mesh_ip"],
+            **credentials,
+            "expected_fingerprint": public.get("hostKeyFingerprint")
+            or credentials.get("expected_fingerprint"),
+        },
+        config,
+    )
+    if result.get("network"):
+        store.save_network(result["network"])
+    public = json.loads(store.host(host["id"])["public"])
+    public.update(
+        agentUrl=result["agent_url"],
+        hostKeyFingerprint=result.get("host_key_fingerprint"),
+        meshIp=host["mesh_ip"],
+    )
+    state.step(store, job["id"], "install-agent", "succeeded", attempt=job["fence"])
+    configuration = result.get("configuration", {})
+    for key, stage in configuration.get("stages", {}).items():
+        state.step(
+            store,
+            job["id"],
+            key,
+            stage.get("status", "succeeded"),
+            attempt=job["fence"],
+        )
+    if configuration.get("appliedGeneration"):
+        state.mark_applied(store, host["id"], configuration["appliedGeneration"])
+    store.save_host(host["id"], status="preparing", public=json.dumps(public))
+    connection = client_factory(result["agent_url"], credentials["agent_token"])
+    try:
+        identity = await_identity(
+            lambda: connection.request("GET", "/v1/identity"), state.AGENT_VERSION
+        )
+        state.observe_agent(store, host["id"], identity)
+    finally:
+        connection.close()
+    store.save_host(host["id"], status="ready")
+    return (
+        result
+        if not result.get("network")
+        else {k: v for k, v in result.items() if k != "network"}
+    )
+
+
+def configure(store, job):
+    host = store.host(job["host_id"])
+    credentials = store.decrypt(host["credential"])
+    payload = json.loads(job["input"])
+    from .bootstrap import _http_apply
+    from platform_backend.modules.vps.repository import latest_config
+
+    current = latest_config(store, host["id"])
+    if current is None:
+        raise ValueError("Initial configuration must be applied first")
+    spec = store.decrypt(current["encrypted_spec"])
+    spec["generation"] += 1
+    spec["packages"] = payload["packages"]
+    spec["ingress"] = payload["ingress"]
+    spec["agent"]["terminalEnabled"] = payload["terminalEnabled"]
+    spec["agent"]["token"] = credentials["agent_token"]
+    spec["agent"]["reenroll"] = False
+    network = store.network()
+    network["_operation_id"] = job["id"]
+    result = _http_apply(network, host["id"], spec, store=store)
+    store.save_network(network)
+    return result
+
+
+def publish_dns(store, job):
+    payload = json.loads(job["input"])
+    from .bootstrap import publish_project_dns
+
+    config = store.network()
+    config["state_dir"] = str(store.state_dir)
+    config["_operation_id"] = job["id"]
+    if not payload["name"].endswith(".apps.platform.internal"):
+        raise ValueError("Record outside application zone")
+    if not any((row["mesh_ip"] == payload["ip"] for row in store.list_hosts())):
+        raise ValueError("Unallocated private IP")
+    if config.get("dns_record_owners", {}).get(payload["name"]):
+        raise ValueError("Record belongs to a managed project")
+    updated = publish_project_dns(config, {payload["name"]: payload["ip"]}, store=store)
+    store.save_network(updated)
+    return {"record": payload["name"], "ip": payload["ip"], "published": True}
+
+
+class AgentCommandFailure(RuntimeError):
+    def __init__(self, result):
+        self.result = result
+        self.status = (
+            result.get("status")
+            if result.get("status") in ("failed", "cancelled", "needs_attention")
+            else "needs_attention"
+        )
+        super().__init__("Agent command did not succeed")
+
+
+@dataclass(frozen=True)
+class ObserveJob:
+    client_factory: ClientFactory
+
+    def __call__(self, store, job):
+        host = store.host(job["host_id"])
+        client = self.client_factory(
+            json.loads(host["public"])["agentUrl"],
+            store.decrypt(host["credential"])["agent_token"],
+        )
+        try:
+            result = client.request("GET", "/v1/system")
+            repository.persist_observation_receipt(store, host, job, result)
+            return result
+        finally:
+            client.close()
+
+
+@dataclass(frozen=True)
+class CommandJob:
+    client_factory: ClientFactory
+    path: str
+    path_fields: tuple[str, ...] = ()
+    after_success: Callable | None = None
+
+    def __call__(self, store, job):
+        host = store.host(job["host_id"])
+        payload = json.loads(job["input"])
+        path = self.path.format(**payload)
+        body = {
+            key: value for key, value in payload.items() if key not in self.path_fields
+        }
+        body["commandId"] = job["id"]
+        client = self.client_factory(
+            json.loads(host["public"])["agentUrl"],
+            store.decrypt(host["credential"])["agent_token"],
+        )
+        try:
+            result = client.request("POST", path, body)
+            deadline = time.monotonic() + store.config.command_wait_seconds
+            while result.get("status") in ("queued", "running"):
+                checkpoint()
+                if time.monotonic() >= deadline:
+                    raise ReceiptWaitExpired(
+                        "Remote command may still be running; reconcile receipt before retry"
+                    )
+                time.sleep(0.5)
+                result = client.request("GET", "/v1/commands/" + job["id"])
+            if result.get("status") != "succeeded":
+                raise AgentCommandFailure(result)
+            if self.after_success is not None:
+                self.after_success(store, host, job, payload, result)
+            return result
+        finally:
+            client.close()
+
+
+def project_stopped(store, host, job, payload, result):
+    update_project_dns(store, host, payload["projectId"], operation_id=job["id"])
+    result["privateEndpoints"] = []
+
+
+@dataclass(frozen=True)
+class CancelCommandJob:
+    client_factory: ClientFactory
+
+    def __call__(self, store, job):
+        host = store.host(job["host_id"])
+        payload = json.loads(job["input"])
+        client = self.client_factory(
+            json.loads(host["public"])["agentUrl"],
+            store.decrypt(host["credential"])["agent_token"],
+        )
+        try:
+            return client.request(
+                "POST", "/v1/commands/" + payload["commandId"] + "/cancel", {}
+            )
+        finally:
+            client.close()
