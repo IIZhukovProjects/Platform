@@ -1,0 +1,223 @@
+import json
+from concurrent.futures import ThreadPoolExecutor
+import pytest
+from sqlalchemy import select
+from cryptography.fernet import Fernet
+from platform_backend.modules.vps.tests.support import store as store
+from platform_backend.modules.identity.service import Principal
+from platform_backend.modules.projects.repository import ProjectRepository
+from platform_backend.modules.projects.service import ProjectService
+from platform_backend.infrastructure.github import normalize_url
+from platform_backend.infrastructure.secret_storage import EncryptedSecretStorage
+from platform_backend.modules.secrets.repository import SecretRepository, versions
+from platform_backend.modules.secrets.service import SecretService
+from platform_backend.modules.secrets.models import Availability
+from platform_backend.common.errors import DomainError
+from platform_backend.settings import Settings
+
+ADMIN = Principal("admin", True)
+TOKEN = "private-test-token-123"
+
+
+def build_setup(store):
+    catalog = ProjectRepository(store.engine)
+    projects = ProjectService(catalog, {"github": normalize_url})
+    a = projects.create_project(ADMIN, "A")
+    b = projects.create_project(ADMIN, "B")
+    app = projects.add_application(
+        ADMIN,
+        a.id,
+        "API",
+        "github",
+        "https://github.com/example/api",
+        None,
+        ["test", "prod"],
+    )
+    env = projects.environments(ADMIN, app.id)[0]
+    svc = projects.create_service(ADMIN, app.id, {"name": "API", "key": "api"})
+    storage = EncryptedSecretStorage(Settings(), store.cipher)
+    service = SecretService(SecretRepository(store.engine), catalog, storage)
+    bindings = [
+        Availability(
+            projectId=a.id, applicationId=app.id, environmentId=env.id, serviceId=svc.id
+        ),
+        Availability(projectId=b.id),
+    ]
+    secret = service.create(ADMIN, "API_TOKEN", "shared", bindings, TOKEN)
+    return service, secret, a, b, app, env, svc, store
+
+
+@pytest.fixture
+def setup(store):
+    return build_setup(store)
+
+
+def user(project, *actions):
+    return Principal("user", False, (("project", project.id, actions),))
+
+
+def test_encrypted_context_and_audit(setup):
+    service, secret, *_, store = setup
+    with store.engine.connect() as connection:
+        ciphertext = connection.execute(select(versions.c.ciphertext)).scalar_one()
+    assert TOKEN not in ciphertext
+    assert TOKEN not in secret.model_dump_json()
+    assert service.reveal(ADMIN, secret.id) == {"value": TOKEN, "version": 1}
+    with pytest.raises(DomainError, match="cannot be decrypted"):
+        service.storage.decrypt("other-secret", 1, "platform-v1", ciphertext)
+    events = service.history(ADMIN, secret.id, audit=True)
+    assert [e.action for e in events] == ["create", "reveal"]
+    assert TOKEN not in str(events)
+
+
+def test_project_access_is_not_management(setup):
+    service, secret, a, b, *_ = setup
+    reader = user(b, "secret.read")
+    assert service.get(reader, secret.id).bindings == [Availability(projectId=b.id)]
+    assert len(service.history(reader, secret.id)) == 1
+    assert len(service.list(reader)) == 1
+    for operation in (
+        lambda: service.reveal(reader, secret.id),
+        lambda: service.update(reader, secret.id, 1, {}, "new"),
+        lambda: service.archive(reader, secret.id, 1),
+        lambda: service.history(reader, secret.id, audit=True),
+    ):
+        with pytest.raises(DomainError, match="Permission denied"):
+            operation()
+    assert service.reveal(user(a, "secret.reveal"), secret.id)["value"] == TOKEN
+    assert service.list(Principal("outsider", False)) == []
+
+
+def test_versions_conflicts_archive(setup):
+    service, secret, *_ = setup
+    updated = service.update(
+        ADMIN, secret.id, 1, {"description": "changed"}, "replacement"
+    )
+    assert updated.currentVersion == 2 and updated.revision == 2
+    assert service.reveal(ADMIN, secret.id, 1)["value"] == TOKEN
+    assert service.reveal(ADMIN, secret.id)["value"] == "replacement"
+    with pytest.raises(DomainError, match="reload"):
+        service.update(ADMIN, secret.id, 1, {}, "stale")
+    assert len(service.history(ADMIN, secret.id)) == 2
+    service.archive(ADMIN, secret.id, 2)
+    with pytest.raises(DomainError, match="archived"):
+        service.reveal(ADMIN, secret.id)
+    with pytest.raises(DomainError, match="Archived"):
+        service.update(ADMIN, secret.id, 3, {}, "changed")
+
+
+def test_invalid_and_duplicate_bindings_are_atomic(setup):
+    service, secret, a, b, app, env, svc, _ = setup
+    invalid = Availability(projectId=b.id, applicationId=app.id, serviceId=svc.id)
+    for bindings in ([invalid], [secret.bindings[0], secret.bindings[0]]):
+        with pytest.raises(DomainError):
+            service.update(ADMIN, secret.id, 1, {"bindings": bindings}, "must-not-save")
+    assert service.get(ADMIN, secret.id).revision == 1
+    assert len(service.history(ADMIN, secret.id)) == 1
+
+
+def test_concurrent_value_updates_have_one_winner(setup):
+    service, secret, *_ = setup
+
+    def run(value):
+        try:
+            service.update(ADMIN, secret.id, 1, {}, value)
+            return True
+        except DomainError as exc:
+            assert exc.code == "revision_mismatch"
+            return False
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sum(pool.map(run, ["first", "second"])) == 1
+    assert len(service.history(ADMIN, secret.id)) == 2
+
+
+def test_keyring_old_versions_remain_readable(tmp_path):
+    path = tmp_path / "keys.json"
+    old, new = Fernet.generate_key().decode(), Fernet.generate_key().decode()
+    path.write_text(json.dumps({"active": "old", "keys": {"old": old}}))
+    settings = Settings(secret_keyring_file=str(path))
+    storage = EncryptedSecretStorage(settings)
+    key, ciphertext = storage.encrypt("sec", 1, TOKEN)
+    path.write_text(json.dumps({"active": "new", "keys": {"old": old, "new": new}}))
+    storage = EncryptedSecretStorage(settings)
+    assert storage.active_key == "new"
+    assert storage.decrypt("sec", 1, key, ciphertext) == TOKEN
+    assert storage.encrypt("sec", 2, "next")[0] == "new"
+
+
+def test_postgres_migration_and_shared_secret(tmp_path):
+    import os
+    from types import SimpleNamespace
+    from uuid import uuid4
+    from sqlalchemy import create_engine, delete
+    from platform_backend.modules.vps.schema import initialize, versions as migrations
+    from platform_backend.modules.secrets.repository import TABLES
+
+    url = os.environ.get("PLATFORM_TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("Set PLATFORM_TEST_POSTGRES_URL")
+    engine = create_engine(url)
+    schema = "secrets_test_" + uuid4().hex
+    with engine.begin() as connection:
+        connection.exec_driver_sql("CREATE SCHEMA " + schema)
+    isolated = engine.execution_options(schema_translate_map={None: schema})
+    try:
+        initialize(isolated)
+        with isolated.begin() as connection:
+            for table in reversed(TABLES):
+                table.drop(connection)
+            connection.execute(delete(migrations).where(migrations.c.version == 7))
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            list(pool.map(lambda _: initialize(isolated), range(3)))
+        backing = SimpleNamespace(engine=isolated, cipher=Fernet(Fernet.generate_key()))
+        service, secret, a, b, *_ = build_setup(backing)
+        assert service.reveal(user(b, "secret.reveal"), secret.id)["value"] == TOKEN
+        assert len(service.get(ADMIN, secret.id).bindings) == 2
+
+        def change(value):
+            try:
+                service.update(ADMIN, secret.id, 1, {}, value)
+                return True
+            except DomainError as exc:
+                assert exc.code == "revision_mismatch"
+                return False
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert sum(pool.map(change, ["one", "two"])) == 1
+        assert len(service.history(ADMIN, secret.id)) == 2
+    finally:
+        with engine.begin() as connection:
+            connection.exec_driver_sql("DROP SCHEMA " + schema + " CASCADE")
+        engine.dispose()
+
+
+def test_binding_management_requires_global_and_target_permissions(setup):
+    service, secret, a, b, *_ = setup
+    project_writer = user(a, "secret.read", "project.update")
+    with pytest.raises(DomainError):
+        service.update(project_writer, secret.id, 1, {"bindings": []})
+    binder = Principal(
+        "binder",
+        False,
+        (("platform", None, ("secret.bind",)), ("project", a.id, ("project.update",))),
+    )
+    # Cannot silently remove the other project's access.
+    with pytest.raises(DomainError):
+        service.update(
+            binder, secret.id, 1, {"bindings": [Availability(projectId=a.id)]}
+        )
+    creator = Principal(
+        "creator", False, (("platform", None, ("secret.create", "project.update")),)
+    )
+    with pytest.raises(DomainError):
+        service.create(creator, "Denied", "", [Availability(projectId=a.id)], "hidden")
+    binder = Principal(
+        "binder", False, (("platform", None, ("secret.bind", "project.update")),)
+    )
+    updated = service.update(
+        binder, secret.id, 1, {"bindings": [Availability(projectId=a.id)]}
+    )
+    assert len(updated.bindings) == 1 and updated.currentVersion == 1
+    with pytest.raises(DomainError):
+        service.update(binder, secret.id, 2, {}, "cannot-change-value")

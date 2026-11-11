@@ -1,0 +1,130 @@
+"""Transactional metadata, encrypted version storage and append-only audit."""
+
+from contextlib import contextmanager
+from sqlalchemy import (
+    Table,
+    Column,
+    String,
+    Text,
+    Integer,
+    ForeignKey,
+    select,
+    insert,
+    update,
+)
+from platform_backend.infrastructure.database import metadata
+from platform_backend.common.errors import DomainError
+from .models import ManagedSecret, SecretVersion, SecretAudit
+
+secrets = Table(
+    "managed_secrets",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("payload", Text, nullable=False),
+)
+versions = Table(
+    "managed_secret_versions",
+    metadata,
+    Column("secret_id", ForeignKey(secrets.c.id), primary_key=True),
+    Column("version", Integer, primary_key=True),
+    Column("payload", Text, nullable=False),
+    Column("ciphertext", Text, nullable=False),
+)
+audit = Table(
+    "managed_secret_audit",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("secret_id", ForeignKey(secrets.c.id), nullable=False, index=True),
+    Column("payload", Text, nullable=False),
+)
+TABLES = [secrets, versions, audit]
+
+
+class SecretRecords:
+    def __init__(self, connection):
+        self.connection = connection
+
+    def all(self):
+        return [
+            ManagedSecret.model_validate_json(p)
+            for p in self.connection.execute(
+                select(secrets.c.payload).order_by(secrets.c.id)
+            ).scalars()
+        ]
+
+    def one(self, ident):
+        payload = self.connection.execute(
+            select(secrets.c.payload).where(secrets.c.id == ident)
+        ).scalar_one_or_none()
+        if payload is None:
+            raise DomainError("not_found", "Secret not found")
+        return ManagedSecret.model_validate_json(payload)
+
+    def save(self, model, new=False):
+        statement = (
+            insert(secrets).values(id=model.id)
+            if new
+            else update(secrets).where(secrets.c.id == model.id)
+        )
+        self.connection.execute(statement.values(payload=model.model_dump_json()))
+        return model
+
+    def add_version(self, ident, version, ciphertext):
+        self.connection.execute(
+            insert(versions).values(
+                secret_id=ident,
+                version=version.version,
+                payload=version.model_dump_json(),
+                ciphertext=ciphertext,
+            )
+        )
+
+    def versions(self, ident):
+        return [
+            SecretVersion.model_validate_json(p)
+            for p in self.connection.execute(
+                select(versions.c.payload)
+                .where(versions.c.secret_id == ident)
+                .order_by(versions.c.version.desc())
+            ).scalars()
+        ]
+
+    def encrypted(self, ident, version):
+        row = self.connection.execute(
+            select(versions.c.payload, versions.c.ciphertext).where(
+                versions.c.secret_id == ident, versions.c.version == version
+            )
+        ).first()
+        if row is None:
+            raise DomainError("not_found", "Secret version not found")
+        return SecretVersion.model_validate_json(row[0]), row[1]
+
+    def record(self, event):
+        self.connection.execute(
+            insert(audit).values(
+                id=event.id, secret_id=event.secretId, payload=event.model_dump_json()
+            )
+        )
+
+    def events(self, ident):
+        return [
+            SecretAudit.model_validate_json(p)
+            for p in self.connection.execute(
+                select(audit.c.payload).where(audit.c.secret_id == ident)
+            ).scalars()
+        ]
+
+
+class SecretRepository:
+    def __init__(self, engine):
+        self.engine = engine
+
+    @contextmanager
+    def transaction(self):
+        with self.engine.begin() as connection:
+            if self.engine.dialect.name == "postgresql":
+                # Same lock as catalog writes: availability validation sees stable resources.
+                connection.exec_driver_sql("SELECT pg_advisory_xact_lock(721411)")
+            elif self.engine.dialect.name == "sqlite":
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+            yield SecretRecords(connection)

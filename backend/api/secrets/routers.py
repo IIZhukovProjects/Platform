@@ -1,70 +1,78 @@
-"""HTTP resource contracts; pending control handlers are intentionally empty."""
-from __future__ import annotations
-from fastapi import APIRouter, Request, WebSocket
-from . import requests
+"""Secret HTTP operations. Plaintext only leaves the explicit reveal endpoint."""
 
-router = APIRouter(prefix="/api/v1", tags=['secrets'])
+from typing import Annotated
+from fastapi import APIRouter, Request, Response, Header, Depends, HTTPException
+from platform_backend.modules.secrets.models import (
+    ManagedSecret,
+    SecretVersion,
+    SecretAudit,
+)
+from .requests import CreateSecret, UpdateSecret, RevealSecret
 
-@router.get('/secrets')
-async def get_secrets(request: Request):
-    pass
 
-@router.get('/secrets/{id}')
-async def get_secrets_id(request: Request, id: str):
-    pass
+def revision(if_match: Annotated[str, Header(alias="If-Match")]):
+    try:
+        number = int(if_match.strip('"'))
+        if number < 1:
+            raise ValueError()
+        return number
+    except ValueError:
+        raise HTTPException(422, "If-Match must contain a positive revision")
 
-@router.get('/secret-bindings')
-async def get_secret_bindings(request: Request):
-    pass
 
-@router.post('/secrets')
-async def post_secrets(request: Request, body: requests.PostSecretsInput):
-    pass
+Revision = Annotated[int, Depends(revision)]
 
-@router.post('/secrets/{id}/rotate')
-async def post_secrets_id_rotate(request: Request, id: str, body: requests.PostSecretsIdRotateInput):
-    pass
 
-@router.post('/secret-bindings')
-async def post_secret_bindings(request: Request, body: requests.PostSecretBindingsInput):
-    pass
+def create_router(service):
+    router = APIRouter(prefix="/api/v1/secrets", tags=["secrets"])
 
-@router.delete('/secret-bindings/{id}')
-async def delete_secret_bindings_id(request: Request, id: str, body: requests.DeleteSecretBindingsIdInput):
-    pass
+    @router.get("", response_model=list[ManagedSecret])
+    def listing(request: Request):
+        return service.list(request.state.principal)
 
-@router.post('/secrets/{id}/reveal')
-async def post_secrets_id_reveal(request: Request, id: str, body: requests.PostSecretsIdRevealInput):
-    pass
+    @router.post("", response_model=ManagedSecret, status_code=201)
+    def create(body: CreateSecret, request: Request):
+        return service.create(
+            request.state.principal,
+            body.name,
+            body.description,
+            body.bindings,
+            body.value.get_secret_value(),
+        )
 
-@router.get('/credentials')
-async def get_credentials(request: Request):
-    pass
+    @router.get("/{id}", response_model=ManagedSecret)
+    def get(id: str, request: Request):
+        return service.get(request.state.principal, id)
 
-@router.post('/credentials')
-async def post_credentials(request: Request, body: requests.PostCredentialsInput):
-    pass
+    @router.patch("/{id}", response_model=ManagedSecret)
+    def update(id: str, body: UpdateSecret, request: Request, revision: Revision):
+        changes = body.model_dump(exclude_unset=True, exclude={"value", "bindings"})
+        if "bindings" in body.model_fields_set:
+            changes["bindings"] = body.bindings
+        return service.update(
+            request.state.principal,
+            id,
+            revision,
+            changes,
+            body.value.get_secret_value() if body.value else None,
+        )
 
-@router.post('/credentials/{id}/rotate')
-async def post_credentials_id_rotate(request: Request, id: str, body: requests.PostCredentialsIdRotateInput):
-    pass
+    @router.delete("/{id}", status_code=204)
+    def archive(id: str, request: Request, revision: Revision):
+        service.archive(request.state.principal, id, revision)
+        return Response(status_code=204)
 
-@router.delete('/credentials/{id}')
-async def delete_credentials_id(request: Request, id: str, body: requests.DeleteCredentialsIdInput):
-    pass
+    @router.post("/{id}/reveal")
+    def reveal(id: str, body: RevealSecret, request: Request, response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        return service.reveal(request.state.principal, id, body.version)
 
-@router.patch('/secret-bindings/{id}')
-async def patch_secret_bindings_id(request: Request, id: str, body: requests.PatchSecretBindingsIdInput):
-    pass
+    @router.get("/{id}/versions", response_model=list[SecretVersion])
+    def versions(id: str, request: Request):
+        return service.history(request.state.principal, id)
 
-@router.patch('/secrets/{id}')
-async def patch_secrets_id(request: Request, id: str, body: requests.PatchSecretsIdInput):
-    pass
+    @router.get("/{id}/audit-events", response_model=list[SecretAudit])
+    def audit(id: str, request: Request):
+        return service.history(request.state.principal, id, audit=True)
 
-@router.post('/secrets/{id}/deletion-plans')
-async def post_secrets_id_deletion_plans(request: Request, id: str, body: requests.PostSecretsIdDeletionPlansInput):
-    pass
-
-@router.delete('/secrets/{id}')
-async def delete_secrets_id(request: Request, id: str, body: requests.DeleteSecretsIdInput):
-    pass
+    return router

@@ -55,3 +55,5 @@ class Secret(Model):
     updatedAt: AwareDatetime
     revision: Count
     allowedActions: list[str]
+
+from .catalog import Availability as Availability, ManagedSecret as ManagedSecret, SecretVersion as SecretVersion, SecretAudit as SecretAudit
