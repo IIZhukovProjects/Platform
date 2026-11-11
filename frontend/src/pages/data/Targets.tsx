@@ -1,0 +1,308 @@
+import { useState } from 'react'
+import { useUnit } from 'effector-react'
+import { Link } from 'react-router-dom'
+import { $session, allows } from '../../entities/session/model'
+import type { BackupTarget, DataResource, DataCluster } from '../../entities/data/types'
+import { dataPath } from '../../entities/data/types'
+import { values as list, type Envelope, type Vps } from '../../shared/api/types'
+import { useResource } from '../../shared/api/model'
+import {
+  Heading,
+  Panel,
+  Table,
+  Field,
+  Submit,
+  ErrorNotice,
+  Busy,
+  formData,
+  useCommand,
+} from '../../shared/ui'
+
+export function TargetChoices({
+  targets,
+  value,
+  onChange,
+  exclude = [],
+}: {
+  targets: BackupTarget[]
+  value: string[]
+  onChange: (ids: string[]) => void
+  exclude?: string[]
+}) {
+  return (
+    <fieldset className="backup-choices">
+      <legend>Назначения хранения · {value.length}/8</legend>
+      {targets
+        .filter((t) => t.status === 'active' && !exclude.includes(t.id))
+        .map((t) => (
+          <label className="check-field" key={t.id}>
+            <input
+              type="checkbox"
+              checked={value.includes(t.id)}
+              disabled={!value.includes(t.id) && value.length >= 8}
+              onChange={(e) =>
+                onChange(e.target.checked ? [...value, t.id] : value.filter((id) => id !== t.id))
+              }
+            />
+            <span>
+              {t.name}
+              <small className="secondary">
+                {t.kind === 'vps' ? 'VPS · ' + t.directory : 'S3 · ' + t.prefix}
+              </small>
+            </span>
+          </label>
+        ))}
+      {value
+        .filter((id) => !targets.some((t) => t.id === id && t.status === 'active'))
+        .map((id) => (
+          <label className="check-field" key={id}>
+            <input
+              type="checkbox"
+              checked
+              onChange={() => onChange(value.filter((v) => v !== id))}
+            />
+            <span>{id} · недоступно</span>
+          </label>
+        ))}
+      {!value.length && <p className="form-hint">Выберите хотя бы одно назначение.</p>}
+    </fieldset>
+  )
+}
+export function TargetForm({ onClose }: { onClose: () => void }) {
+  const [kind, setKind] = useState<'vps' | 's3'>('vps'),
+    cmd = useCommand()
+  const vps = useResource<Envelope<Vps>>('/vps'),
+    resources = useResource<DataResource[]>('/data-resources'),
+    clusters = useResource<DataCluster[]>('/data-clusters')
+  const hosts = list(vps.data, 'vps').filter(
+    (v) => v.preparationState === 'ready' && v.availability !== 'offline',
+  )
+  const buckets =
+    resources.data?.filter(
+      (r) =>
+        r.kind === 's3-bucket' &&
+        r.status !== 'archived' &&
+        r.writeConnectionId &&
+        r.readConnectionId &&
+        r.allowedActions.includes('data.content.read') &&
+        r.allowedActions.includes('data.content.write'),
+    ) ?? []
+  return (
+    <Panel
+      title="Новое назначение"
+      className="catalog-editor desktop-control"
+      action={
+        <button className="btn" onClick={onClose}>
+          Закрыть
+        </button>
+      }
+    >
+      <form
+        className="form"
+        onSubmit={async (e) => {
+          const d = formData(e)
+          const result = await cmd.run('/backup-targets', {
+            method: 'POST',
+            body:
+              kind === 'vps'
+                ? { kind, name: d.name, vpsId: d.vpsId, directory: d.directory }
+                : { kind, name: d.name, resourceId: d.resourceId, prefix: d.prefix },
+          })
+          if (result) onClose()
+        }}
+      >
+        <Field label="Название">
+          <input autoFocus required name="name" maxLength={128} />
+        </Field>
+        <Field label="Тип">
+          <select value={kind} onChange={(e) => setKind(e.target.value as 'vps' | 's3')}>
+            <option value="vps">Диск VPS</option>
+            <option value="s3">S3 bucket</option>
+          </select>
+        </Field>
+        {kind === 'vps' ? (
+          <>
+            <Field label="VPS">
+              <select name="vpsId" required defaultValue="">
+                <option value="" disabled>
+                  Выберите ready VPS
+                </option>
+                {hosts.map((v) => (
+                  <option value={v.id} key={v.id}>
+                    {v.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field
+              label="Каталог"
+              hint="Подкаталог в data-runtime/backups агента. Буквы, цифры, _ и -."
+            >
+              <input
+                name="directory"
+                defaultValue="platform-backups"
+                required
+                maxLength={64}
+                pattern="[a-zA-Z0-9_\-]+"
+              />
+            </Field>
+            <p className="form-hint">
+              VPS самого кластера разрешена. Такой бэкап не защищает от потери этой VPS.
+            </p>
+            <ErrorNotice error={vps.error} retry={vps.reload} />
+          </>
+        ) : (
+          <>
+            <Field label="Bucket resource">
+              <select name="resourceId" required defaultValue="">
+                <option value="" disabled>
+                  Выберите существующий bucket
+                </option>
+                {buckets.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {clusters.data?.find((c) => c.id === r.clusterId)?.name ?? r.clusterId} /{' '}
+                    {r.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Prefix">
+              <input
+                name="prefix"
+                defaultValue="platform-backups"
+                required
+                maxLength={512}
+                pattern="[a-zA-Z0-9][a-zA-Z0-9_/\-]*"
+                onInput={(e) =>
+                  e.currentTarget.setCustomValidity(
+                    e.currentTarget.value.split('/').some((p) => !p || p === '.' || p === '..')
+                      ? 'Prefix не должен содержать пустые части, . или ..'
+                      : '',
+                  )
+                }
+              />
+            </Field>
+            <p className="form-hint">
+              Подключение и доступ берутся из write connection bucket. Пароли не требуются.
+            </p>
+            {!buckets.length && !resources.loading && (
+              <p className="form-hint">Нет доступных bucket с read/write connection.</p>
+            )}
+            <ErrorNotice error={resources.error} retry={resources.reload} />
+          </>
+        )}
+        <ErrorNotice error={cmd.error} />
+        <Submit busy={cmd.busy}>Создать назначение</Submit>
+      </form>
+    </Panel>
+  )
+}
+export function TargetsPage() {
+  const session = useUnit($session),
+    can = allows(session, 'data.backup-target.manage', []),
+    resource = useResource<BackupTarget[]>(can ? '/backup-targets' : null)
+  const hosts = useResource<Envelope<Vps>>(can ? '/vps' : null),
+    buckets = useResource<DataResource[]>(can ? '/data-resources' : null)
+  const [creating, setCreating] = useState(false),
+    [archive, setArchive] = useState<BackupTarget | null>(null),
+    cmd = useCommand()
+  return (
+    <>
+      <Heading
+        title="Назначения бэкапов"
+        actions={
+          <>
+            <Link className="btn" to="/data">
+              Кластеры
+            </Link>
+            {can && (
+              <button
+                className="btn primary desktop-control"
+                onClick={() => setCreating(!creating)}
+              >
+                Создать назначение
+              </button>
+            )}
+          </>
+        }
+      />
+      {!can ? (
+        <Panel>
+          <p className="empty">Нет права на управление назначениями хранения.</p>
+        </Panel>
+      ) : (
+        <>
+          <ErrorNotice error={resource.error} retry={resource.reload} />
+          <Panel>
+            {!resource.data && resource.loading ? (
+              <Busy />
+            ) : (
+              <Table
+                heads={['Название', 'Тип', 'Расположение', 'Статус', '']}
+                rows={(resource.data ?? []).map((t) => [
+                  t.name,
+                  t.kind === 'vps' ? 'VPS' : 'S3',
+                  t.kind === 'vps'
+                    ? `${list(hosts.data, 'vps').find((v) => v.id === t.vpsId)?.name ?? t.vpsId} / ${t.directory}`
+                    : `${buckets.data?.find((r) => r.id === t.resourceId)?.name ?? t.resourceId} / ${t.prefix}`,
+                  t.status === 'active' ? 'Активно' : 'В архиве',
+                  t.status === 'active' && (
+                    <button
+                      className="text-link desktop-control"
+                      onClick={() => {
+                        cmd.reset()
+                        setArchive(t)
+                      }}
+                    >
+                      Архивировать
+                    </button>
+                  ),
+                ])}
+              />
+            )}
+          </Panel>
+          {creating && <TargetForm onClose={() => setCreating(false)} />}
+          {archive && (
+            <Panel title="Архивировать назначение" className="catalog-editor desktop-control">
+              <form
+                className="form"
+                onSubmit={async (e) => {
+                  e.preventDefault()
+                  if (
+                    await cmd.run(dataPath('backup-targets', archive.id), {
+                      method: 'DELETE',
+                      revision: archive.revision,
+                    })
+                  )
+                    setArchive(null)
+                }}
+              >
+                <p>
+                  {archive.name}: сначала отключите использующие его политики и удалите
+                  verified-копии. Сервер проверит ограничения.
+                </p>
+                <label className="check-field">
+                  <input type="checkbox" required />
+                  Подтверждаю архивирование назначения
+                </label>
+                <ErrorNotice
+                  error={cmd.error}
+                  retry={() => {
+                    setArchive(null)
+                    void resource.reload()
+                  }}
+                />
+                <div className="row-actions">
+                  <Submit busy={cmd.busy}>Архивировать</Submit>
+                  <button type="button" className="btn" onClick={() => setArchive(null)}>
+                    Отмена
+                  </button>
+                </div>
+              </form>
+            </Panel>
+          )}
+        </>
+      )}
+    </>
+  )
+}

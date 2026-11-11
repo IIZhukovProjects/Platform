@@ -1,0 +1,599 @@
+import { useState } from 'react'
+import { useNavigate, useParams, Link } from 'react-router-dom'
+import { useUnit } from 'effector-react'
+import { $session, allows } from '../../entities/session/model'
+import type {
+  DataCluster,
+  DataResource,
+  BackupTarget,
+  BackupPolicy,
+  BackupArtifact,
+} from '../../entities/data/types'
+import { dataPath } from '../../entities/data/types'
+import { canRestore, deletingLastCopy } from '../../features/backups/model'
+import { useResource } from '../../shared/api/model'
+import {
+  Heading,
+  Panel,
+  Table,
+  Status,
+  Field,
+  Submit,
+  ErrorNotice,
+  Busy,
+  Tabs,
+  KV,
+  JsonView,
+  date,
+  formData,
+  useCommand,
+} from '../../shared/ui'
+import { TargetChoices, TargetForm } from './Targets'
+import { RestoreForm } from './Restore'
+import { ClusterJobs, Warnings } from './Shared'
+
+export function DataPage() {
+  const session = useUnit($session),
+    resource = useResource<DataCluster[]>('/data-clusters')
+  return (
+    <>
+      <Heading
+        title="Данные"
+        subtitle="Кластеры и резервные копии"
+        actions={
+          allows(session, 'data.backup-target.manage', []) && (
+            <Link className="btn" to="/data/targets">
+              Назначения бэкапов
+            </Link>
+          )
+        }
+      />
+      <ErrorNotice error={resource.error} retry={resource.reload} />
+      <Panel title="Кластеры">
+        {!resource.data && resource.loading ? (
+          <Busy />
+        ) : (
+          <Table
+            heads={['Кластер', 'Тип', 'Профиль', 'Статус', 'Управление']}
+            rows={(resource.data ?? [])
+              .filter((c) => c.phase !== 'archived')
+              .map((c) => [
+                <>
+                  <Link className="text-link" to={'/data/' + encodeURIComponent(c.id)}>
+                    {c.name}
+                  </Link>
+                  <span className="secondary">{c.description}</span>
+                </>,
+                c.engine,
+                c.profile,
+                <Status value={c.phase} />,
+                c.management === 'managed' ? 'Платформа' : 'Внешний',
+              ])}
+          />
+        )}
+      </Panel>
+    </>
+  )
+}
+export function DataClusterPage() {
+  const { id = '', tab = '' } = useParams()
+  return <ClusterCard key={id + '/' + tab} id={id} tab={tab} />
+}
+function ClusterCard({ id, tab }: { id: string; tab: string }) {
+  const session = useUnit($session),
+    path = dataPath('data-clusters', id),
+    resource = useResource<DataCluster>(path)
+  const canTargets = allows(session, 'data.backup-target.manage', [])
+  const targets = useResource<BackupTarget[]>(canTargets ? '/backup-targets' : null)
+  const cluster = resource.data
+  const read =
+    !!cluster &&
+    allows(
+      session,
+      'data.backup.read',
+      cluster.bindings.map((b) => b.projectId),
+    )
+  const policies = useResource<BackupPolicy[]>(read ? path + '/backup-policy' : null, 10000)
+  const policy = policies.data?.[0]
+  if (!cluster)
+    return (
+      <>
+        <ErrorNotice error={resource.error} retry={resource.reload} />
+        {resource.loading && <Busy />}
+      </>
+    )
+  return (
+    <>
+      <Link className="text-link" to="/data">
+        ← Все кластеры
+      </Link>
+      <Heading
+        title={cluster.name}
+        subtitle={`${cluster.engine} · ${cluster.profile}`}
+        actions={<Status value={cluster.phase} />}
+      />
+      <ErrorNotice error={resource.error} retry={resource.reload} />
+      <Tabs
+        items={[
+          [`/data/${encodeURIComponent(id)}`, 'Бэкапы'],
+          [`/data/${encodeURIComponent(id)}/resources`, 'Ресурсы'],
+          [`/data/${encodeURIComponent(id)}/settings`, 'Настройки'],
+        ]}
+      />
+      {!tab &&
+        (read ? (
+          <>
+            <ErrorNotice error={policies.error} retry={policies.reload} />
+            <Warnings values={policy?.warnings} targets={targets.data ?? []} />
+            <Backups cluster={cluster} policy={policy} targets={targets.data ?? []} />
+          </>
+        ) : (
+          <Panel>
+            <p className="empty">Нет права data.backup.read.</p>
+          </Panel>
+        ))}
+      {tab === 'settings' && (
+        <>
+          <Panel title="Ежедневные бэкапы">
+            <ErrorNotice error={policies.error} retry={policies.reload} />
+            {policies.loading && !policies.data ? (
+              <Busy />
+            ) : (
+              <div className="form">
+                <KV label="Расписание">
+                  {policy?.enabled
+                    ? `Ежедневно в ${String(policy.hour).padStart(2, '0')}:00 · ${policy.timezone}`
+                    : 'Отключено'}
+                </KV>
+                <KV label="Хранение">
+                  {policy ? `Последние ${policy.keepLast} в каждом назначении` : 'Не настроено'}
+                </KV>
+                <KV label="Следующий запуск">{policy?.enabled ? date(policy.nextRunAt) : '—'}</KV>
+                <div>
+                  <strong>Назначения</strong>
+                  <ul>
+                    {policy?.targetIds.map((t) => (
+                      <li key={t}>{targets.data?.find((v) => v.id === t)?.name ?? t}</li>
+                    ))}
+                  </ul>
+                </div>
+                <Warnings values={policy?.warnings} targets={targets.data ?? []} />
+              </div>
+            )}
+          </Panel>
+          {allows(session, 'data.backup.manage', []) &&
+            (canTargets ? (
+              <PolicyForm
+                key={policy?.id ?? 'new'}
+                cluster={cluster}
+                policy={policy}
+                targets={targets.data ?? []}
+              />
+            ) : (
+              <Panel>
+                <p className="empty">Для выбора назначений требуется data.backup-target.manage.</p>
+              </Panel>
+            ))}
+          <ErrorNotice error={targets.error} retry={targets.reload} />
+        </>
+      )}
+      {tab === 'resources' && <Resources clusterId={id} />}
+      {tab && !['resources', 'settings'].includes(tab) && (
+        <Panel>
+          <p className="empty">Раздел не найден.</p>
+        </Panel>
+      )}
+      <ClusterJobs clusterId={id} />
+    </>
+  )
+}
+function Resources({ clusterId }: { clusterId: string }) {
+  const resource = useResource<DataResource[]>(dataPath('data-clusters', clusterId) + '/resources')
+  return (
+    <Panel title="Ресурсы кластера">
+      <ErrorNotice error={resource.error} retry={resource.reload} />
+      {!resource.data && resource.loading ? (
+        <Busy />
+      ) : (
+        <Table
+          heads={['Название', 'Тип', 'Статус']}
+          rows={(resource.data ?? []).map((r) => [r.name, r.kind, r.status])}
+        />
+      )}
+    </Panel>
+  )
+}
+function PolicyForm({
+  cluster,
+  policy,
+  targets,
+}: {
+  cluster: DataCluster
+  policy?: BackupPolicy
+  targets: BackupTarget[]
+}) {
+  const bucketResources = useResource<DataResource[]>('/data-resources')
+  const eligibleTargets = targets.filter(
+    (t) =>
+      t.kind === 'vps' ||
+      bucketResources.data?.some((r) => r.id === t.resourceId && r.clusterId !== cluster.id),
+  )
+  const cmd = useCommand(),
+    [selected, setSelected] = useState(policy?.targetIds ?? []),
+    [editing, setEditing] = useState(false),
+    [creating, setCreating] = useState(false)
+  return (
+    <>
+      <Panel
+        title="Настроить расписание"
+        className="desktop-control"
+        action={
+          !editing && (
+            <button
+              className="btn"
+              onClick={() => {
+                setSelected(policy?.targetIds ?? [])
+                setEditing(true)
+              }}
+            >
+              Изменить
+            </button>
+          )
+        }
+      >
+        {editing ? (
+          <form
+            className="form"
+            onSubmit={async (e) => {
+              const d = formData(e)
+              const result = await cmd.run(
+                dataPath('data-clusters', cluster.id) + '/backup-policy',
+                {
+                  method: 'PUT',
+                  body: {
+                    enabled: d.enabled === 'on',
+                    hour: Number(d.hour),
+                    timezone: d.timezone.trim(),
+                    keepLast: Number(d.keepLast),
+                    targetIds: selected,
+                  },
+                },
+              )
+              if (result) setEditing(false)
+            }}
+          >
+            <label className="check-field">
+              <input name="enabled" type="checkbox" defaultChecked={policy?.enabled ?? true} />
+              Ежедневное резервное копирование
+            </label>
+            <div className="backup-sizing">
+              <Field label="Час запуска">
+                <select name="hour" defaultValue={policy?.hour ?? 3}>
+                  {Array.from({ length: 24 }, (_, h) => (
+                    <option key={h} value={h}>
+                      {String(h).padStart(2, '0')}:00
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Часовой пояс">
+                <input
+                  name="timezone"
+                  required
+                  defaultValue={
+                    policy?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC'
+                  }
+                  maxLength={128}
+                  placeholder="Europe/Moscow"
+                  onInput={(e) => {
+                    try {
+                      new Intl.DateTimeFormat('ru', { timeZone: e.currentTarget.value })
+                      e.currentTarget.setCustomValidity('')
+                    } catch {
+                      e.currentTarget.setCustomValidity(
+                        'Укажите часовой пояс IANA, например Europe/Moscow',
+                      )
+                    }
+                  }}
+                />
+              </Field>
+              <Field label="Хранить последних">
+                <select name="keepLast" defaultValue={policy?.keepLast ?? 3}>
+                  <option value={2}>2 бэкапа</option>
+                  <option value={3}>3 бэкапа</option>
+                </select>
+              </Field>
+            </div>
+            <TargetChoices targets={eligibleTargets} value={selected} onChange={setSelected} />
+            <p className="form-hint">
+              Локальный диск разрешён, но не защищает от потери VPS. Несколько каталогов одной VPS
+              не являются независимыми копиями.
+            </p>
+            <ErrorNotice error={cmd.error} />
+            <div className="row-actions">
+              <button className="btn primary" type="submit" disabled={cmd.busy || !selected.length}>
+                {cmd.busy ? 'Сохранение…' : 'Сохранить расписание'}
+              </button>
+              <button
+                className="btn"
+                type="button"
+                onClick={() => {
+                  cmd.reset()
+                  setEditing(false)
+                  setSelected(policy?.targetIds ?? [])
+                }}
+              >
+                Отмена
+              </button>
+              <button className="btn" type="button" onClick={() => setCreating(true)}>
+                Создать назначение
+              </button>
+            </div>
+          </form>
+        ) : (
+          <div className="form-hint padded">
+            Расписание и ротация применяются сервером для каждого выбранного назначения.
+          </div>
+        )}
+      </Panel>
+      {creating && <TargetForm onClose={() => setCreating(false)} />}
+    </>
+  )
+}
+function Backups({
+  cluster,
+  policy,
+  targets,
+}: {
+  cluster: DataCluster
+  policy?: BackupPolicy
+  targets: BackupTarget[]
+}) {
+  const session = useUnit($session),
+    navigate = useNavigate(),
+    path = dataPath('data-clusters', cluster.id)
+  const query = useResource<BackupArtifact[]>(path + '/backups', 5000),
+    request = useCommand()
+  const [selected, setSelected] = useState<string | null>(null),
+    [restoring, setRestoring] = useState(false)
+  const current = query.data?.find((b) => b.id === selected)
+  const canRequest = allows(
+    session,
+    'data.backup.request',
+    cluster.bindings.map((b) => b.projectId),
+  )
+  const canManage = allows(session, 'data.backup.manage', []),
+    canPlan = allows(session, 'data.restore', []) && allows(session, 'data.cluster.manage', [])
+  return (
+    <>
+      <Panel
+        title="Бэкапы"
+        action={
+          canRequest && (
+            <button
+              className="btn primary desktop-control"
+              disabled={
+                request.busy ||
+                !policy?.enabled ||
+                !['ready', 'degraded', 'registered'].includes(cluster.phase)
+              }
+              onClick={() => void request.run(path + '/backups', { method: 'POST' }, true)}
+            >
+              Создать бэкап
+            </button>
+          )
+        }
+      >
+        <ErrorNotice error={request.error} />
+        <ErrorNotice error={query.error} retry={query.reload} />
+        {!policy?.enabled && (
+          <p className="form-hint padded">
+            Для ручного запуска включите политику бэкапов в настройках.
+          </p>
+        )}
+        {!query.data && query.loading ? (
+          <Busy />
+        ) : (
+          <Table
+            heads={['Точка восстановления', 'Статус', 'Копии', 'Проверен', '']}
+            rows={(query.data ?? []).map((b) => [
+              <>
+                <button
+                  className="text-link"
+                  onClick={() => {
+                    setSelected(b.id)
+                    setRestoring(false)
+                  }}
+                >
+                  {date(b.createdAt)}
+                </button>
+                <span className="secondary">{b.id}</span>
+              </>,
+              <Status value={b.status} />,
+              <div className="backup-copy-list">
+                {Object.entries(b.copies).map(([target, status]) => (
+                  <div key={target}>
+                    <span>{targets.find((t) => t.id === target)?.name ?? target}</span>
+                    <Status value={status} />
+                  </div>
+                ))}
+              </div>,
+              date(b.verifiedAt),
+              <button
+                className="text-link"
+                onClick={() => {
+                  setSelected(b.id)
+                  setRestoring(false)
+                }}
+              >
+                Открыть
+              </button>,
+            ])}
+          />
+        )}
+      </Panel>
+      {current && (
+        <Panel
+          title="Точка восстановления"
+          action={
+            <button
+              className="btn"
+              onClick={() => {
+                setSelected(null)
+                setRestoring(false)
+              }}
+            >
+              Закрыть
+            </button>
+          }
+        >
+          <div className="form">
+            <KV label="ID">{current.id}</KV>
+            <KV label="Согласованность">
+              {current.consistency === 'consistent' ? 'Согласованный' : 'Best effort'}
+            </KV>
+            <KV label="Последнее восстановление">{date(current.lastRestoreAt)}</KV>
+            <KV label="Проверен">{date(current.verifiedAt)}</KV>
+            <KV label="Истекает">{date(current.expiresAt)}</KV>
+            <Status value={current.status} />
+          </div>
+          <Copies key={current.id} backup={current} targets={targets} canManage={canManage} />
+          <div className="form">
+            {canPlan && canRestore(current) && (
+              <button className="btn desktop-control" onClick={() => setRestoring(true)}>
+                Восстановить через план
+              </button>
+            )}
+            <details>
+              <summary>Manifest</summary>
+              <JsonView value={current.manifest} />
+            </details>
+          </div>
+        </Panel>
+      )}
+      {current && restoring && (
+        <RestoreForm
+          key={current.id}
+          backup={current}
+          source={cluster}
+          targets={targets}
+          onClose={() => setRestoring(false)}
+          onApplied={(id) => navigate('/data/' + encodeURIComponent(id))}
+        />
+      )}
+    </>
+  )
+}
+function Copies({
+  backup,
+  targets,
+  canManage,
+}: {
+  backup: BackupArtifact
+  targets: BackupTarget[]
+  canManage: boolean
+}) {
+  const [copyTo, setCopyTo] = useState(''),
+    [deleting, setDeleting] = useState<string | null>(null),
+    copy = useCommand(),
+    remove = useCommand()
+  const resources = useResource<DataResource[]>(canManage ? '/data-resources' : null)
+  const last = !!deleting && deletingLastCopy(backup, deleting)
+  const available = targets.filter(
+    (t) =>
+      t.status === 'active' &&
+      backup.copies[t.id] !== 'verified' &&
+      (t.kind === 'vps' ||
+        resources.data?.some((r) => r.id === t.resourceId && r.clusterId !== backup.clusterId)),
+  )
+  return (
+    <>
+      <Table
+        heads={['Назначение', 'Статус', '']}
+        rows={Object.entries(backup.copies).map(([id, status]) => [
+          targets.find((t) => t.id === id)?.name ?? id,
+          <Status value={status} />,
+          canManage && status === 'verified' && (
+            <button
+              className="text-link text-red desktop-control"
+              onClick={() => {
+                remove.reset()
+                setDeleting(id)
+              }}
+            >
+              Удалить копию
+            </button>
+          ),
+        ])}
+      />
+      {canManage && canRestore(backup) && available.length > 0 && (
+        <form
+          className="form desktop-control"
+          onSubmit={async (e) => {
+            e.preventDefault()
+            await copy.run(
+              dataPath('backups', backup.id) + '/copies',
+              { method: 'POST', body: { targetId: copyTo } },
+              true,
+            )
+          }}
+        >
+          <Field label="Копировать в назначение">
+            <select
+              value={copyTo}
+              required
+              onChange={(e) => {
+                copy.reset()
+                setCopyTo(e.target.value)
+              }}
+            >
+              <option value="">Выберите назначение</option>
+              {available.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name} · {t.kind}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <ErrorNotice error={copy.error} />
+          <Submit busy={copy.busy}>Создать копию</Submit>
+        </form>
+      )}
+      {deleting && (
+        <form
+          key={deleting + ':' + String(last)}
+          className="form backup-delete desktop-control"
+          onSubmit={async (e) => {
+            const d = formData(e)
+            const result = await remove.run(
+              dataPath('backups', backup.id) + '/copies',
+              { method: 'DELETE', body: { targetId: deleting, allowLast: d.allowLast === 'on' } },
+              true,
+            )
+            if (result) setDeleting(null)
+          }}
+        >
+          <strong>{last ? 'Удаляется последняя verified-копия' : 'Удалить копию бэкапа'}</strong>
+          <p>{targets.find((t) => t.id === deleting)?.name ?? deleting}</p>
+          <label className="check-field">
+            <input name="confirm" type="checkbox" required />
+            Подтверждаю удаление копии без возможности отмены
+          </label>
+          {last && (
+            <label className="check-field">
+              <input name="allowLast" type="checkbox" required />
+              Подтверждаю удаление последней копии: восстановление этого бэкапа станет недоступно
+            </label>
+          )}
+          <ErrorNotice error={remove.error} />
+          <div className="row-actions">
+            <Submit busy={remove.busy}>Удалить копию</Submit>
+            <button type="button" className="btn" onClick={() => setDeleting(null)}>
+              Отмена
+            </button>
+          </div>
+        </form>
+      )}
+    </>
+  )
+}

@@ -1,0 +1,132 @@
+import { useState, useRef } from 'react'
+import { useUnit } from 'effector-react'
+import { Link, Navigate, useLocation } from 'react-router-dom'
+import { loginFx, $session } from '../../entities/session/model'
+import {
+  Brand,
+  Field,
+  Submit,
+  ErrorNotice,
+  useCommand,
+  CommandFeedback,
+  formData,
+} from '../../shared/ui'
+
+export function AuthPage({ invite = false }: { invite?: boolean }) {
+  const session = useUnit($session),
+    pending = useUnit(loginFx.pending)
+  const [error, setError] = useState<unknown>(),
+    [accepted, setAccepted] = useState(false)
+  const location = useLocation()
+  const token = useRef<string | null>(null)
+  // Consume only once; never persist the token or put it in query strings.
+  if (invite && token.current === null) {
+    token.current = new URLSearchParams(window.location.hash.slice(1)).get('token') ?? ''
+    if (window.location.hash)
+      window.history.replaceState(
+        window.history.state,
+        '',
+        window.location.pathname + window.location.search,
+      )
+  }
+  const cmd = useCommand()
+  if (session && !invite)
+    return (
+      <Navigate replace to={typeof location.state?.from === 'string' ? location.state.from : '/'} />
+    )
+  return (
+    <main className="auth-page">
+      <div className="auth-card">
+        <Link to="/" className="brand">
+          <Brand />
+        </Link>
+        <h1>
+          {invite ? (accepted ? 'Приглашение принято' : 'Принять приглашение') : 'Вход в платформу'}
+        </h1>
+        <p className="subtitle">
+          {invite
+            ? accepted
+              ? 'Аккаунт готов. Войдите с выбранным паролем.'
+              : 'Заполните профиль и задайте пароль.'
+            : 'Ваши серверы, доступы и операции.'}
+        </p>
+        {accepted ? (
+          <Link className="btn primary" to="/login">
+            Перейти ко входу
+          </Link>
+        ) : (
+          <form
+            className="form"
+            onSubmit={async (event) => {
+              const data = formData(event)
+              if (invite) {
+                if (
+                  await cmd.run('/auth/invitations/accept', {
+                    method: 'POST',
+                    body: { ...data, token: token.current },
+                  })
+                ) {
+                  token.current = ''
+                  setAccepted(true)
+                }
+              } else {
+                setError(undefined)
+                try {
+                  await loginFx({ login: data.login, password: data.password })
+                } catch (e) {
+                  setError(e)
+                }
+              }
+            }}
+          >
+            {invite && (
+              <>
+                <Field label="Имя">
+                  <input name="name" required maxLength={100} autoComplete="name" />
+                </Field>
+                <Field label="Email">
+                  <input name="email" type="email" required autoComplete="email" />
+                </Field>
+              </>
+            )}
+            <Field
+              label="Логин"
+              hint={
+                invite ? '3–64 символа: латиница, цифры, точка, дефис, подчёркивание.' : undefined
+              }
+            >
+              <input
+                name="login"
+                required
+                autoComplete="username"
+                pattern={invite ? '[a-zA-Z0-9][a-zA-Z0-9_.-]{2,63}' : undefined}
+              />
+            </Field>
+            <Field label="Пароль" hint={invite ? 'От 12 до 128 символов.' : undefined}>
+              <input
+                name="password"
+                type="password"
+                required
+                minLength={invite ? 12 : 1}
+                maxLength={128}
+                autoComplete={invite ? 'new-password' : 'current-password'}
+              />
+            </Field>
+            {invite && !token.current && (
+              <ErrorNotice
+                error={
+                  new Error(
+                    'В ссылке отсутствует токен приглашения. Откройте полную ссылку из приглашения.',
+                  )
+                }
+              />
+            )}
+            <ErrorNotice error={error} />
+            <CommandFeedback command={cmd} />
+            <Submit busy={pending || cmd.busy}>{invite ? 'Активировать аккаунт' : 'Войти'}</Submit>
+          </form>
+        )}
+      </div>
+    </main>
+  )
+}

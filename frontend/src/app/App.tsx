@@ -1,0 +1,158 @@
+import { Component, useEffect, type ReactNode } from 'react'
+import { BrowserRouter, Routes, Route, Navigate, Outlet, useLocation, Link } from 'react-router-dom'
+import { useUnit } from 'effector-react'
+import { $session, $initialized, bootstrapFx } from '../entities/session/model'
+import { Shell } from '../widgets/shell/Shell'
+import { ProjectsPage, ProjectPage, ApplicationsPage } from '../pages/catalog/Projects'
+import { SecretsPage, SecretPage, NewSecretPage } from '../pages/secrets/Secrets'
+import { DataPage, DataClusterPage } from '../pages/data/Data'
+import { TargetsPage } from '../pages/data/Targets'
+import { ZonesPage, ZonePage } from '../pages/observability/Zones'
+import { ApplicationPage } from '../pages/catalog/Application'
+import { AuthPage } from '../pages/identity/Auth'
+import { ProfilePage } from '../pages/identity/Profile'
+import { AccessPage } from '../pages/identity/Access'
+import { VpsListPage, AddVpsPage } from '../pages/vps/List'
+import { VpsDetailPage } from '../pages/vps/Detail'
+import { OperationsPage, OperationPage } from '../pages/operations/Operations'
+import { Busy, Heading, Panel, ErrorNotice } from '../shared/ui'
+import { createStore } from 'effector'
+import { ApiError } from '../shared/api/client'
+const $bootstrapError = createStore<Error | null>(null)
+  .on(bootstrapFx.failData, (_, e) =>
+    e.name === 'AbortError' || (e instanceof ApiError && e.status === 401) ? null : e,
+  )
+  .on(bootstrapFx.done, () => null)
+function Protected() {
+  const session = useUnit($session),
+    initialized = useUnit($initialized),
+    error = useUnit($bootstrapError),
+    location = useLocation()
+  if (!initialized) return <Busy />
+  if (!session && error)
+    return (
+      <main className="auth-page">
+        <Panel title="Платформа недоступна">
+          <ErrorNotice error={error} retry={() => void bootstrapFx().catch(() => {})} />
+        </Panel>
+      </main>
+    )
+  return session ? (
+    <Outlet />
+  ) : (
+    <Navigate replace to="/login" state={{ from: location.pathname + location.search }} />
+  )
+}
+function Development({ title }: { title: string }) {
+  return (
+    <>
+      <Heading title={title} />
+      <Panel>
+        <div className="development">
+          <span className="badge blue">В разработке</span>
+          <p className="subtitle">Этот раздел появится после подключения API.</p>
+        </div>
+      </Panel>
+    </>
+  )
+}
+class Boundary extends Component<{ children: ReactNode }, { error: boolean }> {
+  state = { error: false }
+  static getDerivedStateFromError() {
+    return { error: true }
+  }
+  render() {
+    return this.state.error ? (
+      <main className="auth-page">
+        <Panel title="Не удалось отобразить страницу">
+          <div className="form">
+            <p className="subtitle">
+              Обновите страницу. Если ошибка повторяется, проверьте доступность API.
+            </p>
+            <button className="btn" onClick={() => window.location.reload()}>
+              Обновить
+            </button>
+          </div>
+        </Panel>
+      </main>
+    ) : (
+      this.props.children
+    )
+  }
+}
+export function App() {
+  useEffect(() => {
+    void bootstrapFx().catch(() => {})
+    const refresh = () => {
+      if (!document.hidden && $session.getState()) void bootstrapFx().catch(() => {})
+    }
+    const interval = setInterval(refresh, 30000)
+    window.addEventListener('focus', refresh)
+    return () => {
+      clearInterval(interval)
+      window.removeEventListener('focus', refresh)
+    }
+  }, [])
+  return (
+    <Boundary>
+      <BrowserRouter>
+        <Routes>
+          <Route path="/login" element={<AuthPage />} />
+          <Route path="/invite" element={<AuthPage invite />} />
+          <Route element={<Protected />}>
+            <Route element={<Shell />}>
+              <Route index element={<VpsListPage overview />} />
+              <Route path="projects" element={<ProjectsPage />} />
+              <Route path="projects/:projectId" element={<ProjectPage />} />
+              <Route path="projects/:projectId/:tab" element={<ProjectPage />} />
+              <Route path="applications" element={<ApplicationsPage />} />
+              <Route path="applications/:applicationId" element={<ApplicationPage />} />
+              <Route path="applications/:applicationId/:tab" element={<ApplicationPage />} />
+              <Route path="vps" element={<VpsListPage />} />
+              <Route path="vps/new" element={<AddVpsPage />} />
+              <Route path="vps/:id" element={<VpsDetailPage />} />
+              <Route path="vps/:id/:tab" element={<VpsDetailPage />} />
+              <Route path="profile" element={<ProfilePage />} />
+              {(['users', 'invitations', 'roles', 'memberships'] as const).map((section) => (
+                <Route
+                  path={section}
+                  key={section}
+                  element={<AccessPage key={section} section={section} />}
+                />
+              ))}
+              <Route path="observability" element={<ZonesPage />} />
+              <Route path="observability/:zoneId" element={<ZonePage />} />
+              <Route path="observability/:zoneId/:tab" element={<ZonePage />} />
+              <Route path="data" element={<DataPage />} />
+              <Route path="data/targets" element={<TargetsPage />} />
+              <Route path="data/:id" element={<DataClusterPage />} />
+              <Route path="data/:id/:tab" element={<DataClusterPage />} />
+              <Route path="secrets" element={<SecretsPage />} />
+              <Route path="secrets/new" element={<NewSecretPage />} />
+              <Route path="secrets/:id" element={<SecretPage />} />
+              <Route path="secrets/:id/:tab" element={<SecretPage />} />
+              <Route path="operations" element={<OperationsPage />} />
+              <Route path="operations/:id" element={<OperationPage />} />
+              {[
+                ['deployments', 'Деплои'],
+              ].map(([path, title]) => (
+                <Route key={path} path={path + '/*'} element={<Development title={title} />} />
+              ))}
+              <Route
+                path="*"
+                element={
+                  <>
+                    <Heading title="Страница не найдена" />
+                    <Link className="text-link" to="/">
+                      На главную
+                    </Link>
+                  </>
+                }
+              />
+            </Route>
+          </Route>
+        </Routes>
+      </BrowserRouter>
+    </Boundary>
+  )
+}

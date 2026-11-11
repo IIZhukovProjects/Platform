@@ -3,11 +3,30 @@ map $http_upgrade $connection_upgrade {
     '' close;
 }
 
+# Swagger uses an inline initializer and the upstream's pinned CDN bundle.
+# The application itself only executes scripts served by this origin.
+map $request_uri $platform_csp {
+    default "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws://$http_host wss://$http_host; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+    ~^/api/v1/docs(?:[/?]|$) "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+}
+
 server {
     listen 80;
     server_name _;
     root /usr/share/nginx/html;
     index index.html;
+    server_tokens off;
+    absolute_redirect off;
+    proxy_hide_header Cache-Control;
+    proxy_hide_header Referrer-Policy;
+    proxy_hide_header X-Content-Type-Options;
+    add_header Content-Security-Policy $platform_csp always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header X-Frame-Options DENY always;
+    add_header Referrer-Policy no-referrer always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+    add_header Cache-Control "no-store" always;
+
 
     # Docker DNS resolves the API again after container recreation.
     resolver 127.0.0.11 valid=10s ipv6=off;
@@ -16,6 +35,37 @@ server {
     location = /healthz {
         access_log off;
         return 200 'ok';
+    }
+
+    location ~ (^|/)\.(?!well-known(?:/|$)) {
+        return 404;
+    }
+
+    # Session cookies are scoped to /api/v1. Serve docs beneath that path so
+    # the browser sends its existing session without widening the cookie scope.
+    location = /docs { return 302 /api/v1/docs; }
+    location = /docs/ { return 302 /api/v1/docs; }
+    location = /openapi.json { return 302 /api/v1/openapi.json; }
+    location ~ ^/docs/ { return 302 /api/v1$request_uri; }
+
+    location = /_platform_docs_session {
+        internal;
+        proxy_pass http://$api_upstream/api/v1/session;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Cookie $http_cookie;
+        proxy_set_header Host $host;
+    }
+
+    location ~ ^/api/v1/(docs(?:/.*)?|openapi\.json)$ {
+        auth_request /_platform_docs_session;
+        rewrite ^/api/v1/(.*)$ /$1 break;
+        proxy_pass http://$api_upstream$uri$is_args$args;
+        proxy_set_header Host $host;
+        proxy_set_header Cookie $http_cookie;
+        proxy_hide_header Cache-Control;
+        proxy_hide_header Referrer-Policy;
+        proxy_hide_header X-Content-Type-Options;
     }
 
     location ~ ^/(api(?:/|$)|docs(?:/|$)|openapi\.json$|readyz$) {
