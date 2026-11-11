@@ -1,8 +1,8 @@
 """data domain models; no HTTP or mock dependencies."""
 from __future__ import annotations
-from typing import Annotated, Literal
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, SecretStr, model_validator
-from platform_backend.common.models import Count, Error, Health, Id, MissingMetric, Model, OperationStatus, Ratio
+from typing import Literal
+from pydantic import AwareDatetime, JsonValue, model_validator
+from platform_backend.common.models import Count, Error, Id, Model
 
 
 class BackupLastVerification(Model):
@@ -320,3 +320,12 @@ class Transfer(Model):
     expiresAt: AwareDatetime
     operationId: str | None
     error: Error | None
+
+from .catalog import (Cluster as Cluster, Connection as Connection, Resource as Resource, Scope as Scope, AccessJob as AccessJob, InfraJob as InfraJob, DataAudit as DataAudit, PlacementPlan as PlacementPlan, BackupDestination as BackupDestination, ClusterBackupPolicy as ClusterBackupPolicy, ClusterBackup as ClusterBackup, BackupCopyState as BackupCopyState)
+
+from .catalog import DataResult as DataResult, ResultColumn as ResultColumn
+
+from .infrastructure_models import (NodeAssignment as NodeAssignment, DeploymentPlan as DeploymentPlan, InfrastructureJob as InfrastructureJob, BackupTarget as BackupTarget, BackupPolicy as BackupPolicy, BackupArtifact as BackupArtifact, ResourceGrant as ResourceGrant)
+
+from .catalog import Name as _CatalogName
+CatalogName = _CatalogName

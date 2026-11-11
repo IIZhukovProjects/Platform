@@ -1,0 +1,381 @@
+{
+  "DataConnection": {
+    "id": "conn_pg",
+    "kind": "postgresql",
+    "name": "db-01",
+    "integrationId": null,
+    "vpsId": "vps_db01",
+    "status": "available",
+    "config": {
+      "host": "10.0.0.12",
+      "port": 5432,
+      "version": "16.8",
+      "tlsMode": "verify-full",
+      "credentialRef": "cred_pgadmin"
+    },
+    "capabilities": [
+      "database.create",
+      "role.create",
+      "query.read",
+      "backup",
+      "restore"
+    ],
+    "lastCheckedAt": "2026-11-03T00:24:00Z",
+    "error": null,
+    "revision": 2,
+    "allowedActions": [
+      "connection.read",
+      "connection.check"
+    ]
+  },
+  "DataResource": {
+    "id": "res_db",
+    "kind": "postgresql-database",
+    "connectionId": "conn_pg",
+    "name": "lectify_prod",
+    "projectId": "prj_lectify",
+    "environmentId": "env_prod",
+    "lifecycle": "managed",
+    "status": "available",
+    "bindingIds": [
+      "rb_db"
+    ],
+    "size": {
+      "bytes": 1331439861,
+      "kind": "measured",
+      "measuredAt": "2026-11-03T00:24:00Z",
+      "source": "pg_database_size"
+    },
+    "details": {
+      "encoding": "UTF8",
+      "collation": "C.UTF-8",
+      "schemaCount": 1,
+      "tableCount": 4,
+      "activeConnections": 8,
+      "connectionLimit": 100,
+      "ownerRoleId": "dbrole_owner"
+    },
+    "backupPolicy": {
+      "enabled": true,
+      "schedule": "0 0 * * *",
+      "timezone": "UTC",
+      "retentionDays": 7,
+      "lastSuccessfulBackupId": "backup_1",
+      "lastRestoreTestAt": "2026-11-03T00:24:00Z"
+    },
+    "observation": {
+      "observedAt": "2026-11-03T00:24:00Z",
+      "freshness": "fresh",
+      "staleAfterSeconds": 60,
+      "source": "host-poll"
+    },
+    "revision": 5,
+    "allowedActions": [
+      "resource.read",
+      "database.query",
+      "backup.create",
+      "access.create"
+    ]
+  },
+  "S3ResourceExample": {
+    "id": "res_assets",
+    "kind": "s3-bucket",
+    "connectionId": "conn_s3",
+    "name": "lectify-assets",
+    "projectId": "prj_lectify",
+    "environmentId": "env_prod",
+    "lifecycle": "managed",
+    "status": "available",
+    "bindingIds": [
+      "rb_assets"
+    ],
+    "size": {
+      "bytes": 5153960755,
+      "kind": "estimate",
+      "measuredAt": "2026-11-03T00:24:00Z",
+      "source": "provider-inventory"
+    },
+    "details": {
+      "region": "ru-1",
+      "endpoint": "https://s3.example.com",
+      "access": "private",
+      "versioning": "enabled",
+      "lifecycleRules": [
+        {
+          "id": "expire-temp",
+          "prefix": "tmp/",
+          "expirationDays": 7
+        }
+      ],
+      "objectCountEstimate": 12400
+    },
+    "backupPolicy": {
+      "enabled": false,
+      "schedule": null,
+      "timezone": "UTC",
+      "retentionDays": null,
+      "lastSuccessfulBackupId": null,
+      "lastRestoreTestAt": null
+    },
+    "observation": {
+      "observedAt": "2026-11-03T00:24:00Z",
+      "freshness": "fresh",
+      "staleAfterSeconds": 60,
+      "source": "host-poll"
+    },
+    "revision": 2,
+    "allowedActions": [
+      "resource.read",
+      "object.list",
+      "object.upload"
+    ]
+  },
+  "ResourceBinding": {
+    "id": "rb_db",
+    "resourceId": "res_db",
+    "applicationId": "app_lectify",
+    "environmentId": "env_prod",
+    "serviceIds": [
+      "svc_api"
+    ],
+    "key": "database",
+    "accessGrantIds": [
+      "grant_runtime"
+    ],
+    "status": "active",
+    "createdAt": "2026-11-03T00:24:00Z",
+    "revision": 2,
+    "allowedActions": [
+      "binding.read",
+      "binding.update"
+    ]
+  },
+  "AccessGrant": {
+    "id": "grant_runtime",
+    "resourceId": "res_db",
+    "kind": "postgresql-role",
+    "principal": {
+      "id": "dbrole_runtime",
+      "name": "lectify_runtime",
+      "login": true
+    },
+    "purpose": "runtime",
+    "permissions": [
+      {
+        "scope": "database",
+        "name": "lectify_prod",
+        "actions": [
+          "CONNECT"
+        ]
+      },
+      {
+        "scope": "schema",
+        "name": "public",
+        "actions": [
+          "USAGE"
+        ]
+      },
+      {
+        "scope": "table",
+        "name": "public.*",
+        "actions": [
+          "SELECT",
+          "INSERT",
+          "UPDATE",
+          "DELETE"
+        ]
+      }
+    ],
+    "serviceIds": [
+      "svc_api"
+    ],
+    "secretId": "secret_db",
+    "status": "active",
+    "expiresAt": null,
+    "lastRotatedAt": "2026-11-03T00:24:00Z",
+    "createdAt": "2026-11-03T00:24:00Z",
+    "revision": 2,
+    "allowedActions": [
+      "access.read",
+      "access.revoke",
+      "access.rotate"
+    ]
+  },
+  "DatabaseSchema": {
+    "id": "schema_public",
+    "resourceId": "res_db",
+    "name": "public",
+    "ownerRoleName": "lectify_owner",
+    "tableCount": 4,
+    "allowedActions": [
+      "schema.read"
+    ]
+  },
+  "DatabaseTable": {
+    "id": "table_users",
+    "resourceId": "res_db",
+    "schemaId": "schema_public",
+    "name": "users",
+    "kind": "table",
+    "estimatedRowCount": 1200,
+    "sizeBytes": 655360,
+    "columns": [
+      {
+        "name": "id",
+        "dataType": "uuid",
+        "nullable": false,
+        "defaultExpression": "gen_random_uuid()",
+        "primaryKey": true,
+        "ordinal": 1
+      },
+      {
+        "name": "email",
+        "dataType": "text",
+        "nullable": false,
+        "defaultExpression": null,
+        "primaryKey": false,
+        "ordinal": 2
+      },
+      {
+        "name": "created_at",
+        "dataType": "timestamptz",
+        "nullable": false,
+        "defaultExpression": "now()",
+        "primaryKey": false,
+        "ordinal": 3
+      }
+    ],
+    "indexes": [
+      {
+        "name": "users_pkey",
+        "columns": [
+          "id"
+        ],
+        "unique": true,
+        "method": "btree",
+        "definition": "CREATE UNIQUE INDEX users_pkey ON public.users USING btree (id)"
+      }
+    ],
+    "observation": {
+      "observedAt": "2026-11-03T00:24:00Z",
+      "freshness": "fresh",
+      "staleAfterSeconds": 60,
+      "source": "host-poll"
+    },
+    "allowedActions": [
+      "table.read",
+      "table.rows.read"
+    ]
+  },
+  "QueryResult": {
+    "id": "query_1",
+    "resourceId": "res_db",
+    "status": "succeeded",
+    "columns": [
+      {
+        "name": "id",
+        "dataType": "uuid"
+      },
+      {
+        "name": "balance",
+        "dataType": "numeric"
+      },
+      {
+        "name": "payload",
+        "dataType": "jsonb"
+      }
+    ],
+    "rows": [
+      [
+        "ba717153-1748-4f19-bb11-4579ea872013",
+        "1234567890.123456789",
+        {
+          "theme": "light"
+        }
+      ]
+    ],
+    "rowCount": 1,
+    "limit": 100,
+    "truncated": false,
+    "page": {
+      "nextCursor": null,
+      "hasMore": false
+    },
+    "durationMs": 12,
+    "executedAt": "2026-11-03T00:24:00Z",
+    "readOnly": true,
+    "timeoutMs": 5000,
+    "exportAvailable": true,
+    "warnings": [],
+    "error": null
+  },
+  "S3Entry": {
+    "id": "obj_manifest",
+    "resourceId": "res_assets",
+    "kind": "object",
+    "key": "manifest.json",
+    "versionId": "ver_12",
+    "sizeBytes": 2458,
+    "contentType": "application/json",
+    "etag": "d41d8cd98f00b204e9800998ecf8427e",
+    "lastModifiedAt": "2026-11-03T00:24:00Z",
+    "storageClass": "STANDARD",
+    "metadata": {
+      "uploaded-by": "platform"
+    },
+    "checksum": {
+      "algorithm": "sha256",
+      "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "isLatest": true,
+    "allowedActions": [
+      "object.read",
+      "object.download"
+    ]
+  },
+  "Transfer": {
+    "id": "transfer_1",
+    "kind": "upload",
+    "resourceId": "res_assets",
+    "key": "avatars/alex.png",
+    "status": "awaiting-upload",
+    "method": "PUT",
+    "url": "https://s3.example.com/upload/example-signed-request",
+    "requiredHeaders": {
+      "Content-Type": "image/png"
+    },
+    "sizeLimitBytes": 10485760,
+    "multipart": null,
+    "expiresAt": "2026-11-03T00:29:00Z",
+    "operationId": null,
+    "error": null
+  },
+  "Backup": {
+    "id": "backup_1",
+    "resourceId": "res_db",
+    "connectionId": "conn_pg",
+    "name": "backup-20261103-0049",
+    "scope": "database-logical",
+    "method": "pg_dump",
+    "status": "succeeded",
+    "operationId": "op_backup1",
+    "artifactId": "artifact_backup1",
+    "sizeBytes": 260046848,
+    "checksum": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "startedAt": "2026-11-03T00:24:00Z",
+    "finishedAt": "2026-11-03T00:24:24Z",
+    "durationMs": 24000,
+    "expiresAt": "2026-11-10T00:24:24Z",
+    "restorable": true,
+    "lastVerification": {
+      "status": "passed",
+      "verifiedAt": "2026-11-03T00:24:00Z",
+      "restoreOperationId": "op_restore_test"
+    },
+    "error": null,
+    "allowedActions": [
+      "backup.read",
+      "backup.restore"
+    ]
+  }
+}

@@ -1,0 +1,134 @@
+"""Typed calls to the existing VPS-agent, with durable task IDs and fencing."""
+
+import base64
+import hashlib
+import json
+import time
+import httpx
+from platform_backend.modules.vps.service import agent_client, require_host
+from platform_backend.common.errors import DomainError
+
+
+class AgentTasks:
+    def __init__(self, store):
+        self.store = store
+
+    def client(self, vps):
+        return agent_client(self.store, require_host(self.store, vps))
+
+    def call(self, node, action, payload, context, step, *, feature=None):
+        context.check()
+        identity = (
+            "dt_"
+            + hashlib.sha256(
+                (
+                    context.job["id"]
+                    + step
+                    + node.instanceId
+                    + str(context.job["fence"])
+                ).encode()
+            ).hexdigest()[:48]
+        )
+        request = {
+            "taskId": identity,
+            "instanceId": node.instanceId,
+            "fence": context.job["generation"] * 1000000 + context.job["fence"],
+            "action": action,
+            "payload": json.dumps(payload),
+        }
+        client = self.client(node.vpsId)
+        try:
+            try:
+                capabilities = client.request("GET", "/v1/data/capabilities")
+            except Exception as exc:
+                if getattr(exc, "status_code", None) == 404:
+                    raise DomainError(
+                        "unavailable",
+                        "Upgrade the existing VPS-agent: data API v1 is required",
+                    ) from None
+                raise
+            if capabilities.get("version") != 1:
+                raise DomainError(
+                    "unavailable", "Unsupported VPS-agent data API version"
+                )
+            if feature and feature not in capabilities.get("features", ()):
+                raise DomainError(
+                    "unavailable", "Upgrade the VPS agent to enable " + feature
+                )
+            data = client.request("POST", "/v1/data/tasks", request)
+            deadline = time.monotonic() + 7200
+            while data["status"] in ("queued", "running"):
+                context.check()
+                if time.monotonic() > deadline:
+                    raise DomainError(
+                        "unavailable", "Agent data task timed out; inspect before retry"
+                    )
+                time.sleep(0.3)
+                data = client.request("GET", "/v1/data/tasks/" + identity)
+            if data["status"] != "succeeded":
+                raise DomainError(
+                    "unavailable",
+                    "Agent data task did not succeed; inspect infrastructure history",
+                )
+            return data["result"]
+        finally:
+            client.close()
+
+    def _http(self, vps):
+        host = require_host(self.store, vps)
+        public = json.loads(host["public"])
+        token = self.store.decrypt(host["credential"])["agent_token"]
+        return httpx.Client(
+            base_url=public["agentUrl"],
+            headers={"Authorization": "Bearer " + token},
+            timeout=60,
+            trust_env=False,
+            follow_redirects=False,
+        )
+
+    def upload(self, target, backup, index, data, restore=False):
+        prefix = (
+            "/v1/data/restore-inputs/" + backup
+            if restore
+            else "/v1/data/artifacts/" + target.directory + "/" + backup
+        )
+        with self._http(target.vpsId) as client:
+            response = client.put(
+                prefix + "/chunks/" + str(index),
+                json={
+                    "contentBase64": base64.b64encode(data).decode(),
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                },
+            )
+            response.raise_for_status()
+
+    def publish(self, target, backup, chunks, restore=False):
+        path = (
+            "/v1/data/restore-inputs/" + backup
+            if restore
+            else "/v1/data/artifacts/" + target.directory + "/" + backup
+        )
+        with self._http(target.vpsId) as client:
+            response = client.post(path + "/publish", json={"chunks": chunks})
+            response.raise_for_status()
+
+    def read(self, target, backup, index):
+        with self._http(target.vpsId) as client:
+            response = client.get(
+                f"/v1/data/artifacts/{target.directory}/{backup}/chunks/{index}"
+            )
+            response.raise_for_status()
+            if len(response.content) > 4 * 1024 * 1024 + 64:
+                raise DomainError("unavailable", "Backup chunk exceeds size limit")
+            return response.content
+
+    def remove(self, target, backup):
+        with self._http(target.vpsId) as client:
+            response = client.delete(f"/v1/data/artifacts/{target.directory}/{backup}")
+            response.raise_for_status()
+
+    def export(self, node, snapshot):
+        with self._http(node.vpsId) as client:
+            with client.stream("GET", "/v1/data/exports/" + snapshot) as response:
+                response.raise_for_status()
+                yield from response.iter_bytes(4 * 1024 * 1024)

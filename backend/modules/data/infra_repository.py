@@ -1,0 +1,293 @@
+"""Data infrastructure metadata and leases; encrypted requests stay private."""
+
+from contextlib import contextmanager
+import json
+import time
+from sqlalchemy import (
+    Table,
+    Column,
+    String,
+    Text,
+    ForeignKey,
+    select,
+    insert,
+    update,
+    delete,
+)
+from platform_backend.infrastructure.database import metadata
+from platform_backend.common.errors import DomainError
+from .repository import DataRepository, infra_jobs, now
+from .models import (
+    NodeAssignment,
+    DeploymentPlan,
+    InfrastructureJob,
+    BackupTarget,
+    BackupPolicy,
+    BackupArtifact,
+    ResourceGrant,
+)
+
+
+def table(name, *columns):
+    return Table(
+        name,
+        metadata,
+        Column("id", String, primary_key=True),
+        Column("payload", Text, nullable=False),
+        *columns,
+    )
+
+
+plans = table(
+    "data_deployment_plans",
+    Column("cluster_id", ForeignKey("data_clusters.id"), nullable=False),
+)
+nodes = table(
+    "data_nodes",
+    Column("cluster_id", ForeignKey("data_clusters.id"), nullable=False),
+    Column("vps_id", ForeignKey("control_hosts.id"), nullable=False),
+)
+targets = table(
+    "data_backup_targets",
+    Column("vps_id", ForeignKey("control_hosts.id"), nullable=True),
+    Column("resource_id", ForeignKey("data_resources.id"), nullable=True),
+)
+policies = table(
+    "data_backup_policies",
+    Column("cluster_id", ForeignKey("data_clusters.id"), nullable=False, unique=True),
+)
+backups = table(
+    "data_backup_artifacts",
+    Column("cluster_id", ForeignKey("data_clusters.id"), nullable=False),
+)
+grants = table(
+    "data_resource_grants",
+    Column("resource_id", ForeignKey("data_resources.id"), nullable=False),
+)
+TABLES = [plans, nodes, targets, policies, backups, grants]
+ENTITIES = {
+    "plans": (plans, DeploymentPlan),
+    "nodes": (nodes, NodeAssignment),
+    "targets": (targets, BackupTarget),
+    "policies": (policies, BackupPolicy),
+    "backups": (backups, BackupArtifact),
+    "grants": (grants, ResourceGrant),
+}
+
+
+def public_job(data):
+    return InfrastructureJob.model_validate(
+        {k: v for k, v in data.items() if k in InfrastructureJob.model_fields}
+    )
+
+
+class InfrastructureRecords:
+    def __init__(self, records):
+        self.catalog = records
+        self.connection = records.connection
+
+    def all(self, kind):
+        table, model = ENTITIES[kind]
+        return [
+            model.model_validate_json(p)
+            for p in self.connection.execute(select(table.c.payload)).scalars()
+        ]
+
+    def one(self, kind, id):
+        table, model = ENTITIES[kind]
+        p = self.connection.execute(
+            select(table.c.payload).where(table.c.id == id)
+        ).scalar_one_or_none()
+        if p is None:
+            raise DomainError("not_found", "Infrastructure resource not found")
+        return model.model_validate_json(p)
+
+    def save(self, kind, model, new=False):
+        table, _ = ENTITIES[kind]
+        values = {"payload": model.model_dump_json()}
+        for column, field in (
+            ("cluster_id", "clusterId"),
+            ("vps_id", "vpsId"),
+            ("resource_id", "resourceId"),
+        ):
+            if column in table.c:
+                values[column] = getattr(model, field)
+        stmt = (
+            insert(table).values(id=model.id)
+            if new
+            else update(table).where(table.c.id == model.id)
+        )
+        self.connection.execute(stmt.values(**values))
+        return model
+
+    def remove(self, kind, id):
+        self.connection.execute(
+            delete(ENTITIES[kind][0]).where(ENTITIES[kind][0].c.id == id)
+        )
+
+    def jobs(self, statuses=None, cluster_id=None):
+        query = select(infra_jobs.c.payload)
+        if statuses:
+            query = query.where(infra_jobs.c.status.in_(statuses))
+        if cluster_id:
+            query = query.where(infra_jobs.c.cluster_id == cluster_id)
+        return [json.loads(p) for p in self.connection.execute(query).scalars()]
+
+    def by_key(self, key):
+        payload = self.connection.execute(
+            select(infra_jobs.c.payload)
+            .where(infra_jobs.c.payload.contains('"idem": "' + key + '"'))
+            .limit(1)
+        ).scalar_one_or_none()
+        return json.loads(payload) if payload else None
+
+    def job(self, id):
+        p = self.connection.execute(
+            select(infra_jobs.c.payload).where(infra_jobs.c.id == id)
+        ).scalar_one_or_none()
+        if p is None:
+            raise DomainError("not_found", "Infrastructure job not found")
+        return json.loads(p)
+
+    def save_job(self, data, new=False):
+        values = {"payload": json.dumps(data), "status": data["status"]}
+        stmt = (
+            insert(infra_jobs).values(id=data["id"], cluster_id=data["clusterId"])
+            if new
+            else update(infra_jobs).where(infra_jobs.c.id == data["id"])
+        )
+        self.connection.execute(stmt.values(**values))
+
+
+class InfrastructureRepository:
+    def __init__(self, engine):
+        self.catalog = DataRepository(engine)
+        self.engine = engine
+
+    @contextmanager
+    def transaction(self):
+        with self.catalog.transaction() as records:
+            yield InfrastructureRecords(records)
+
+    def claim(self, owner):
+        with self.transaction() as records:
+            jobs = sorted(
+                records.jobs(statuses=("queued", "running", "outcome-unknown")),
+                key=lambda j: j["requestedAt"],
+            )
+            for job in jobs:
+                if job["status"] == "running" and job.get("lease", 0) < time.time():
+                    job.update(
+                        status="failed"
+                        if job["action"] in ("backup", "copy-backup", "observe")
+                        else "outcome-unknown",
+                        error="Infrastructure worker lease expired; operation did not finish",
+                        finishedAt=now().isoformat(),
+                    )
+                    records.save_job(job)
+            for job in jobs:
+                if job["status"] != "queued":
+                    continue
+                if any(
+                    j["clusterId"] == job["clusterId"]
+                    and j["status"] in ("running", "outcome-unknown")
+                    for j in jobs
+                ):
+                    continue
+                job.update(
+                    status="running",
+                    owner=owner,
+                    fence=job.get("fence", 0) + 1,
+                    lease=time.time() + 90,
+                )
+                records.save_job(job)
+                return job
+        return None
+
+    def heartbeat(self, claim):
+        with self.transaction() as records:
+            job = records.job(claim["id"])
+            if (
+                job.get("owner") != claim["owner"]
+                or job.get("fence") != claim["fence"]
+                or job["status"] != "running"
+                or job.get("lease", 0) < time.time()
+            ):
+                return False
+            job["lease"] = time.time() + 90
+            records.save_job(job)
+            return True
+
+    def checkpoint(self, claim, encrypted):
+        with self.transaction() as records:
+            job = records.job(claim["id"])
+            if (
+                job.get("owner") != claim["owner"]
+                or job.get("fence") != claim["fence"]
+                or job["status"] != "running"
+                or job.get("lease", 0) < time.time()
+            ):
+                raise DomainError("conflict", "Infrastructure lease lost")
+            job["request"] = encrypted
+            records.save_job(job)
+
+    def finish(self, claim, status, error=None):
+        with self.transaction() as records:
+            job = records.job(claim["id"])
+            if (
+                job.get("owner") != claim["owner"]
+                or job.get("fence") != claim["fence"]
+                or job["status"] != "running"
+                or job.get("lease", 0) < time.time()
+            ):
+                return False
+            if status != "succeeded" and job["action"] in ("apply", "restore"):
+                cluster = records.catalog.one("clusters", job["clusterId"])
+                records.catalog.save(
+                    "clusters",
+                    cluster.model_copy(update={"phase": "failed", "updatedAt": now()}),
+                )
+            job.update(
+                status=status,
+                error=error,
+                finishedAt=now().isoformat(),
+                owner=None,
+                lease=0,
+            )
+            records.save_job(job)
+            if job["actorId"] != "service:observe":
+                records.catalog.event(
+                    job["actorId"], job["clusterId"], "infra." + status, job["id"]
+                )
+            return True
+
+    def cleanup_observations(self):
+        from datetime import timedelta
+        from sqlalchemy import cast, JSON, func
+
+        with self.transaction() as records:
+            payload = infra_jobs.c.payload
+            if self.engine.dialect.name == "postgresql":
+                document = cast(payload, JSON)
+                actor = document.op("->>")("actorId")
+                requested = document.op("->>")("requestedAt")
+            else:
+                actor = func.json_extract(payload, "$.actorId")
+                requested = func.json_extract(payload, "$.requestedAt")
+            ids = (
+                records.connection.execute(
+                    select(infra_jobs.c.id)
+                    .where(
+                        infra_jobs.c.status.in_(["succeeded", "failed", "cancelled"]),
+                        actor == "service:observe",
+                        requested < (now() - timedelta(hours=1)).isoformat(),
+                    )
+                    .limit(2000)
+                )
+                .scalars()
+                .all()
+            )
+            if ids:
+                records.connection.execute(
+                    delete(infra_jobs).where(infra_jobs.c.id.in_(ids))
+                )

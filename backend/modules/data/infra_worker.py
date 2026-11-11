@@ -1,0 +1,138 @@
+"""Infrastructure queue runner. Leases fence orchestration and agent tasks."""
+
+import threading
+import time
+from contextlib import contextmanager
+from uuid import uuid4
+from platform_backend.common.errors import DomainError
+
+
+class Context:
+    def __init__(self, service, job, cancelled):
+        self.service = service
+        self.job = job
+        self.cancelled = cancelled
+        self.request = service.store.decrypt(job["request"])
+        if self.request.pop("jobId", None) != job["id"]:
+            raise DomainError("unavailable", "Invalid infrastructure request context")
+
+    def check(self):
+        if self.cancelled.is_set():
+            raise DomainError("conflict", "Infrastructure lease lost")
+
+    @contextmanager
+    def transaction(self):
+        self.check()
+        with self.service.repository.transaction() as records:
+            current = records.job(self.job["id"])
+            if (
+                current.get("owner") != self.job["owner"]
+                or current.get("fence") != self.job["fence"]
+                or current["status"] != "running"
+                or current.get("lease", 0) < time.time()
+            ):
+                raise DomainError("conflict", "Infrastructure lease lost")
+            yield records
+
+    def save(self):
+        self.check()
+        self.service.repository.checkpoint(
+            self.job,
+            self.service.store.encrypt({"jobId": self.job["id"], **self.request}),
+        )
+
+
+class InfrastructureWorker:
+    def __init__(self, service, principal_for, provisioner, backup_manager, owner=None):
+        self.service = service
+        self.repository = service.repository
+        self.principal_for = principal_for
+        self.provisioner = provisioner
+        self.backups = backup_manager
+        self.owner = owner or uuid4().hex
+        self.last_cleanup = 0
+        self.handlers = {
+            "apply": provisioner.apply,
+            "restore": backup_manager.restore,
+            "backup": backup_manager.backup,
+            "observe": provisioner.observe,
+            "stop": provisioner.stop,
+            "start": provisioner.start,
+            "decommission": provisioner.decommission,
+            "copy-backup": backup_manager.copy,
+            "delete-backup-copy": backup_manager.delete_copy,
+            "provision-resource": provisioner.provision_resource,
+            "create-grant": provisioner.create_grant,
+            "revoke-grant": provisioner.revoke_grant,
+        }
+
+    def tick(self):
+        if time.monotonic() - self.last_cleanup > 60:
+            self.repository.cleanup_observations()
+            self.last_cleanup = time.monotonic()
+        self.service.schedule()
+        job = self.repository.claim(self.owner)
+        if not job:
+            return False
+        stopped = threading.Event()
+        cancelled = threading.Event()
+
+        def heartbeat():
+            while not stopped.wait(3):
+                try:
+                    if not self.repository.heartbeat(job):
+                        cancelled.set()
+                        return
+                except Exception:
+                    cancelled.set()
+                    return
+
+        thread = threading.Thread(target=heartbeat, daemon=True)
+        thread.start()
+        attempted = False
+        try:
+            if (job["actorId"], job["action"]) in (
+                ("service:backup", "backup"),
+                ("service:observe", "observe"),
+            ):
+                from platform_backend.modules.identity.service import Principal
+
+                actor = Principal(job["actorId"], True)
+            else:
+                actor = self.principal_for(job["actorId"])
+            permission = {
+                "apply": "data.placement.approve",
+                "restore": "data.restore",
+                "backup": "data.backup.request",
+                "observe": "data.cluster.manage",
+                "stop": "data.cluster.manage",
+                "start": "data.cluster.manage",
+                "decommission": "data.cluster.delete",
+                "copy-backup": "data.backup.manage",
+                "delete-backup-copy": "data.backup.manage",
+                "provision-resource": "data.resource.manage",
+                "create-grant": "data.grants.manage",
+                "revoke-grant": "data.grants.manage",
+            }[job["action"]]
+            with self.repository.transaction() as records:
+                cluster = records.catalog.one("clusters", job["clusterId"])
+                self.service.data._require(actor, permission, cluster)
+            ctx = Context(self.service, job, cancelled)
+            attempted = True
+            self.handlers[job["action"]](ctx)
+            self.repository.finish(job, "succeeded")
+        except Exception as exc:
+            self.repository.finish(
+                job,
+                "outcome-unknown"
+                if attempted
+                and job["action"] not in ("backup", "copy-backup", "observe")
+                else "failed",
+                str(exc)
+                if isinstance(exc, DomainError)
+                else "Infrastructure operation did not finish; inspect nodes and reconcile before resuming",
+            )
+        finally:
+            stopped.set()
+            thread.join(timeout=4)
+        return True

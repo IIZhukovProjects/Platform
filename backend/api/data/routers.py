@@ -1,174 +1,213 @@
-"""HTTP resource contracts; pending control handlers are intentionally empty."""
-from __future__ import annotations
-from fastapi import APIRouter, Request, WebSocket
-from . import requests
+"""Current data HTTP API, shared by production and mock."""
 
-router = APIRouter(prefix="/api/v1", tags=['data'])
+from typing import Annotated
+from fastapi import APIRouter, Depends, Header, Request, Response, HTTPException, Query
+from platform_backend.modules.data.models import (
+    Cluster,
+    Connection,
+    Resource,
+    AccessJob,
+    DataAudit,
+    DataResult,
+)
+from . import requests as inputs
 
-@router.get('/data-connections')
-async def get_data_connections(request: Request):
-    pass
 
-@router.get('/data-connections/{id}')
-async def get_data_connections_id(request: Request, id: str):
-    pass
+def revision(value: Annotated[str, Header(alias="If-Match")]):
+    try:
+        number = int(value.strip('"'))
+        if number < 1:
+            raise ValueError()
+        return number
+    except ValueError:
+        raise HTTPException(422, "If-Match must contain a positive revision")
 
-@router.get('/resources')
-async def get_resources(request: Request):
-    pass
 
-@router.get('/resources/{id}')
-async def get_resources_id(request: Request, id: str):
-    pass
+Revision = Annotated[int, Depends(revision)]
+Key = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)]
 
-@router.get('/resource-bindings')
-async def get_resource_bindings(request: Request):
-    pass
 
-@router.get('/access-grants')
-async def get_access_grants(request: Request):
-    pass
+def create_router(service):
+    router = APIRouter(prefix="/api/v1", tags=["data"])
 
-@router.get('/resources/{id}/schemas')
-async def get_resources_id_schemas(request: Request, id: str):
-    pass
+    @router.get("/data-clusters", response_model=list[Cluster])
+    def clusters(request: Request):
+        return service.listing(request.state.principal, "clusters")
 
-@router.get('/schemas/{id}/tables')
-async def get_schemas_id_tables(request: Request, id: str):
-    pass
+    @router.post("/data-clusters", response_model=Cluster, status_code=201)
+    def create_cluster(body: inputs.CreateCluster, request: Request):
+        values = body.model_dump(exclude={"bindings"})
+        values["bindings"] = body.bindings
+        return service.create_cluster(request.state.principal, values)
 
-@router.get('/tables/{id}')
-async def get_tables_id(request: Request, id: str):
-    pass
+    @router.get("/data-clusters/{id}", response_model=Cluster)
+    def cluster(id: str, request: Request):
+        return service.get(request.state.principal, "clusters", id)
 
-@router.post('/tables/{id}/rows:read')
-async def post_tables_id_rows_read(request: Request, id: str, body: requests.PostTablesIdRowsReadInput):
-    pass
+    @router.patch("/data-clusters/{id}", response_model=Cluster)
+    def edit_cluster(
+        id: str, body: inputs.EditCluster, request: Request, revision: Revision
+    ):
+        return service.update(
+            request.state.principal,
+            "clusters",
+            id,
+            revision,
+            body.model_dump(exclude_none=True),
+        )
 
-@router.post('/resources/{id}/queries')
-async def post_resources_id_queries(request: Request, id: str, body: requests.PostResourcesIdQueriesInput):
-    pass
+    @router.delete("/data-clusters/{id}", status_code=204)
+    def archive_cluster(id: str, request: Request, revision: Revision):
+        service.archive(request.state.principal, "clusters", id, revision)
+        return Response(status_code=204)
 
-@router.post('/query-results/{id}/exports')
-async def post_query_results_id_exports(request: Request, id: str, body: requests.PostQueryResultsIdExportsInput):
-    pass
+    @router.put("/data-clusters/{id}/bindings", response_model=Cluster)
+    def cluster_bindings(
+        id: str, body: inputs.Bindings, request: Request, revision: Revision
+    ):
+        return service.update(
+            request.state.principal,
+            "clusters",
+            id,
+            revision,
+            {"bindings": body.bindings},
+        )
 
-@router.get('/query-results/{id}/cells')
-async def get_query_results_id_cells(request: Request, id: str):
-    pass
+    @router.get("/data-connections", response_model=list[Connection])
+    def connections(request: Request):
+        return service.listing(request.state.principal, "connections")
 
-@router.get('/resources/{id}/objects')
-async def get_resources_id_objects(request: Request, id: str):
-    pass
+    @router.post("/data-connections", response_model=Connection, status_code=201)
+    def create_connection(body: inputs.CreateConnection, request: Request):
+        return service.create_connection(request.state.principal, body.model_dump())
 
-@router.get('/resources/{id}/object')
-async def get_resources_id_object(request: Request, id: str):
-    pass
+    @router.get("/data-connections/{id}", response_model=Connection)
+    def connection(id: str, request: Request):
+        return service.get(request.state.principal, "connections", id)
 
-@router.post('/resources/{id}/downloads')
-async def post_resources_id_downloads(request: Request, id: str, body: requests.PostResourcesIdDownloadsInput):
-    pass
+    @router.patch("/data-connections/{id}", response_model=Connection)
+    def edit_connection(
+        id: str, body: inputs.EditConnection, request: Request, revision: Revision
+    ):
+        return service.update(
+            request.state.principal,
+            "connections",
+            id,
+            revision,
+            body.model_dump(exclude_none=True),
+        )
 
-@router.post('/resources/{id}/uploads')
-async def post_resources_id_uploads(request: Request, id: str, body: requests.PostResourcesIdUploadsInput):
-    pass
+    @router.get("/data-resources", response_model=list[Resource])
+    def resources(request: Request):
+        return service.listing(request.state.principal, "resources")
 
-@router.post('/transfers/{id}/parts')
-async def post_transfers_id_parts(request: Request, id: str, body: requests.PostTransfersIdPartsInput):
-    pass
+    @router.get("/data-clusters/{id}/resources", response_model=list[Resource])
+    def cluster_resources(id: str, request: Request):
+        service.get(request.state.principal, "clusters", id)
+        return service.listing(request.state.principal, "resources", id)
 
-@router.post('/transfers/{id}/complete')
-async def post_transfers_id_complete(request: Request, id: str, body: requests.PostTransfersIdCompleteInput):
-    pass
+    @router.post(
+        "/data-clusters/{id}/resources", response_model=Resource, status_code=201
+    )
+    def create_resource(id: str, body: inputs.CreateResource, request: Request):
+        values = body.model_dump(exclude={"bindings"})
+        values["bindings"] = body.bindings
+        return service.create_resource(request.state.principal, id, values)
 
-@router.post('/transfers/{id}/abort')
-async def post_transfers_id_abort(request: Request, id: str, body: requests.PostTransfersIdAbortInput):
-    pass
+    @router.get("/data-resources/{id}", response_model=Resource)
+    def resource(id: str, request: Request):
+        return service.get(request.state.principal, "resources", id)
 
-@router.get('/transfers/{id}')
-async def get_transfers_id(request: Request, id: str):
-    pass
+    @router.patch("/data-resources/{id}", response_model=Resource)
+    def edit_resource(
+        id: str, body: inputs.EditResource, request: Request, revision: Revision
+    ):
+        return service.update(
+            request.state.principal,
+            "resources",
+            id,
+            revision,
+            body.model_dump(exclude_unset=True),
+        )
 
-@router.post('/data-connections')
-async def post_data_connections(request: Request, body: requests.PostDataConnectionsInput):
-    pass
+    @router.put("/data-resources/{id}/bindings", response_model=Resource)
+    def resource_bindings(
+        id: str, body: inputs.Bindings, request: Request, revision: Revision
+    ):
+        return service.update(
+            request.state.principal,
+            "resources",
+            id,
+            revision,
+            {"bindings": body.bindings},
+        )
 
-@router.patch('/data-connections/{id}')
-async def patch_data_connections_id(request: Request, id: str, body: requests.PatchDataConnectionsIdInput):
-    pass
+    @router.delete("/data-resources/{id}", status_code=204)
+    def archive_resource(id: str, request: Request, revision: Revision):
+        service.archive(request.state.principal, "resources", id, revision)
+        return Response(status_code=204)
 
-@router.post('/data-connections/{id}/check')
-async def post_data_connections_id_check(request: Request, id: str, body: requests.PostDataConnectionsIdCheckInput):
-    pass
+    @router.post(
+        "/data-resources/{id}/queries", response_model=AccessJob, status_code=202
+    )
+    def query(id: str, body: inputs.Query, request: Request, key: Key):
+        return service.submit(
+            request.state.principal, id, "query", body.model_dump(by_alias=True), key
+        )
 
-@router.post('/resources')
-async def post_resources(request: Request, body: requests.PostResourcesInput):
-    pass
+    @router.post("/data-resources/{id}/rows", response_model=AccessJob, status_code=202)
+    def rows(id: str, body: inputs.Rows, request: Request, key: Key):
+        return service.submit(
+            request.state.principal, id, "rows", body.model_dump(by_alias=True), key
+        )
 
-@router.post('/resources/{id}/adopt')
-async def post_resources_id_adopt(request: Request, id: str, body: requests.PostResourcesIdAdoptInput):
-    pass
+    @router.post(
+        "/data-resources/{id}/row-mutations", response_model=AccessJob, status_code=202
+    )
+    def mutations(id: str, body: inputs.Mutations, request: Request, key: Key):
+        return service.submit(
+            request.state.principal,
+            id,
+            "mutations",
+            body.model_dump(by_alias=True),
+            key,
+        )
 
-@router.patch('/resources/{id}')
-async def patch_resources_id(request: Request, id: str, body: requests.PatchResourcesIdInput):
-    pass
+    @router.post(
+        "/data-resources/{id}/introspections", response_model=AccessJob, status_code=202
+    )
+    def introspect(id: str, request: Request, key: Key):
+        return service.submit(request.state.principal, id, "introspect", {}, key)
 
-@router.post('/resource-bindings')
-async def post_resource_bindings(request: Request, body: requests.PostResourceBindingsInput):
-    pass
+    @router.get("/data-access-jobs/{id}", response_model=AccessJob)
+    def job(id: str, request: Request):
+        return service.job(request.state.principal, id)
 
-@router.delete('/resource-bindings/{id}')
-async def delete_resource_bindings_id(request: Request, id: str, body: requests.DeleteResourceBindingsIdInput):
-    pass
+    @router.get("/data-access-jobs/{id}/result", response_model=DataResult)
+    def result(
+        id: str,
+        request: Request,
+        offset: Annotated[int, Query(ge=0)] = 0,
+        limit: Annotated[int, Query(ge=1, le=1000)] = 200,
+    ):
+        return service.job(
+            request.state.principal, id, result=True, offset=offset, limit=limit
+        )
 
-@router.post('/access-grants')
-async def post_access_grants(request: Request, body: requests.PostAccessGrantsInput):
-    pass
+    @router.post("/data-access-jobs/{id}/cancel", response_model=AccessJob)
+    def cancel(id: str, request: Request):
+        return service.cancel(request.state.principal, id)
 
-@router.post('/access-grants/{id}/rotate')
-async def post_access_grants_id_rotate(request: Request, id: str, body: requests.PostAccessGrantsIdRotateInput):
-    pass
+    @router.get("/data-audit-events", response_model=list[DataAudit])
+    def audit(request: Request):
+        return service.audit(request.state.principal)
 
-@router.post('/access-grants/{id}/revoke')
-async def post_access_grants_id_revoke(request: Request, id: str, body: requests.PostAccessGrantsIdRevokeInput):
-    pass
+    @router.get("/data-access-jobs/{id}/download")
+    async def download(id: str, request: Request):
+        return await request.app.state.data_transfer_proxy.download(request, id)
 
-@router.post('/resources/{id}/backups')
-async def post_resources_id_backups(request: Request, id: str, body: requests.PostResourcesIdBackupsInput):
-    pass
+    @router.put("/data-access-jobs/{id}/upload")
+    async def upload(id: str, request: Request):
+        return await request.app.state.data_transfer_proxy.upload(request, id)
 
-@router.post('/resources/{id}/deletion-plans')
-async def post_resources_id_deletion_plans(request: Request, id: str, body: requests.PostResourcesIdDeletionPlansInput):
-    pass
-
-@router.delete('/resources/{id}')
-async def delete_resources_id(request: Request, id: str, body: requests.DeleteResourcesIdInput):
-    pass
-
-@router.post('/resources/{id}/objects:delete-plan')
-async def post_resources_id_objects_delete_plan(request: Request, id: str, body: requests.PostResourcesIdObjectsDeletePlanInput):
-    pass
-
-@router.post('/resources/{id}/objects:delete')
-async def post_resources_id_objects_delete(request: Request, id: str, body: requests.PostResourcesIdObjectsDeleteInput):
-    pass
-
-@router.patch('/resource-bindings/{id}')
-async def patch_resource_bindings_id(request: Request, id: str, body: requests.PatchResourceBindingsIdInput):
-    pass
-
-@router.get('/backups')
-async def get_backups(request: Request):
-    pass
-
-@router.get('/backups/{id}')
-async def get_backups_id(request: Request, id: str):
-    pass
-
-@router.post('/backups/{id}/restore-plans')
-async def post_backups_id_restore_plans(request: Request, id: str, body: requests.PostBackupsIdRestorePlansInput):
-    pass
-
-@router.post('/backups/{id}/restores')
-async def post_backups_id_restores(request: Request, id: str, body: requests.PostBackupsIdRestoresInput):
-    pass
+    return router
