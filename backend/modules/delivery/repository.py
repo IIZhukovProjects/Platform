@@ -102,6 +102,12 @@ class Records:
             "needsAttention": False,
         }
 
+    def all_environments(self):
+        return [
+            json.loads(value)
+            for value in self.connection.scalars(select(environments.c.payload))
+        ]
+
     def save_environment(self, state):
         ident = state["id"]
         if self.one(environments, ident, required=False) is None:
@@ -186,7 +192,11 @@ class DeliveryRepository:
                         operation.update(
                             status="succeeded", error=None, result=state["active"]
                         )
-                        state.update(operationId=None, needsAttention=False)
+                        state.update(
+                            operationId=None,
+                            needsAttention=False,
+                            pendingReservations={},
+                        )
                     records.save_environment(state)
                 records.save(
                     jobs,
@@ -199,7 +209,7 @@ class DeliveryRepository:
             pending = select(jobs.c.id).where(jobs.c.status == "queued")
             if kinds == {"build"}:
                 pending = pending.where(jobs.c.environment.is_(None))
-            elif kinds == {"deploy", "rollback"}:
+            elif kinds == {"deploy", "rollback", "recover"}:
                 pending = pending.where(jobs.c.environment.is_not(None))
             elif kinds == set():
                 return None

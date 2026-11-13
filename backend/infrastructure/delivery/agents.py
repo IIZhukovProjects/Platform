@@ -34,17 +34,18 @@ class Agents:
             feature="delivery-v1",
         )
 
-    def verify(self, hosts):
+    def verify(self, hosts, *, rolling=False):
         for host in sorted(hosts):
             client = self.tasks.client(host)
             try:
                 result = client.request("GET", "/v1/data/capabilities")
-                if "delivery-v1" not in result.get("features", ()):
+                required = "delivery-rolling-v1" if rolling else "delivery-v1"
+                if required not in result.get("features", ()):
                     raise DomainError("conflict", "Upgrade agent on VPS " + host)
             finally:
                 client.close()
 
-    def docker_payload(self, component, env):
+    def docker_payload(self, component, env, resources=None):
         registry_file = os.environ.get("PLATFORM_DELIVERY_PULL_CREDENTIAL_FILE")
         value = {
             "image": component.image.reference,
@@ -55,6 +56,8 @@ class Agents:
             "port": component.httpPort,
             "dns": self.store.network()["mesh_hub_ip"],
         }
+        if resources is not None:
+            value.update(cpu=resources.cpuCores, memory=resources.memoryMiB * 1024**2)
         if registry_file:
             with open(registry_file) as file:
                 value["registry"] = json.load(file)

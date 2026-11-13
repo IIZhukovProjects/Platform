@@ -34,7 +34,7 @@ class DataTask(BaseModel):
     instanceId: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,90}$")
     fence: int = Field(ge=1)
     action: str = Field(
-        pattern=r"^(apply|inspect|stop|start|garage|snapshot|restore|remove-snapshot|postgres-sanitize|destroy|snapshot-journal|restore-journal|snapshot-history|restore-history|public-proxy|public-certificate|delivery-start|delivery-stop|delivery-command|delivery-gateway)$"
+        pattern=r"^(apply|inspect|stop|start|garage|snapshot|restore|remove-snapshot|postgres-sanitize|destroy|snapshot-journal|restore-journal|snapshot-history|restore-history|public-proxy|public-certificate|delivery-start|delivery-stop|delivery-restore|delivery-command|delivery-gateway)$"
     )
     payload: SecretStr
 
@@ -589,6 +589,7 @@ def install_data_routes(app, auth, settings):
             "features": [
                 "public-proxy-v1",
                 "delivery-v1",
+                "delivery-rolling-v1",
                 "bundles",
                 "bundle-volume-directories",
                 "bundle-group-writable-directories",

@@ -9,7 +9,7 @@ from platform_backend.modules.projects.models import Service
 from platform_backend.modules.projects.repository import now
 
 from .contracts import ActiveEnvironment, Manifest, Plan, TargetSettings
-from .planning import placement
+from .planning import ZERO, add, amount, fits, placement, subtract, workload_resources
 from .repository import identifier, jobs, plans, releases, snapshots
 
 
@@ -158,6 +158,53 @@ class Delivery:
                     "services", service, new=True, application_id=application, key=key
                 )
 
+    def reserved_capacity(self, records, hosts, environment, previous):
+        active, pending = {}, {}
+        previous_endpoints = []
+        for state in records.all_environments():
+            if state.get("active"):
+                deployed = ActiveEnvironment.model_validate(state["active"])
+                manifest = Manifest.model_validate(
+                    records.one(releases, deployed.releaseId)["manifest"]
+                )
+                kind = self.catalog.one("environments", state["id"]).kind
+                workloads = manifest.environments[kind].workloads
+                for endpoint in deployed.instances:
+                    resources = endpoint.resources or workload_resources(
+                        manifest.components[endpoint.component],
+                        workloads[endpoint.component],
+                    )
+                    active[endpoint.vpsId] = add(
+                        active.get(endpoint.vpsId, ZERO), amount(resources)
+                    )
+                    if state["id"] == environment:
+                        previous_endpoints.append(
+                            endpoint.model_copy(update={"resources": resources})
+                        )
+            if state["id"] != environment:
+                for host, quota in state.get("pendingReservations", {}).items():
+                    pending[host] = add(
+                        pending.get(host, ZERO),
+                        (quota["cpu"], quota["memory"], quota["disk"]),
+                    )
+        for host in hosts:
+            cpu, memory, disk = active.get(host.id, ZERO)
+            remaining = (
+                min(host.cpu, host.total_cpu - cpu)
+                if host.total_cpu is not None
+                else host.cpu,
+                min(host.memory, host.total_memory - memory)
+                if host.total_memory is not None
+                else host.memory,
+                host.disk - disk,
+            )
+            host.cpu, host.memory, host.disk = subtract(
+                remaining, pending.get(host.id, ZERO)
+            )
+        if previous:
+            previous = previous.model_copy(update={"instances": previous_endpoints})
+        return hosts, previous
+
     def context(self, actor, records, app, env, release, state):
         if release["applicationId"] != app.id:
             raise DomainError("not_found", "Release not found in application")
@@ -192,6 +239,7 @@ class Delivery:
         capacity, versions = self.dependencies.inspect(
             actor, app, env, manifest, declared, config, services
         )
+        capacity, previous = self.reserved_capacity(records, capacity, env.id, previous)
         return (
             manifest,
             declared,
@@ -236,7 +284,7 @@ class Delivery:
                 if state["active"]
                 else None
             )
-            errors, assignments, services, signature = [], [], {}, ""
+            errors, assignments, reservations, services, signature = [], [], {}, {}, ""
             try:
                 manifest, declared, _, previous, services, capacity, signature = (
                     self.context(actor, records, app, env, release, state)
@@ -255,7 +303,13 @@ class Delivery:
                             "conflict",
                             "Confirm PostgreSQL schema compatibility with both releases",
                         )
-                assignments = placement(manifest, declared, capacity)
+                assignments, reservations = placement(
+                    manifest,
+                    declared,
+                    capacity,
+                    previous.instances if previous else (),
+                    include_reservations=True,
+                )
             except DomainError as exc:
                 errors.append(str(exc))
             plan = Plan(
@@ -269,6 +323,7 @@ class Delivery:
                 previous=previous,
                 placement=assignments,
                 services=services,
+                reservations=reservations,
                 errors=errors,
                 expiresAt=time.time() + 600,
                 rollback=rollback,
@@ -310,13 +365,23 @@ class Delivery:
             if plan.errors or plan.expiresAt <= time.time():
                 raise DomainError("conflict", "Create a new deployable plan")
             release = records.one(releases, plan.releaseId)
-            if (
-                self.context(actor, records, app, env, release, state)[-1]
-                != plan.fingerprint
-            ):
+            _, _, _, _, _, capacity, signature = self.context(
+                actor, records, app, env, release, state
+            )
+            if signature != plan.fingerprint:
                 raise DomainError(
                     "revision_mismatch", "Environment inputs changed; create a new plan"
                 )
+            capacity = {
+                host.id: (host.cpu, host.memory, host.disk) for host in capacity
+            }
+            for host, quota in plan.reservations.items():
+                if not fits(
+                    (quota.cpu, quota.memory, quota.disk), capacity.get(host, ZERO)
+                ):
+                    raise DomainError(
+                        "conflict", "VPS quotas changed; create a new deployment plan"
+                    )
             operation = records.queue(
                 app.id,
                 actor.user_id,
@@ -324,6 +389,50 @@ class Delivery:
                 {"planId": plan.id},
                 idem,
                 env.id,
+            )
+            operation["sequence"] = state.get("sequence", 0) + 1
+            records.save(jobs, operation["id"], operation)
+            state.update(
+                operationId=operation["id"],
+                sequence=operation["sequence"],
+                pendingReservations={
+                    host: quota.model_dump()
+                    for host, quota in plan.reservations.items()
+                },
+            )
+            records.save_environment(state)
+            return operation
+
+    def recover(self, actor, application, identity, key):
+        self.app(actor, application, "application.deploy")
+        idem = fingerprint([actor.user_id, application, identity, "recover", key])
+        with self.repository.transaction(write=True) as records:
+            existing = records.by_key(idem)
+            if existing:
+                return existing
+            failed = records.one(jobs, identity)
+            if failed["applicationId"] != application or not failed["environmentId"]:
+                raise DomainError("not_found", "Deployment operation not found")
+            environment = failed["environmentId"]
+            state = records.environment(environment)
+            if (
+                failed["status"] != "needs_attention"
+                or not state["needsAttention"]
+                or state["operationId"] != identity
+            ):
+                raise DomainError("conflict", "Operation does not require recovery")
+            original = (
+                failed["request"]["operationId"]
+                if failed["kind"] == "recover"
+                else identity
+            )
+            operation = records.queue(
+                application,
+                actor.user_id,
+                "recover",
+                {"operationId": original},
+                idem,
+                environment,
             )
             operation["sequence"] = state.get("sequence", 0) + 1
             records.save(jobs, operation["id"], operation)

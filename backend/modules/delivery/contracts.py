@@ -67,9 +67,16 @@ class Placement(Model):
     datacenters: int = Field(ge=1, le=32)
 
 
+class WorkloadResources(Model):
+    cpuCores: float = Field(gt=0, le=64)
+    memoryMiB: int = Field(ge=16, le=65536)
+    diskMiB: int = Field(gt=0, le=16777216)
+
+
 class Workload(Model):
     instances: int = Field(ge=1, le=128)
     placement: Placement
+    resources: WorkloadResources | None = None
 
     @model_validator(mode="after")
     def feasible(self):
@@ -125,6 +132,8 @@ class ReplicaPlacement(Model):
     component: Key
     vpsId: str
     ordinal: int
+    replaces: str | None = None
+    resources: WorkloadResources | None = None
 
 
 class Endpoint(Model):
@@ -136,6 +145,8 @@ class Endpoint(Model):
     port: Port
     releaseId: str
     image: Image
+    resources: WorkloadResources | None = None
+    containerPort: Port | None = None
 
 
 class Gateway(Model):
@@ -151,6 +162,12 @@ class ActiveEnvironment(Model):
     gateway: Gateway
 
 
+class Reservation(Model):
+    cpu: float = Field(ge=0)
+    memory: int = Field(ge=0)
+    disk: int = Field(ge=0)
+
+
 class Plan(Model):
     id: str
     applicationId: str
@@ -160,6 +177,7 @@ class Plan(Model):
     configurationRevision: int
     fingerprint: str
     previous: ActiveEnvironment | None
+    reservations: dict[str, Reservation] = Field(default_factory=dict)
     placement: list[ReplicaPlacement]
     services: dict[Key, str]
     errors: list[str]

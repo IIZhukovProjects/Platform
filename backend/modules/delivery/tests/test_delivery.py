@@ -5,8 +5,13 @@ from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from platform_backend.app import create_app
 from platform_backend.common.errors import DomainError
-from platform_backend.modules.delivery.contracts import Manifest
+from platform_backend.modules.delivery.contracts import (
+    Endpoint,
+    Manifest,
+    WorkloadResources,
+)
 from platform_backend.modules.delivery.planning import Capacity, placement
+from platform_backend.modules.delivery.repository import jobs
 from platform_backend.modules.delivery.worker import DeliveryWorker
 from platform_backend.modules.vps.repository import Store
 from platform_backend.settings import Settings
@@ -192,3 +197,84 @@ def test_placement_rejects_missing_second_datacenter():
     ]
     with pytest.raises(DomainError, match="datacenters"):
         placement(spec, spec.environments["test"], hosts)
+
+
+def test_placement_uses_one_surge_and_selects_another_host():
+    spec = manifest()
+    declared = spec.environments["test"]
+    workload = declared.workloads["frontend"]
+    workload.instances = 2
+    workload.placement.machines = workload.placement.datacenters = 1
+    workload.resources = WorkloadResources(cpuCores=0.25, memoryMiB=128, diskMiB=256)
+    image = spec.components["frontend"].image
+    old = [
+        Endpoint(
+            id=f"old-{i}",
+            component="frontend",
+            serviceId="frontend",
+            vpsId="one",
+            ip="10.79.0.4",
+            port=30000 + i,
+            releaseId="release",
+            image=image,
+            resources=workload.resources,
+        )
+        for i in range(2)
+    ]
+    mib = 2**20
+    one = Capacity("one", "zone-a", "amd64", 0.25, 128 * mib, 512 * mib)
+    two = Capacity("two", "zone-b", "amd64", 0.50, 256 * mib, 512 * mib)
+    replicas, quotas = placement(
+        spec, declared, [one, two], old, include_reservations=True
+    )
+    assert [(p.vpsId, p.replaces) for p in replicas] == [
+        ("one", "old-0"),
+        ("one", "old-1"),
+    ]
+    assert quotas == {"one": {"cpu": 0.25, "memory": 128 * mib, "disk": 512 * mib}}
+    one.memory -= mib
+    assert {p.vpsId for p in placement(spec, declared, [one, two], old)} == {"two"}
+    two.memory -= mib
+    with pytest.raises(DomainError, match="insufficient VPS quotas"):
+        placement(spec, declared, [one, two], old)
+
+
+def test_recovery_api_is_idempotent_and_preserves_fence(api):
+    client, delivery, worker, _, app, env = api
+    assert (
+        client.post(
+            app + "/builds", headers={"Idempotency-Key": "recovery-build"}
+        ).status_code
+        == 202
+    )
+    assert worker.tick()
+    release = client.get(app + "/delivery").json()["releases"][0]
+    config = {"expectedRevision": 0, "configuration": {"hosts": ["one", "two"]}}
+    assert client.put(env + "/delivery-configuration", json=config).status_code == 200
+    plan = client.post(
+        env + "/deployment-plans", json={"releaseId": release["id"]}
+    ).json()
+    operation = client.post(
+        env + "/deployments",
+        headers={"Idempotency-Key": "deploy"},
+        json={"planId": plan["id"]},
+    ).json()
+    path = app + "/delivery/operations/" + operation["id"] + "/recovery"
+    assert client.post(path, headers={"Idempotency-Key": "recover"}).status_code == 409
+    with delivery.repository.transaction(write=True) as records:
+        operation["status"] = "needs_attention"
+        records.save(jobs, operation["id"], operation, status="needs_attention")
+        state = records.environment(plan["environmentId"])
+        state["needsAttention"] = True
+        records.save_environment(state)
+    response = client.post(path, headers={"Idempotency-Key": "recover"})
+    assert response.status_code == 202
+    queued = response.json()
+    assert queued["sequence"] == operation["sequence"] + 1
+    assert (
+        client.post(path, headers={"Idempotency-Key": "recover"}).json()["id"]
+        == queued["id"]
+    )
+    assert client.post(path, headers={"Idempotency-Key": "another"}).status_code == 409
+    with delivery.repository.transaction() as records:
+        assert records.environment(plan["environmentId"])["pendingReservations"]

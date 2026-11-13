@@ -38,6 +38,10 @@ def create_router(service):
     def operation(application: str, identity: str, actor: Actor):
         return service.operation(actor, application, identity)
 
+    @router.post("/delivery/operations/{identity}/recovery", status_code=202)
+    def recover(application: str, identity: str, actor: Actor, key: Key):
+        return service.recover(actor, application, identity, key)
+
     @router.post("/builds", status_code=202)
     def build(application: str, actor: Actor, key: Key):
         return service.enqueue_build(actor, application, key)

@@ -6,7 +6,8 @@ import time
 
 from platform_backend.common.errors import DomainError
 
-from .contracts import ActiveEnvironment, Endpoint, Plan
+from .contracts import ActiveEnvironment, Endpoint, Manifest, Plan
+from .planning import workload_resources
 from .repository import jobs, plans, releases
 
 logger = logging.getLogger(__name__)
@@ -41,20 +42,39 @@ class Rollout:
             previous_operation = (
                 records.one(jobs, previous.deploymentId) if previous else None
             )
+            previous_manifest = (
+                Manifest.model_validate(
+                    records.one(releases, previous.releaseId)["manifest"]
+                )
+                if previous
+                else None
+            )
         dependencies = service.dependencies
-        old = previous.instances if previous else []
+        old = (
+            {endpoint.id: endpoint for endpoint in previous.instances}
+            if previous
+            else {}
+        )
         gateway_host = previous.gateway.vpsId if previous else plan.placement[0].vpsId
         gateway = previous.gateway if previous else None
-        started, removed = [], []
-        edge_before, edge_changed, private_changed = None, False, False
+        edge_before = None
         if config.ingressPoolId:
             edge_before = self.routes.traffic.repository.one(config.ingressPoolId)
         try:
             with context.step("verify-agent-capabilities"):
-                self.agents.verify({p.vpsId for p in plan.placement} | {gateway_host})
+                self.agents.verify(
+                    {p.vpsId for p in plan.placement}
+                    | {e.vpsId for e in old.values()}
+                    | {gateway_host},
+                    rolling=bool(previous),
+                )
+            with context.step(
+                "prepare-rollout", gatewayHost=gateway_host, poolId=config.ingressPoolId
+            ) as result:
+                if edge_before:
+                    result["publicSpec"] = edge_before.spec.model_dump()
             if not gateway:
                 with context.step("private-gateway/prepare") as result:
-                    private_changed = True
                     gateway = self.routes.gateway(
                         operation, env, gateway_host, [], context.check, "-prepare"
                     )
@@ -93,73 +113,79 @@ class Rollout:
                                 runtime[key],
                                 "initialize",
                             )
-            new = []
-            for key in start_order(manifest):
+            live, new = dict(old), []
+            for place in plan.placement:
+                key = place.component
                 component = manifest.components[key]
-                for place in (p for p in plan.placement if p.component == key):
-                    ident = instance_id(operation, key, place.ordinal)
-                    with context.step(f"start/{key}/{place.ordinal}") as result:
-                        started.append((ident, place.vpsId))
-                        payload = self.agents.docker_payload(component, runtime[key])
-                        agent = self.agents.call(
-                            operation,
-                            ident,
-                            place.vpsId,
-                            "start",
-                            payload,
-                            context.check,
-                        )
-                        endpoint = Endpoint(
-                            id=ident,
-                            component=key,
-                            serviceId=services[key],
-                            vpsId=place.vpsId,
-                            ip=agent["ip"],
-                            port=agent["port"],
-                            releaseId=release["id"],
-                            image=component.image,
-                        )
-                        new.append(endpoint)
-                        result.update(endpoint.model_dump())
-                    with context.step(f"readiness/{key}/{place.ordinal}"):
-                        self.agents.ready(
-                            f"http://{endpoint.ip}:{endpoint.port}{component.readiness}",
-                            context.check,
-                        )
-                if not previous:
-                    with context.step("private-gateway/activate/" + key):
-                        gateway = self.routes.gateway(
-                            operation, env, gateway_host, new, context.check, "-" + key
-                        )
-            if previous:
-                with context.step("private-gateway/rolling"):
-                    private_changed = True
-                    combined = new + [
-                        e for e in old if e.component in manifest.components
-                    ]
+                ident = instance_id(operation, key, place.ordinal)
+                with context.step(
+                    f"start/{key}/{place.ordinal}",
+                    instanceId=ident,
+                    vpsId=place.vpsId,
+                ) as result:
+                    payload = self.agents.docker_payload(
+                        component, runtime[key], declared.workloads[key].resources
+                    )
+                    attrs = runtime[key].get("OTEL_RESOURCE_ATTRIBUTES", "")
+                    payload["env"] = {
+                        **payload["env"],
+                        "OTEL_RESOURCE_ATTRIBUTES": ",".join(
+                            filter(
+                                None,
+                                (
+                                    attrs,
+                                    "platform.release.id=" + release["id"],
+                                    "platform.deployment.id=" + operation["id"],
+                                ),
+                            )
+                        ),
+                    }
+                    agent = self.agents.call(
+                        operation, ident, place.vpsId, "start", payload, context.check
+                    )
+                    endpoint = Endpoint(
+                        id=ident,
+                        component=key,
+                        serviceId=services[key],
+                        vpsId=place.vpsId,
+                        ip=agent["ip"],
+                        port=agent["port"],
+                        releaseId=release["id"],
+                        image=component.image,
+                        resources=place.resources
+                        or workload_resources(component, declared.workloads[key]),
+                        containerPort=component.httpPort,
+                    )
+                    new.append(endpoint)
+                    result.update(endpoint.model_dump())
+                with context.step(f"readiness/{key}/{place.ordinal}"):
+                    self.agents.ready(
+                        f"http://{endpoint.ip}:{endpoint.port}{component.readiness}",
+                        context.check,
+                    )
+                live[ident] = endpoint
+                replaced = live.pop(place.replaces, None)
+                with context.step(f"route-replica/{key}/{place.ordinal}"):
                     gateway = self.routes.gateway(
                         operation,
                         env,
                         gateway_host,
-                        combined,
+                        list(live.values()),
                         context.check,
-                        "-rolling",
+                        "-" + ident,
                     )
-            if edge_before:
-                with context.step("public-ingress/rolling") as result:
-                    candidate = self.routes.candidate(
-                        edge_before, app, env, config, declared, services, new + old
-                    )
-                    edge_changed = True
-                    edge = self.routes.apply_public(
-                        edge_before, candidate, context.check
-                    )
-                    result.update(poolId=edge.id, revision=edge.revision)
+                    if edge_before and previous:
+                        self.routes.roll_public(
+                            edge_before.id, env, live.values(), context.check
+                        )
+                if replaced:
+                    self.retire(context, replaced, previous_manifest)
             with context.step("route-cutover"):
                 gateway = self.routes.gateway(
                     operation, env, gateway_host, new, context.check, "-final"
                 )
                 if edge_before:
+                    edge = self.routes.traffic.repository.one(edge_before.id)
                     edge = self.routes.apply_public(
                         edge,
                         self.routes.candidate(
@@ -174,21 +200,9 @@ class Rollout:
                     )
                 if edge_before:
                     self.routes.probe_public(edge, config, declared, context.check)
-            if old:
-                with context.step("drain"):
-                    time.sleep(3)
-                    context.check()
-                for endpoint in old:
-                    with context.step("retire/" + endpoint.id):
-                        removed.append(endpoint)
-                        self.agents.call(
-                            operation,
-                            endpoint.id,
-                            endpoint.vpsId,
-                            "stop",
-                            {},
-                            context.check,
-                        )
+            for endpoint in old.values():
+                if endpoint.id in live:
+                    self.retire(context, endpoint, previous_manifest)
             active = ActiveEnvironment(
                 releaseId=release["id"],
                 deploymentId=operation["id"],
@@ -199,21 +213,27 @@ class Rollout:
             context.operation["result"] = active.model_dump()
         except Exception:
             restored = self.compensate(
-                context,
-                app,
-                env,
-                previous,
-                gateway,
-                old,
-                removed,
-                started,
-                edge_before,
-                edge_changed,
-                private_changed,
+                context, app, env, plan, context.operation, previous_manifest
             )
             if not restored:
                 context.attention("Deployment failed and compensation was incomplete")
             raise
+        for endpoint in old.values():
+            try:
+                with context.step("remove-retired/" + endpoint.id):
+                    self.agents.call(
+                        operation,
+                        endpoint.id,
+                        endpoint.vpsId,
+                        "stop",
+                        {},
+                        context.check,
+                        suffix="-remove",
+                    )
+            except Exception as exc:  # noqa: BLE001 - cutover has already committed
+                logger.warning(
+                    "Retired replica cleanup failed (%s)", type(exc).__name__
+                )
         if previous_operation:
             try:
                 with context.step("retire-credentials"):
@@ -225,8 +245,9 @@ class Rollout:
 
     def command(self, context, plan, key, component, command, env, label):
         host = next(p.vpsId for p in plan.placement if p.component == key)
+        resources = next(p.resources for p in plan.placement if p.component == key)
         payload = self.agents.docker_payload(
-            component, {name: env[name] for name in command.environment}
+            component, {name: env[name] for name in command.environment}, resources
         )
         payload["command"] = command.command
         self.agents.call(
@@ -252,57 +273,210 @@ class Rollout:
                         ),
                     )
 
-    def compensate(
-        self,
-        context,
-        app,
-        env,
-        previous,
-        gateway,
-        old,
-        removed,
-        started,
-        edge_before,
-        edge_changed,
-        private_changed,
-    ):
+    def retire(self, context, endpoint, previous_manifest):
+        port = (
+            endpoint.containerPort
+            or previous_manifest.components[endpoint.component].httpPort
+        )
+        with context.step(
+            "retire/" + endpoint.id,
+            instanceId=endpoint.id,
+            vpsId=endpoint.vpsId,
+            containerPort=port,
+        ):
+            # Give workers using the old nginx configuration time to drain.
+            time.sleep(3)
+            self.agents.call(
+                context.operation,
+                endpoint.id,
+                endpoint.vpsId,
+                "stop",
+                {"retain": True},
+                context.check,
+                suffix="-retain",
+            )
+
+    def recover(self, actor, context):
+        operation = context.operation
+        service = self.delivery
+        app, env = service.environment(
+            actor,
+            operation["applicationId"],
+            operation["environmentId"],
+            "application.deploy",
+        )
+        with service.repository.transaction() as records:
+            original = records.one(jobs, operation["request"]["operationId"])
+            plan = Plan.model_validate(
+                records.one(plans, original["request"]["planId"])
+            )
+            previous_manifest = (
+                Manifest.model_validate(
+                    records.one(releases, plan.previous.releaseId)["manifest"]
+                )
+                if plan.previous
+                else None
+            )
+        if not self.compensate(context, app, env, plan, original, previous_manifest):
+            raise DomainError(
+                "conflict", "Recovery incomplete; inspect the saved steps"
+            )
+        return {
+            "restoredDeploymentId": plan.previous.deploymentId
+            if plan.previous
+            else None
+        }
+
+    def compensate(self, context, app, env, plan, original, previous_manifest):
+        steps = list(original["steps"])
+        operation = context.operation
+        previous = plan.previous
+        old = (
+            {endpoint.id: endpoint for endpoint in previous.instances}
+            if previous
+            else {}
+        )
+        retire = {
+            step["name"].removeprefix("retire/"): step
+            for step in steps
+            if step["name"].startswith("retire/")
+        }
+        if any(not step.get("request") for step in retire.values()):
+            return False  # An older worker might already have removed the container.
+        prepare = next(
+            (step for step in steps if step["name"] == "prepare-rollout"), {}
+        )
+        edge_id = prepare.get("request", {}).get("poolId")
+        edge_spec = (prepare.get("result") or {}).get("publicSpec")
+        gateway_host = (
+            previous.gateway.vpsId
+            if previous
+            else (
+                prepare.get("request", {}).get("gatewayHost")
+                or (plan.placement[0].vpsId if plan.placement else None)
+            )
+        )
+        start_steps = {
+            step["name"] for step in steps if step["name"].startswith("start/")
+        }
+        gateway_used = any(
+            step["name"].startswith(
+                ("private-gateway/", "route-replica/", "route-cutover")
+            )
+            for step in steps
+        )
+        edge_used = any(
+            step["name"].startswith(
+                ("public-ingress/", "route-replica/", "route-cutover")
+            )
+            for step in steps
+        )
+        if edge_used and not edge_id:
+            # Legacy operations before the public cutover can be recovered without editing traffic.
+            edge_used = any(
+                step["name"].startswith("public-ingress/") for step in steps
+            )
+            if edge_used:
+                return False
         try:
-            with context.step("compensate"):
-                if removed:
-                    # Containers are retired only after cutover. Preserve their metadata
-                    # and report a mixed state if a retire acknowledgement was lost.
-                    raise DomainError(
-                        "conflict", "Previous instances require runtime reconciliation"
+            live = {ep.id: ep for ep in old.values() if ep.id not in retire}
+            live.update(
+                {
+                    ep.id: ep
+                    for ep in (
+                        Endpoint.model_validate(step["result"])
+                        for step in steps
+                        if step["name"].startswith("start/")
+                        and step["status"] == "succeeded"
                     )
-                if private_changed and previous:
-                    self.routes.gateway(
-                        context.operation,
-                        env,
-                        previous.gateway.vpsId,
-                        old,
+                }
+            )
+
+            def restore(identity):
+                ep = old[identity]
+                port = retire[identity]["request"]["containerPort"]
+                with context.step("restore/" + identity):
+                    result = self.agents.call(
+                        operation,
+                        identity,
+                        ep.vpsId,
+                        "restore",
+                        {"port": port},
                         context.check,
-                        "-restore",
                     )
-                if edge_changed:
-                    current = self.routes.traffic.repository.one(edge_before.id)
-                    self.routes.apply_public(current, edge_before.spec, context.check)
-                for identity, host in started:
+                    if result["port"] != ep.port:
+                        raise DomainError(
+                            "conflict", "Restored replica changed its private port"
+                        )
+                    self.agents.ready(
+                        f"http://{ep.ip}:{ep.port}{previous_manifest.components[ep.component].readiness}",
+                        context.check,
+                    )
+                live[identity] = ep
+
+            replaced = {place.replaces for place in plan.placement}
+            for identity in retire.keys() - replaced:
+                restore(identity)
+            for place in reversed(plan.placement):
+                if f"start/{place.component}/{place.ordinal}" not in start_steps:
+                    continue
+                ident = instance_id(original, place.component, place.ordinal)
+                if place.replaces in retire:
+                    restore(place.replaces)
+                live.pop(ident, None)
+                with context.step("discard/" + ident):
+                    if previous and gateway_used:
+                        self.routes.gateway(
+                            operation,
+                            env,
+                            gateway_host,
+                            list(live.values()),
+                            context.check,
+                            "-discard-" + ident,
+                        )
+                    if edge_used and edge_id:
+                        self.routes.restore_public(
+                            edge_id,
+                            env,
+                            edge_spec,
+                            live.values() if previous else [],
+                            context.check,
+                        )
                     self.agents.call(
-                        context.operation, identity, host, "stop", {}, context.check
-                    )
-                if private_changed and not previous and gateway:
-                    self.routes.dns(
-                        context.operation, env, None, context.check, "-restore"
-                    )
-                    self.agents.call(
-                        context.operation,
-                        self.routes.gateway_id(env),
-                        gateway.vpsId,
+                        operation,
+                        ident,
+                        place.vpsId,
                         "stop",
                         {},
                         context.check,
+                        suffix="-discard",
                     )
-                context.service.dependencies.revoke(app.id, context.operation["steps"])
+            with context.step("restore-environment"):
+                if previous and gateway_used:
+                    self.routes.gateway(
+                        operation,
+                        env,
+                        gateway_host,
+                        list(old.values()),
+                        context.check,
+                        "-restore",
+                    )
+                if edge_used and edge_id:
+                    self.routes.restore_public(
+                        edge_id, env, edge_spec, old.values(), context.check
+                    )
+                if gateway_used and not previous:
+                    self.routes.dns(operation, env, None, context.check, "-restore")
+                    self.agents.call(
+                        operation,
+                        self.routes.gateway_id(env),
+                        gateway_host,
+                        "stop",
+                        {},
+                        context.check,
+                        suffix="-restore",
+                    )
+                context.service.dependencies.revoke(app.id, steps)
             return True
         except Exception as exc:  # noqa: BLE001 - compensation boundary
             logger.warning("Deployment compensation failed (%s)", type(exc).__name__)
@@ -314,20 +488,3 @@ def instance_id(operation, key, ordinal):
         "di_"
         + hashlib.sha256(f"{operation['id']}/{key}/{ordinal}".encode()).hexdigest()[:32]
     )
-
-
-def start_order(manifest):
-    ready, pending = [], set(manifest.components)
-    while pending:
-        layer = sorted(
-            key
-            for key in pending
-            if set(manifest.components[key].clients.values()).issubset(ready)
-        )
-        if not layer:
-            # Interdependent services can start against the shared gateway, then
-            # become ready as soon as both have opened their listeners.
-            layer = sorted(pending)
-        ready.extend(layer)
-        pending.difference_update(layer)
-    return ready

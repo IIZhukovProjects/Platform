@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from platform_backend.common.errors import DomainError
 
-from .contracts import ReplicaPlacement
+from .contracts import ReplicaPlacement, WorkloadResources
 
 
 @dataclass
@@ -16,52 +16,153 @@ class Capacity:
     architecture: str
     cpu: float
     memory: int
+    disk: int = 2**60
+    total_cpu: float | None = None
+    total_memory: int | None = None
 
 
-def placement(manifest, environment, hosts):
+MIB = 1024**2
+
+
+def workload_resources(component, workload):
+    if workload.resources:
+        return workload.resources
+    return WorkloadResources(
+        cpuCores=component.cpuCores,
+        memoryMiB=(component.memoryReservationBytes + MIB - 1) // MIB,
+        diskMiB=1,
+    )
+
+
+def start_order(manifest):
+    ready, pending = [], set(manifest.components)
+    while pending:
+        layer = sorted(
+            key
+            for key in pending
+            if set(manifest.components[key].clients.values()).issubset(ready)
+        )
+        layer = layer or sorted(pending)
+        ready.extend(layer)
+        pending.difference_update(layer)
+    return ready
+
+
+def amount(resources):
+    return resources.cpuCores, resources.memoryMiB * MIB, resources.diskMiB * MIB
+
+
+def add(left, right):
+    return tuple(a + b for a, b in zip(left, right))
+
+
+def subtract(left, right):
+    return tuple(a - b for a, b in zip(left, right))
+
+
+def fits(requested, available):
+    return all(a <= b + 1e-8 for a, b in zip(requested, available))
+
+
+ZERO = (0, 0, 0)
+
+
+def placement(manifest, environment, hosts, previous=(), *, include_reservations=False):
+    """Choose hosts and simulate start-before-stop against shared free capacity."""
+    free = {h.id: (h.cpu, h.memory, h.disk) for h in hosts}
+    limit = free.copy()
+    peak = {h.id: ZERO for h in hosts}
     result = []
-    for key, workload in sorted(
-        environment.workloads.items(),
-        key=lambda pair: (-pair[1].placement.machines, pair[0]),
-    ):
-        component = manifest.components[key]
+    for key in start_order(manifest):
+        component, workload = manifest.components[key], environment.workloads[key]
+        request = workload_resources(component, workload)
+        demand = amount(request)
+        old = [endpoint for endpoint in previous if endpoint.component == key]
         count = workload.placement.machines
         base, extra = divmod(workload.instances, count)
-        selected, zones, ordinal = [], set(), 0
+        selected, zones, ordinal = set(), set(), 0
         for index in range(count):
             replicas = base + (index < extra)
-            candidates = [
-                host
-                for host in hosts
-                if host.id not in selected
-                and host.architecture == component.image.architecture
-                and host.cpu >= replicas * component.cpuCores
-                and host.memory >= replicas * component.memoryReservationBytes
-                and (
-                    len(zones) >= workload.placement.datacenters
-                    or host.datacenter not in zones
-                )
-            ]
-            if not candidates:
+            candidates = sorted(
+                (
+                    host
+                    for host in hosts
+                    if host.id not in selected
+                    and host.architecture == component.image.architecture
+                    and (
+                        len(zones) >= workload.placement.datacenters
+                        or host.datacenter not in zones
+                    )
+                ),
+                key=lambda host: (
+                    any(ep.vpsId == host.id for ep in old),
+                    free[host.id][1],
+                    free[host.id][0],
+                    host.id,
+                ),
+                reverse=True,
+            )
+            for target in candidates:
+                remaining = old.copy()
+                budget = free.copy()
+                allocation = []
+                maximum = peak[target.id]
+                for offset in range(replicas):
+                    if not fits(demand, budget[target.id]):
+                        break
+                    budget[target.id] = subtract(budget[target.id], demand)
+                    maximum = tuple(
+                        map(
+                            max,
+                            zip(maximum, subtract(limit[target.id], budget[target.id])),
+                        )
+                    )
+                    replaced = next(
+                        (ep for ep in remaining if ep.vpsId == target.id), None
+                    )
+                    if (
+                        not replaced
+                        and remaining
+                        and len(remaining) >= workload.instances - ordinal - offset
+                    ):
+                        replaced = remaining[0]
+                    if replaced:
+                        remaining.remove(replaced)
+                        if replaced.resources and replaced.vpsId in budget:
+                            budget[replaced.vpsId] = add(
+                                budget[replaced.vpsId],
+                                (*amount(replaced.resources)[:2], 0),
+                            )
+                    allocation.append(
+                        ReplicaPlacement(
+                            component=key,
+                            vpsId=target.id,
+                            ordinal=ordinal + offset,
+                            replaces=replaced.id if replaced else None,
+                            resources=request,
+                        )
+                    )
+                if len(allocation) == replicas:
+                    free, old = budget, remaining
+                    peak[target.id] = maximum
+                    selected.add(target.id)
+                    zones.add(target.datacenter)
+                    result.extend(allocation)
+                    ordinal += replicas
+                    break
+            else:
                 raise DomainError(
                     "conflict",
-                    f"{key}: insufficient VPS, datacenters or rolling capacity "
-                    f"({replicas} replica(s) need {replicas * component.cpuCores:.2f} CPU "
-                    f"and {replicas * component.memoryReservationBytes // 1048576} MiB reserved per VPS)",
+                    f"{key}: insufficient VPS quotas or datacenters for {replicas} replica(s) "
+                    f"at {request.memoryMiB} MiB and {request.cpuCores:g} CPU per replica",
                 )
-            target = max(candidates, key=lambda host: (host.memory, host.cpu, host.id))
-            target.cpu -= replicas * component.cpuCores
-            target.memory -= replicas * component.memoryReservationBytes
-            zones.add(target.datacenter)
-            selected.append(target.id)
-            result.extend(
-                ReplicaPlacement(
-                    component=key, vpsId=target.id, ordinal=ordinal + offset
-                )
-                for offset in range(replicas)
-            )
-            ordinal += replicas
-    return result
+    if not include_reservations:
+        return result
+    return result, {
+        host: {"cpu": max(0, cpu), "memory": max(0, memory), "disk": max(0, disk)}
+        for host, (cpu, memory, disk) in peak.items()
+        if any(n > 1e-8 for n in (cpu, memory, disk))
+    }
 
 
 def available(host, assigned):
@@ -97,4 +198,7 @@ def available(host, assigned):
         architecture,
         cpu["cores"] * (1 - cpu["usageRatio"]),
         memory["availableBytes"],
+        (observed.get("disk") or {}).get("freeBytes", 0),
+        cpu["cores"],
+        memory["totalBytes"],
     )

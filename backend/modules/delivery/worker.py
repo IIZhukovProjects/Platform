@@ -36,8 +36,10 @@ class OperationContext:
             records.save(jobs, self.operation["id"], self.operation)
 
     @contextmanager
-    def step(self, name):
+    def step(self, name, **request):
         record = {"name": name, "status": "running", "startedAt": time.time()}
+        if request:
+            record["request"] = request
         self.operation["steps"].append(record)
         self.persist()
         result = {}
@@ -83,6 +85,8 @@ class OperationContext:
                     self.operation["id"] if status == "needs_attention" else None
                 )
                 state["needsAttention"] = status == "needs_attention"
+                if not state["needsAttention"]:
+                    state["pendingReservations"] = {}
                 records.save_environment(state)
             records.save(
                 jobs,
@@ -110,7 +114,7 @@ class DeliveryWorker:
         if self.runner is not None:
             kinds.add("build")
         if self.rollout is not None:
-            kinds.update(("deploy", "rollback"))
+            kinds.update(("deploy", "rollback", "recover"))
         operation = repository.claim(self.owner, kinds)
         if not operation:
             return False
@@ -140,11 +144,12 @@ class DeliveryWorker:
                 self.service.app(
                     actor, operation["applicationId"], "application.deploy"
                 )
-                result = (
-                    self.build(context)
-                    if operation["kind"] == "build"
-                    else self.rollout.execute(actor, context)
-                )
+                if operation["kind"] == "build":
+                    result = self.build(context)
+                elif operation["kind"] == "recover":
+                    result = self.rollout.recover(actor, context)
+                else:
+                    result = self.rollout.execute(actor, context)
                 context.finish("succeeded", result=result)
         except LeaseLost:
             logger.warning("Delivery lease lost for %s", operation["id"])
@@ -155,7 +160,9 @@ class DeliveryWorker:
             error = str(exc) if isinstance(exc, DomainError) else "Delivery step failed"
             try:
                 context.finish(
-                    "needs_attention" if operation.get("attention") else "failed",
+                    "needs_attention"
+                    if operation.get("attention") or operation["kind"] == "recover"
+                    else "failed",
                     error=error,
                 )
             except LeaseLost:

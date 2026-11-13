@@ -140,6 +140,49 @@ class Routes:
                     old["routes"].append(item.model_dump())
         return PoolSpec.model_validate(old)
 
+    def roll_public(self, identity, env, endpoints, check):
+        pool = self.traffic.repository.one(identity)
+        return self.apply_public(
+            pool, self.replica_spec(pool.spec, env, endpoints), check
+        )
+
+    @staticmethod
+    def replica_spec(spec, env, endpoints):
+        by_service = {}
+        for endpoint in endpoints:
+            by_service.setdefault(endpoint.serviceId, []).append(
+                Replica(id=endpoint.id, vpsId=endpoint.vpsId, port=endpoint.port)
+            )
+        data = spec.model_copy(deep=True)
+        for backend in data.backends:
+            if backend.environmentId == env.id and backend.id.startswith("delivery_"):
+                backend.replicas = by_service.get(backend.serviceId, [])
+        return data
+
+    def restore_public(self, identity, env, snapshot, endpoints, check):
+        current = self.traffic.repository.one(identity)
+        baseline = PoolSpec.model_validate(snapshot)
+        spec = current.spec.model_copy(deep=True)
+        current_ids = {
+            b.id
+            for b in spec.backends
+            if b.environmentId == env.id and b.id.startswith("delivery_")
+        }
+        saved = [
+            b
+            for b in baseline.backends
+            if b.environmentId == env.id and b.id.startswith("delivery_")
+        ]
+        saved_ids = {b.id for b in saved}
+        spec.backends = [b for b in spec.backends if b.id not in current_ids] + saved
+        spec.routes = [r for r in spec.routes if r.backendPoolId not in current_ids] + [
+            r for r in baseline.routes if r.backendPoolId in saved_ids
+        ]
+        spec = PoolSpec.model_validate(spec.model_dump())
+        return self.apply_public(
+            current, self.replica_spec(spec, env, endpoints), check
+        )
+
     def probe_public(self, pool, config, declared, check):
         import httpx
 

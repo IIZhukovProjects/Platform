@@ -36,6 +36,20 @@ class DeploymentRuntime:
             self.runtime.run(["docker", "rm", "-f", self.name], timeout=35)
         return {}
 
+    def stop(self):
+        info = self.inspect()
+        if info and info["State"]["Running"]:
+            self.runtime.run(["docker", "stop", "-t", "15", self.name], timeout=35)
+        return {}
+
+    def restore(self, port):
+        info = self.inspect()
+        if not info:
+            raise ValueError("Retired container is missing")
+        if not info["State"]["Running"]:
+            self.runtime.run(["docker", "start", self.name], timeout=35)
+        return self.state(port)
+
     def docker_environment(self, values, directory):
         if len(values) > 256 or any(
             not ENV.fullmatch(key)
@@ -272,7 +286,9 @@ class DeploymentRuntime:
         if action == "delivery-command":
             return self.start(payload, one_shot=True)
         if action == "delivery-stop":
-            return self.remove()
+            return self.stop() if payload.get("retain") is True else self.remove()
+        if action == "delivery-restore":
+            return self.restore(payload["port"])
         if action == "delivery-gateway":
             return self.gateway(payload)
         raise ValueError("Unknown deployment task")
