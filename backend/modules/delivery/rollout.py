@@ -404,15 +404,15 @@ class Rollout:
                         {"port": port},
                         context.check,
                     )
-                    if result["port"] != ep.port:
-                        raise DomainError(
-                            "conflict", "Restored replica changed its private port"
-                        )
+                    ep = ep.model_copy(
+                        update={"ip": result["ip"], "port": result["port"]}
+                    )
                     self.agents.ready(
                         f"http://{ep.ip}:{ep.port}{previous_manifest.components[ep.component].readiness}",
                         context.check,
                     )
                 live[identity] = ep
+                old[identity] = ep
 
             replaced = {place.replaces for place in plan.placement}
             for identity in retire.keys() - replaced:
@@ -475,6 +475,10 @@ class Rollout:
                         {},
                         context.check,
                         suffix="-restore",
+                    )
+                if previous and retire:
+                    context.activate(
+                        previous.model_copy(update={"instances": list(old.values())})
                     )
                 context.service.dependencies.revoke(app.id, steps)
             return True
