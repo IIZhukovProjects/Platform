@@ -1,0 +1,6 @@
+[Unit]
+Description=Renew the Platform IP address certificate
+
+[Service]
+Type=oneshot
+ExecStart=/opt/platform-delivery/public/certbot/bin/certbot renew --quiet --cert-name platform-delivery-ip --deploy-hook "/usr/bin/systemctl reload platform-delivery-edge.service"

@@ -76,7 +76,9 @@ def apply_proxy(store, job):
         return {"superseded": True}
     pool = repository.one(request["poolId"])
     agents = AgentTasks(store)
-    node = SimpleNamespace(instanceId="edge-" + pool.id, vpsId=job["host_id"])
+    # Pool revisions survive node removal. The assignment generation starts
+    # over when the node joins again, while the agent retains its fence on disk.
+    node = SimpleNamespace(instanceId="proxy-" + pool.id, vpsId=job["host_id"])
     if request["enabled"]:
         TrafficService(repository, ProjectRepository(store.engine)).validate(pool.spec)
         placement = next(n for n in pool.spec.nodes if n.vpsId == job["host_id"])
@@ -96,7 +98,7 @@ def apply_proxy(store, job):
         node,
         "public-proxy",
         payload,
-        context(job, request["generation"]),
+        context(job, pool.revision),
         "apply-public-proxy",
         feature="public-proxy-v1",
     )
