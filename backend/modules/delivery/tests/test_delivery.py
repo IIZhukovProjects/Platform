@@ -1,17 +1,25 @@
 """Delivery invariants exercised without infrastructure or GitHub credentials."""
 
+from contextlib import contextmanager
+from types import SimpleNamespace
+
 import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from platform_backend.app import create_app
 from platform_backend.common.errors import DomainError
 from platform_backend.modules.delivery.contracts import (
+    ActiveEnvironment,
     Endpoint,
+    Gateway,
     Manifest,
+    Plan,
+    ReplicaPlacement,
     WorkloadResources,
 )
 from platform_backend.modules.delivery.planning import Capacity, placement
 from platform_backend.modules.delivery.repository import jobs
+from platform_backend.modules.delivery.rollout import Rollout, instance_id
 from platform_backend.modules.delivery.worker import DeliveryWorker
 from platform_backend.modules.vps.repository import Store
 from platform_backend.settings import Settings
@@ -278,3 +286,110 @@ def test_recovery_api_is_idempotent_and_preserves_fence(api):
     assert client.post(path, headers={"Idempotency-Key": "another"}).status_code == 409
     with delivery.repository.transaction() as records:
         assert records.environment(plan["environmentId"])["pendingReservations"]
+
+
+def test_compensation_republishes_restarted_replica_port():
+    spec = manifest()
+    component = spec.components["frontend"]
+    original = {"id": "new-deployment", "steps": []}
+    previous = ActiveEnvironment(
+        releaseId="previous-release",
+        deploymentId="previous-deployment",
+        gateway=Gateway(vpsId="one", ip="10.79.0.4", port=32000),
+        instances=[
+            Endpoint(
+                id="old-instance",
+                component="frontend",
+                serviceId="frontend",
+                vpsId="one",
+                ip="10.79.0.4",
+                port=32100,
+                releaseId="previous-release",
+                image=component.image,
+            )
+        ],
+    )
+    candidate = previous.instances[0].model_copy(
+        update={
+            "id": instance_id(original, "frontend", 0),
+            "port": 32101,
+        }
+    )
+    original["steps"] = [
+        {
+            "name": "start/frontend/0",
+            "status": "succeeded",
+            "result": candidate.model_dump(),
+        },
+        {"name": "route-replica/frontend/0", "status": "succeeded"},
+        {
+            "name": "retire/old-instance",
+            "status": "succeeded",
+            "request": {"containerPort": 8080},
+        },
+    ]
+    plan = Plan(
+        id="plan",
+        applicationId="app",
+        environmentId="env",
+        releaseId="new-release",
+        baseRevision=1,
+        configurationRevision=1,
+        fingerprint="input",
+        previous=previous,
+        placement=[
+            ReplicaPlacement(
+                component="frontend", vpsId="one", ordinal=0, replaces="old-instance"
+            )
+        ],
+        services={"frontend": "frontend"},
+        errors=[],
+        expiresAt=0,
+    )
+    calls = []
+    active = []
+
+    @contextmanager
+    def step(name):
+        yield {}
+
+    def agent_call(operation, identity, host, action, payload, check, **kwargs):
+        calls.append((action, identity))
+        return {"ip": "10.79.0.4", "port": 32200}
+
+    context = SimpleNamespace(
+        operation={"id": "recovery"},
+        step=step,
+        check=lambda: None,
+        activate=active.append,
+        service=SimpleNamespace(
+            dependencies=SimpleNamespace(revoke=lambda *args: None)
+        ),
+    )
+    rollout = Rollout(
+        None,
+        SimpleNamespace(
+            call=agent_call, ready=lambda url, check: calls.append(("ready", url))
+        ),
+        SimpleNamespace(
+            gateway=lambda op, env, host, eps, check, suffix: calls.append(
+                ("route", [e.port for e in eps])
+            )
+        ),
+    )
+    assert rollout.compensate(
+        context,
+        SimpleNamespace(id="app"),
+        SimpleNamespace(id="env"),
+        plan,
+        original,
+        spec,
+    )
+    assert calls == [
+        ("restore", "old-instance"),
+        ("ready", "http://10.79.0.4:32200/readyz"),
+        ("route", [32200]),
+        ("stop", candidate.id),
+        ("route", [32200]),
+    ]
+    assert active[0].instances[0].port == 32200
