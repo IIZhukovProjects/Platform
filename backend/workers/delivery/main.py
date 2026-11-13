@@ -1,0 +1,72 @@
+"""Entrypoint for replicated application delivery workers."""
+
+import logging
+import os
+import signal
+import threading
+
+from platform_backend.app import create_app
+from platform_backend.infrastructure.delivery.agents import Agents
+from platform_backend.infrastructure.delivery.routes import Routes
+from platform_backend.infrastructure.delivery.runner import CodegenWheel, DockerRunner
+from platform_backend.infrastructure.vps.endpoints import resolver_scope
+from platform_backend.modules.delivery.rollout import Rollout
+from platform_backend.modules.delivery.worker import DeliveryWorker
+from platform_backend.modules.vps.repository import Store
+
+logger = logging.getLogger(__name__)
+
+
+def main():
+    logging.basicConfig(level=logging.INFO)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    store = Store()
+    app = create_app(store=store)
+    service = app.state.delivery
+    role = os.getenv("PLATFORM_DELIVERY_WORKER_ROLE", "all")
+    if role not in {"all", "build", "rollout"}:
+        raise ValueError("PLATFORM_DELIVERY_WORKER_ROLE must be all, build or rollout")
+    runner = DockerRunner(
+        service.source,
+        CodegenWheel(
+            os.getenv(
+                "PLATFORM_CODEGEN_RELEASES",
+                "https://github.com/IIZhukovProjects/codegen/releases/download",
+            ),
+            os.getenv("PLATFORM_CODEGEN_WHEELS"),
+        ),
+        os.getenv("PLATFORM_DELIVERY_REGISTRY", ""),
+        os.getenv("PLATFORM_DELIVERY_DOCKER_HOST", ""),
+        architecture=os.getenv("PLATFORM_DELIVERY_ARCHITECTURE", "amd64"),
+        docker_config=os.getenv("PLATFORM_DELIVERY_PUSH_CONFIG"),
+        push_registry=os.getenv("PLATFORM_DELIVERY_PUSH_REGISTRY"),
+    )
+    agents = Agents(store)
+    rollout = Rollout(service, agents, Routes(store, app.state.traffic, agents))
+    worker = DeliveryWorker(
+        service,
+        app.state.identity.repository,
+        runner if role != "rollout" else None,
+        rollout if role != "build" else None,
+    )
+    stopped = threading.Event()
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(signum, lambda *_: stopped.set())
+    try:
+        with resolver_scope(app.state.agent_resolver):
+            while not stopped.is_set():
+                try:
+                    busy = worker.tick()
+                except Exception:  # noqa: BLE001 - worker boundary
+                    logger.error("Delivery worker iteration failed")
+                    busy = False
+                if not busy:
+                    stopped.wait(store.config.worker_poll_seconds)
+    finally:
+        service.source.provider.close()
+        app.state.agent_resolver.close()
+        store.engine.dispose()
+
+
+if __name__ == "__main__":
+    main()

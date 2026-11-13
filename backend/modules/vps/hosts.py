@@ -57,7 +57,20 @@ def change_host(store, id: str, body: HostChange, if_match: str):
     return require_host(store, id)
 
 
+def delivery_consumers(store, id):
+    from platform_backend.modules.delivery.repository import vps_consumers
+    if vps_consumers(store.engine, id):
+        raise DomainError("conflict", "VPS hosts an active application deployment")
+
+
 def create_detach_plan(store, id: str):
+    delivery_consumers(store, id)
+    from platform_backend.modules.traffic.repository import vps_public_consumers
+
+    if vps_public_consumers(store.engine, id):
+        raise DomainError(
+            "conflict", "Remove public proxy nodes and replicas before detaching this VPS"
+        )
     from platform_backend.modules.data.repository import vps_data_consumers
     if vps_data_consumers(store.engine,id): raise DomainError("conflict","VPS hosts data instances or backup repositories; move these dependencies first")
     row = require_host(store, id)
@@ -94,6 +107,13 @@ def create_detach_plan(store, id: str):
 
 
 def request_detach(store, id: str, body: DetachCommand, idempotency_key: str):
+    delivery_consumers(store, id)
+    from platform_backend.modules.traffic.repository import vps_public_consumers
+
+    if vps_public_consumers(store.engine, id):
+        raise DomainError(
+            "conflict", "Remove public proxy nodes and replicas before detaching this VPS"
+        )
     from platform_backend.modules.data.repository import vps_data_consumers
     if vps_data_consumers(store.engine,id): raise DomainError("conflict","VPS hosts data instances or backup repositories")
     row = require_host(store, id)

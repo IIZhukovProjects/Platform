@@ -269,9 +269,17 @@ export const percent = (n?: number | null) => (n == null ? '—' : `${Math.round
 export function CommandFeedback({ command }: { command: ReturnType<typeof useCommand> }) {
   return <ErrorNotice error={command.error} retry={() => invalidate()} />
 }
-export function Submit({ busy, children = 'Сохранить' }: { busy: boolean; children?: ReactNode }) {
+export function Submit({
+  busy,
+  disabled = false,
+  children = 'Сохранить',
+}: {
+  busy: boolean
+  disabled?: boolean
+  children?: ReactNode
+}) {
   return (
-    <button className="btn primary" disabled={busy} type="submit">
+    <button className="btn primary" disabled={busy || disabled} type="submit">
       {busy && <LoaderCircle size={14} className="spin" />}
       {children}
     </button>

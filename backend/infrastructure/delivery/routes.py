@@ -1,0 +1,210 @@
+"""WireGuard service gateway, DNS and public proxy integration."""
+
+import hashlib
+import time
+from copy import deepcopy
+
+from platform_backend.common.errors import DomainError
+from platform_backend.modules.delivery.contracts import Gateway
+from platform_backend.modules.delivery.management import fingerprint
+from platform_backend.modules.identity.permissions import Principal
+from platform_backend.modules.traffic.models import (
+    BackendPool,
+    PoolSpec,
+    Replica,
+    Route,
+)
+
+
+def route_identity(env, key):
+    return "delivery_" + hashlib.sha256(f"{env.id}/{key}".encode()).hexdigest()[:32]
+
+
+def gateway_identity(env):
+    return route_identity(env, "private")
+
+
+def private_name(env):
+    return f"{env.id.replace('_', '-')}.apps.platform.internal"
+
+
+class Routes:
+    gateway_id = staticmethod(gateway_identity)
+
+    def __init__(self, store, traffic, agents):
+        self.store, self.traffic, self.agents = store, traffic, agents
+
+    def gateway(self, operation, env, host, endpoints, check, suffix):
+        routes = {}
+        for endpoint in endpoints:
+            routes.setdefault(endpoint.component, []).append(
+                {"ip": endpoint.ip, "port": endpoint.port}
+            )
+        revision = fingerprint(routes)[:16]
+        current = self.store.network()
+        result = self.agents.call(
+            operation,
+            gateway_identity(env),
+            host,
+            "gateway",
+            {
+                "mesh": current.get("mesh_cidr", "10.77.0.0/24"),
+                "routes": routes,
+                "generation": revision,
+            },
+            check,
+            suffix=suffix,
+        )
+        gateway = Gateway(vpsId=host, ip=result["ip"], port=result["port"])
+        self.agents.ready(
+            f"http://{gateway.ip}:{gateway.port}/__delivery_revision",
+            check,
+            expected=revision,
+        )
+        return gateway
+
+    def dns(self, operation, env, gateway, check, suffix):
+        network = self.store.network()
+        job = self.store.enqueue(
+            network["hub_host"]["id"],
+            "network.delivery-dns",
+            {
+                "name": private_name(env),
+                "ip": gateway.ip if gateway else None,
+                "owner": gateway_identity(env),
+            },
+            operation["id"] + suffix,
+        )
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            check()
+            result = self.store.get_job(job["id"])
+            if result["status"] == "succeeded":
+                return
+            if result["status"] not in {"queued", "running"}:
+                raise DomainError(
+                    "unavailable", "Private DNS did not apply: " + job["id"]
+                )
+            time.sleep(0.5)
+        raise DomainError("unavailable", "Private DNS update timed out")
+
+    def client_urls(self, env, gateway, manifest):
+        return {
+            key: f"http://{private_name(env)}:{gateway.port}/{key}"
+            for key in manifest.components
+        }
+
+    def candidate(self, pool, app, env, config, declared, services, endpoints):
+        old = deepcopy(pool.spec.model_dump())
+        owned = {
+            b["id"]
+            for b in old["backends"]
+            if b["applicationId"] == app.id
+            and b["environmentId"] == env.id
+            and b["id"].startswith("delivery_")
+        }
+        old["routes"] = [r for r in old["routes"] if r["backendPoolId"] not in owned]
+        old["backends"] = [b for b in old["backends"] if b["id"] not in owned]
+        targets = {
+            route.target for hostname in declared.ingress for route in hostname.routes
+        }
+        for key in sorted(targets):
+            backend = BackendPool(
+                id=route_identity(env, key),
+                projectId=app.projectId,
+                applicationId=app.id,
+                environmentId=env.id,
+                serviceId=services[key],
+                replicas=[
+                    Replica(id=ep.id, vpsId=ep.vpsId, port=ep.port)
+                    for ep in endpoints
+                    if ep.component == key
+                ],
+            )
+            old["backends"].append(backend.model_dump())
+        for hostname in declared.ingress:
+            domains = (
+                [node.bindAddress for node in pool.spec.nodes]
+                if config.publicIpIngress
+                else [hostname.hostname]
+            )
+            for domain in domains:
+                for route in hostname.routes:
+                    item = Route(
+                        id=route_identity(env, domain + route.pathPrefix),
+                        hostname=domain,
+                        pathPrefix=route.pathPrefix,
+                        backendPoolId=route_identity(env, route.target),
+                        tls="disabled" if config.publicIpIngress else hostname.tls,
+                    )
+                    old["routes"].append(item.model_dump())
+        return PoolSpec.model_validate(old)
+
+    def probe_public(self, pool, config, declared, check):
+        import httpx
+
+        with httpx.Client(timeout=5, trust_env=False) as client:
+            for hostname in declared.ingress:
+                for node in pool.spec.nodes:
+                    domain = (
+                        node.bindAddress
+                        if config.publicIpIngress
+                        else hostname.hostname
+                    )
+                    for route in hostname.routes:
+                        # The live edge config is already acknowledged. Probe the
+                        # real prefix for plain HTTP without needing public DNS.
+                        if hostname.tls == "automatic" and not config.publicIpIngress:
+                            continue
+                        check()
+                        response = client.get(
+                            f"http://{node.bindAddress}:{node.httpPort}{route.pathPrefix}",
+                            headers={"Host": domain},
+                        )
+                        if response.status_code >= 500:
+                            raise DomainError(
+                                "unavailable", "Public ingress probe failed"
+                            )
+
+    def apply_public(self, pool, spec, check):
+        if pool.spec != spec:
+            pool = self.traffic.update(SYSTEM_EDGE, pool.id, spec, pool.revision)
+        deadline = time.monotonic() + 240
+        certificates_requested = False
+        while time.monotonic() < deadline:
+            check()
+            live = self.traffic.repository.one(pool.id)
+            if live.revision != pool.revision and live.spec == pool.spec:
+                pool = (
+                    live  # ACME activation reapplies the same spec at a new revision.
+                )
+            if live.revision != pool.revision:
+                raise DomainError("conflict", "Public proxy was concurrently edited")
+            nodes = [
+                node
+                for node in self.traffic.repository.deployments(pool.id)
+                if node.enabled
+            ]
+            if len(nodes) == len(pool.spec.nodes) and all(
+                n.status == "succeeded" and n.appliedRevision == pool.revision
+                for n in nodes
+            ):
+                expected = {r.hostname for r in spec.routes if r.tls == "automatic"}
+                missing = expected - {
+                    r["hostname"]
+                    for r in self.traffic.repository.certificate_records(pool.id)
+                    if r["expires_at"] > time.time()
+                }
+                if not missing:
+                    return pool
+                if not certificates_requested:
+                    self.traffic.repository.enqueue_certificates(pool.id, SYSTEM_EDGE)
+                    certificates_requested = True
+            if any(n.status not in {"queued", "running", "succeeded"} for n in nodes):
+                raise DomainError("unavailable", "Public proxy configuration failed")
+            time.sleep(0.5)
+        raise DomainError("unavailable", "Public proxy activation timed out")
+
+
+# Existing VPS worker uses the platform control principal for internal edge updates.
+SYSTEM_EDGE = Principal("service:control", True)

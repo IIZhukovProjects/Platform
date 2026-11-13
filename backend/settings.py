@@ -40,9 +40,15 @@ class Settings:
     github_app_id: str | None = None
     github_installation_id: str | None = None
     github_private_key_file: str | None = field(default=None, repr=False)
+    mesh_cidr: str = "10.77.0.0/24"
     data_allowed_networks: str = "10.77.0.0/16"
     project_sync_seconds: int = 600
     secret_keyring_file: str | None = field(default=None, repr=False)
+
+    documentation_s3_endpoint: str | None = None
+    documentation_s3_bucket: str | None = None
+    documentation_s3_credentials_file: str | None = field(default=None, repr=False)
+    documentation_s3_region: str = "garage"
 
     vpn_endpoint: str | None = None
     vpn_cidr: str = "10.78.0.0/24"
@@ -77,11 +83,16 @@ class Settings:
         if parsed.hostname in ("localhost", "127.0.0.1"):
             default_origins += ",http://localhost:8000,http://127.0.0.1:8000"
         settings = cls(
+            documentation_s3_endpoint=e.get("PLATFORM_DOCUMENTATION_S3_ENDPOINT") or None,
+            documentation_s3_bucket=e.get("PLATFORM_DOCUMENTATION_S3_BUCKET") or None,
+            documentation_s3_credentials_file=e.get("PLATFORM_DOCUMENTATION_S3_CREDENTIALS_FILE") or None,
+            documentation_s3_region=e.get("PLATFORM_DOCUMENTATION_S3_REGION", "garage"),
             vpn_endpoint=e.get("PLATFORM_VPN_ENDPOINT") or None,
             vpn_cidr=e.get("PLATFORM_VPN_CIDR", "10.78.0.0/24"),
             vpn_address=e.get("PLATFORM_VPN_ADDRESS", "10.78.0.1"),
             vpn_lease_seconds=int(e.get("PLATFORM_VPN_LEASE_SECONDS", 28800)),
             database_url=e.get("DATABASE_URL"),
+            mesh_cidr=e.get("PLATFORM_MESH_CIDR", "10.77.0.0/24"),
             data_allowed_networks=e.get("PLATFORM_DATA_ALLOWED_NETWORKS", "10.77.0.0/16"),
             secret_keyring_file=e.get("PLATFORM_SECRET_KEYRING_FILE"),
             encryption_key=e.get("PLATFORM_ENCRYPTION_KEY"),
@@ -142,7 +153,10 @@ class Settings:
         address = ipaddress.ip_address(settings.vpn_address)
         if pool.version != 4 or not pool.is_private or not 24 <= pool.prefixlen <= 28 or address not in pool.hosts():
             raise ValueError("VPN requires a private IPv4 /24 through /28 and usable gateway address")
-        if pool.overlaps(ipaddress.ip_network("10.77.0.0/16")):
+        mesh = ipaddress.ip_network(settings.mesh_cidr)
+        if mesh.version != 4 or not mesh.is_private or mesh.is_loopback or mesh.prefixlen != 24:
+            raise ValueError("Server mesh requires a private IPv4 /24")
+        if pool.overlaps(mesh):
             raise ValueError("Client VPN must be separate from the server mesh")
         if not 60 <= settings.vpn_lease_seconds <= 86400:
             raise ValueError("VPN lease must be 60..86400 seconds")

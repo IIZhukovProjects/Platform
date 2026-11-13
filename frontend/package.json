@@ -7,13 +7,15 @@
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1",
-    "test": "tsx --test tests/client.test.ts tests/cache.test.ts tests/commands.test.ts tests/catalog-sync.test.ts tests/secret-value.test.ts tests/backups.test.ts tests/observability.test.ts",
-    "test:mock": "tsx --test --test-concurrency=1 tests/mock.integration.test.ts tests/projects.integration.test.ts tests/secrets.integration.test.ts tests/backups.integration.test.ts tests/observability.integration.test.ts",
+    "test": "tsx --test tests/client.test.ts tests/cache.test.ts tests/commands.test.ts tests/catalog-sync.test.ts tests/secret-value.test.ts tests/backups.test.ts tests/observability.test.ts tests/traffic.test.ts",
+    "test:mock": "tsx --test --test-concurrency=1 tests/mock.integration.test.ts tests/projects.integration.test.ts tests/secrets.integration.test.ts tests/backups.integration.test.ts tests/observability.integration.test.ts tests/traffic.integration.test.ts tests/documentation.integration.test.ts",
     "format": "prettier --write src tests vite.config.ts index.html",
     "test:projects": "tsx --test tests/projects.integration.test.ts",
     "test:secrets": "tsx --test tests/secrets.integration.test.ts",
     "test:backups": "tsx --test tests/backups.integration.test.ts",
-    "test:observability": "tsx --test tests/observability.integration.test.ts"
+    "test:observability": "tsx --test tests/observability.integration.test.ts",
+    "test:traffic": "tsx --test tests/traffic.integration.test.ts",
+    "test:documentation": "tsx --test tests/documentation.integration.test.ts"
   },
   "engines": {
     "node": ">=22.12.0"

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useUnit } from 'effector-react'
 import {
+  BookOpen,
   LayoutDashboard,
   Layers,
   FolderKanban,
@@ -11,23 +12,32 @@ import {
   Activity,
   ListChecks,
   KeyRound,
+  SlidersHorizontal,
   Users,
   Menu,
   X,
   Bell,
   LogOut,
 } from 'lucide-react'
-import { $session, $mock, logoutFx } from '../../entities/session/model'
+import { $session, $mock, allows, logoutFx } from '../../entities/session/model'
 import { Brand, ErrorNotice } from '../../shared/ui'
 const navigation = [
   { to: '/', label: 'Обзор', Icon: LayoutDashboard },
+  { to: '/documentation', label: 'Документация', Icon: BookOpen },
   { to: '/projects', label: 'Проекты', Icon: FolderKanban },
   { to: '/applications', label: 'Приложения', Icon: Layers },
   { to: '/vps', label: 'Серверы', Icon: Server },
   { to: '/deployments', label: 'Деплои', Icon: GitBranch, soon: true },
+  { to: '/traffic', label: 'Публичный прокси', Icon: GitBranch },
   { to: '/data', label: 'Данные', Icon: Database },
   { to: '/observability', label: 'Наблюдаемость', Icon: Activity },
   { to: '/operations', label: 'Операции', Icon: ListChecks },
+  {
+    to: '/configurations',
+    label: 'Конфигурации',
+    Icon: SlidersHorizontal,
+    permission: 'config.read',
+  },
   { to: '/secrets', label: 'Секреты', Icon: KeyRound },
   { to: '/users', label: 'Пользователи', Icon: Users },
 ]
@@ -43,18 +53,20 @@ export function Shell() {
   }, [location.pathname])
   const nav = (
     <nav aria-label="Основная навигация">
-      {navigation.map(({ to, label, Icon, soon }) => (
-        <NavLink
-          end={to === '/'}
-          to={to}
-          key={to}
-          className={({ isActive }) => 'nav-link ' + (isActive ? 'active' : '')}
-        >
-          <Icon />
-          {label}
-          {soon && <span className="count">Скоро</span>}
-        </NavLink>
-      ))}
+      {navigation
+        .filter(({ permission }) => !permission || allows(session, permission))
+        .map(({ to, label, Icon, soon }) => (
+          <NavLink
+            end={to === '/'}
+            to={to}
+            key={to}
+            className={({ isActive }) => 'nav-link ' + (isActive ? 'active' : '')}
+          >
+            <Icon />
+            {label}
+            {soon && <span className="count">Скоро</span>}
+          </NavLink>
+        ))}
     </nav>
   )
   const pending = useUnit(logoutFx.pending)

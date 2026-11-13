@@ -3,17 +3,20 @@
 from dataclasses import dataclass
 from functools import partial
 from typing import Mapping, Protocol
+
 from platform_backend.modules.vps import service as state
 from platform_backend.modules.vps.repository import Store
+
 from . import jobs
 from .agents import run_agent_job
 from .connections import run_check
 from .hosts import run_host_job
 from .observability import deploy_zone_site
-from .observability_host import configure_host_collector
+from .observability_backups import prune_journal_backup, run_journal_job
 from .observability_dns import KIND as OBSERVABILITY_DNS
 from .observability_dns import publish_observability_dns
-from .observability_backups import prune_journal_backup, run_journal_job
+from .observability_host import configure_host_collector
+from .traffic import apply_proxy, issue_certificates, observe_proxy
 
 
 class JobHandler(Protocol):
@@ -48,6 +51,9 @@ class JobDispatcher:
 def create_dispatcher(client_factory):
     return JobDispatcher(
         {
+            "traffic.observe": JobDefinition(observe_proxy, check_access=False),
+            "traffic.apply": JobDefinition(apply_proxy),
+            "traffic.certificates": JobDefinition(issue_certificates),
             "vps.connection-check": JobDefinition(run_check, check_access=False),
             "vps.detach": JobDefinition(run_host_job, allow_detached=True),
             "vps.onboard": JobDefinition(
@@ -55,6 +61,7 @@ def create_dispatcher(client_factory):
             ),
             "vps.configure": JobDefinition(jobs.configure),
             "network.dns": JobDefinition(jobs.publish_dns),
+            "network.delivery-dns": JobDefinition(jobs.publish_delivery_dns),
             OBSERVABILITY_DNS: JobDefinition(publish_observability_dns),
             "observability.journal-prune": JobDefinition(prune_journal_backup),
             "observability.journal-backup": JobDefinition(run_journal_job),

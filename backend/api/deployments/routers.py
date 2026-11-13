@@ -1,0 +1,70 @@
+"""Delivery routes inside the existing application and environment resources."""
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Header
+from platform_backend.api.common.security import authenticated
+from platform_backend.common.models import Model
+from platform_backend.modules.delivery.contracts import TargetSettings
+from pydantic import Field
+
+Key = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)]
+
+
+class Configuration(Model):
+    expectedRevision: int = Field(ge=0)
+    configuration: TargetSettings
+
+
+class PlanRequest(Model):
+    releaseId: str
+    rollback: bool = False
+    schemaCompatible: bool = False
+
+
+class Confirmation(Model):
+    planId: str
+
+
+def create_router(service):
+    router = APIRouter(prefix="/api/v1/applications/{application}", tags=["delivery"])
+    Actor = Annotated[object, Depends(authenticated)]
+
+    @router.get("/delivery")
+    def listing(application: str, actor: Actor):
+        return service.listing(actor, application)
+
+    @router.get("/delivery/operations/{identity}")
+    def operation(application: str, identity: str, actor: Actor):
+        return service.operation(actor, application, identity)
+
+    @router.post("/builds", status_code=202)
+    def build(application: str, actor: Actor, key: Key):
+        return service.enqueue_build(actor, application, key)
+
+    @router.put("/environments/{environment}/delivery-configuration")
+    def configure(
+        application: str, environment: str, body: Configuration, actor: Actor
+    ):
+        return service.configure(
+            actor, application, environment, body.configuration, body.expectedRevision
+        )
+
+    @router.post("/environments/{environment}/deployment-plans", status_code=201)
+    def plan(application: str, environment: str, body: PlanRequest, actor: Actor):
+        return service.plan(
+            actor,
+            application,
+            environment,
+            body.releaseId,
+            body.rollback,
+            body.schemaCompatible,
+        )
+
+    @router.post("/environments/{environment}/deployments", status_code=202)
+    def deploy(
+        application: str, environment: str, body: Confirmation, actor: Actor, key: Key
+    ):
+        return service.confirm(actor, application, environment, body.planId, key)
+
+    return router

@@ -85,8 +85,9 @@ class Journal:
                 ident, tenant, route, body, attempts = entry
                 status, payload = forward(route, tenant, body)
                 with self.connection() as db:
-                    # A nonempty OTLP export response can report partial rejection.
-                    if 200 <= status < 300 and not payload:
+                    # OTLP protobuf may encode a successful empty partial_success
+                    # submessage (field 1) explicitly, as Tempo does.
+                    if 200 <= status < 300 and payload in (b"", b"\x0a\x00"):
                         db.execute(
                             "UPDATE receipts SET delivered_at=? WHERE id=?",
                             (time.time(), ident),

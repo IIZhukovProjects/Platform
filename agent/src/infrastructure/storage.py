@@ -1,6 +1,7 @@
 import os
 import sqlite3
 import time
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from .errors import AgentError
@@ -24,11 +25,12 @@ class Receipts:
             """)
         os.chmod(self.path, 0o600)
 
+    @contextmanager
     def connect(self):
-        db = sqlite3.connect(self.path, timeout=15)
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA journal_mode=WAL")
-        return db
+        with closing(sqlite3.connect(self.path, timeout=15)) as db, db:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA journal_mode=WAL")
+            yield db
 
     def get(self, identity):
         with self.connect() as db:

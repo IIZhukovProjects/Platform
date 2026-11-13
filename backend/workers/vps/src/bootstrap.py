@@ -80,7 +80,7 @@ def _pair(state, name, preferred=None):
 def _installer(bundle, archive_digest):
     """SSH's sole executor installs Python agent, then delegates host management."""
     quoted = shlex.quote(bundle)
-    return f"""#!/bin/sh\nset -eu\numask 077\nBUNDLE={quoted}\ntrap 'rm -rf -- "$BUNDLE"' EXIT\nLOG=/var/log/platform-agent-install.log\ninstall -d -m 700 /etc/platform-agent /opt/platform-agent /var/lib/platform-agent\nprintf '%s  %s\\n' '{archive_digest}' "$BUNDLE/source.tgz" | sha256sum -c - >>"$LOG" 2>&1\nexport DEBIAN_FRONTEND=noninteractive\napt-get update -qq >>"$LOG" 2>&1\napt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install -y -qq python3-venv >>"$LOG" 2>&1\npython3 -m venv /opt/platform-agent/venv >>"$LOG" 2>&1\n/opt/platform-agent/venv/bin/pip install --disable-pip-version-check fastapi==0.162.0 uvicorn==0.54.0 psutil==7.2.2 "websockets==16.1.1; python_version < '3.11'" "websockets==17.4; python_version >= '3.11'" >>"$LOG" 2>&1\ntar --no-same-owner -xzf "$BUNDLE/source.tgz" -C /opt/platform-agent\ninstall -m 600 "$BUNDLE/configuration.json" /etc/platform-agent/bootstrap.json\nPYTHON=/opt/platform-agent/venv/bin/python\n"$PYTHON" /opt/platform-agent/agent/main.py configure --file /etc/platform-agent/bootstrap.json --state-dir /var/lib/platform-agent > /var/lib/platform-agent/bootstrap-result.json\n# A separate supervisor restarts only after the agent CLI journal is durable.\nsystemctl restart platform-agent.service\n"$PYTHON" /opt/platform-agent/agent/main.py configure --file /etc/platform-agent/bootstrap.json --state-dir /var/lib/platform-agent > /var/lib/platform-agent/bootstrap-result.json\nsystemctl is-active --quiet platform-agent.service\ncat /var/lib/platform-agent/bootstrap-result.json\nrm -rf -- "$BUNDLE"\n"""
+    return f"""#!/bin/sh\nset -eu\numask 077\nBUNDLE={quoted}\ntrap 'rm -rf -- "$BUNDLE"' EXIT\nLOG=/var/log/platform-agent-install.log\ninstall -d -m 700 /etc/platform-agent /opt/platform-agent /var/lib/platform-agent\nprintf '%s  %s\\n' '{archive_digest}' "$BUNDLE/source.tgz" | sha256sum -c - >>"$LOG" 2>&1\nexport DEBIAN_FRONTEND=noninteractive\napt-get update -qq >>"$LOG" 2>&1\napt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install -y -qq python3-venv >>"$LOG" 2>&1\npython3 -m venv /opt/platform-agent/venv >>"$LOG" 2>&1\n/opt/platform-agent/venv/bin/pip install --disable-pip-version-check fastapi==0.162.0 uvicorn==0.54.0 psutil==7.2.2 "websockets==16.1.1; python_version < '3.11'" "websockets==17.4; python_version >= '3.11'" >>"$LOG" 2>&1\ntar --no-same-owner -xzf "$BUNDLE/source.tgz" -C /opt/platform-agent\ninstall -m 600 "$BUNDLE/configuration.json" /etc/platform-agent/bootstrap.json\nPYTHON=/opt/platform-agent/venv/bin/python\n"$PYTHON" /opt/platform-agent/agent/main.py configure --file /etc/platform-agent/bootstrap.json --state-dir /var/lib/platform-agent > /var/lib/platform-agent/bootstrap-result.json\n# A separate supervisor restarts only after the agent CLI journal is durable.\nsystemctl restart platform-agent.service\n"$PYTHON" /opt/platform-agent/agent/main.py configure --file /etc/platform-agent/bootstrap.json --state-dir /var/lib/platform-agent > /var/lib/platform-agent/bootstrap-result.json\nfor attempt in $(seq 1 20); do\n  if systemctl is-active --quiet platform-agent.service; then break; fi\n  sleep 1\ndone\nsystemctl is-active --quiet platform-agent.service\ncat /var/lib/platform-agent/bootstrap-result.json\nrm -rf -- "$BUNDLE"\n"""
 
 
 def _save_spec(config, host_id, spec):
@@ -358,12 +358,29 @@ def bootstrap_host(host, config):
             _installer(bundle, hashlib.sha256(archive).hexdigest()),
             448,
         )
-        output = _run(client, "/bin/sh " + shlex.quote(bundle + "/install.sh"))
+        recovered = False
+        try:
+            output = _run(client, "/bin/sh " + shlex.quote(bundle + "/install.sh"))
+        except BootstrapError:
+            recovered = True
+            # If installation succeeded before the SSH failure, reconnect and
+            # verify its receipt against the desired generation and digest.
+            client.close()
+            client, fingerprint = _connect(host, state)
+            output = _run(client, "cat /var/lib/platform-agent/bootstrap-result.json")
         try:
             result = json.loads(output)
         except (TypeError, ValueError):
             raise BootstrapError("Installer returned invalid result") from None
-        if result.get("phase") != "applied":
+        desired = json.dumps(spec, sort_keys=True, separators=(",", ":"))
+        if (
+            result.get("phase") != "applied"
+            or recovered and (
+                result.get("hostId") != host["id"]
+                or result.get("appliedGeneration") != spec["generation"]
+                or result.get("digest") != hashlib.sha256(desired.encode()).hexdigest()
+            )
+        ):
             raise BootstrapError("Host configuration is not applied")
     finally:
         client.close()

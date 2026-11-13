@@ -34,3 +34,16 @@ FROM api AS vpn_gateway
 RUN apt-get update && apt-get install -y --no-install-recommends wireguard-tools wireguard-go iproute2 iptables ipset dnsmasq-base && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir ./backend/workers/vpn
 CMD ["python", "-m", "platform_vpn_gateway.main"]
+
+FROM docker:28-cli AS docker_cli
+
+FROM api AS delivery_worker
+COPY --from=docker_cli /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=docker_cli /usr/local/libexec/docker/cli-plugins/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir ./backend/workers/delivery
+CMD ["python", "-m", "platform_delivery_worker.main"]
+
+FROM api AS documentation_worker
+RUN pip install --no-cache-dir ./backend/workers/documentation
+CMD ["python", "-m", "platform_documentation_worker.main"]

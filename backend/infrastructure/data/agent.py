@@ -9,6 +9,12 @@ from platform_backend.modules.vps.service import agent_client, require_host
 from platform_backend.common.errors import DomainError
 
 
+class AgentTaskFailure(DomainError):
+    def __init__(self, code):
+        self.error_code = code
+        super().__init__("unavailable", "Agent public proxy task failed: " + code)
+
+
 class AgentTasks:
     def __init__(self, store):
         self.store = store
@@ -63,12 +69,19 @@ class AgentTasks:
                     raise DomainError(
                         "unavailable", "Agent data task timed out; inspect before retry"
                     )
-                time.sleep(0.3)
+                time.sleep(1 if feature == "delivery-v1" else 0.3)
                 data = client.request("GET", "/v1/data/tasks/" + identity)
             if data["status"] != "succeeded":
+                code = data.get("result", {}).get("errorCode")
+                if code in {
+                    "PUBLIC_PROXY_CONFIG_INVALID",
+                    "PUBLIC_PROXY_ACME_FAILED",
+                    "PUBLIC_PROXY_APPLY_FAILED",
+                }:
+                    raise AgentTaskFailure(code)
                 raise DomainError(
                     "unavailable",
-                    "Agent data task did not succeed; inspect infrastructure history",
+                    "Agent task did not succeed: " + action + " (" + identity + ")",
                 )
             return data["result"]
         finally:

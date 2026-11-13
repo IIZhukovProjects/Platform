@@ -15,7 +15,15 @@ x-control: &control
     PLATFORM_VPN_ADDRESS: ${PLATFORM_VPN_ADDRESS:-10.78.0.1}
     PLATFORM_VPN_LEASE_SECONDS: ${PLATFORM_VPN_LEASE_SECONDS:-28800}
     PLATFORM_STATE_DIR: /state
+    PLATFORM_MESH_CIDR: ${PLATFORM_MESH_CIDR:-10.77.0.0/24}
     PLATFORM_DATA_ALLOWED_NETWORKS: ${PLATFORM_DATA_ALLOWED_NETWORKS:-10.77.0.0/16}
+    PLATFORM_DOCUMENTATION_S3_ENDPOINT: ${PLATFORM_DOCUMENTATION_S3_ENDPOINT:-}
+    PLATFORM_DOCUMENTATION_S3_BUCKET: ${PLATFORM_DOCUMENTATION_S3_BUCKET:-}
+    PLATFORM_DOCUMENTATION_S3_CREDENTIALS_FILE: ${PLATFORM_DOCUMENTATION_S3_CREDENTIALS_FILE:-}
+    PLATFORM_DOCUMENTATION_S3_REGION: ${PLATFORM_DOCUMENTATION_S3_REGION:-garage}
+    PLATFORM_GITHUB_APP_ID: ${PLATFORM_GITHUB_APP_ID:-}
+    PLATFORM_GITHUB_INSTALLATION_ID: ${PLATFORM_GITHUB_INSTALLATION_ID:-}
+    PLATFORM_GITHUB_PRIVATE_KEY_FILE: /run/secrets/github-app.pem
     PLATFORM_SECRET_KEYRING_FILE: ${PLATFORM_SECRET_KEYRING_FILE:-}
     PLATFORM_PUBLIC_URL: ${PLATFORM_PUBLIC_URL:-http://localhost:8080}
     PLATFORM_SECURE_COOKIES: ${PLATFORM_SECURE_COOKIES:-true}
@@ -32,6 +40,7 @@ x-control: &control
     PLATFORM_TERMINAL_ORIGINS: ${PLATFORM_TERMINAL_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080,http://localhost:8000,http://127.0.0.1:8000}
   volumes:
     - ${PLATFORM_STATE_DIRECTORY:-./.local/platform}:/state
+    - ${PLATFORM_GITHUB_PRIVATE_KEY_FILE:-./.secrets/github-app.pem}:/run/secrets/github-app.pem:ro
   depends_on:
     postgres:
       condition: service_healthy
@@ -80,7 +89,7 @@ services:
     ports:
       - 127.0.0.1:8000:8000
       - ${PLATFORM_VPN_BIND_ADDRESS:-0.0.0.0}:51821:51821/udp
-    dns: [10.77.0.1, 1.1.1.1]
+    dns: ["${PLATFORM_MESH_HUB_IP:-10.77.0.1}", 1.1.1.1]
   api:
     <<: *control
     command: [uvicorn, 'platform_backend.app:create_app', --factory, --host, 0.0.0.0, --port, '8000']
@@ -130,6 +139,39 @@ services:
         condition: service_healthy
       mesh:
         condition: service_started
+  delivery-worker:
+    <<: *control
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: delivery_worker
+    image: platform-delivery-worker:dev
+    environment:
+      <<: *environment
+      PLATFORM_DELIVERY_WORKER_ROLE: ${PLATFORM_DELIVERY_WORKER_ROLE:-all}
+      PLATFORM_DELIVERY_DOCKER_HOST: ${PLATFORM_DELIVERY_DOCKER_HOST:-}
+      PLATFORM_DELIVERY_REGISTRY: ${PLATFORM_DELIVERY_REGISTRY:-}
+      PLATFORM_DELIVERY_PUSH_REGISTRY: ${PLATFORM_DELIVERY_PUSH_REGISTRY:-}
+      PLATFORM_DELIVERY_ARCHITECTURE: ${PLATFORM_DELIVERY_ARCHITECTURE:-amd64}
+      PLATFORM_CODEGEN_RELEASES: ${PLATFORM_CODEGEN_RELEASES:-https://github.com/IIZhukovProjects/codegen/releases/download}
+      PLATFORM_CODEGEN_WHEELS: ${PLATFORM_CODEGEN_WHEELS:-}
+      PLATFORM_DELIVERY_PUSH_CONFIG: ${PLATFORM_DELIVERY_PUSH_CONFIG:-}
+      PLATFORM_DELIVERY_PULL_CREDENTIAL_FILE: ${PLATFORM_DELIVERY_PULL_CREDENTIAL_FILE:-}
+    depends_on:
+      api:
+        condition: service_healthy
+      mesh:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+  documentation-worker:
+    <<: *control
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: documentation_worker
+    image: platform-documentation-worker:dev
+    command: [python, -m, platform_documentation_worker.main]
   data-infra-worker:
     <<: *control
     build:

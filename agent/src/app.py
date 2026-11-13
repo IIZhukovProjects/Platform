@@ -97,6 +97,8 @@ def create_app(
         )
     from .tasks.data_runtime import install_data_routes
     install_data_routes(app, auth, settings)
+    from .api.public_proxy import install_routes as install_public_proxy_routes
+    install_public_proxy_routes(app, auth, app.state.data_runtime)
     install_terminal_route(app, identity, settings)
     from fastapi.exceptions import RequestValidationError
     from fastapi.responses import JSONResponse

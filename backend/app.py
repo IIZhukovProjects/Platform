@@ -22,6 +22,9 @@ from .modules.secrets.repository import SecretRepository
 from .modules.secrets.service import SecretService
 from .infrastructure.secret_storage import EncryptedSecretStorage
 from .api.secrets.routers import create_router as secrets_router
+from .api.dynamic_config.routers import create_router as config_router, create_runtime_router
+from .modules.dynamic_config.repository import ConfigRepository
+from .modules.dynamic_config.service import ConfigService
 from .api.observability.routers import create_router as observability_router
 from .modules.observability.repository import ZoneRepository
 from .modules.observability.service import ZoneService, WorkloadService
@@ -36,6 +39,7 @@ def create_app(
     host_key_inspector=None,
     invitation_delivery=None,
     observability_client_factory=None,
+    documentation_provider=None, documentation_storage=None, documentation_oidc=None,
 ):
     settings = settings or (store.config if store is not None else Settings.load())
     database = store or Store(config=settings)
@@ -53,6 +57,9 @@ def create_app(
             yield
         finally:
             resolver.close()
+            app.state.delivery.source.provider.close()
+            if documentation_provider is None:
+                docs_provider.close()
             if store is None:
                 database.engine.dispose()
 
@@ -74,6 +81,9 @@ def create_app(
         settings.project_sync_seconds,
     )
     app.state.projects = projects
+    app.state.dynamic_config = ConfigService(ConfigRepository(database.engine), projects.repository)
+    app.router.routes.extend(config_router(app.state.dynamic_config).routes)
+    app.router.routes.extend(create_runtime_router(app.state.dynamic_config).routes)
     app.router.routes.extend(projects_router(projects).routes)
     observability = ZoneService(
         ZoneRepository(database), projects.repository, database.host,
@@ -114,6 +124,28 @@ def create_app(
     network = NetworkService(NetworkRepository(database.engine), identity.repository, settings, database.encrypt, database.decrypt)
     app.state.network_access = network
     app.router.routes.extend(network_router(network).routes)
+    from .modules.traffic.repository import TrafficRepository
+    from .modules.traffic.service import TrafficService
+    from .api.traffic.routers import create_router as traffic_router
+    app.state.traffic = TrafficService(TrafficRepository(database), projects.repository)
+    app.router.routes.extend(traffic_router(app.state.traffic).routes)
+    from .modules.documentation.repository import DocumentationRepository
+    from .modules.documentation.service import DocumentationService
+    from .infrastructure.documentation import DocumentationGitHub, DocumentationS3
+    from .infrastructure.github_oidc import GitHubActionsIdentity
+    from .api.documentation.routers import create_router as documentation_router
+    docs_provider = documentation_provider or DocumentationGitHub(settings)
+    app.state.documentation = DocumentationService(DocumentationRepository(database.engine), projects.repository,
+        docs_provider, documentation_storage or DocumentationS3(settings), documentation_oidc or GitHubActionsIdentity(settings.public_url))
+    app.router.routes.extend(documentation_router(app.state.documentation).routes)
+    from .api.deployments.routers import create_router as delivery_router
+    from .infrastructure.delivery.composition import service as delivery_service
+
+    app.state.delivery = delivery_service(
+        database, projects, data, infrastructure, secrets, app.state.dynamic_config,
+        app.state.observability_workloads, app.state.traffic,
+    )
+    app.router.routes.extend(delivery_router(app.state.delivery).routes)
     install_domain_errors(app)
     install_security(app, identity, database, settings, token or settings.control_token)
 

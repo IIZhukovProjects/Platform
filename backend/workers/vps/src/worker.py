@@ -7,6 +7,7 @@ from platform_backend.modules.vps.repository import Store
 from platform_backend.infrastructure.vps.client import AgentClient
 from platform_backend.modules.vps import service as state
 from .dispatch import create_dispatcher
+from platform_backend.infrastructure.data.agent import AgentTaskFailure
 from .jobs import AgentCommandFailure
 from platform_backend.infrastructure.execution import (
     LeaseLost,
@@ -75,6 +76,8 @@ def once(store, owner, lane=None, *, resolver=None):
                 {"commandId": job["id"], "remoteMayBeRunning": True},
                 error="RECEIPT_WAIT_EXPIRED",
             )
+        except AgentTaskFailure as exc:
+            store.finish(job, "needs_attention", error=exc.error_code)
         except AgentCommandFailure as exc:
             store.finish(
                 job, exc.status, exc.result, error="AGENT_COMMAND_" + exc.status.upper()
@@ -147,6 +150,8 @@ def main():
     import time
 
     from .observability_dns import schedule_dns
+    from .traffic import schedule_certificates
+    from platform_backend.modules.traffic.repository import TrafficRepository
 
     store = Store()
     resolver = AgentEndpointResolver(
@@ -171,6 +176,8 @@ def main():
                 if time.monotonic() >= next_dns_check:
                     next_dns_check = time.monotonic() + 15
                     schedule_dns(store)
+                    schedule_certificates(store)
+                    TrafficRepository(store).schedule_observations()
                 schedules.tick()
                 store.schedule_observations()
                 if not once(

@@ -5,6 +5,8 @@ from platform_backend.common.errors import DomainError
 
 # System-wide effects never inherit project access, even on a linked/shared VPS.
 PROJECT_ACTIONS = {
+    "config.read", "config.publish", "config.schema.manage", "config.credentials.manage",
+    "documentation.read", "documentation.manage",
     "vps.read",
     "vps.metrics.read",
     "project.read",
@@ -23,6 +25,8 @@ PROJECT_ACTIONS = {
     "observability.read",
 }
 PLATFORM_ACTIONS = {
+    "application.delivery.configure",
+    "traffic.read", "traffic.manage",
     "observability.zone.manage",
     "data.infra.cancel",
     "data.placement.approve", "data.backup.manage", "data.backup-target.manage",

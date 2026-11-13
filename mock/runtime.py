@@ -285,7 +285,7 @@ class Runtime:
                     revision=1,
                 )
         actor = Principal("user_admin", True)
-        for permission in ("vps.read", "vps.metrics.read", "project.read", "secret.read", "data.cluster.read", "data.resource.read", "data.content.read", "data.sql.read"):
+        for permission in ("config.read", "documentation.read", "vps.read", "vps.metrics.read", "project.read", "secret.read", "data.cluster.read", "data.resource.read", "data.content.read", "data.sql.read"):
             identity.accounts.grant(
                 actor,
                 "user_viewer",

@@ -133,6 +133,23 @@ class Records:
         return model
 
     def remove(self, kind, identity):
+        from platform_backend.modules.delivery.repository import catalog_in_use
+
+        if catalog_in_use(self.connection, kind, identity):
+            raise DomainError("conflict", "Catalog resource is used by an active deployment")
+        from platform_backend.modules.documentation.repository import repository_in_use
+        if kind == "repositories" and repository_in_use(self.connection, identity):
+            raise DomainError("conflict", "Remove documentation configuration before deleting the repository")
+        from platform_backend.modules.traffic.repository import resource_referenced
+
+        if resource_referenced(self.connection, kind, identity):
+            raise DomainError(
+                "conflict",
+                "Remove public proxy references and apply the configuration before deleting this resource",
+            )
+        from platform_backend.modules.dynamic_config.repository import remove_for_catalog_resource
+
+        remove_for_catalog_resource(self.connection, kind, identity)
         self.connection.execute(
             delete(TABLES[kind][0]).where(TABLES[kind][0].c.id == identity)
         )

@@ -35,7 +35,7 @@ class Provider:
 
     def snapshot(self, repository, commit, filenames):
         self.reads += 1
-        assert filenames == {"service.yaml"}
+        assert filenames == {"service.yaml", "app.yaml"}
         return Snapshot(commit, self.files)
 
 

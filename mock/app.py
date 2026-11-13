@@ -51,6 +51,9 @@ def create_app(*, delay=0.35, public_url=None, observability_client_factory=None
     )
     from .projects import install as install_projects
     install_projects(runtime)
+    from .dynamic_config import install as install_dynamic_config
+
+    install_dynamic_config(app.state.dynamic_config)
     from platform_backend.modules.identity.service import Principal
     from platform_backend.modules.secrets.models import Availability
     app.state.secrets.create(Principal("mock", True), "Example API token", "Synthetic value; shared between projects", [Availability(projectId="lectify"), Availability(projectId="prj_empty")], "mock-api-token-not-a-real-credential")
@@ -58,6 +61,10 @@ def create_app(*, delay=0.35, public_url=None, observability_client_factory=None
     install_data(app, runtime)
     from .observability import install as install_observability
     install_observability(runtime)
+    from .traffic import install as install_traffic
+    install_traffic(runtime)
+    from .documentation import install as install_documentation
+    install_documentation(app, runtime)
     app.title = "Platform frontend mock"
     app.state.mock_runtime = runtime
     for index, route in enumerate(app.routes):
@@ -94,6 +101,11 @@ def create_app(*, delay=0.35, public_url=None, observability_client_factory=None
     async def simulate(request: Request, call_next):
         await run_in_threadpool(runtime.advance)
         await run_in_threadpool(runtime.observability_backups.tick)
+        from platform_vps_worker.traffic import schedule_certificates
+        from platform_backend.modules.traffic.repository import TrafficRepository
+        await run_in_threadpool(schedule_certificates,runtime.store)
+        await run_in_threadpool(TrafficRepository(runtime.store).schedule_observations)
+        await run_in_threadpool(runtime.documentation_worker.tick)
         await run_in_threadpool(runtime.project_worker.tick)
         await run_in_threadpool(runtime.data_worker.tick)
         await run_in_threadpool(runtime.data_infra_worker.tick)

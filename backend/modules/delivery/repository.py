@@ -1,0 +1,275 @@
+"""Delivery records and leased operations shared by API and worker replicas."""
+
+import json
+import time
+from contextlib import contextmanager
+from uuid import uuid4
+
+from platform_backend.common.errors import DomainError
+from platform_backend.infrastructure.database import metadata
+from platform_backend.infrastructure.execution import LeaseLost
+from sqlalchemy import (
+    Column,
+    Float,
+    Index,
+    String,
+    Table,
+    Text,
+    insert,
+    select,
+    update,
+)
+
+
+def table(name, *columns):
+    return Table(
+        "delivery_" + name,
+        metadata,
+        Column("id", String, primary_key=True),
+        Column("payload", Text, nullable=False),
+        *columns,
+    )
+
+
+snapshots = table(
+    "snapshots", Column("application", String, nullable=False, index=True)
+)
+releases = table("releases", Column("application", String, nullable=False, index=True))
+plans = table("plans", Column("application", String, nullable=False, index=True))
+environments = table("environments")
+credentials = table("credentials")
+jobs = table(
+    "jobs",
+    Column("application", String, nullable=False, index=True),
+    Column("environment", String),
+    Column("status", String, nullable=False),
+    Column("created", Float, nullable=False),
+    Column("lease", Float),
+    Column("owner", String),
+    Column("idem", String, unique=True),
+)
+Index("ix_delivery_jobs_pending", jobs.c.status, jobs.c.created)
+TABLES = [snapshots, releases, plans, environments, credentials, jobs]
+
+
+def identifier(prefix):
+    return prefix + "_" + uuid4().hex
+
+
+class Records:
+    def __init__(self, connection):
+        self.connection = connection
+
+    def one(self, table, identity, *, required=True):
+        value = self.connection.scalar(
+            select(table.c.payload).where(table.c.id == identity)
+        )
+        if value is None and required:
+            raise DomainError("not_found", "Delivery record not found")
+        return json.loads(value) if value is not None else None
+
+    def list(self, table, application, limit=100):
+        ordering = jobs.c.created.desc() if table is jobs else table.c.id
+        query = (
+            select(table.c.payload)
+            .where(table.c.application == application)
+            .order_by(ordering)
+        )
+        return [json.loads(v) for v in self.connection.scalars(query.limit(limit))]
+
+    def add(self, table, identity, value, **columns):
+        self.connection.execute(
+            insert(table).values(id=identity, payload=json.dumps(value), **columns)
+        )
+
+    def save(self, table, identity, value, **columns):
+        result = self.connection.execute(
+            update(table)
+            .where(table.c.id == identity)
+            .values(payload=json.dumps(value), **columns)
+        )
+        if result.rowcount != 1:
+            raise DomainError("not_found", "Delivery record not found")
+
+    def environment(self, identity):
+        return self.one(environments, identity, required=False) or {
+            "id": identity,
+            "revision": 0,
+            "configurationRevision": 0,
+            "configuration": None,
+            "active": None,
+            "operationId": None,
+            "needsAttention": False,
+        }
+
+    def save_environment(self, state):
+        ident = state["id"]
+        if self.one(environments, ident, required=False) is None:
+            self.add(environments, ident, state)
+        else:
+            self.save(environments, ident, state)
+
+    def by_key(self, key):
+        value = self.connection.scalar(select(jobs.c.payload).where(jobs.c.idem == key))
+        return json.loads(value) if value else None
+
+    def queue(self, application, actor, kind, payload, key, environment=None):
+        value = {
+            "id": identifier(kind),
+            "applicationId": application,
+            "environmentId": environment,
+            "actorId": actor,
+            "kind": kind,
+            "status": "queued",
+            "request": payload,
+            "createdAt": time.time(),
+            "steps": [],
+            "result": None,
+            "error": None,
+        }
+        self.add(
+            jobs,
+            value["id"],
+            value,
+            application=application,
+            environment=environment,
+            status="queued",
+            created=value["createdAt"],
+            idem=key,
+        )
+        return value
+
+
+class DeliveryRepository:
+    def __init__(self, engine):
+        self.engine = engine
+
+    @contextmanager
+    def transaction(self, write=False):
+        with self.engine.begin() as connection:
+            if write:
+                if connection.dialect.name == "sqlite":
+                    connection.exec_driver_sql("BEGIN IMMEDIATE")
+                else:
+                    connection.exec_driver_sql("SELECT pg_advisory_xact_lock(721413)")
+            yield Records(connection)
+
+    def claim(self, owner, kinds=None):
+        with self.transaction(write=True) as records:
+            now = time.time()
+            stale = records.connection.scalars(
+                select(jobs.c.id).where(
+                    jobs.c.status == "running",
+                    jobs.c.lease < now,
+                )
+            ).all()
+            for ident in stale:
+                expired = records.connection.execute(
+                    update(jobs)
+                    .where(jobs.c.id == ident, jobs.c.lease < now)
+                    .values(lease=None)
+                )
+                if expired.rowcount != 1:
+                    continue
+                operation = records.one(jobs, ident)
+                if operation["kind"] == "build":
+                    operation.update(status="queued", steps=[], startedAt=None)
+                else:
+                    operation.update(
+                        status="needs_attention",
+                        finishedAt=now,
+                        error="Worker lease expired; inspect saved steps and agent state",
+                    )
+                    state = records.environment(operation["environmentId"])
+                    state["needsAttention"] = True
+                    if state["active"] and state["active"]["deploymentId"] == ident:
+                        operation.update(
+                            status="succeeded", error=None, result=state["active"]
+                        )
+                        state.update(operationId=None, needsAttention=False)
+                    records.save_environment(state)
+                records.save(
+                    jobs,
+                    ident,
+                    operation,
+                    status=operation["status"],
+                    owner=None,
+                    lease=None,
+                )
+            pending = select(jobs.c.id).where(jobs.c.status == "queued")
+            if kinds == {"build"}:
+                pending = pending.where(jobs.c.environment.is_(None))
+            elif kinds == {"deploy", "rollback"}:
+                pending = pending.where(jobs.c.environment.is_not(None))
+            elif kinds == set():
+                return None
+            ident = records.connection.scalar(
+                pending.order_by(jobs.c.created, jobs.c.id).limit(1)
+            )
+            if ident is None:
+                return None
+            operation = records.one(jobs, ident)
+            operation.update(status="running", startedAt=now)
+            records.save(
+                jobs, ident, operation, status="running", owner=owner, lease=now + 180
+            )
+            return operation
+
+    def check(self, records, ident, owner):
+        row = records.connection.execute(
+            select(jobs.c.owner, jobs.c.lease, jobs.c.status).where(jobs.c.id == ident)
+        ).one()
+        if row.owner != owner or row.status != "running" or row.lease <= time.time():
+            raise LeaseLost("Delivery lease lost")
+
+    def renew(self, ident, owner):
+        with self.engine.begin() as connection:
+            now = time.time()
+            renewed = connection.execute(
+                update(jobs)
+                .where(
+                    jobs.c.id == ident,
+                    jobs.c.owner == owner,
+                    jobs.c.status == "running",
+                    jobs.c.lease > now,
+                )
+                .values(lease=now + 180)
+            )
+            if renewed.rowcount != 1:
+                raise LeaseLost("Delivery lease lost")
+
+
+def vps_consumers(engine, identity):
+    with engine.connect() as connection:
+        for value in connection.scalars(select(environments.c.payload)):
+            state = json.loads(value)
+            active = state["active"]
+            if active and (
+                active["gateway"]["vpsId"] == identity
+                or any(
+                    instance["vpsId"] == identity for instance in active["instances"]
+                )
+            ):
+                return True
+            if state["operationId"] and identity in (state["configuration"] or {}).get(
+                "hosts", []
+            ):
+                return True
+    return False
+
+
+def catalog_in_use(connection, kind, identity):
+    for payload in connection.scalars(select(environments.c.payload)):
+        state = json.loads(payload)
+        if not (state["active"] or state["operationId"]):
+            continue
+        if kind == "environments" and state["id"] == identity:
+            return True
+        active = state["active"]
+        if (
+            kind == "services"
+            and active
+            and any(i["serviceId"] == identity for i in active["instances"])
+        ):
+            return True
+    return False

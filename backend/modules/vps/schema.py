@@ -32,12 +32,32 @@ def initialize(engine):
         import_module("platform_backend.modules.observability.repository")
 
         import_module("platform_backend.modules.observability.backup_schedule")
+        import_module("platform_backend.modules.traffic.repository")
+        import_module("platform_backend.modules.documentation.repository")
+        import_module("platform_backend.modules.dynamic_config.repository")
+        import_module("platform_backend.modules.delivery.repository")
         versions.create(connection, checkfirst=True)
         existing = set(connection.execute(select(versions.c.version)).scalars())
         if not existing:
             metadata.create_all(connection)
-        for version in range(1, 18):
+        for version in range(1, 22):
             if version not in existing:
+                if version == 21:
+                    from platform_backend.modules.delivery.repository import TABLES as delivery_tables
+
+                    metadata.create_all(connection, tables=delivery_tables)
+                if version == 20:
+                    from platform_backend.modules.dynamic_config.repository import TABLES as config_tables
+
+                    metadata.create_all(connection, tables=config_tables)
+                if version == 19:
+                    from platform_backend.modules.documentation.repository import TABLES as documentation_tables
+                    for table in documentation_tables:
+                        table.create(connection, checkfirst=True)
+                if version == 18:
+                    from platform_backend.modules.traffic.repository import pools, nodes, certificates, certificate_runs, references
+                    for table in (pools, nodes, certificates, certificate_runs, references):
+                        table.create(connection, checkfirst=True)
                 if version == 17:
                     from platform_backend.modules.observability.repository import workload_identities
 
@@ -228,7 +248,7 @@ def main():
 
     store = Store()
     initialize(store.engine)
-    print("Platform schema migration 17 applied")
+    print("Platform schema migration 21 applied")
 
 
 if __name__ == "__main__":

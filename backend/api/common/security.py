@@ -5,6 +5,7 @@ import time
 from uuid import uuid4
 
 from fastapi import Request
+from platform_backend.api.dynamic_config.routers import RUNTIME_PATH
 from fastapi.responses import JSONResponse
 from platform_backend.common.errors import DomainError
 from platform_backend.modules.identity.service import Principal
@@ -78,6 +79,9 @@ for action in (
 ):
     POLICIES[("POST", "/vps/{id}/agent/" + action)] = "vps.agent.manage"
 IDENTITY_PREFIXES = (
+    "/configurations",
+    "/documentation",
+    "/traffic",
     "/users",
     "/roles",
     "/permissions",
@@ -144,6 +148,11 @@ def authenticated(request: Request):
 
 def install_security(app, identity, store, settings, control_token):
     def authorize(request, route_path, parameters):
+        if (request.method, route_path) in (("POST", "/api/v1/documentation/sources/{id}/ci-builds"), ("GET", "/api/v1/documentation/sources/{id}/ci-builds/{build_id}")):
+            claims = app.state.documentation.authenticate_ci(parameters["id"], request.headers.get("authorization", ""))
+            request.state.documentation_ci = claims
+            request.state.principal = Principal("github-actions:" + claims["repository_id"], False)
+            return
         if request.method == "POST" and route_path == "/api/v1/observability/workload-token":
             record = app.state.observability_workloads.authenticate(
                 request.headers.get("authorization", "")
@@ -222,6 +231,13 @@ def install_security(app, identity, store, settings, control_token):
                 route_path = route.path
                 parameters = child.get("path_params", {})
                 break
+        if request.method == "GET" and route_path == RUNTIME_PATH:
+            # The runtime handler authenticates a dedicated credential on every poll.
+            # Successful polls do not create user-session audit rows.
+            response = await call_next(request)
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            return response
         audit_id = "request_" + uuid4().hex
         journal = app.state.network_access.repository
         status = 500

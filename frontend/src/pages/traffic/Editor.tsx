@@ -1,0 +1,471 @@
+import { useState } from 'react'
+import type { PoolSpec, Backend, ProxyHost } from '../../entities/traffic/types'
+import type { Project, Application, Environment, Service } from '../../entities/catalog/types'
+import { useResource } from '../../shared/api/model'
+import { Field, Panel, ErrorNotice, Submit, useCommand } from '../../shared/ui'
+
+const key = () => crypto.randomUUID().replaceAll('-', '')
+const blank: PoolSpec = { name: '', acmeEmail: '', nodes: [], backends: [], routes: [] }
+export function PoolEditor({
+  initial,
+  path,
+  revision,
+  onSaved,
+  onClose,
+}: {
+  initial?: PoolSpec
+  path: string
+  revision?: number
+  onSaved: (value: { id: string }) => void
+  onClose: () => void
+}) {
+  const [spec, setSpec] = useState<PoolSpec>(() => structuredClone(initial ?? blank)),
+    cmd = useCommand()
+  const query = useResource<ProxyHost[]>('/traffic/hosts', 15000),
+    hosts = query.data ?? []
+  const patch = (values: Partial<PoolSpec>) => setSpec((s) => ({ ...s, ...values }))
+  return (
+    <Panel
+      title={initial ? 'Конфигурация пула' : 'Новый публичный прокси'}
+      action={
+        <button className="btn" onClick={onClose}>
+          Закрыть
+        </button>
+      }
+    >
+      <form
+        className="form"
+        onSubmit={async (e) => {
+          e.preventDefault()
+          const value = await cmd.run(path, {
+            method: initial ? 'PUT' : 'POST',
+            body: initial ? { revision, spec } : spec,
+          })
+          if (value) onSaved(value)
+        }}
+      >
+        <ErrorNotice error={query.error} retry={query.reload} />
+        <ErrorNotice error={cmd.error} />
+        <Field label="Название">
+          <input
+            required
+            value={spec.name}
+            maxLength={120}
+            onChange={(e) => patch({ name: e.target.value })}
+          />
+        </Field>
+        <Field label="Email для сертификатов Let's Encrypt">
+          <input
+            type="email"
+            required
+            value={spec.acmeEmail}
+            onChange={(e) => patch({ acmeEmail: e.target.value })}
+          />
+        </Field>
+        <h3>Публичные узлы</h3>
+        <p className="subtitle">
+          Укажите адрес внешнего интерфейса VPS. Он должен отличаться от адреса приватного ingress.
+          Для доменов создайте DNS-записи на публичные IP узлов.
+        </p>
+        {spec.nodes.map((node, index) => (
+          <div className="form-grid" key={index}>
+            <Field label="VPS">
+              <select
+                required
+                value={node.vpsId}
+                onChange={(e) =>
+                  patch({
+                    nodes: spec.nodes.map((n, i) =>
+                      i === index ? { ...n, vpsId: e.target.value } : n,
+                    ),
+                  })
+                }
+              >
+                <option value="">Выберите VPS</option>
+                {hosts.map((h) => (
+                  <option key={h.id} value={h.id}>
+                    {h.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="IP внешнего интерфейса">
+              <input
+                required
+                value={node.bindAddress}
+                placeholder="203.0.113.10"
+                onChange={(e) =>
+                  patch({
+                    nodes: spec.nodes.map((n, i) =>
+                      i === index ? { ...n, bindAddress: e.target.value } : n,
+                    ),
+                  })
+                }
+              />
+            </Field>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => patch({ nodes: spec.nodes.filter((_, i) => i !== index) })}
+            >
+              Убрать узел
+            </button>
+          </div>
+        ))}
+        <button
+          type="button"
+          className="btn"
+          onClick={() => patch({ nodes: [...spec.nodes, { vpsId: '', bindAddress: '' }] })}
+        >
+          Добавить VPS
+        </button>
+        <h3>Сервисы и реплики</h3>
+        {spec.backends.map((backend, index) => (
+          <BackendEditor
+            key={backend.id}
+            backend={backend}
+            hosts={hosts}
+            onChange={(b) =>
+              patch({ backends: spec.backends.map((v, i) => (i === index ? b : v)) })
+            }
+            onRemove={() =>
+              patch({
+                backends: spec.backends.filter((_, i) => i !== index),
+                routes: spec.routes.filter((r) => r.backendPoolId !== backend.id),
+              })
+            }
+          />
+        ))}
+        <button
+          type="button"
+          className="btn"
+          onClick={() =>
+            patch({
+              backends: [
+                ...spec.backends,
+                {
+                  id: key(),
+                  projectId: '',
+                  applicationId: '',
+                  environmentId: '',
+                  serviceId: '',
+                  algorithm: 'round_robin',
+                  replicas: [],
+                },
+              ],
+            })
+          }
+        >
+          Добавить сервис
+        </button>
+        <h3>Маршруты по доменам</h3>
+        {spec.routes.map((route, index) => (
+          <div className="form" key={route.id}>
+            <Field label="Домен">
+              <input
+                required
+                value={route.hostname}
+                placeholder="api.example.com"
+                onChange={(e) =>
+                  patch({
+                    routes: spec.routes.map((r, i) =>
+                      i === index ? { ...r, hostname: e.target.value } : r,
+                    ),
+                  })
+                }
+              />
+            </Field>
+            <Field label="Префикс пути">
+              <input
+                required
+                value={route.pathPrefix}
+                onChange={(e) =>
+                  patch({
+                    routes: spec.routes.map((r, i) =>
+                      i === index ? { ...r, pathPrefix: e.target.value } : r,
+                    ),
+                  })
+                }
+              />
+            </Field>
+            <Field label="Целевой сервис">
+              <select
+                required
+                value={route.backendPoolId}
+                onChange={(e) =>
+                  patch({
+                    routes: spec.routes.map((r, i) =>
+                      i === index ? { ...r, backendPoolId: e.target.value } : r,
+                    ),
+                  })
+                }
+              >
+                <option value="">Выберите сервис</option>
+                {spec.backends.map((b, i) => (
+                  <option key={b.id} value={b.id}>
+                    Сервис {i + 1} · {b.serviceId || 'не выбран'}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="HTTPS">
+              <select
+                value={route.tls}
+                onChange={(e) =>
+                  patch({
+                    routes: spec.routes.map((r, i) =>
+                      i === index ? { ...r, tls: e.target.value as typeof r.tls } : r,
+                    ),
+                  })
+                }
+              >
+                <option value="automatic">Автоматический сертификат и redirect с HTTP</option>
+                <option value="disabled">Только HTTP</option>
+              </select>
+            </Field>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => patch({ routes: spec.routes.filter((_, i) => i !== index) })}
+            >
+              Удалить маршрут
+            </button>
+          </div>
+        ))}
+        <button
+          type="button"
+          className="btn"
+          onClick={() =>
+            patch({
+              routes: [
+                ...spec.routes,
+                {
+                  id: key(),
+                  hostname: '',
+                  pathPrefix: '/',
+                  backendPoolId: spec.backends[0]?.id ?? '',
+                  tls: 'automatic',
+                },
+              ],
+            })
+          }
+        >
+          Добавить маршрут
+        </button>
+        <p className="subtitle">
+          Новая версия доставляется на все узлы. Пока сертификат не выпущен, HTTPS-маршрут
+          возвращает 503 по HTTP; приватный ingress не изменяется.
+        </p>
+        <Submit busy={cmd.busy} disabled={!spec.nodes.length}>
+          Сохранить и применить
+        </Submit>
+      </form>
+    </Panel>
+  )
+}
+function BackendEditor({
+  backend: b,
+  hosts,
+  onChange,
+  onRemove,
+}: {
+  backend: Backend
+  hosts: ProxyHost[]
+  onChange: (b: Backend) => void
+  onRemove: () => void
+}) {
+  const projects = useResource<Project[]>('/projects'),
+    apps = useResource<Application[]>(
+      b.projectId ? '/projects/' + encodeURIComponent(b.projectId) + '/applications' : null,
+    ),
+    envs = useResource<Environment[]>(
+      b.applicationId
+        ? '/applications/' + encodeURIComponent(b.applicationId) + '/environments'
+        : null,
+    ),
+    services = useResource<Service[]>(
+      b.applicationId ? '/applications/' + encodeURIComponent(b.applicationId) + '/services' : null,
+    )
+  const patch = (value: Partial<Backend>) => onChange({ ...b, ...value })
+  return (
+    <Panel
+      title="Целевой сервис"
+      action={
+        <button type="button" className="btn" onClick={onRemove}>
+          Убрать сервис
+        </button>
+      }
+    >
+      <div className="form">
+        <ErrorNotice error={projects.error || apps.error || envs.error || services.error} />
+        <Field label="Проект">
+          <select
+            required
+            value={b.projectId}
+            onChange={(e) =>
+              patch({
+                projectId: e.target.value,
+                applicationId: '',
+                environmentId: '',
+                serviceId: '',
+              })
+            }
+          >
+            <option value="">Выберите проект</option>
+            {projects.data?.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Приложение">
+          <select
+            required
+            value={b.applicationId}
+            onChange={(e) =>
+              patch({ applicationId: e.target.value, environmentId: '', serviceId: '' })
+            }
+          >
+            <option value="">Выберите приложение</option>
+            {apps.data?.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Окружение">
+          <select
+            required
+            value={b.environmentId}
+            onChange={(e) => patch({ environmentId: e.target.value })}
+          >
+            <option value="">Выберите окружение</option>
+            {envs.data?.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.kind}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Сервис">
+          <select
+            required
+            value={b.serviceId}
+            onChange={(e) => patch({ serviceId: e.target.value })}
+          >
+            <option value="">Выберите сервис</option>
+            {services.data?.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Балансировка">
+          <select
+            value={b.algorithm}
+            onChange={(e) => patch({ algorithm: e.target.value as Backend['algorithm'] })}
+          >
+            <option value="round_robin">Round robin</option>
+            <option value="least_conn">Least connections</option>
+          </select>
+        </Field>
+        {b.replicas.map((replica, index) => (
+          <div className="form-grid" key={replica.id}>
+            <Field label="VPS реплики">
+              <select
+                required
+                value={replica.vpsId}
+                onChange={(e) =>
+                  patch({
+                    replicas: b.replicas.map((r, i) =>
+                      i === index ? { ...r, vpsId: e.target.value } : r,
+                    ),
+                  })
+                }
+              >
+                <option value="">Выберите VPS</option>
+                {hosts.map((h) => (
+                  <option key={h.id} value={h.id}>
+                    {h.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Порт в WireGuard">
+              <input
+                type="number"
+                required
+                min={1}
+                max={65535}
+                value={replica.port}
+                onChange={(e) =>
+                  patch({
+                    replicas: b.replicas.map((r, i) =>
+                      i === index ? { ...r, port: Number(e.target.value) } : r,
+                    ),
+                  })
+                }
+              />
+            </Field>
+            <Field label="Вес">
+              <input
+                type="number"
+                required
+                min={1}
+                max={100}
+                value={replica.weight}
+                onChange={(e) =>
+                  patch({
+                    replicas: b.replicas.map((r, i) =>
+                      i === index ? { ...r, weight: Number(e.target.value) } : r,
+                    ),
+                  })
+                }
+              />
+            </Field>
+            <Field label="Состояние">
+              <select
+                value={replica.state}
+                onChange={(e) =>
+                  patch({
+                    replicas: b.replicas.map((r, i) =>
+                      i === index ? { ...r, state: e.target.value as typeof r.state } : r,
+                    ),
+                  })
+                }
+              >
+                <option value="ready">Принимает трафик</option>
+                <option value="draining">Выводится из балансировки</option>
+                <option value="disabled">Отключена</option>
+              </select>
+            </Field>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => patch({ replicas: b.replicas.filter((_, i) => i !== index) })}
+            >
+              Убрать реплику
+            </button>
+          </div>
+        ))}
+        <button
+          type="button"
+          className="btn"
+          onClick={() =>
+            patch({
+              replicas: [
+                ...b.replicas,
+                { id: key(), vpsId: '', port: 8080, weight: 1, state: 'ready' },
+              ],
+            })
+          }
+        >
+          Добавить реплику
+        </button>
+      </div>
+    </Panel>
+  )
+}

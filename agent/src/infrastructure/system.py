@@ -62,7 +62,7 @@ class System:
     def remove(self, path):
         self.path(path).unlink(missing_ok=True)
 
-    def run(self, argv):
+    def run(self, argv, *, input=None):
         if argv[0] == "apt-get" and "install" in argv:
             argv = [
                 argv[0],
@@ -77,7 +77,9 @@ class System:
             check=False,
             text=True,
             capture_output=True,
-            stdin=subprocess.DEVNULL,
+            **(
+                {"input": input} if input is not None else {"stdin": subprocess.DEVNULL}
+            ),
             timeout=600,
             env=self.environment,
         )

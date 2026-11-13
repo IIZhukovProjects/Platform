@@ -292,7 +292,7 @@ def install(app, store=None, token=None, auth_dependency=None, host_key_inspecto
     def network():
         config = database.network()
         return {
-            "cidr": "10.77.0.0/24",
+            "cidr": config.get("mesh_cidr", database.config.mesh_cidr),
             "domain": "platform.internal",
             "hubIp": config.get("mesh_hub_ip"),
             "records": config.get("dns_records", {}),

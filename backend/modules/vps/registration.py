@@ -12,6 +12,7 @@ from .repository import hosts, jobs, settings, identifier
 
 
 def register_host(store, name, incoming, labels, region, idempotency_key):
+    network = store.network()
     request = {"name": name, "ssh": incoming, "labels": labels, "region": region}
     import hashlib
 
@@ -68,7 +69,7 @@ def register_host(store, name, incoming, labels, region, idempotency_key):
                     job = dict(old)
                 else:
                     used = set(c.execute(select(hosts.c.mesh_ip)).scalars())
-                    pool = ipaddress.ip_network("10.77.0.0/24")
+                    pool = ipaddress.ip_network(network.get("mesh_cidr", store.config.mesh_cidr))
                     address = next(
                         (
                             str(pool[n])

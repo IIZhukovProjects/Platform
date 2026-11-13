@@ -1,3 +1,9 @@
+import {
+  DocumentationListPage,
+  DocumentationReaderPage,
+} from '../pages/documentation/Documentation'
+import { ConfigListPage, ConfigPage } from '../pages/configs/Configs'
+import { ProxyPoolsPage, ProxyPoolPage } from '../pages/traffic/Pools'
 import { Component, useEffect, type ReactNode } from 'react'
 import { BrowserRouter, Routes, Route, Navigate, Outlet, useLocation, Link } from 'react-router-dom'
 import { useUnit } from 'effector-react'
@@ -120,6 +126,10 @@ export function App() {
                   element={<AccessPage key={section} section={section} />}
                 />
               ))}
+              <Route path="documentation" element={<DocumentationListPage />} />
+              <Route path="documentation/:sourceId" element={<DocumentationReaderPage />} />
+              <Route path="traffic" element={<ProxyPoolsPage />} />
+              <Route path="traffic/:poolId" element={<ProxyPoolPage />} />
               <Route path="observability" element={<ZonesPage />} />
               <Route path="observability/:zoneId" element={<ZonePage />} />
               <Route path="observability/:zoneId/:tab" element={<ZonePage />} />
@@ -127,15 +137,15 @@ export function App() {
               <Route path="data/targets" element={<TargetsPage />} />
               <Route path="data/:id" element={<DataClusterPage />} />
               <Route path="data/:id/:tab" element={<DataClusterPage />} />
+              <Route path="configurations" element={<ConfigListPage />} />
+              <Route path="configurations/:id" element={<ConfigPage />} />
               <Route path="secrets" element={<SecretsPage />} />
               <Route path="secrets/new" element={<NewSecretPage />} />
               <Route path="secrets/:id" element={<SecretPage />} />
               <Route path="secrets/:id/:tab" element={<SecretPage />} />
               <Route path="operations" element={<OperationsPage />} />
               <Route path="operations/:id" element={<OperationPage />} />
-              {[
-                ['deployments', 'Деплои'],
-              ].map(([path, title]) => (
+              {[['deployments', 'Деплои']].map(([path, title]) => (
                 <Route key={path} path={path + '/*'} element={<Development title={title} />} />
               ))}
               <Route

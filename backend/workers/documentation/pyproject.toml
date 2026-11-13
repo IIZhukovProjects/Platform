@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+[project]
+name = "platform-documentation-worker"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["platform-backend-api==0.1.0"]
+[project.scripts]
+platform-documentation-worker = "platform_documentation_worker.main:main"
+[tool.setuptools]
+packages = ["platform_documentation_worker"]
+[tool.setuptools.package-dir]
+platform_documentation_worker = "src"

@@ -1,0 +1,199 @@
+"""Persist operation steps and lease ownership around build and rollout execution."""
+
+import logging
+import threading
+import time
+from contextlib import contextmanager
+from uuid import uuid4
+
+from platform_backend.common.errors import DomainError
+from platform_backend.infrastructure.execution import LeaseLost, guarded
+from platform_backend.modules.identity.permissions import Principal
+from sqlalchemy.exc import SQLAlchemyError
+
+from .repository import jobs, releases, snapshots
+
+logger = logging.getLogger(__name__)
+
+
+class OperationContext:
+    def __init__(self, service, operation, owner):
+        self.service, self.operation, self.owner = service, operation, owner
+        self.repository = service.repository
+
+    def check(self, connection=None):
+        if connection is not None:
+            from .repository import Records
+
+            self.repository.check(Records(connection), self.operation["id"], self.owner)
+        else:
+            with self.repository.transaction() as records:
+                self.repository.check(records, self.operation["id"], self.owner)
+
+    def persist(self):
+        with self.repository.transaction(write=True) as records:
+            self.repository.check(records, self.operation["id"], self.owner)
+            records.save(jobs, self.operation["id"], self.operation)
+
+    @contextmanager
+    def step(self, name):
+        record = {"name": name, "status": "running", "startedAt": time.time()}
+        self.operation["steps"].append(record)
+        self.persist()
+        result = {}
+        try:
+            yield result
+        except Exception:
+            record.update(status="failed", finishedAt=time.time(), result=result)
+            self.persist()
+            raise
+        else:
+            record.update(status="succeeded", finishedAt=time.time(), result=result)
+            self.persist()
+
+    def use(self, kind, identity):
+        dependencies = self.operation.setdefault("dependencies", {})
+        values = dependencies.setdefault(kind, [])
+        if identity not in values:
+            values.append(identity)
+            self.persist()
+
+    def attention(self, reason):
+        self.operation["attention"] = reason
+        self.persist()
+
+    def activate(self, active):
+        with self.repository.transaction(write=True) as records:
+            self.repository.check(records, self.operation["id"], self.owner)
+            state = records.environment(self.operation["environmentId"])
+            if state["operationId"] != self.operation["id"]:
+                raise LeaseLost("Environment ownership lost")
+            state.update(active=active.model_dump(), revision=state["revision"] + 1)
+            records.save_environment(state)
+
+    def finish(self, status, result=None, error=None):
+        with self.repository.transaction(write=True) as records:
+            self.repository.check(records, self.operation["id"], self.owner)
+            self.operation.update(
+                status=status, result=result, error=error, finishedAt=time.time()
+            )
+            if self.operation["environmentId"]:
+                state = records.environment(self.operation["environmentId"])
+                state["operationId"] = (
+                    self.operation["id"] if status == "needs_attention" else None
+                )
+                state["needsAttention"] = status == "needs_attention"
+                records.save_environment(state)
+            records.save(
+                jobs,
+                self.operation["id"],
+                self.operation,
+                status=status,
+                lease=None,
+                owner=None,
+            )
+
+
+class DeliveryWorker:
+    def __init__(self, service, identity, runner, rollout):
+        self.service, self.identity, self.runner, self.rollout = (
+            service,
+            identity,
+            runner,
+            rollout,
+        )
+        self.owner = uuid4().hex
+
+    def tick(self):
+        repository = self.service.repository
+        kinds = set()
+        if self.runner is not None:
+            kinds.add("build")
+        if self.rollout is not None:
+            kinds.update(("deploy", "rollback"))
+        operation = repository.claim(self.owner, kinds)
+        if not operation:
+            return False
+        context = OperationContext(self.service, operation, self.owner)
+        stopped = threading.Event()
+
+        def heartbeat():
+            while not stopped.wait(15):
+                try:
+                    repository.renew(operation["id"], self.owner)
+                except LeaseLost:
+                    return
+                except SQLAlchemyError:
+                    # Retry a temporary database interruption. Ownership checks
+                    # still prevent work after the lease actually expires.
+                    logger.warning("Delivery heartbeat could not reach the database")
+
+        thread = threading.Thread(target=heartbeat, daemon=True)
+        thread.start()
+        try:
+            with guarded(context):
+                actor = (
+                    Principal("service:control", True)
+                    if operation["actorId"] == "service:control"
+                    else self.identity.principal(operation["actorId"])
+                )
+                self.service.app(
+                    actor, operation["applicationId"], "application.deploy"
+                )
+                result = (
+                    self.build(context)
+                    if operation["kind"] == "build"
+                    else self.rollout.execute(actor, context)
+                )
+                context.finish("succeeded", result=result)
+        except LeaseLost:
+            logger.warning("Delivery lease lost for %s", operation["id"])
+        except Exception as exc:  # noqa: BLE001 - worker boundary with sanitized errors
+            logger.warning(
+                "Delivery operation %s failed (%s)", operation["id"], type(exc).__name__
+            )
+            error = str(exc) if isinstance(exc, DomainError) else "Delivery step failed"
+            try:
+                context.finish(
+                    "needs_attention" if operation.get("attention") else "failed",
+                    error=error,
+                )
+            except LeaseLost:
+                pass
+        finally:
+            stopped.set()
+            thread.join(timeout=2)
+        return True
+
+    def build(self, context):
+        operation = context.operation
+        with self.service.repository.transaction() as records:
+            snapshot = records.one(snapshots, operation["request"]["snapshotId"])
+            existing = records.one(
+                releases, "release_" + operation["id"], required=False
+            )
+            if existing:
+                return {"releaseId": existing["id"], "snapshotId": snapshot["id"]}
+        manifest, toolchain = self.runner.build(operation, snapshot, context.step)
+        context.check()
+        with context.step("release"):
+            self.service.register_components(operation["applicationId"], manifest)
+            release = {
+                "id": "release_" + operation["id"],
+                "applicationId": operation["applicationId"],
+                "buildId": operation["id"],
+                "snapshotId": snapshot["id"],
+                "commitSha": snapshot["commitSha"],
+                "toolchain": toolchain,
+                "manifest": manifest.model_dump(mode="json", by_alias=True),
+                "createdAt": time.time(),
+            }
+            with self.service.repository.transaction(write=True) as records:
+                self.service.repository.check(records, operation["id"], self.owner)
+                records.add(
+                    releases,
+                    release["id"],
+                    release,
+                    application=release["applicationId"],
+                )
+        return {"releaseId": release["id"], "snapshotId": snapshot["id"]}

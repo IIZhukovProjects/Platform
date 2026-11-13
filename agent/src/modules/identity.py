@@ -4,11 +4,11 @@ import json
 import os
 import sqlite3
 import time
+from contextlib import closing, contextmanager
 from pathlib import Path
 from uuid import uuid4
 
 from ..infrastructure.errors import AgentError
-
 
 VERSION = "0.2.0"
 
@@ -47,10 +47,11 @@ class TokenState:
                 )
         os.chmod(self.path, 384)
 
+    @contextmanager
     def connect(self):
-        db = sqlite3.connect(self.path, timeout=15)
-        db.execute("PRAGMA journal_mode=WAL")
-        return db
+        with closing(sqlite3.connect(self.path, timeout=15)) as db, db:
+            db.execute("PRAGMA journal_mode=WAL")
+            yield db
 
     def read(self):
         with self.connect() as db:

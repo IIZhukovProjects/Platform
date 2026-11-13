@@ -24,6 +24,7 @@ ClientFactory = Callable[[str, str], AgentConnection]
 def bootstrap_configuration(store, job, **overrides):
     """Transient installer context; callbacks are not persisted in network JSON."""
     config = store.network()
+    config.setdefault("mesh_cidr", store.config.mesh_cidr)
     config.update(
         state_dir=str(store.state_dir),
         agent_source_dir=store.config.agent_source
@@ -137,6 +138,32 @@ def publish_dns(store, job):
     updated = publish_project_dns(config, {payload["name"]: payload["ip"]}, store=store)
     store.save_network(updated)
     return {"record": payload["name"], "ip": payload["ip"], "published": True}
+
+
+def publish_delivery_dns(store, job):
+    import re
+    from .bootstrap import publish_project_dns
+
+    request = json.loads(job["input"])
+    name, owner, address = request["name"], request["owner"], request["ip"]
+    if not re.fullmatch(r"env-[a-f0-9]+\.apps\.platform\.internal", name):
+        raise ValueError("Invalid delivery DNS name")
+    config = store.network()
+    config["_operation_id"] = job["id"]
+    config["state_dir"] = str(store.state_dir)
+    records = config.setdefault("dns_records", {})
+    owners = config.setdefault("dns_record_owners", {})
+    if name in records and owners.get(name) != owner:
+        raise ValueError("DNS name is owned by a different resource")
+    if address:
+        if not any(host["mesh_ip"] == address for host in store.list_hosts()):
+            raise ValueError("Unallocated private IP")
+        records[name], owners[name] = address, owner
+    else:
+        records.pop(name, None)
+        owners.pop(name, None)
+    store.save_network(publish_project_dns(config, {}, store=store))
+    return {"record": name, "ip": address}
 
 
 class AgentCommandFailure(RuntimeError):

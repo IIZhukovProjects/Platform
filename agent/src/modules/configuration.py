@@ -148,7 +148,7 @@ class HostConfiguration(Spec):
 
 
 class HostConfigurator:
-    implementation_version = 3
+    implementation_version = 4
     stages = ("preflight", "packages", "network", "dns", "ingress", "agent")
 
     def __init__(self, state_dir, system=None, *, settings=None):
@@ -371,10 +371,17 @@ class HostConfigurator:
         if n.hub:
             script = forwarding_script(n.cidr)
             self.system.write("/usr/local/lib/platform-mesh-forward", script, 0o700)
-            lines += [
-                "PostUp = /usr/local/lib/platform-mesh-forward up",
-                "PostDown = /usr/local/lib/platform-mesh-forward down",
-            ]
+            self.system.write(
+                "/etc/systemd/system/platform-mesh-forward.service",
+                "[Unit]\nAfter=wg-quick@wg-platform.service\n"
+                "BindsTo=wg-quick@wg-platform.service\n"
+                "[Service]\nType=oneshot\nRemainAfterExit=yes\n"
+                "ExecStart=/bin/sh /usr/local/lib/platform-mesh-forward up\n"
+                "ExecStop=/bin/sh /usr/local/lib/platform-mesh-forward down\n"
+                "[Install]\nWantedBy=multi-user.target\n",
+                0o644,
+            )
+            self.system.run(["systemctl", "daemon-reload"])
         for peer in n.peers:
             lines += [
                 "",
@@ -386,14 +393,12 @@ class HostConfigurator:
                 lines += [f"Endpoint = {peer.endpoint}", "PersistentKeepalive = 25"]
         self.system.write("/etc/wireguard/wg-platform.conf", "\n".join(lines) + "\n")
         if self.system.active("wg-quick@wg-platform"):
-            stripped = self.system.run(["wg-quick", "strip", "wg-platform"])
-            self.system.write("/run/platform-wg.conf", stripped)
-            try:
-                self.system.run(
-                    ["wg", "syncconf", "wg-platform", "/run/platform-wg.conf"]
-                )
-            finally:
-                self.system.remove("/run/platform-wg.conf")
+            stripped = "\n".join(
+                line for line in lines if not line.startswith("Address = ")
+            )
+            self.system.run(
+                ["wg", "syncconf", "wg-platform", "/dev/stdin"], input=stripped + "\n"
+            )
         else:
             self.system.run(["systemctl", "start", "wg-quick@wg-platform"])
         self.system.run(["systemctl", "enable", "wg-quick@wg-platform"])
@@ -402,7 +407,8 @@ class HostConfigurator:
                 "/etc/sysctl.d/91-platform-mesh.conf", "net.ipv4.ip_forward=1\n"
             )
             self.system.run(["sysctl", "-w", "net.ipv4.ip_forward=1"])
-            self.system.run(["/usr/local/lib/platform-mesh-forward", "up"])
+            self.system.run(["systemctl", "enable", "platform-mesh-forward"])
+            self.system.run(["systemctl", "restart", "platform-mesh-forward"])
 
     def dns(self, s, state):
         d = s.dns
@@ -601,6 +607,11 @@ RULES
 iptables -w -C INPUT -p tcp --dport 1111 -j PLATFORM-AGENT 2>/dev/null || iptables -w -I INPUT 1 -p tcp --dport 1111 -j PLATFORM-AGENT
 # Published Docker ports must not shadow the management port.
 if iptables -w -n -L DOCKER-USER >/dev/null 2>&1; then
- iptables -w -C DOCKER-USER -p tcp -m conntrack --ctorigdstport 1111 -j DROP 2>/dev/null || iptables -w -I DOCKER-USER 1 -p tcp -m conntrack --ctorigdstport 1111 -j DROP
+ # DNAT identifies published Docker ports. Ordinary WireGuard forwarding
+ # to another VPS's agent has no destination translation.
+ iptables -w -C DOCKER-USER -p tcp -m conntrack --ctstate DNAT --ctorigdstport 1111 -j DROP 2>/dev/null || iptables -w -I DOCKER-USER 1 -p tcp -m conntrack --ctstate DNAT --ctorigdstport 1111 -j DROP
+ while iptables -w -C DOCKER-USER -p tcp -m conntrack --ctorigdstport 1111 -j DROP 2>/dev/null; do
+  iptables -w -D DOCKER-USER -p tcp -m conntrack --ctorigdstport 1111 -j DROP
+ done
 fi
 """

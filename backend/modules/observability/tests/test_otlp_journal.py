@@ -5,7 +5,8 @@ import pytest
 from platform_backend.modules.observability.otlp_journal import Journal
 
 
-def test_reopen_deduplicate_and_replay_tenant_receipts(tmp_path):
+@pytest.mark.parametrize("acknowledgment", [b"", b"\x0a\x00"])
+def test_reopen_deduplicate_and_replay_tenant_receipts(tmp_path, acknowledgment):
     path = tmp_path / "journal.sqlite"
     first = Journal(path)
     first.append("tenant1", "/v1/logs", b"event")
@@ -19,7 +20,7 @@ def test_reopen_deduplicate_and_replay_tenant_receipts(tmp_path):
         calls.append((route, tenant, body))
         if len(calls) == 2:
             stop.set()
-        return (200, b"") if tenant == "tenant1" else (200, b"partial")
+        return (200, acknowledgment) if tenant == "tenant1" else (200, b"\x0a\x02\x08\x01")
 
     reopened.run(forward, stop)
     assert calls == [

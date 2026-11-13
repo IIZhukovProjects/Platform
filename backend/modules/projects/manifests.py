@@ -44,6 +44,7 @@ class ManifestHandler(Protocol):
 
 class ServiceManifest:
     filename = "service.yaml"
+    section = "service"
     resource_type = "services"
 
     def validate(self, resources):
@@ -80,7 +81,7 @@ class ServiceManifest:
                 return None
             _depth(document)
             json.dumps(document, allow_nan=False)
-            service = document.get("service") if isinstance(document, dict) else None
+            service = document.get(self.section) if isinstance(document, dict) else None
             if not isinstance(service, dict):
                 raise ValueError("Expected a service mapping")
             name = service.get("name")
@@ -110,9 +111,22 @@ class ServiceManifest:
             ) from exc
 
 
+class AppManifest(ServiceManifest):
+    filename = "app.yaml"
+    section = "app"
+
+    def parse(self, path, content):
+        component = super().parse(path, content)
+        if component and component.definition.get("kind") != "App":
+            raise DomainError("invalid_input", f"Invalid app manifest: {path}")
+        return component
+
+
 class ManifestScanner:
     def __init__(self, handlers=None):
-        self.handlers = [ServiceManifest()] if handlers is None else handlers
+        self.handlers = (
+            [ServiceManifest(), AppManifest()] if handlers is None else handlers
+        )
         if len({h.filename for h in self.handlers}) != len(self.handlers):
             raise ValueError("Duplicate manifest handlers")
 

@@ -100,7 +100,7 @@ class GitHubProvider:
     def _request(self, method, path, token, body=None):
         try:
             with self.client.stream(
-                method, path, headers={"Authorization": "Bearer " + token}, json=body
+                method, path, headers={"Authorization": "Bearer " + token} if token else {}, json=body
             ) as response:
                 if response.status_code >= 300:
                     # Upstream bodies and headers can include credentials; never propagate them.
@@ -134,8 +134,19 @@ class GitHubProvider:
                 ).timestamp()
             return self.token
 
+    def configured(self):
+        return all((self.settings.github_app_id, self.settings.github_installation_id,
+                    self.settings.github_private_key_file))
+
     def _get(self, path):
-        return self._request("GET", path, self._installation_token())
+        return self._request("GET", path, self._installation_token() if self.configured() else None)
+
+    def checkout_token(self, url):
+        if not self.configured():
+            return None
+        # Use installation credentials only for a private repository.
+        repository = self._get("/repos/" + normalize_url(url).removeprefix("https://github.com/"))
+        return self._installation_token() if repository["private"] else None
 
     def _base(self, repository):
         return "/repos/" + normalize_url(repository.url).removeprefix(

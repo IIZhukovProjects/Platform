@@ -12,6 +12,10 @@ from platform_backend.modules.vps.service import (
 def run_host_job(store, job):
     if job["kind"] != "vps.detach":
         raise ValueError("Unsupported host workflow")
+    from platform_backend.modules.traffic.repository import vps_public_consumers
+
+    if vps_public_consumers(store.engine, job["host_id"]):
+        raise ValueError("VPS still serves public traffic")
     row = store.host(job["host_id"])
     payload = json.loads(job["input"])
     plan = payload["plan"]

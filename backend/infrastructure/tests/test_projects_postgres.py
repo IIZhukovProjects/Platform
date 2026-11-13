@@ -34,6 +34,13 @@ def test_migration_to_6_and_parallel_claims(old_version):
                     key="migration_sentinel", value="preserve", revision=0
                 )
             )
+            from platform_backend.modules.dynamic_config.repository import TABLES as CONFIG_TABLES
+            for table in reversed(CONFIG_TABLES):
+                table.drop(connection)
+            # Remove newer modules before their catalog FK targets when simulating an old schema.
+            from platform_backend.modules.documentation.repository import TABLES as DOCUMENTATION_TABLES
+            for table in reversed(DOCUMENTATION_TABLES):
+                table.drop(connection)
             # Remove the newer data module before its catalog FK targets.
             from platform_backend.modules.data.repository import TABLES as DATA_TABLES
             from platform_backend.modules.data.infra_repository import TABLES as INFRA_TABLES

@@ -34,7 +34,7 @@ class DataTask(BaseModel):
     instanceId: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,90}$")
     fence: int = Field(ge=1)
     action: str = Field(
-        pattern=r"^(apply|inspect|stop|start|garage|snapshot|restore|remove-snapshot|postgres-sanitize|destroy|snapshot-journal|restore-journal|snapshot-history|restore-history)$"
+        pattern=r"^(apply|inspect|stop|start|garage|snapshot|restore|remove-snapshot|postgres-sanitize|destroy|snapshot-journal|restore-journal|snapshot-history|restore-history|public-proxy|public-certificate|delivery-start|delivery-stop|delivery-command|delivery-gateway)$"
     )
     payload: SecretStr
 
@@ -179,8 +179,11 @@ class DataRuntime:
             with self.instance(request.instanceId, request.fence) as root:
                 result = self.perform(root, request.action, payload)
             status = "succeeded"
-        except Exception:
+        except Exception as exc:
             result = {"error": "Data runtime task failed; inspect before retry"}
+            if request.action in ("public-proxy", "public-certificate"):
+                from ..modules.public_proxy import PublicProxyError
+                result["errorCode"] = exc.code if isinstance(exc, PublicProxyError) else "PUBLIC_PROXY_ACME_FAILED" if request.action == "public-certificate" else "PUBLIC_PROXY_APPLY_FAILED"
             status = "failed"
         with self.connect() as c:
             c.execute(
@@ -189,6 +192,22 @@ class DataRuntime:
             )
 
     def perform(self, root, action, payload):
+        if action.startswith("delivery-"):
+            from .deployment import DeploymentRuntime
+
+            return DeploymentRuntime(self, root).perform(action, payload)
+        if action in ("public-proxy", "public-certificate"):
+            from ..modules.public_proxy import PublicProxy
+            pool_id = payload.get("poolId", "")
+            if not re.fullmatch(r"edge_[a-f0-9]{32}", pool_id):
+                raise ValueError("Invalid public proxy pool")
+            proxy_root = self.root / "instances" / ("edge-" + pool_id)
+            proxy_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+            manager = PublicProxy(self, proxy_root)
+            with open(proxy_root / "public.lock", "a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                return manager.apply(payload) if action == "public-proxy" else manager.certificate(payload)
+
         if action == "apply":
             bundle = payload["files"]
             directories = payload.get("directories", [])
@@ -568,6 +587,8 @@ def install_data_routes(app, auth, settings):
         return {
             "version": 1,
             "features": [
+                "public-proxy-v1",
+                "delivery-v1",
                 "bundles",
                 "bundle-volume-directories",
                 "bundle-group-writable-directories",

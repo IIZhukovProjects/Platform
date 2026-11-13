@@ -125,3 +125,14 @@ def test_detach_supervisor_failure_keeps_agent_accessible(tmp_path, monkeypatch)
     with TestClient(client=("127.0.0.1", 50000), app=create_agent(tmp_path, TOKEN)) as client:
         assert client.post('/v1/lifecycle/detach', json={'commandId': 'detach-failed'}, headers=headers).status_code == 503
         assert client.get('/v1/identity', headers=headers).status_code == 200
+
+
+def test_identity_closes_connection_after_each_use(tmp_path):
+    import sqlite3
+
+    state = TokenState(tmp_path, TOKEN)
+    with state.connect() as connection:
+        assert connection.execute("SELECT 1").fetchone() == (1,)
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        connection.execute("SELECT 1")
+    assert state.verify(TOKEN)

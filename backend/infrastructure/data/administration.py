@@ -142,6 +142,37 @@ class NativeAdministration:
                 )
         return {"user": login, "password": password}
 
+    def run_schema_migration(self, connection, credential, resource, operation, action):
+        """Serialize migrations and use an expiring login scoped to the database owner."""
+        from datetime import datetime, timedelta, timezone
+        from hashlib import sha256
+        from secrets import token_hex
+        from platform_backend.infrastructure.delivery.resources import postgres_url
+
+        owner = "o_" + resource.id
+        login = "m_" + sha256((operation["id"] + resource.id).encode()).hexdigest()[:28]
+        password = token_hex(32)
+        with self.postgres(connection, credential, resource.name) as conn:
+            conn.execute("SELECT pg_advisory_lock(hashtext(current_database()))")
+            if not conn.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (owner,)).fetchone():
+                raise DomainError("conflict", "Database has no managed schema owner")
+            if conn.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (login,)).fetchone():
+                raise DomainError("conflict", "Migration login already exists; reconcile before retry")
+            expiry = datetime.now(timezone.utc) + timedelta(minutes=15)
+            conn.execute(sql.SQL("CREATE ROLE {} LOGIN NOINHERIT PASSWORD {} VALID UNTIL {}").format(
+                sql.Identifier(login), sql.Literal(password), sql.Literal(expiry.isoformat())))
+            try:
+                conn.execute(sql.SQL("GRANT {} TO {}").format(sql.Identifier(owner), sql.Identifier(login)))
+                conn.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
+                    sql.Identifier(resource.name), sql.Identifier(login)))
+                conn.execute(sql.SQL("ALTER ROLE {} IN DATABASE {} SET role TO {}").format(
+                    sql.Identifier(login), sql.Identifier(resource.name), sql.Literal(owner)))
+                action({"DATABASE_URL": postgres_url(connection, resource, {"user": login, "password": password})})
+            finally:
+                conn.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename=%s", (login,))
+                conn.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(login)))
+                conn.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(login)))
+
     def garage_bucket(self, connection, credential, resource):
         buckets = self.garage(connection, credential, "ListBuckets")
         existing = next(

@@ -19,7 +19,7 @@ class FakeSystem(System):
         self.fail = None
         self.write("/etc/os-release", "ID=ubuntu\n")
 
-    def run(self, argv):
+    def run(self, argv, *, input=None):
         self.commands.append(argv)
         if self.fail and self.fail in argv:
             raise ConfigurationError("injected")
@@ -152,11 +152,11 @@ def test_dns_only_generation_uses_local_dpkg_without_apt(tmp_path, configuration
     before = len(system.commands)
     run = system.run
 
-    def local(argv):
+    def local(argv, **kwargs):
         if argv[0] == "dpkg-query" and "Status-Abbrev" in argv[2]:
             system.commands.append(argv)
             return "".join((name + "\tii \t1.0\n" for name in argv[3:]))
-        return run(argv)
+        return run(argv, **kwargs)
 
     system.run = local
     configuration["generation"] = 2

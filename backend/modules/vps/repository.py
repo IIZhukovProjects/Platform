@@ -328,6 +328,7 @@ class Store:
                     "vps.onboard",
                     "vps.configure",
                     "network.dns",
+                    "network.delivery-dns",
                     "observability.dns",
                     "vps.project-down",
                     "vps.detach",
