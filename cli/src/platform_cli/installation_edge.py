@@ -140,26 +140,8 @@ def configure_builder(installation, registry, password, wheels):
         "REGISTRY_AUTH_HTPASSWD_PATH=/registry/htpasswd",
         "registry:3",
     )
-    node.command(
-        "docker",
-        "run",
-        "-d",
-        "--restart",
-        "unless-stopped",
-        "--name",
-        installation.id + "-builder",
-        "--privileged",
-        "-v",
-        socket + ":/builder",
-        "-v",
-        certs + "/tls.crt:/etc/docker/certs.d/" + registry + "/ca.crt:ro",
-        "-v",
-        installation.id + "-build-cache:/var/lib/docker",
-        "--entrypoint",
-        "dockerd",
-        "docker:28-dind",
-        "--host=unix:///builder/docker.sock",
-    )
+    builder = installation.release_dir + "/deploy/installation/builder.sh"
+    node.command("sh", builder, root)
 
 
 def edge_config(topology, upstreams, tls=False):
