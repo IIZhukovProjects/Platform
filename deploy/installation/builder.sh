@@ -26,7 +26,7 @@ Description=Rootless Platform build engine
 [Service]
 Type=notify
 NotifyAccess=all
-ExecStart=/usr/bin/rootlesskit --net=slirp4netns --disable-host-loopback --copy-up=/etc --copy-up=/run --propagation=rslave --state-dir=%t/platform-builder-rootless /usr/bin/dockerd --rootless --host=unix://$root/builder/docker.sock --data-root=$home/.local/share/docker --feature containerd-snapshotter=false --storage-driver=fuse-overlayfs
+ExecStart=/usr/bin/rootlesskit --net=slirp4netns --disable-host-loopback --copy-up=/etc --copy-up=/run --propagation=rslave --state-dir=%t/platform-builder-rootless /usr/bin/dockerd --rootless --host=unix://$root/builder/docker.sock --data-root=$home/.local/share/docker --feature containerd-snapshotter=false --storage-driver=overlay2
 Restart=on-failure
 TimeoutStartSec=120
 Delegate=yes
