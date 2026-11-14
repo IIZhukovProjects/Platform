@@ -179,15 +179,28 @@ def connections(topology, passwords, pins):
 
 @contextmanager
 def release(repo, commit):
-    def git(*args, **kwargs):
+    def git(*args, allow_missing=False, **kwargs):
         try:
-            return subprocess.run(["git", "-C", str(repo), *args], check=True, **kwargs)
+            return subprocess.run(
+                ["git", "-C", str(repo), *args], check=not allow_missing, **kwargs
+            )
         except (OSError, subprocess.CalledProcessError):
             raise ClientError("Git failed: " + args[0]) from None
 
     if not commit:
-        git("fetch", "origin", "refs/heads/main")
-        commit = "FETCH_HEAD"
+        result = git(
+            "ls-remote",
+            "--exit-code",
+            "origin",
+            "refs/heads/main",
+            allow_missing=True,
+            capture_output=True,
+        )
+        if result.returncode == 2:
+            commit = "refs/heads/main"
+        else:
+            git("fetch", "origin", "refs/heads/main")
+            commit = "FETCH_HEAD"
     if commit.startswith("-"):
         raise ClientError("Expected a Git commit or ref")
     sha = git(

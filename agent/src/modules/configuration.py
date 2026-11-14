@@ -601,6 +601,7 @@ iptables-restore --wait --noflush <<'RULES'
 :PLATFORM-AGENT - [0:0]
 -F PLATFORM-AGENT
 -A PLATFORM-AGENT -i wg-platform -s {network} -d {host} -j ACCEPT
+-A PLATFORM-AGENT -i lo -s {host} -d {host} -j ACCEPT
 -A PLATFORM-AGENT -j DROP
 COMMIT
 RULES

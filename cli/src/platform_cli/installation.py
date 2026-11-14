@@ -272,6 +272,7 @@ class Installation:
             values["PLATFORM_DELIVERY_REGISTRY"], registry_password, wheels
         )
         self.setup_edge(hosts)
+        self.configure_mesh_api(hosts)
         fence = time.time_ns() // 10**9
         for address in self.topology.replicas:
             self.apply(address, hosts, values, fence)
@@ -357,6 +358,8 @@ class Installation:
         ):
             api.wait({"data": {"id": deployment["operationId"]}}, "operations")
         for address in self.topology.replicas:
+            if address == self.topology.observability:
+                continue
             host = hosts[address]["id"]
             collector = api.request(
                 "PUT",
@@ -374,6 +377,13 @@ class Installation:
         from .installation_edge import configure_edge
 
         configure_edge(self, hosts)
+
+    def configure_mesh_api(self, hosts):
+        if self.topology.hub in self.topology.replicas:
+            return
+        from .installation_edge import configure_mesh_api
+
+        configure_mesh_api(self, hosts)
 
     def bundle(self, address, hosts, values):
         mesh = hosts[address]["mesh"]

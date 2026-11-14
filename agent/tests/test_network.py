@@ -55,6 +55,7 @@ def test_firewall_script_is_valid_and_limits_input_interface():
     script=agent_firewall_script("10.77.0.0/24","10.77.0.3")
     subprocess.run(["/bin/sh","-n"],input=script,text=True,check=True)
     assert "-i wg-platform -s 10.77.0.0/24 -d 10.77.0.3 -j ACCEPT" in script
+    assert "-A PLATFORM-AGENT -i lo -s 10.77.0.3 -d 10.77.0.3 -j ACCEPT" in script
     assert "-A PLATFORM-AGENT -j DROP" in script
     assert "--dport 1111" in script and "--ctorigdstport 1111" in script
 

@@ -308,3 +308,51 @@ WantedBy=timers.target
     )
     remote.command("systemctl", "daemon-reload")
     remote.command("systemctl", "enable", "--now", unit + ".timer")
+
+
+def configure_mesh_api(installation, hosts):
+    """Expose a stable private endpoint to workload credential refresh clients."""
+    hub = installation.hub
+    root = installation.root + "/mesh-api"
+    address = hosts[installation.topology.hub]["mesh"]
+    upstreams = [
+        f"server {hosts[value]['mesh']}:{CONTROL_PORT} max_fails=1 fail_timeout=5s;"
+        for value in installation.topology.replicas
+    ]
+    config = f"""
+worker_processes 1;
+events {{ worker_connections 1024; }}
+http {{
+    access_log off;
+    upstream platform {{ {" ".join(upstreams)} }}
+    server {{
+        listen {address}:{CONTROL_PORT};
+        location / {{
+            proxy_pass http://platform;
+            proxy_http_version 1.1;
+            proxy_next_upstream error timeout http_502 http_503 http_504;
+        }}
+    }}
+}}
+"""
+    hub.command("install", "-d", "-m", "0700", root)
+    hub.put(config.encode(), root + "/nginx.conf", 0o644)
+    hub.command(
+        "docker",
+        "run",
+        "-d",
+        "--restart",
+        "unless-stopped",
+        "--name",
+        installation.id + "-mesh-api",
+        "--network",
+        "host",
+        "-v",
+        root + ":/mesh-api:ro",
+        NGINX,
+        "nginx",
+        "-c",
+        "/mesh-api/nginx.conf",
+        "-g",
+        "daemon off;",
+    )
