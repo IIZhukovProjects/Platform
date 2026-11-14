@@ -18,6 +18,7 @@ def test_wizard_uses_selected_vps_for_both_ingress_domains(monkeypatch):
             "3",
             "",
             "platform.example.org",
+            "grafana.example.org",
             "admin@example.org",
         ]
     )
@@ -40,7 +41,7 @@ def test_wizard_uses_selected_vps_for_both_ingress_domains(monkeypatch):
 
     monkeypatch.setattr(socket, "getaddrinfo", resolve)
     topology.validate_dns()
-    assert checked == ["platform.example.org", "grafana.platform.example.org"]
+    assert checked == ["platform.example.org", "grafana.example.org"]
 
     addresses.pop()
     with pytest.raises(ClientError, match="every selected ingress VPS"):

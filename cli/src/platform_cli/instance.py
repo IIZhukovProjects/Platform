@@ -56,6 +56,7 @@ class Topology:
     ingress: list[str] | None = None
     acme_email: str = ""
     private: bool = False
+    grafana_domain: str = ""
 
     def __post_init__(self):
         if not NAME.fullmatch(self.name):
@@ -86,6 +87,13 @@ class Topology:
         ):
             raise ClientError("Invalid public domain")
 
+        if self.grafana_domain and (
+            not self.domain
+            or not DOMAIN.fullmatch(self.grafana_domain)
+            or len(self.grafana_domain) > 253
+            or self.grafana_domain == self.domain
+        ):
+            raise ClientError("Enter a distinct public domain for Grafana")
         if self.private and self.domain:
             raise ClientError("Private mode does not take a public domain")
         if self.ingress is None:
@@ -108,7 +116,7 @@ class Topology:
     def validate_dns(self):
         if not self.domain:
             return
-        for domain in (self.domain, "grafana." + self.domain):
+        for domain in filter(None, (self.domain, self.grafana_domain)):
             addresses = {
                 info[4][0] for info in socket.getaddrinfo(domain, None, socket.AF_INET)
             }
@@ -185,6 +193,14 @@ def wizard(name):
     private = domain == "-"
     if private:
         domain = ""
+    grafana_domain = (
+        input("Grafana domain (blank for private Grafana): ")
+        .strip()
+        .lower()
+        .rstrip(".")
+        if domain
+        else ""
+    )
     email = input("ACME email: ").strip() if domain else ""
     return Topology(
         name,
@@ -199,6 +215,7 @@ def wizard(name):
         ingress,
         email,
         private,
+        grafana_domain,
     ), passwords
 
 

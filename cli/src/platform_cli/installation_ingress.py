@@ -52,7 +52,6 @@ def configure_ingress(installation, api, hosts, project, grafana):
             ],
         }
 
-    grafana_port = urlsplit(grafana["grafanaUrl"]).port
     spec = {
         "name": "Platform ingress",
         "acmeEmail": topology.acme_email,
@@ -65,7 +64,6 @@ def configure_ingress(installation, api, hosts, project, grafana):
                 "platform-ui",
                 [(hosts[host]["id"], UI_PORT) for host in topology.replicas],
             ),
-            backend("grafana", [(grafana["vpsId"], grafana_port)]),
         ],
         "routes": [
             {
@@ -73,15 +71,20 @@ def configure_ingress(installation, api, hosts, project, grafana):
                 "hostname": topology.domain,
                 "backendPoolId": "platform-ui",
                 "tls": "automatic",
-            },
-            {
-                "id": "grafana",
-                "hostname": "grafana." + topology.domain,
-                "backendPoolId": "grafana",
-                "tls": "automatic",
-            },
+            }
         ],
     }
+    if topology.grafana_domain:
+        grafana_port = urlsplit(grafana["grafanaUrl"]).port
+        spec["backends"].append(backend("grafana", [(grafana["vpsId"], grafana_port)]))
+        spec["routes"].append(
+            {
+                "id": "grafana",
+                "hostname": topology.grafana_domain,
+                "backendPoolId": "grafana",
+                "tls": "automatic",
+            }
+        )
     old = next(
         (
             item
