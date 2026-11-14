@@ -1,0 +1,129 @@
+.delivery-selectors,
+.delivery-overview {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.delivery-picker {
+  padding: 16px 20px;
+}
+.delivery-context {
+  display: flex;
+  align-items: end;
+  gap: 12px;
+  margin: 0 0 16px;
+}
+.delivery-context .field {
+  min-width: min(210px, 100%);
+}
+.delivery-context > .secondary,
+.delivery-context > .env {
+  margin-bottom: 9px;
+}
+.delivery-tab {
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+}
+.delivery-tab:hover {
+  color: var(--blue);
+}
+.delivery-overview .panel {
+  min-width: 0;
+}
+.delivery-message {
+  margin: 12px 20px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  overflow-wrap: anywhere;
+}
+.delivery-message[role='alert'],
+.delivery-errors {
+  color: var(--red);
+}
+.delivery-config {
+  max-width: 900px;
+}
+.delivery-fields {
+  display: grid;
+  gap: 12px;
+}
+.delivery-fields + .delivery-fields {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.delivery-fields legend {
+  font-weight: 600;
+}
+.delivery-fields > .btn {
+  justify-self: start;
+}
+.delivery-binding {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto;
+  gap: 10px;
+  align-items: end;
+}
+.delivery-binding .btn {
+  min-height: 38px;
+}
+.delivery-check,
+.delivery-hosts,
+.delivery-back {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.delivery-check {
+  padding: 4px 0;
+}
+.delivery-hosts {
+  flex-wrap: wrap;
+}
+.delivery-back {
+  width: fit-content;
+  margin-bottom: 12px;
+}
+.delivery-host-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  gap: 4px 12px;
+}
+.delivery-digest {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+}
+.delivery-images {
+  min-width: 85px;
+}
+.delivery-images code {
+  display: block;
+}
+.delivery-instance-group + .delivery-instance-group {
+  border-top: 1px solid var(--line);
+}
+.delivery-instance-group > h3 {
+  padding: 14px 20px 8px;
+}
+@media (max-width: 730px) {
+  .delivery-selectors,
+  .delivery-overview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .delivery-binding {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .delivery-binding > .field:first-child {
+    grid-column: 1 / -1;
+  }
+  .delivery-context {
+    flex-wrap: wrap;
+  }
+}
+
+.delivery-plan {
+  scroll-margin-top: 20px;
+}

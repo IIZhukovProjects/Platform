@@ -1,3 +1,4 @@
+import { DeploymentsPage, DeploymentOperationPage } from '../pages/delivery/Delivery'
 import {
   DocumentationListPage,
   DocumentationReaderPage,
@@ -47,19 +48,6 @@ function Protected() {
     <Outlet />
   ) : (
     <Navigate replace to="/login" state={{ from: location.pathname + location.search }} />
-  )
-}
-function Development({ title }: { title: string }) {
-  return (
-    <>
-      <Heading title={title} />
-      <Panel>
-        <div className="development">
-          <span className="badge blue">В разработке</span>
-          <p className="subtitle">Этот раздел появится после подключения API.</p>
-        </div>
-      </Panel>
-    </>
   )
 }
 class Boundary extends Component<{ children: ReactNode }, { error: boolean }> {
@@ -145,9 +133,11 @@ export function App() {
               <Route path="secrets/:id/:tab" element={<SecretPage />} />
               <Route path="operations" element={<OperationsPage />} />
               <Route path="operations/:id" element={<OperationPage />} />
-              {[['deployments', 'Деплои']].map(([path, title]) => (
-                <Route key={path} path={path + '/*'} element={<Development title={title} />} />
-              ))}
+              <Route path="deployments" element={<DeploymentsPage />} />
+              <Route
+                path="deployments/:applicationId/operations/:operationId"
+                element={<DeploymentOperationPage />}
+              />
               <Route
                 path="*"
                 element={

@@ -1,3 +1,4 @@
+import { DeliveryWorkspace } from '../../widgets/delivery/Workspace'
 import { ObservabilityIdentities } from '../observability/Identities'
 import { useState } from 'react'
 import { useUnit } from 'effector-react'
@@ -86,6 +87,7 @@ function ApplicationContent({
           [root, 'Сервисы'],
           [root + '/repository', 'Репозиторий'],
           [root + '/environments', 'Окружения'],
+          [root + '/delivery', 'Деплой'],
           [root + '/settings', 'Настройки'],
           [root + '/observability', 'Observability'],
         ]}
@@ -115,6 +117,8 @@ function ApplicationContent({
             />
           )}
         </Panel>
+      ) : tab === 'delivery' ? (
+        <DeliveryWorkspace application={app} />
       ) : tab === 'observability' ? (
         <ObservabilityIdentities key={app.id} application={app} />
       ) : tab === 'settings' ? (

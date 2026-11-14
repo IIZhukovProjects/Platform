@@ -59,3 +59,21 @@ test('unmounted form cannot be resurrected by a late successful write', async ()
   await pending
   assert.equal($commands.getState().test, undefined)
 })
+
+test('a delivery retry keeps its key after leaving and reopening the screen', async () => {
+  const keys: (string | null)[] = []
+  globalThis.fetch = async (_, init) => {
+    keys.push(new Headers(init?.headers).get('Idempotency-Key'))
+    if (keys.length === 1) throw new TypeError('connection lost after submission')
+    return Response.json({ id: 'same-operation' })
+  }
+  const path = '/applications/app/builds'
+  await runCommand('test', path, { method: 'POST' }, 'delivery:build:app')
+  forgetCommand('test')
+  await runCommand('new-screen', path, { method: 'POST' }, 'delivery:build:app')
+  await runCommand('new-screen', path, { method: 'POST' }, 'delivery:build:app')
+  forgetCommand('new-screen')
+  assert.ok(keys[0])
+  assert.equal(keys[0], keys[1])
+  assert.notEqual(keys[1], keys[2])
+})

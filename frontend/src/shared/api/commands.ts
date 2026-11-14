@@ -7,7 +7,7 @@ import { clearCache, commandFx } from './model'
 
 type CommandState = { busy: boolean; error?: Error; result?: any }
 const initial: CommandState = { busy: false }
-type Intent = RequestOptions & { id: string; path: string; idempotent?: boolean }
+type Intent = RequestOptions & { id: string; path: string; idempotent?: boolean | string }
 const intents = new Map<string, { signature: string; key: string }>()
 const active = new Map<string, number>()
 let serial = 0
@@ -16,15 +16,13 @@ export const resetCommand = createEvent<string>()
 export const intentFx = createEffect(async ({ id, path, idempotent, ...options }: Intent) => {
   const stamp = ++serial
   active.set(id, stamp)
+  const scope = typeof idempotent === 'string' ? 'intent:' + idempotent : id
   const signature = JSON.stringify({ path, ...options })
-  if (idempotent && intents.get(id)?.signature !== signature)
-    intents.set(id, { signature, key: crypto.randomUUID() })
-  const data = await commandFx({
-    path,
-    ...options,
-    idempotencyKey: idempotent ? intents.get(id)?.key : undefined,
-  })
-  if (active.get(id) === stamp) intents.delete(id)
+  if (idempotent && intents.get(scope)?.signature !== signature)
+    intents.set(scope, { signature, key: crypto.randomUUID() })
+  const intent = idempotent ? intents.get(scope) : undefined
+  const data = await commandFx({ path, ...options, idempotencyKey: intent?.key })
+  if (intent && intents.get(scope) === intent) intents.delete(scope)
   return { stamp, data: data === undefined ? { completed: true } : data }
 })
 export const $commands = createStore<Record<string, CommandState>>({})
@@ -58,7 +56,7 @@ export async function runCommand(
   id: string,
   path: string,
   options: RequestOptions = {},
-  idempotent = false,
+  idempotent: boolean | string = false,
 ) {
   if ($commands.getState()[id]?.busy) return undefined
   try {
@@ -81,7 +79,7 @@ export function useCommand() {
     [id],
   )
   const run = useCallback(
-    (path: string, options: RequestOptions = {}, idempotent = false) =>
+    (path: string, options: RequestOptions = {}, idempotent: boolean | string = false) =>
       runCommand(id, path, options, idempotent),
     [id],
   )

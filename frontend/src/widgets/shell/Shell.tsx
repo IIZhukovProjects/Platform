@@ -7,7 +7,8 @@ import {
   Layers,
   FolderKanban,
   Server,
-  GitBranch,
+  Rocket,
+  Network,
   Database,
   Activity,
   ListChecks,
@@ -27,8 +28,8 @@ const navigation = [
   { to: '/projects', label: 'Проекты', Icon: FolderKanban },
   { to: '/applications', label: 'Приложения', Icon: Layers },
   { to: '/vps', label: 'Серверы', Icon: Server },
-  { to: '/deployments', label: 'Деплои', Icon: GitBranch, soon: true },
-  { to: '/traffic', label: 'Публичный прокси', Icon: GitBranch },
+  { to: '/deployments', label: 'Деплои', Icon: Rocket },
+  { to: '/traffic', label: 'Публичный прокси', Icon: Network },
   { to: '/data', label: 'Данные', Icon: Database },
   { to: '/observability', label: 'Наблюдаемость', Icon: Activity },
   { to: '/operations', label: 'Операции', Icon: ListChecks },
@@ -55,7 +56,7 @@ export function Shell() {
     <nav aria-label="Основная навигация">
       {navigation
         .filter(({ permission }) => !permission || allows(session, permission))
-        .map(({ to, label, Icon, soon }) => (
+        .map(({ to, label, Icon }) => (
           <NavLink
             end={to === '/'}
             to={to}
@@ -64,7 +65,6 @@ export function Shell() {
           >
             <Icon />
             {label}
-            {soon && <span className="count">Скоро</span>}
           </NavLink>
         ))}
     </nav>

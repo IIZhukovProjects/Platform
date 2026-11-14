@@ -1,6 +1,7 @@
 export interface ProxyNode {
   vpsId: string
   bindAddress: string
+  httpPort?: number
 }
 export interface Replica {
   id: string

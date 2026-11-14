@@ -1,0 +1,170 @@
+import { catalogPath, type Environment } from '../catalog/types'
+
+export interface Quota {
+  cpuCores: number
+  memoryMiB: number
+  diskMiB: number
+}
+export interface Image {
+  reference: string
+  architecture: string
+}
+export interface DeliveryConfiguration {
+  hosts: string[]
+  resources: Record<string, string>
+  secrets: Record<string, string>
+  ingressPoolId: string | null
+  publicIpIngress: boolean
+  observabilityZoneId: string | null
+}
+export interface Instance {
+  id: string
+  component: string
+  serviceId: string
+  vpsId: string
+  ip: string
+  port: number
+  containerPort?: number | null
+  releaseId: string
+  image: Image
+  resources: Quota | null
+}
+export interface ActiveDelivery {
+  releaseId: string
+  deploymentId: string
+  instances: Instance[]
+  gateway: { vpsId: string; ip: string; port: number }
+}
+export interface DeliveryEnvironment {
+  id: string
+  revision: number
+  configurationRevision: number
+  configuration: DeliveryConfiguration | null
+  active: ActiveDelivery | null
+  operationId: string | null
+  needsAttention: boolean
+}
+export type ResourceKind = 'postgres' | 's3' | 'kv'
+export interface Release {
+  id: string
+  buildId: string
+  commitSha: string
+  createdAt: number
+  toolchain: { codegenVersion: string }
+  manifest: {
+    components: Record<
+      string,
+      {
+        image: Image
+        resources: Partial<
+          Record<
+            ResourceKind,
+            {
+              resource: string
+              database?: string | null
+              migrations?: object | null
+            }
+          >
+        >
+      }
+    >
+    environments: Partial<
+      Record<
+        Environment['kind'],
+        {
+          enabled: boolean
+          workloads: Record<string, { instances: number }>
+          variables: Record<string, Record<string, string | { secretRef: { id: string | null } }>>
+          ingress: {
+            hostname: string
+            tls: 'disabled' | 'automatic'
+            routes: {
+              pathPrefix: string
+              target: string
+              port: number
+            }[]
+          }[]
+        }
+      >
+    >
+  }
+}
+export interface DeliveryStep {
+  name: string
+  status: string
+  startedAt: number
+  finishedAt?: number | null
+  request?: { poolId?: string | null }
+}
+export interface DeliveryOperation {
+  id: string
+  applicationId: string
+  environmentId: string | null
+  kind: 'build' | 'deploy' | 'rollback' | 'recover'
+  status: string
+  createdAt: number
+  startedAt?: number | null
+  finishedAt?: number | null
+  steps: DeliveryStep[]
+  result: { releaseId?: string } | null
+  error: string | null
+}
+export interface Delivery {
+  canDeploy: boolean
+  canConfigure: boolean
+  environments: DeliveryEnvironment[]
+  operations: DeliveryOperation[]
+  releases: Release[]
+}
+export interface PlacementPlan {
+  id: string
+  releaseId: string
+  baseRevision: number
+  configurationRevision: number
+  previous: ActiveDelivery | null
+  placement: {
+    component: string
+    vpsId: string
+    ordinal: number
+    replaces: string | null
+    resources: Quota | null
+  }[]
+  reservations: Record<string, { cpu: number; memory: number; disk: number }>
+  errors: string[]
+  expiresAt: number
+  rollback: boolean
+  schemaCompatible: boolean
+}
+export const deliveryRoot = (id: string) => catalogPath('applications', id)
+export const deploymentOperationLink = (applicationId: string, operationId: string) =>
+  '/deployments/' +
+  encodeURIComponent(applicationId) +
+  '/operations/' +
+  encodeURIComponent(operationId)
+export const isDeliveryRunning = (operation: DeliveryOperation) =>
+  operation.status === 'queued' || operation.status === 'running'
+export const deliveryKinds = {
+  build: 'Сборка',
+  deploy: 'Выкладка',
+  rollback: 'Откат',
+  recover: 'Восстановление',
+}
+export const imageDigest = (image: Image) => image.reference.split('@').at(-1) ?? image.reference
+export const hasMigrations = (release?: Release) =>
+  Object.values(release?.manifest.components ?? {}).some((component) =>
+    Object.values(component.resources).some((resource) => resource?.migrations),
+  )
+// The operation history also contains builds and recovery operations. Only a
+// successful deployment in this environment establishes a rollback target.
+export function previouslyDeployed(delivery: Delivery, environmentId: string) {
+  return new Set(
+    delivery.operations.flatMap((row) =>
+      row.environmentId === environmentId &&
+      (row.kind === 'deploy' || row.kind === 'rollback') &&
+      row.status === 'succeeded' &&
+      row.result?.releaseId
+        ? [row.result.releaseId]
+        : [],
+    ),
+  )
+}
