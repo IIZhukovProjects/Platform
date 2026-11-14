@@ -306,6 +306,7 @@ class Control:
                 "needs-attention",
                 "needs_attention",
                 "stale",
+                "outcome-unknown",
             ):
                 raise ClientError(f"{kind} {ident}: {status}")
             return status == "succeeded"

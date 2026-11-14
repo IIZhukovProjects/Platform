@@ -5,6 +5,7 @@ import time
 from contextlib import contextmanager
 from uuid import uuid4
 from platform_backend.common.errors import DomainError
+from platform_backend.modules.identity.permissions import Principal
 
 
 class Context:
@@ -91,12 +92,13 @@ class InfrastructureWorker:
         thread.start()
         attempted = False
         try:
-            if (job["actorId"], job["action"]) in (
+            if job["actorId"] == "service:control" or (
+                job["actorId"],
+                job["action"],
+            ) in (
                 ("service:backup", "backup"),
                 ("service:observe", "observe"),
             ):
-                from platform_backend.modules.identity.service import Principal
-
                 actor = Principal(job["actorId"], True)
             else:
                 actor = self.principal_for(job["actorId"])
