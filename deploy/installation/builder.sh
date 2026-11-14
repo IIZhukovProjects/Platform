@@ -8,6 +8,18 @@ apt-get install -y -qq uidmap rootlesskit slirp4netns fuse-overlayfs dbus-user-s
 if ! id "$user" >/dev/null 2>&1; then
     useradd -m -d /var/lib/platform-builder -s /usr/sbin/nologin "$user"
 fi
+# Use the same pinned daemon/CLI major, independently of the host package.
+bin="$root/builder-bin"
+install -d -m 0755 "$bin"
+if ! test -x "$bin/dockerd"; then
+    image=$(docker create docker:28-dind)
+    trap 'docker rm "$image" >/dev/null' EXIT
+    for name in dockerd containerd containerd-shim-runc-v2 runc docker-proxy docker-init; do
+        docker cp "$image:/usr/local/bin/$name" "$bin/$name"
+    done
+    docker rm "$image" >/dev/null
+    trap - EXIT
+fi
 uid=$(id -u "$user")
 home=$(getent passwd "$user" | cut -d: -f6)
 runtime="/run/user/$uid"
@@ -26,7 +38,8 @@ Description=Rootless Platform build engine
 [Service]
 Type=notify
 NotifyAccess=all
-ExecStart=/usr/bin/rootlesskit --net=slirp4netns --disable-host-loopback --copy-up=/etc --copy-up=/run --propagation=rslave --state-dir=%t/platform-builder-rootless /usr/bin/dockerd --rootless --host=unix://$root/builder/docker.sock --data-root=$home/.local/share/docker --feature containerd-snapshotter=false --storage-driver=overlay2
+Environment=PATH=$bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/bin/rootlesskit --net=slirp4netns --disable-host-loopback --copy-up=/etc --copy-up=/run --propagation=rslave --state-dir=%t/platform-builder-rootless $bin/dockerd --rootless --host=unix://$root/builder/docker.sock --data-root=$home/.local/share/docker-28 --storage-driver=overlay2
 Restart=on-failure
 TimeoutStartSec=120
 Delegate=yes
