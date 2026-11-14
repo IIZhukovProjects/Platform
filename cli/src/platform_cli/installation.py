@@ -260,6 +260,7 @@ class Installation:
             "PLATFORM_AGENT_SOURCE": "/app/agent",
             "PLATFORM_PUBLIC_URL": self.topology.url,
             "PLATFORM_VPN_ENDPOINT": self.builder + ":51821",
+            "PLATFORM_SECURE_COOKIES": "false" if self.topology.private else "true",
         }
         try:
             saved = self.hub.read(self.bootstrap_env)
@@ -293,7 +294,7 @@ class Installation:
         self.setup_builder(
             values["PLATFORM_DELIVERY_REGISTRY"], registry_password, wheels
         )
-        if not self.topology.domain:
+        if not self.topology.domain and not self.topology.private:
             self.setup_edge(hosts)
         self.configure_mesh_api(hosts)
         fence = time.time_ns() // 10**9
@@ -305,7 +306,8 @@ class Installation:
             grafana = self.register_platform(api, hosts, project, cluster)
             if self.topology.domain:
                 self.configure_ingress(api, hosts, project, grafana)
-            self.public_ready()
+            if not self.topology.private:
+                self.public_ready()
             invite = api.request(
                 "POST",
                 "/invitations",
@@ -524,7 +526,8 @@ class Installation:
                 self.apply(address, hosts, values, fence)
                 with self.control(address, token):
                     pass
-                self.public_ready()
+                if not self.topology.private:
+                    self.public_ready()
         except (ClientError, httpx.HTTPError):
             for address in reversed(attempted):
                 previous.apply(address, hosts, values, fence + 1)

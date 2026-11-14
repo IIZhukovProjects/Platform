@@ -55,6 +55,7 @@ class Topology:
     jump: str = ""
     ingress: list[str] | None = None
     acme_email: str = ""
+    private: bool = False
 
     def __post_init__(self):
         if not NAME.fullmatch(self.name):
@@ -85,6 +86,8 @@ class Topology:
         ):
             raise ClientError("Invalid public domain")
 
+        if self.private and self.domain:
+            raise ClientError("Private mode does not take a public domain")
         if self.ingress is None:
             self.ingress = [self.edge]
         if (
@@ -124,18 +127,21 @@ class Topology:
 
     @property
     def url(self):
+        if self.private:
+            return "http://127.0.0.1:8080"
         return "https://" + (self.domain or self.edge)
 
 
 def choose(hosts, prompt, default=""):
     values = input(prompt + " [" + default + "]: ").strip() or default
+    choices = {str(index): host for index, host in enumerate(hosts, 1)}
+    choices.update({host: host for host in hosts})
     try:
-        indices = [int(item) - 1 for item in values.split(",")] if values else []
-        if any(index < 0 for index in indices):
-            raise ValueError
-        return [hosts[index] for index in indices]
-    except (ValueError, IndexError):
-        raise ClientError("Enter VPS numbers separated with commas") from None
+        return [choices[item.strip()] for item in values.split(",")] if values else []
+    except KeyError:
+        raise ClientError(
+            "Enter VPS numbers or IPv4 addresses separated with commas"
+        ) from None
 
 
 def choose_one(hosts, prompt, default):
@@ -171,8 +177,14 @@ def wizard(name):
     if len(jump) > 1:
         raise ClientError("Select at most one SSH jump VPS")
     domain = (
-        input("Public domain (empty for HTTPS by IP): ").strip().lower().rstrip(".")
+        input("Public domain (blank for IP, dash for private): ")
+        .strip()
+        .lower()
+        .rstrip(".")
     )
+    private = domain == "-"
+    if private:
+        domain = ""
     email = input("ACME email: ").strip() if domain else ""
     return Topology(
         name,
@@ -186,6 +198,7 @@ def wizard(name):
         next(iter(jump), ""),
         ingress,
         email,
+        private,
     ), passwords
 
 

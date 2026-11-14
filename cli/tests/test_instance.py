@@ -14,7 +14,7 @@ def test_wizard_uses_selected_vps_for_both_ingress_domains(monkeypatch):
             "3",
             "1,3",
             "2",
-            "2,1,3",
+            "198.51.100.2,1,198.51.100.3",
             "3",
             "",
             "platform.example.org",
