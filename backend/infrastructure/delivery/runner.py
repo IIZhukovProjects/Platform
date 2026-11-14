@@ -379,6 +379,14 @@ class DockerRunner:
                 timeout=900,
             )
             try:
+                cpu_count = run(
+                    ["docker", "info", "--format", "{{.NCPU}}"],
+                    context,
+                    env,
+                    "inspect build engine CPU capacity",
+                )
+                if not cpu_count.isdecimal() or int(cpu_count) < 1:
+                    raise DomainError("unavailable", "Invalid build engine CPU capacity")
                 run(
                     [
                         "docker",
@@ -395,7 +403,7 @@ class DockerRunner:
                         "--memory",
                         "1024m",
                         "--cpus",
-                        "2",
+                        str(min(2, int(cpu_count))),
                         tag,
                         "python",
                         "scripts/test.py",
