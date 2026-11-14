@@ -380,9 +380,6 @@ form {
   html {
     scrollbar-gutter: auto;
   }
-  .desktop-control {
-    display: none !important;
-  }
   .page-heading .actions {
     display: flex;
   }
@@ -394,8 +391,8 @@ form {
     flex-direction: row;
     align-items: center;
   }
-  .page-heading .actions:not(:has(.mobile-create)):not(:has(.badge)) {
-    display: none;
+  .page-heading .actions {
+    flex-wrap: wrap;
   }
   .page-heading .actions .badge {
     font-size: 10px;

@@ -30,6 +30,7 @@ import {
 } from '../../shared/ui'
 import { TargetChoices, TargetForm } from './Targets'
 import { RestoreForm } from './Restore'
+import { DataBrowser } from './Browser'
 import { ClusterJobs, Warnings } from './Shared'
 
 export function DataPage() {
@@ -189,18 +190,39 @@ function ClusterCard({ id, tab }: { id: string; tab: string }) {
 }
 function Resources({ clusterId }: { clusterId: string }) {
   const resource = useResource<DataResource[]>(dataPath('data-clusters', clusterId) + '/resources')
+  const [selected, setSelected] = useState<string>()
+  const current = resource.data?.find((row) => row.id === selected)
   return (
-    <Panel title="Ресурсы кластера">
-      <ErrorNotice error={resource.error} retry={resource.reload} />
-      {!resource.data && resource.loading ? (
-        <Busy />
-      ) : (
-        <Table
-          heads={['Название', 'Тип', 'Статус']}
-          rows={(resource.data ?? []).map((r) => [r.name, r.kind, r.status])}
-        />
+    <>
+      <Panel title="Ресурсы кластера">
+        <ErrorNotice error={resource.error} retry={resource.reload} />
+        {!resource.data && resource.loading ? (
+          <Busy />
+        ) : (
+          !resource.error && (
+            <Table
+              heads={['Название', 'Тип', 'Статус', '']}
+              rows={(resource.data ?? []).map((row) => [
+                row.name,
+                row.kind,
+                row.status,
+                row.status !== 'archived' &&
+                  row.allowedActions.some((right) =>
+                    ['data.content.read', 'data.sql.read', 'data.sql.write'].includes(right),
+                  ) && (
+                    <button type="button" className="btn" onClick={() => setSelected(row.id)}>
+                      Открыть данные
+                    </button>
+                  ),
+              ])}
+            />
+          )
+        )}
+      </Panel>
+      {current && (
+        <DataBrowser key={current.id} resource={current} onClose={() => setSelected(undefined)} />
       )}
-    </Panel>
+    </>
   )
 }
 function PolicyForm({
