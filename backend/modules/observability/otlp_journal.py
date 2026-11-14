@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from threading import Event
 
 RETENTION = 24 * 60 * 60
+PERMANENT_FAILURES = {400, 413, 415, 422}
 
 
 def receipt_id(tenant, route, data):
@@ -38,6 +39,16 @@ class Journal:
                 CREATE INDEX IF NOT EXISTS receipts_delivered ON receipts(delivered_at)
                     WHERE delivered_at IS NOT NULL;
             """)
+            db.execute("BEGIN IMMEDIATE")
+            columns = {
+                column[1] for column in db.execute("PRAGMA table_info(receipts)")
+            }
+            if "rejected_at" not in columns:
+                db.execute("ALTER TABLE receipts ADD COLUMN rejected_at REAL")
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS receipts_pending ON receipts(due_at)"
+                " WHERE delivered_at IS NULL AND rejected_at IS NULL"
+            )
 
     @contextmanager
     def connection(self):
@@ -68,13 +79,13 @@ class Journal:
                 with self.connection() as db:
                     if now >= cleanup_at:
                         db.execute(
-                            "DELETE FROM receipts WHERE delivered_at < ?",
-                            (now - RETENTION,),
+                            "DELETE FROM receipts WHERE delivered_at < ? OR rejected_at < ?",
+                            (now - RETENTION, now - RETENTION),
                         )
                         cleanup_at = now + 60
                     entry = db.execute(
                         """SELECT id, tenant, route, body, attempts FROM receipts
-                           WHERE delivered_at IS NULL AND due_at <= ?
+                           WHERE delivered_at IS NULL AND rejected_at IS NULL AND due_at <= ?
                            ORDER BY due_at LIMIT 1""",
                         (now,),
                     ).fetchone()
@@ -90,6 +101,11 @@ class Journal:
                     if 200 <= status < 300 and payload in (b"", b"\x0a\x00"):
                         db.execute(
                             "UPDATE receipts SET delivered_at=? WHERE id=?",
+                            (time.time(), ident),
+                        )
+                    elif status in PERMANENT_FAILURES:
+                        db.execute(
+                            "UPDATE receipts SET rejected_at=? WHERE id=?",
                             (time.time(), ident),
                         )
                     else:

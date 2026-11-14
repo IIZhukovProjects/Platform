@@ -1,6 +1,11 @@
-from fastapi import APIRouter, Header, Request, Response
+from fastapi import APIRouter, Header, Query, Request, Response
+from platform_backend.modules.observability.host_metrics import HostMetrics
+from platform_backend.modules.observability.widgets import Widgets
+from .metrics import metric_response
 from platform_backend.modules.observability.models import (
     HostCollector,
+    MetricWidget,
+    MetricWidgetDefinition,
     ObservabilityRuntime,
     ObservabilityWorkload,
     ObservabilityZone,
@@ -35,7 +40,51 @@ def create_router(service, *, query_client_factory=None):
     backups = JournalBackups(service.repository)
     schedules = BackupSchedules(backups)
     queries = ProjectQueries(service, query_client_factory)
+    host_metrics = HostMetrics(queries)
     router = APIRouter(prefix="/api/v1", tags=["observability"])
+
+    @router.get("/vps/{id}/prometheus-metrics")
+    def prometheus_metrics(
+        id: str,
+        request: Request,
+        seconds: int = Query(3600, ge=60, le=86400),
+        step: int = Query(15, ge=1, le=86400),
+        latest: bool = False,
+    ):
+        return metric_response(
+            host_metrics.read(request.state.principal, id, seconds, step, latest),
+            source="mimir",
+        )
+
+    widgets = Widgets(queries)
+    widget_path = "/projects/{project_id}/observability/widgets"
+
+    @router.get(widget_path, response_model=list[MetricWidget])
+    def list_widgets(project_id: str, request: Request):
+        return widgets.list(request.state.principal, project_id)
+
+    @router.post(widget_path, response_model=MetricWidget, status_code=201)
+    def create_widget(project_id: str, body: MetricWidgetDefinition, request: Request):
+        return widgets.save(request.state.principal, project_id, body)
+
+    @router.put(widget_path + "/{widget_id}", response_model=MetricWidget)
+    def update_widget(
+        project_id: str, widget_id: str, body: MetricWidgetDefinition,
+        request: Request, revision: int = Query(ge=1),
+    ):
+        return widgets.save(request.state.principal, project_id, body, widget_id, revision)
+
+    @router.delete(widget_path + "/{widget_id}", status_code=204)
+    def delete_widget(
+        project_id: str, widget_id: str, request: Request, revision: int = Query(ge=1)
+    ):
+        widgets.remove(request.state.principal, project_id, widget_id, revision)
+        return Response(status_code=204)
+
+    @router.get(widget_path + "/{widget_id}/result")
+    def read_widget(project_id: str, widget_id: str, request: Request, response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        return widgets.evaluate(request.state.principal, project_id, widget_id)
 
     @router.post(
         "/observability/zones", response_model=ObservabilityZone, status_code=201

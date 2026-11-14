@@ -358,34 +358,25 @@ export function AgentPage({ host }: { host: Vps }) {
 }
 export function MetricsPage({ host }: { host: Vps }) {
   const [range, setRange] = useState('3600')
-  // A stable time window changes only when the user selects another interval.
-  const [until, setUntil] = useState(() => new Date().toISOString())
-  const params = new URLSearchParams({
-    fromAt: new Date(new Date(until).getTime() - Number(range) * 1000).toISOString(),
-    toAt: until,
-    stepSeconds: range === '86400' ? '300' : '15',
-  })
   const query = useResource<Envelope<MetricSeries>>(
-      '/vps/' + host.id + '/metrics?' + params,
+      '/vps/' +
+        encodeURIComponent(host.id) +
+        '/prometheus-metrics?seconds=' +
+        range +
+        '&step=' +
+        (range === '86400' ? '300' : '15'),
       15000,
     ),
     series = values(query.data, 'metricSeries')
   return (
     <>
       <div className="filters">
-        <select
-          aria-label="Период метрик"
-          value={range}
-          onChange={(e) => {
-            setRange(e.target.value)
-            setUntil(new Date().toISOString())
-          }}
-        >
+        <select aria-label="Период метрик" value={range} onChange={(e) => setRange(e.target.value)}>
           <option value="3600">Последний час</option>
           <option value="21600">6 часов</option>
           <option value="86400">24 часа</option>
         </select>
-        <button className="btn" onClick={() => setUntil(new Date().toISOString())}>
+        <button className="btn" onClick={query.reload}>
           Обновить период
         </button>
       </div>

@@ -22,6 +22,7 @@ POLICIES = {
     ("POST", "/vps/{id}/prepare"): "vps.prepare",
     ("POST", "/vps/{id}/observations"): "vps.metrics.read",
     ("GET", "/vps/{id}/metrics"): "vps.metrics.read",
+    ("GET", "/vps/{id}/prometheus-metrics"): "vps.metrics.read",
     ("GET", "/metrics"): "vps.metrics.read",
     ("POST", "/vps/{id}/commands"): "vps.command",
     ("GET", "/vps/{id}/commands/{command_id}"): "vps.operations.read",

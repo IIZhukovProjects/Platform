@@ -68,6 +68,11 @@ def render_collector(key, host_id, address, otlp_port, health_port):
                         "action": "upsert",
                     },
                     {"key": "platform.vps.id", "value": host_id, "action": "upsert"},
+                    {
+                        "key": "service.instance.id",
+                        "value": host_id,
+                        "action": "upsert",
+                    },
                 ]
             },
             "batch": {

@@ -22,7 +22,7 @@ PROJECT_ACTIONS = {
     "data.write",
     "secret.read",
     "secret.reveal",
-    "observability.read",
+    "observability.read", "observability.widgets.manage",
 }
 PLATFORM_ACTIONS = {
     "application.delivery.configure",

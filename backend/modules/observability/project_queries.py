@@ -28,14 +28,14 @@ class ProjectQueries:
         zone_id = self.zones.assignment(actor, project_id).zoneId
         if zone_id is None:
             raise DomainError("not_found", "Project has no observability zone")
-        return self._execute(zone_id, project_id, route, params)
+        return self.query_zone(zone_id, project_id, route, params)
 
     def infrastructure(self, actor, zone_id, route, params=None):
         actor.require("observability.zone.manage")
         self.zones.repository.one(zone_id)
-        return self._execute(zone_id, INFRASTRUCTURE_SCOPE, route, params)
+        return self.query_zone(zone_id, INFRASTRUCTURE_SCOPE, route, params)
 
-    def _execute(self, zone_id, scope, route, params):
+    def query_zone(self, zone_id, scope, route, params):
         path = "/read/" + route
         if params is not None:
             path += "?" + urlencode(params)

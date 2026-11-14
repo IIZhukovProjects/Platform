@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 from platform_backend.modules.observability import service
-import json
 from fastapi import Depends, HTTPException, Query, Request
 from starlette.concurrency import run_in_threadpool
 from pydantic import AwareDatetime
@@ -48,7 +47,7 @@ def install_metrics_routes(app, store, auth):
         )
 
 
-def metric_response(batch):
+def metric_response(batch, *, source="agent"):
     series, step = batch
     values = {item.id: item.model_dump(mode="json") for item in series}
     return {
@@ -56,8 +55,8 @@ def metric_response(batch):
         "entities": {"metricSeries": values},
         "meta": {
             "mock": False,
-            "source": "agent",
-            "timestampSource": "control-received-at",
+            "source": source,
+            "timestampSource": "mimir" if source == "mimir" else "control-received-at",
             "stepSeconds": step,
             "maxPointsPerSeries": 1500,
             "sampleRowsLimit": 1000,

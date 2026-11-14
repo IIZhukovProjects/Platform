@@ -16,6 +16,7 @@ import {
   useCommand,
 } from '../../shared/ui'
 import { useZoneRights } from './Shared'
+import { MetricWidgets } from './Widgets'
 import { logsInterval, metricsInterval } from '../../features/observability/model'
 const localTime = (value: number) => {
   const d = new Date(value)
@@ -85,7 +86,16 @@ export function ProjectObservability({ projectId }: { projectId: string }) {
           )}
         </div>
       </Panel>
-      {assignment.data?.zoneId && <Telemetry key={projectId} root={root + '/observability'} />}
+      {assignment.data?.zoneId && (
+        <>
+          <MetricWidgets
+            key={projectId}
+            root={root + '/observability/widgets'}
+            manage={allows(session, 'observability.widgets.manage', [projectId])}
+          />
+          <Telemetry key={projectId} root={root + '/observability'} />
+        </>
+      )}
     </>
   )
 }

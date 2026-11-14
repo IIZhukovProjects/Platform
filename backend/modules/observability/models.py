@@ -182,3 +182,26 @@ class MetricSeries(Model):
     availability: str
     missingReason: str | None
     observedAt: AwareDatetime
+
+
+class MetricWidgetDefinition(Model):
+    title: Annotated[str, Field(min_length=1, max_length=120)]
+    query: Annotated[str, Field(min_length=1, max_length=4096)]
+    seconds: Annotated[int, Field(ge=60, le=86400)] = 3600
+    step: Annotated[int, Field(ge=1, le=86400)] = 60
+    unit: Literal["number", "ratio", "percent", "bytes", "seconds"] = "number"
+    kind: Literal["line", "value"] = "line"
+
+    @model_validator(mode="after")
+    def validate_query(self):
+        if not self.title.strip() or not self.query.strip():
+            raise ValueError("Title and query are required")
+        if self.kind == "line" and self.seconds // self.step >= 1000:
+            raise ValueError("Increase the step to keep the range under 1000 samples")
+        return self
+
+
+class MetricWidget(MetricWidgetDefinition):
+    id: Id
+    projectId: Id
+    revision: int

@@ -14,11 +14,12 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     insert,
+    delete,
     select,
     update,
 )
 
-from .models import ObservabilityZone
+from .models import MetricWidget, ObservabilityZone
 
 zones = Table(
     "observability_zones",
@@ -55,7 +56,8 @@ READ_BUNDLE_VERSION = 4
 HOST_BUNDLE_VERSION = 5
 JOURNAL_BUNDLE_VERSION = 6
 GRAFANA_TENANT_BUNDLE_VERSION = 7
-BUNDLE_VERSION = GRAFANA_TENANT_BUNDLE_VERSION
+HOST_METRIC_LABELS_VERSION = 8
+BUNDLE_VERSION = HOST_METRIC_LABELS_VERSION
 
 
 def ingestion_port(deployment_id):
@@ -353,3 +355,54 @@ class WorkloadRepository:
                 update(workload_identities).where(workload_identities.c.id == ident)
                 .values(revoked=1)
             )
+
+metric_widgets = Table(
+    "observability_metric_widgets",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("project_id", String, nullable=False, index=True),
+    Column("revision", Integer, nullable=False),
+    Column("payload", Text, nullable=False),
+)
+
+
+class MetricWidgetRepository:
+    def __init__(self, engine):
+        self.engine = engine
+
+    def list(self, project_id):
+        with self.engine.connect() as connection:
+            rows = connection.execute(
+                select(metric_widgets.c.payload)
+                .where(metric_widgets.c.project_id == project_id).order_by(metric_widgets.c.id)
+            ).scalars()
+            return [MetricWidget.model_validate_json(row) for row in rows]
+
+    def save(self, widget, previous=None):
+        fields = dict(revision=widget.revision, payload=widget.model_dump_json())
+        with self.engine.begin() as connection:
+            if previous is None:
+                connection.execute(metric_widgets.insert().values(
+                    id=widget.id, project_id=widget.projectId, **fields,
+                ))
+            else:
+                result = connection.execute(
+                    update(metric_widgets).where(
+                        metric_widgets.c.id == widget.id,
+                        metric_widgets.c.project_id == widget.projectId,
+                        metric_widgets.c.revision == previous,
+                    ).values(**fields)
+                )
+                if not result.rowcount:
+                    raise DomainError("revision_mismatch", "Widget changed. Reload the project.")
+        return widget
+
+    def remove(self, project_id, widget_id, revision):
+        with self.engine.begin() as connection:
+            result = connection.execute(delete(metric_widgets).where(
+                metric_widgets.c.id == widget_id,
+                metric_widgets.c.project_id == project_id,
+                metric_widgets.c.revision == revision,
+            ))
+            if not result.rowcount:
+                raise DomainError("revision_mismatch", "Widget changed. Reload the project.")

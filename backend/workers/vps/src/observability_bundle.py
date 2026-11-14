@@ -216,7 +216,11 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
                 "backend": "filesystem",
                 "filesystem": {"dir": "/mimir/rules"},
             },
-            "limits": {"compactor_blocks_retention_period": "720h"},
+            "limits": {
+                "compactor_blocks_retention_period": "720h",
+                "out_of_order_time_window": "2h",
+                "promote_otel_resource_attributes": "platform.vps.id",
+            },
             "usage_stats": {"enabled": False},
         },
         "loki.json": {

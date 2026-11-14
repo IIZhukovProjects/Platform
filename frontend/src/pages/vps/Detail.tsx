@@ -3,7 +3,7 @@ import { useParams } from 'react-router-dom'
 import { useUnit } from 'effector-react'
 import { $session, allows } from '../../entities/session/model'
 import { useResource } from '../../shared/api/model'
-import { single, type Envelope, type Vps } from '../../shared/api/types'
+import { single, values, type Envelope, type MetricSeries, type Vps } from '../../shared/api/types'
 import {
   Heading,
   Tabs,
@@ -113,17 +113,27 @@ function Overview({ host }: { host: Vps }) {
   const cmd = useCommand(),
     metadata = useCommand(),
     session = useUnit($session)
+  const metrics = useResource<Envelope<MetricSeries>>(
+    allows(session, 'vps.metrics.read')
+      ? '/vps/' + encodeURIComponent(host.id) + '/prometheus-metrics?latest=true'
+      : null,
+    15000,
+  )
+  const latest = new Map(
+    values(metrics.data, 'metricSeries').map((row) => [row.metric, row.points.at(-1)?.[1]]),
+  )
   return (
     <>
+      <ErrorNotice error={metrics.error} retry={metrics.reload} />
       <div className="stats">
         {[
           [
             'CPU',
-            percent(host.usage?.cpuRatio),
+            percent(latest.get('cpu_usage_ratio')),
             host.capacity ? `${host.capacity.cpuCores} vCPU` : '',
           ],
-          ['RAM', bytes(host.usage?.memoryUsedBytes), bytes(host.capacity?.memoryBytes)],
-          ['Диск', bytes(host.usage?.diskUsedBytes), bytes(host.capacity?.diskBytes)],
+          ['RAM', bytes(latest.get('memory_used_bytes')), bytes(host.capacity?.memoryBytes)],
+          ['Диск', bytes(latest.get('disk_used_bytes')), bytes(host.capacity?.diskBytes)],
           ['Контейнеры', host.runningInstanceCount ?? '—', host.os?.architecture ?? ''],
         ].map(([label, value, sub]) => (
           <div className="stat" key={label}>
