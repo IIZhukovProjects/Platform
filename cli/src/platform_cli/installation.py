@@ -155,11 +155,23 @@ class Installation:
                     "mesh": host["addresses"]["privateIpv4"],
                 }
 
-            project = api.request(
+            project = next(
+                (
+                    item
+                    for item in api.request("GET", "/projects")
+                    if item["slug"] == "platform"
+                ),
+                None,
+            ) or api.request(
                 "POST", "/projects", {"name": "Platform", "slug": "platform"}
             )
+            existing_targets = {
+                item["name"]: item["id"]
+                for item in api.request("GET", "/backup-targets")
+            }
             targets = [
-                api.request(
+                existing_targets.get("Platform backup " + labels[address])
+                or api.request(
                     "POST",
                     "/backup-targets",
                     {
@@ -224,6 +236,15 @@ class Installation:
                 *argv,
             )
 
+    def stop_bootstrap(self):
+        names = {f"{self.id}-bootstrap-{name}" for name in ("api", "vps", "data-infra")}
+        existing = self.hub.command(
+            "docker", "ps", "-a", "--format", "{{.Names}}"
+        ).splitlines()
+        selected = sorted(names.intersection(existing))
+        if selected:
+            self.hub.command("docker", "rm", "-f", *selected)
+
     def install(self, passwords, wheels):
         try:
             self.hub.read(self.config)
@@ -232,24 +253,25 @@ class Installation:
         else:
             raise ClientError("A control database is already configured on the hub")
         registry_password = secrets.token_hex(24)
-        token = secrets.token_urlsafe(32)
         values = {
             "PLATFORM_ENCRYPTION_KEY": Fernet.generate_key().decode(),
-            "PLATFORM_CONTROL_TOKEN": token,
+            "PLATFORM_CONTROL_TOKEN": secrets.token_urlsafe(32),
             "PLATFORM_STATE_DIR": "/state",
             "PLATFORM_AGENT_SOURCE": "/app/agent",
             "PLATFORM_PUBLIC_URL": self.topology.url,
             "PLATFORM_VPN_ENDPOINT": self.builder + ":51821",
         }
-        self.hub.put(environment(values), self.bootstrap_env)
+        try:
+            saved = self.hub.read(self.bootstrap_env)
+        except FileNotFoundError:
+            self.hub.put(environment(values), self.bootstrap_env)
+        else:
+            values = dict(line.split("=", 1) for line in saved.decode().splitlines())
+            self.stop_bootstrap()
         self.start_bootstrap()
+        token = values["PLATFORM_CONTROL_TOKEN"]
         hosts, project, cluster = self.seed(token, passwords)
-        self.hub.command(
-            "docker",
-            "rm",
-            "-f",
-            *(f"{self.id}-bootstrap-{name}" for name in ("api", "vps", "data-infra")),
-        )
+        self.stop_bootstrap()
         database_url = self.data + "/database-url"
         self.runtime(
             "move",
@@ -271,7 +293,8 @@ class Installation:
         self.setup_builder(
             values["PLATFORM_DELIVERY_REGISTRY"], registry_password, wheels
         )
-        self.setup_edge(hosts)
+        if not self.topology.domain:
+            self.setup_edge(hosts)
         self.configure_mesh_api(hosts)
         fence = time.time_ns() // 10**9
         for address in self.topology.replicas:
@@ -279,7 +302,9 @@ class Installation:
             with self.control(address, token):
                 pass
         with self.control(self.topology.replicas[0], token) as api:
-            self.register_platform(api, hosts, project, cluster)
+            grafana = self.register_platform(api, hosts, project, cluster)
+            if self.topology.domain:
+                self.configure_ingress(api, hosts, project, grafana)
             self.public_ready()
             invite = api.request(
                 "POST",
@@ -367,6 +392,13 @@ class Installation:
                 {"enabled": True, "generation": 0},
             )
             api.wait({"data": {"id": collector["operationId"]}}, "operations")
+
+        return api.request("GET", f"/observability/zones/{zone['id']}/deployments")[0]
+
+    def configure_ingress(self, api, hosts, project, grafana):
+        from .installation_ingress import configure_ingress
+
+        return configure_ingress(self, api, hosts, project, grafana)
 
     def setup_builder(self, registry, password, wheels):
         from .installation_edge import configure_builder

@@ -53,6 +53,8 @@ class Topology:
     observability: str
     domain: str = ""
     jump: str = ""
+    ingress: list[str] | None = None
+    acme_email: str = ""
 
     def __post_init__(self):
         if not NAME.fullmatch(self.name):
@@ -82,6 +84,35 @@ class Topology:
             len(self.domain) > 253 or not DOMAIN.fullmatch(self.domain)
         ):
             raise ClientError("Invalid public domain")
+
+        if self.ingress is None:
+            self.ingress = [self.edge]
+        if (
+            not self.ingress
+            or len(set(self.ingress)) != len(self.ingress)
+            or set(self.ingress) - set(self.hosts)
+        ):
+            raise ClientError("Select distinct ingress VPS from the VPS list")
+        if self.edge not in self.ingress:
+            raise ClientError("The default edge must belong to the ingress pool")
+        if len(self.ingress) > 1 and not self.domain:
+            raise ClientError("Multi-node ingress requires a public domain")
+        if self.domain and not re.fullmatch(
+            r"[^\s@]+@[^\s@]+\.[^\s@]+", self.acme_email
+        ):
+            raise ClientError("Enter an email address for ACME")
+
+    def validate_dns(self):
+        if not self.domain:
+            return
+        for domain in (self.domain, "grafana." + self.domain):
+            addresses = {
+                info[4][0] for info in socket.getaddrinfo(domain, None, socket.AF_INET)
+            }
+            if addresses != set(self.ingress):
+                raise ClientError(
+                    f"{domain} must resolve to every selected ingress VPS"
+                )
 
     @property
     def hub(self):
@@ -131,7 +162,10 @@ def wizard(name):
     database = choose(hosts, "PostgreSQL VPS (one, or three for replication)", "1")
     replicas = choose(hosts, "Platform replicas (one per selected VPS)", "1")
     backups = choose(hosts, "PostgreSQL backup VPS (empty disables backups)")
-    edge = choose_one(hosts, "Public ingress VPS", "1")
+    ingress = choose(hosts, "Public ingress VPS (one or more)", "1")
+    if not ingress:
+        raise ClientError("Select at least one ingress VPS")
+    edge = ingress[0]
     observability = choose_one(hosts, "Observability VPS", "1")
     jump = choose(hosts, "SSH jump VPS (empty for direct connections)")
     if len(jump) > 1:
@@ -139,6 +173,7 @@ def wizard(name):
     domain = (
         input("Public domain (empty for HTTPS by IP): ").strip().lower().rstrip(".")
     )
+    email = input("ACME email: ").strip() if domain else ""
     return Topology(
         name,
         hosts,
@@ -149,6 +184,8 @@ def wizard(name):
         observability,
         domain,
         next(iter(jump), ""),
+        ingress,
+        email,
     ), passwords
 
 
@@ -413,21 +450,17 @@ def run_instance(args, path, directory):
             raise ClientError("Unknown instance. Run platform instance list.")
         state = json.loads(path.read_text())
         topology = Topology(
-            **{field.name: state[field.name] for field in fields(Topology)}
+            **{
+                field.name: state[field.name]
+                for field in fields(Topology)
+                if field.name in state
+            }
         )
         passwords = {
             host: getpass.getpass(f"root password for {host}: ")
             for host in topology.hosts
         }
-    if topology.domain:
-        addresses = {
-            info[4][0]
-            for info in socket.getaddrinfo(topology.domain, None, socket.AF_INET)
-        }
-        if addresses != {topology.edge}:
-            raise ClientError(
-                "The public domain must resolve to the selected ingress IPv4 address"
-            )
+    topology.validate_dns()
     with (
         release(args.repo, args.commit) as (sha, archive, prepare),
         connections(topology, passwords, state.get("pins", {})) as nodes,
