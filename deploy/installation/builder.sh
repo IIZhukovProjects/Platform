@@ -26,7 +26,7 @@ Description=Rootless Platform build engine
 [Service]
 Type=notify
 NotifyAccess=all
-ExecStart=/usr/bin/rootlesskit --net=slirp4netns --disable-host-loopback --copy-up=/etc --state-dir=%t/platform-builder-rootless /usr/bin/dockerd --host=unix://$root/builder/docker.sock --data-root=$home/.local/share/docker --storage-driver=fuse-overlayfs
+ExecStart=/usr/bin/rootlesskit --net=slirp4netns --disable-host-loopback --copy-up=/etc --state-dir=%t/platform-builder-rootless /usr/bin/dockerd --host=unix://$root/builder/docker.sock --data-root=$home/.local/share/docker --feature containerd-snapshotter=false --storage-driver=fuse-overlayfs
 Restart=on-failure
 TimeoutStartSec=120
 Delegate=yes
@@ -38,5 +38,7 @@ EOF_SERVICE
 chown "$user:$user" "$home/.config/systemd/user/platform-builder.service"
 chmod 0600 "$home/.config/systemd/user/platform-builder.service"
 runuser -u "$user" -- env XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" systemctl --user daemon-reload
-runuser -u "$user" -- env XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" systemctl --user enable --now platform-builder.service
+runuser -u "$user" -- env XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" systemctl --user reset-failed platform-builder.service 2>/dev/null || true
+runuser -u "$user" -- env XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" systemctl --user enable platform-builder.service
+runuser -u "$user" -- env XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" systemctl --user restart platform-builder.service
 docker -H "unix://$root/builder/docker.sock" info --format '{{json .SecurityOptions}}' | grep -q rootless
