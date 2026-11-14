@@ -1,0 +1,436 @@
+"""Install and roll out named Platform installations from immutable Git revisions."""
+
+import fcntl
+import getpass
+import ipaddress
+import json
+import re
+import socket
+import subprocess
+import tempfile
+import time
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, fields
+from pathlib import Path
+from uuid import uuid4
+
+import paramiko
+
+from .client import ClientError, private_write
+from .instance_ssh import open_host
+
+NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
+SHA = re.compile(r"[0-9a-f]{40}")
+DOMAIN = re.compile(
+    r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+)
+ARCHIVE_PATHS = (".dockerignore", "agent", "backend", "deploy", "frontend")
+WORKERS = {
+    "vps": "platform_vps_worker.main",
+    "projects": "platform_projects_worker.main",
+    "data-access": "platform_data_access_worker.main",
+    "data-infra": "platform_data_infra_worker.main",
+    "delivery": "platform_delivery_worker.main",
+    "documentation": "platform_documentation_worker.main",
+}
+
+
+def validated_ip(value):
+    ip = ipaddress.IPv4Address(value)
+    if ip.is_unspecified or ip.is_loopback or ip.is_multicast:
+        raise ClientError("Enter a reachable VPS IPv4 address")
+    return str(ip)
+
+
+@dataclass
+class Topology:
+    name: str
+    hosts: list[str]
+    database: list[str]
+    replicas: list[str]
+    backups: list[str]
+    edge: str
+    observability: str
+    domain: str = ""
+    jump: str = ""
+
+    def __post_init__(self):
+        if not NAME.fullmatch(self.name):
+            raise ClientError(
+                "Installation name must contain 1–32 lowercase letters, digits or hyphens"
+            )
+        if not self.hosts or len(set(self.hosts)) != len(self.hosts):
+            raise ClientError("Select distinct VPS addresses")
+        for host in self.hosts:
+            validated_ip(host)
+        if len(self.database) not in (1, 3):
+            raise ClientError("PostgreSQL requires one VPS or three VPS for HA")
+        for selection in (self.database, self.replicas, self.backups):
+            if len(set(selection)) != len(selection) or set(selection) - set(
+                self.hosts
+            ):
+                raise ClientError(
+                    "Selections must use distinct addresses from the VPS list"
+                )
+        if not self.replicas or {self.edge, self.observability} - set(self.hosts):
+            raise ClientError(
+                "Select platform replicas, an ingress host and an observability host"
+            )
+        if self.jump and self.jump not in self.hosts:
+            raise ClientError("SSH jump host must be part of the installation")
+        if self.domain and (
+            len(self.domain) > 253 or not DOMAIN.fullmatch(self.domain)
+        ):
+            raise ClientError("Invalid public domain")
+
+    @property
+    def hub(self):
+        return self.database[0]
+
+    @property
+    def root(self):
+        return "/opt/platform-installation/" + self.name
+
+    @property
+    def url(self):
+        return "https://" + (self.domain or self.edge)
+
+
+def choose(hosts, prompt, default=""):
+    values = input(prompt + " [" + default + "]: ").strip() or default
+    try:
+        indices = [int(item) - 1 for item in values.split(",")] if values else []
+        if any(index < 0 for index in indices):
+            raise ValueError
+        return [hosts[index] for index in indices]
+    except (ValueError, IndexError):
+        raise ClientError("Enter VPS numbers separated with commas") from None
+
+
+def choose_one(hosts, prompt, default):
+    selected = choose(hosts, prompt, default)
+    if len(selected) != 1:
+        raise ClientError("Select exactly one VPS")
+    return selected[0]
+
+
+def wizard(name):
+    print("Enter VPS IP addresses, one per line. Submit an empty line when done.")
+    hosts, passwords = [], {}
+    while address := input(f"VPS {len(hosts) + 1}: ").strip():
+        address = validated_ip(address)
+        if address in passwords:
+            raise ClientError("VPS has already been entered")
+        hosts.append(address)
+        passwords[address] = getpass.getpass(f"root password for {address}: ")
+    if not hosts:
+        raise ClientError("Add at least one VPS")
+    print(
+        "VPS: " + ", ".join(f"{index} = {host}" for index, host in enumerate(hosts, 1))
+    )
+    database = choose(hosts, "PostgreSQL VPS (one, or three for replication)", "1")
+    replicas = choose(hosts, "Platform replicas (one per selected VPS)", "1")
+    backups = choose(hosts, "PostgreSQL backup VPS (empty disables backups)")
+    edge = choose_one(hosts, "Public ingress VPS", "1")
+    observability = choose_one(hosts, "Observability VPS", "1")
+    jump = choose(hosts, "SSH jump VPS (empty for direct connections)")
+    if len(jump) > 1:
+        raise ClientError("Select at most one SSH jump VPS")
+    domain = (
+        input("Public domain (empty for HTTPS by IP): ").strip().lower().rstrip(".")
+    )
+    return Topology(
+        name,
+        hosts,
+        database,
+        replicas,
+        backups,
+        edge,
+        observability,
+        domain,
+        next(iter(jump), ""),
+    ), passwords
+
+
+@contextmanager
+def connections(topology, passwords, pins):
+    with ExitStack() as stack:
+        nodes = {}
+        for address in dict.fromkeys([topology.jump, *topology.hosts]):
+            if not address:
+                continue
+            route = nodes[topology.jump].client if topology.jump in nodes else None
+            try:
+                node = open_host(
+                    address,
+                    passwords[address],
+                    bastion=route,
+                    expected=pins.get(address),
+                    confirm=lambda host, key: (
+                        input(f"Confirm SSH key {host} {key} [yes/no]: ") == "yes"
+                    ),
+                )
+            except paramiko.SSHException:
+                raise ClientError(f"SSH connection failed for {address}") from None
+            nodes[address] = node
+            stack.callback(node.client.close)
+        yield nodes
+
+
+@contextmanager
+def release(repo, commit):
+    def git(*args, **kwargs):
+        try:
+            return subprocess.run(["git", "-C", str(repo), *args], check=True, **kwargs)
+        except (OSError, subprocess.CalledProcessError):
+            raise ClientError("Git failed: " + args[0]) from None
+
+    if not commit:
+        git("fetch", "origin", "refs/heads/main")
+        commit = "FETCH_HEAD"
+    if commit.startswith("-"):
+        raise ClientError("Expected a Git commit or ref")
+    sha = git(
+        "rev-parse",
+        "--verify",
+        "--end-of-options",
+        commit + "^{commit}",
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    if not SHA.fullmatch(sha):
+        raise ClientError("Cannot resolve Git commit")
+    with tempfile.TemporaryDirectory(prefix="platform-release-") as directory:
+        archive = Path(directory) / "source.tgz"
+        git(
+            "archive",
+            "--format=tar.gz",
+            "--output=" + str(archive),
+            sha,
+            "--",
+            *ARCHIVE_PATHS,
+        )
+        try:
+            prepare = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(repo),
+                    "show",
+                    sha + ":deploy/installation/prepare.sh",
+                ],
+                check=True,
+                capture_output=True,
+            ).stdout
+        except subprocess.CalledProcessError:
+            raise ClientError(
+                "Selected revision must include the installation runtime"
+            ) from None
+        yield sha, archive, prepare
+
+
+def poll(label, fetch, success, timeout=1200, delay=2):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = fetch()
+        if success(value):
+            return value
+        time.sleep(delay)
+    raise ClientError(f"Timed out waiting for {label}")
+
+
+class Control:
+    def __init__(self, http, name):
+        self.http, self.name = http, name
+
+    def request(
+        self, method, path, body=None, *, revision=None, key=None, retry_conflict=False
+    ):
+        headers = {"Idempotency-Key": self.name + "-" + (key or uuid4().hex)}
+        if revision is not None:
+            headers["If-Match"] = str(revision)
+        response = self.http.request(
+            method, "/api/v1" + path, json=body, headers=headers
+        )
+        if retry_conflict and response.status_code == 409:
+            return None
+        if response.is_error:
+            try:
+                error = response.json()
+                if isinstance(error.get("detail"), list):
+                    detail = ", ".join(
+                        ".".join(map(str, item.get("loc", ())))
+                        for item in error["detail"]
+                    )
+                else:
+                    detail = ""
+            except (ValueError, AttributeError):
+                detail = ""
+            raise ClientError(
+                f"{method} {path} returned HTTP {response.status_code} {detail}".rstrip()
+            )
+        return response.json() if response.content else None
+
+    def wait(self, response, kind):
+        if kind == "operations":
+            ident = response["data"]["id"]
+
+            def load():
+                return self.request("GET", f"/operations/{ident}")["entities"][
+                    "operations"
+                ][ident]
+        else:
+            ident = response["id"]
+
+            def load():
+                return self.request("GET", f"/{kind}/{ident}")
+
+        def finished(value):
+            status = value["status"]
+            if status in (
+                "failed",
+                "cancelled",
+                "needs-attention",
+                "needs_attention",
+                "stale",
+            ):
+                raise ClientError(f"{kind} {ident}: {status}")
+            return status == "succeeded"
+
+        return poll(ident, load, finished)
+
+    def cluster(self, name, kind, hosts, *, profile="single", bindings=(), targets=()):
+        cluster = self.request(
+            "POST",
+            "/data-clusters",
+            {
+                "name": name,
+                "kind": kind,
+                "engine": "garage" if kind == "s3" else kind,
+                "management": "managed",
+                "profile": profile,
+                "bindings": list(bindings),
+            },
+        )
+        plan = poll(
+            cluster["id"],
+            lambda: self.request(
+                "POST",
+                f"/data-clusters/{cluster['id']}/placement-plans",
+                {
+                    "vpsIds": hosts,
+                    "cpu": 0.25,
+                    "memoryBytes": 256 * 1024**2,
+                    "diskBytes": 2 * 1024**3,
+                    "backupTargetIds": list(targets),
+                },
+                retry_conflict=True,
+            ),
+            bool,
+            timeout=180,
+        )
+        self.wait(
+            self.request(
+                "POST",
+                f"/data-placement-plans/{plan['id']}/apply",
+                {"specHash": plan["specHash"]},
+                revision=plan["revision"],
+            ),
+            "data-infra-jobs",
+        )
+        return self.request("GET", f"/data-clusters/{cluster['id']}")
+
+
+def add_commands(sub):
+    actions = sub.add_parser("instance").add_subparsers(dest="action", required=True)
+    actions.add_parser("list")
+    for action in ("install", "redeploy"):
+        command = actions.add_parser(action)
+        command.add_argument("name")
+        command.add_argument("--repo", type=Path, default=Path.cwd())
+        command.add_argument(
+            "--commit", help="Git ref or SHA. Default: fetch origin main."
+        )
+        if action == "install":
+            command.add_argument(
+                "--codegen-wheels",
+                type=Path,
+                help="Directory with release wheels and SHA256SUMS",
+            )
+
+
+def execute_instance(args):
+    directory = args.config_dir / "instances"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if args.action == "list":
+        print(
+            json.dumps(
+                [
+                    json.loads(path.read_text())
+                    for path in sorted(directory.glob("*.json"))
+                ],
+                indent=2,
+            )
+        )
+        return 0
+    if not NAME.fullmatch(args.name):
+        raise ClientError("Invalid instance name")
+    path = directory / (args.name + ".json")
+    with (directory / (args.name + ".lock")).open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ClientError(
+                "Another command is operating on this installation"
+            ) from None
+        return run_instance(args, path, directory)
+
+
+def run_instance(args, path, directory):
+    if args.action == "install":
+        if path.exists():
+            raise ClientError(
+                "Instance already registered. Use platform instance redeploy."
+            )
+        topology, passwords = wizard(args.name)
+        state = {}
+    else:
+        if not path.exists():
+            raise ClientError("Unknown instance. Run platform instance list.")
+        state = json.loads(path.read_text())
+        topology = Topology(
+            **{field.name: state[field.name] for field in fields(Topology)}
+        )
+        passwords = {
+            host: getpass.getpass(f"root password for {host}: ")
+            for host in topology.hosts
+        }
+    if topology.domain:
+        addresses = {
+            info[4][0]
+            for info in socket.getaddrinfo(topology.domain, None, socket.AF_INET)
+        }
+        if addresses != {topology.edge}:
+            raise ClientError(
+                "The public domain must resolve to the selected ingress IPv4 address"
+            )
+    with (
+        release(args.repo, args.commit) as (sha, archive, prepare),
+        connections(topology, passwords, state.get("pins", {})) as nodes,
+    ):
+        from .installation import Installation
+
+        installation = Installation(topology, nodes, sha)
+        installation.stage(archive, prepare, initial=args.action == "install")
+        if args.action == "install":
+            state, invite = installation.install(passwords, args.codegen_wheels)
+            private_write(path, json.dumps(state, indent=2) + "\n")
+            invite_path = directory / (args.name + ".invite")
+            private_write(invite_path, invite + "\n")
+            print("Administrator invitation: " + invite)
+        else:
+            installation.redeploy(state)
+            state["commit"] = sha
+            private_write(path, json.dumps(state, indent=2) + "\n")
+    print(f"{topology.name} {sha} {topology.url}")
+    return 0

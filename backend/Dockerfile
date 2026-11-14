@@ -47,3 +47,10 @@ CMD ["python", "-m", "platform_delivery_worker.main"]
 FROM api AS documentation_worker
 RUN pip install --no-cache-dir ./backend/workers/documentation
 CMD ["python", "-m", "platform_documentation_worker.main"]
+
+FROM data_infra_worker AS installation
+COPY --from=docker_cli /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=docker_cli /usr/local/libexec/docker/cli-plugins/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates wireguard-tools wireguard-go iproute2 iptables ipset dnsmasq-base && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir ./backend/workers/vps ./backend/workers/projects ./backend/workers/data_access ./backend/workers/delivery ./backend/workers/documentation ./backend/workers/vpn
+COPY deploy/installation/runtime.py /app/platform-installation.py

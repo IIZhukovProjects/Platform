@@ -1,0 +1,491 @@
+"""Orchestration for an installation, through the VPS agent after initial enrollment."""
+
+import hashlib
+import json
+import secrets
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from dataclasses import asdict
+
+import httpx
+from cryptography.fernet import Fernet
+
+from .client import ClientError
+from .instance import WORKERS, Control, poll
+
+CONTROL_PORT = 8000
+UI_PORT = 18101
+REGISTRY_PORT = 5443
+
+
+def environment(values):
+    # Values are generated here and sent over SFTP into a private Docker env file.
+    if any("\n" in value or "\r" in value for value in values.values()):
+        raise ClientError("Invalid environment value")
+    return "".join(f"{key}={value}\n" for key, value in values.items()).encode()
+
+
+def compact(value):
+    return json.dumps(value, separators=(",", ":"))
+
+
+class Installation:
+    def __init__(self, topology, nodes, commit):
+        self.topology, self.nodes, self.commit = topology, nodes, commit
+        self.hub = nodes[topology.hub]
+        self.root = topology.root
+        self.release_dir = self.root + "/releases/" + commit
+        self.image = "platform-install-control:" + commit
+        self.frontend = "platform-install-ui:" + commit
+        self.bootstrap_env = self.root + "/bootstrap.env"
+        self.config = self.root + "/config.env"
+        self.data = self.root + "/state"
+        self.builder = topology.replicas[0]
+        self.id = "ctl-" + hashlib.sha256(topology.name.encode()).hexdigest()[:16]
+
+    def stage(self, archive, prepare, *, initial):
+        targets = dict.fromkeys(
+            [
+                *self.topology.replicas,
+                self.topology.hub,
+                *([self.topology.edge, *self.topology.hosts] if initial else []),
+            ]
+        )
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        with ThreadPoolExecutor(max_workers=3) as tasks:
+            futures = [
+                tasks.submit(
+                    self.stage_host, address, archive, prepare, digest, initial
+                )
+                for address in targets
+            ]
+            for future in futures:
+                future.result()
+
+    def stage_host(self, address, archive, prepare, digest, initial):
+        node = self.nodes[address]
+        print("Staging " + address, flush=True)
+        node.command(
+            "install", "-d", "-m", "0700", self.root, self.release_dir, self.data
+        )
+        if initial:
+            script = self.root + "/prepare.sh"
+            node.put(prepare, script, 0o700)
+            node.command("sh", script)
+        if address not in (self.topology.hub, *self.topology.replicas):
+            return
+        path = self.release_dir + "/source.tgz"
+        node.put(archive, path)
+        node.command(
+            "sha256sum", "-c", "-", stdin=(digest + "  " + path + "\n").encode()
+        )
+        node.command("tar", "--no-same-owner", "-xzf", path, "-C", self.release_dir)
+        node.command("rm", "-f", path)
+        node.command(
+            "docker",
+            "build",
+            "--target",
+            "installation",
+            "-t",
+            self.image,
+            "-f",
+            self.release_dir + "/backend/Dockerfile",
+            self.release_dir,
+        )
+        if address in self.topology.replicas:
+            node.command(
+                "docker", "build", "-t", self.frontend, self.release_dir + "/frontend"
+            )
+
+    @contextmanager
+    def control(self, address, token, port=CONTROL_PORT):
+        with (
+            self.nodes[address].forward("127.0.0.1", port) as forwarded,
+            httpx.Client(
+                base_url=f"http://127.0.0.1:{forwarded}",
+                headers={"Authorization": "Bearer " + token},
+                timeout=45,
+                trust_env=False,
+            ) as http,
+        ):
+
+            def ready():
+                try:
+                    return http.get("/readyz").is_success
+                except httpx.TransportError:
+                    return False
+
+            poll("API readiness on " + address, ready, bool, timeout=120)
+            yield Control(http, self.topology.name)
+
+    def seed(self, token, passwords):
+        labels = {}
+        with self.control(self.topology.hub, token, 18200) as api:
+            ordered = list(dict.fromkeys([self.topology.hub, *self.topology.hosts]))
+            hosts = {}
+            for index, address in enumerate(ordered, 1):
+                name = f"vps-{index}"
+                labels[address] = name
+                print("Enrolling agent on " + address, flush=True)
+                api.wait(
+                    api.request(
+                        "POST",
+                        "/vps",
+                        {
+                            "name": name,
+                            "ssh": {
+                                "host": address,
+                                "username": "root",
+                                "password": passwords[address],
+                                "expectedFingerprint": self.nodes[address].key,
+                            },
+                            "labels": {"datacenter": name},
+                        },
+                        key="onboard-" + name,
+                    ),
+                    "operations",
+                )
+                entries = api.request("GET", "/vps")["entities"]["vps"].values()
+                host = next(
+                    value for value in entries if value["ssh"]["host"] == address
+                )
+                hosts[address] = {
+                    "id": host["id"],
+                    "mesh": host["addresses"]["privateIpv4"],
+                }
+
+            project = api.request(
+                "POST", "/projects", {"name": "Platform", "slug": "platform"}
+            )
+            targets = [
+                api.request(
+                    "POST",
+                    "/backup-targets",
+                    {
+                        "name": "Platform backup " + labels[address],
+                        "vpsId": hosts[address]["id"],
+                        "kind": "vps",
+                        "directory": "control-database",
+                    },
+                )["id"]
+                for address in self.topology.backups
+            ]
+            print("Provisioning the Platform PostgreSQL cluster", flush=True)
+            cluster = api.cluster(
+                "Platform PostgreSQL",
+                "postgresql",
+                [hosts[h]["id"] for h in self.topology.database],
+                profile="ha" if len(self.topology.database) == 3 else "single",
+                bindings=[{"projectId": project["id"]}],
+                targets=targets,
+            )
+            if targets:
+                api.request(
+                    "PUT",
+                    f"/data-clusters/{cluster['id']}/backup-policy",
+                    {
+                        "enabled": True,
+                        "hour": 3,
+                        "timezone": "UTC",
+                        "keepLast": 3,
+                        "targetIds": targets,
+                    },
+                )
+        return hosts, project, cluster
+
+    def start_bootstrap(self):
+        for name, argv in {
+            "api": [
+                "uvicorn",
+                "platform_backend.app:create_app",
+                "--factory",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "18200",
+            ],
+            "vps": ["python", "-m", WORKERS["vps"]],
+            "data-infra": ["python", "-m", WORKERS["data-infra"]],
+        }.items():
+            self.hub.command(
+                "docker",
+                "run",
+                "-d",
+                "--name",
+                f"{self.id}-bootstrap-{name}",
+                "--network",
+                "host",
+                "--env-file",
+                self.bootstrap_env,
+                "-v",
+                self.data + ":/state",
+                self.image,
+                *argv,
+            )
+
+    def install(self, passwords, wheels):
+        try:
+            self.hub.read(self.config)
+        except FileNotFoundError:
+            pass
+        else:
+            raise ClientError("A control database is already configured on the hub")
+        registry_password = secrets.token_hex(24)
+        token = secrets.token_urlsafe(32)
+        values = {
+            "PLATFORM_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+            "PLATFORM_CONTROL_TOKEN": token,
+            "PLATFORM_STATE_DIR": "/state",
+            "PLATFORM_AGENT_SOURCE": "/app/agent",
+            "PLATFORM_PUBLIC_URL": self.topology.url,
+            "PLATFORM_VPN_ENDPOINT": self.builder + ":51821",
+        }
+        self.hub.put(environment(values), self.bootstrap_env)
+        self.start_bootstrap()
+        hosts, project, cluster = self.seed(token, passwords)
+        self.hub.command(
+            "docker",
+            "rm",
+            "-f",
+            *(f"{self.id}-bootstrap-{name}" for name in ("api", "vps", "data-infra")),
+        )
+        database_url = self.data + "/database-url"
+        self.runtime(
+            "move",
+            {
+                "cluster": cluster["id"],
+                "password": secrets.token_hex(24),
+                "output": "/state/database-url",
+            },
+            env=self.bootstrap_env,
+        )
+        values["DATABASE_URL"] = self.hub.read(database_url).decode()
+        values["PLATFORM_DELIVERY_REGISTRY"] = (
+            f"{hosts[self.builder]['mesh']}:{REGISTRY_PORT}"
+        )
+        if wheels:
+            values["PLATFORM_CODEGEN_WHEELS"] = "/wheels"
+        self.hub.put(environment(values), self.config)
+        self.hub.command("rm", "-f", database_url, self.bootstrap_env)
+        self.setup_builder(
+            values["PLATFORM_DELIVERY_REGISTRY"], registry_password, wheels
+        )
+        self.setup_edge(hosts)
+        fence = time.time_ns() // 10**9
+        for address in self.topology.replicas:
+            self.apply(address, hosts, values, fence)
+            with self.control(address, token):
+                pass
+        with self.control(self.topology.replicas[0], token) as api:
+            self.register_platform(api, hosts, project, cluster)
+            self.public_ready()
+            invite = api.request(
+                "POST",
+                "/invitations",
+                {
+                    "delivery": "link",
+                    "memberships": [
+                        {"roleId": "role_administrator", "scope": {"type": "platform"}}
+                    ],
+                },
+            )["url"]
+        state = {
+            **asdict(self.topology),
+            "commit": self.commit,
+            "hostsState": hosts,
+            "pins": {address: node.key for address, node in self.nodes.items()},
+        }
+        return state, invite
+
+    def runtime(self, action, values, *, env=None):
+        self.hub.command(
+            "docker",
+            "run",
+            "--rm",
+            "-i",
+            "--network",
+            "host",
+            "--env-file",
+            env or self.config,
+            "-v",
+            self.data + ":/state",
+            self.image,
+            "python",
+            "/app/platform-installation.py",
+            stdin=compact({"action": action, **values}).encode(),
+        )
+
+    def register_platform(self, api, hosts, project, cluster):
+        # Register the existing DB and provision read-only access for the Data UI.
+        binding = [{"projectId": project["id"]}]
+        resource = api.request(
+            "POST",
+            f"/data-clusters/{cluster['id']}/resources",
+            {
+                "kind": "postgresql-database",
+                "name": "platform",
+                "bindings": binding,
+            },
+        )
+        self.runtime(
+            "read-only",
+            {
+                "cluster": cluster["id"],
+                "project": project["id"],
+                "resource": resource["id"],
+            },
+        )
+        zone = api.request(
+            "POST",
+            "/observability/zones",
+            {
+                "name": "Platform observability",
+                "primary": {
+                    "vpsId": hosts[self.topology.observability]["id"],
+                    "failureDomain": "primary",
+                },
+            },
+        )
+        api.request(
+            "PUT",
+            f"/projects/{project['id']}/observability-zone",
+            {"zoneId": zone["id"]},
+        )
+        for deployment in api.request(
+            "POST", f"/observability/zones/{zone['id']}/deployments"
+        ):
+            api.wait({"data": {"id": deployment["operationId"]}}, "operations")
+        for address in self.topology.replicas:
+            host = hosts[address]["id"]
+            collector = api.request(
+                "PUT",
+                f"/observability/zones/{zone['id']}/collectors/{host}",
+                {"enabled": True, "generation": 0},
+            )
+            api.wait({"data": {"id": collector["operationId"]}}, "operations")
+
+    def setup_builder(self, registry, password, wheels):
+        from .installation_edge import configure_builder
+
+        configure_builder(self, registry, password, wheels)
+
+    def setup_edge(self, hosts):
+        from .installation_edge import configure_edge
+
+        configure_edge(self, hosts)
+
+    def bundle(self, address, hosts, values):
+        mesh = hosts[address]["mesh"]
+        common = {
+            "image": self.image,
+            "network_mode": "host",
+            "restart": "unless-stopped",
+            "init": True,
+            "environment": values,
+            "volumes": [self.data + ":/state"],
+            "security_opt": ["no-new-privileges:true"],
+        }
+        services = {
+            role: {**common, "command": ["python", "-m", module]}
+            for role, module in WORKERS.items()
+        }
+        client_config = self.root + "/registry-client:/registry-client:ro"
+        services["delivery"]["volumes"] = [*common["volumes"], client_config]
+        services["delivery"]["environment"] = {
+            **values,
+            "PLATFORM_DELIVERY_PULL_CREDENTIAL_FILE": "/registry-client/pull.json",
+        }
+        if address != self.builder:
+            services["delivery"]["environment"]["PLATFORM_DELIVERY_WORKER_ROLE"] = (
+                "rollout"
+            )
+        else:
+            services["delivery"]["environment"] = {
+                **services["delivery"]["environment"],
+                "PLATFORM_DELIVERY_DOCKER_HOST": "unix:///builder/docker.sock",
+                "PLATFORM_DELIVERY_PUSH_CONFIG": "/registry-client",
+                "PLATFORM_DELIVERY_PULL_CREDENTIAL_FILE": "/registry-client/pull.json",
+            }
+            services["delivery"]["volumes"] = [
+                *services["delivery"]["volumes"],
+                self.root + "/builder:/builder",
+            ]
+            if "PLATFORM_CODEGEN_WHEELS" in values:
+                services["delivery"]["volumes"].append(self.root + "/wheels:/wheels:ro")
+            services["vpn"] = {
+                **common,
+                "cap_add": ["NET_ADMIN"],
+                "devices": ["/dev/net/tun:/dev/net/tun"],
+                "command": ["python", "-m", "platform_vpn_gateway.main"],
+            }
+        services["api"] = {
+            **common,
+            "command": [
+                "uvicorn",
+                "platform_backend.app:create_app",
+                "--factory",
+                "--host",
+                "0.0.0.0",
+                "--port",
+                str(CONTROL_PORT),
+            ],
+        }
+        services["ui"] = {
+            "image": self.frontend,
+            "restart": "unless-stopped",
+            "init": True,
+            "ports": [f"{mesh}:{UI_PORT}:80"],
+            "environment": {"PLATFORM_API_UPSTREAM": f"{mesh}:{CONTROL_PORT}"},
+        }
+        return {"services": services}
+
+    def apply(self, address, hosts, values, fence):
+        from .installation_edge import firewall
+
+        firewall(self, address)
+        print("Applying platform through VPS agent on " + address, flush=True)
+        self.runtime(
+            "apply",
+            {
+                "host": hosts[address]["id"],
+                "instance": self.id,
+                "fence": fence,
+                "files": {"compose.json": compact(self.bundle(address, hosts, values))},
+            },
+        )
+
+    def public_ready(self):
+        def ready():
+            try:
+                return httpx.get(
+                    self.topology.url + "/readyz", timeout=6, trust_env=False
+                ).is_success
+            except httpx.TransportError:
+                return False
+
+        poll("public HTTPS readiness", ready, bool, timeout=90)
+
+    def redeploy(self, state):
+        values = dict(
+            line.split("=", 1)
+            for line in self.hub.read(self.config).decode().splitlines()
+        )
+        token = values["PLATFORM_CONTROL_TOKEN"]
+        previous = Installation(self.topology, self.nodes, state["commit"])
+        hosts = state["hostsState"]
+        fence = time.time_ns() // 10**9
+        attempted = []
+        try:
+            for address in self.topology.replicas:
+                attempted.append(address)
+                self.apply(address, hosts, values, fence)
+                with self.control(address, token):
+                    pass
+                self.public_ready()
+        except (ClientError, httpx.HTTPError):
+            for address in reversed(attempted):
+                previous.apply(address, hosts, values, fence + 1)
+                with previous.control(address, token):
+                    pass
+            raise

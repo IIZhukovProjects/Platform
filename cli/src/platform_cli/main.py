@@ -52,6 +52,9 @@ def parser():
         command.add_argument("command")
     audit = sub.add_parser("audit")
     audit.add_argument("--all-users", action="store_true")
+    from .instance import add_commands
+
+    add_commands(sub)
     return result
 
 
@@ -60,6 +63,10 @@ def emit(value):
 
 
 def execute(args, client):
+    if args.group == "instance":
+        from .instance import execute_instance
+
+        return execute_instance(args)
     path = args.config_dir / "credentials.json"
     if args.group == "login":
         client.login(
