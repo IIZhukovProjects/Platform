@@ -31,6 +31,20 @@ install -d -m 0700 -o "$user" -g "$user" "$root/builder"
 loginctl enable-linger "$user"
 systemctl start "user@$uid.service"
 install -d -m 0700 -o "$user" -g "$user" "$home/.config" "$home/.config/systemd" "$home/.config/systemd/user" "$home/.config/docker"
+# RootlessKit copies /run into its own namespace. Unlink only the copied
+# symlinks before starting Docker so it can create private runtime directories.
+cat > "$bin/start-dockerd" <<'EOF_DOCKER'
+#!/bin/sh
+set -eu
+test -n "${ROOTLESSKIT_STATE_DIR:-}"
+for path in /run/docker /run/containerd /run/xtables.lock; do
+    if test -L "$path"; then
+        unlink "$path"
+    fi
+done
+exec dockerd "$@"
+EOF_DOCKER
+chmod 0755 "$bin/start-dockerd"
 cat > "$home/.config/systemd/user/platform-builder.service" <<EOF_SERVICE
 [Unit]
 Description=Rootless Platform build engine
@@ -39,7 +53,7 @@ Description=Rootless Platform build engine
 Type=notify
 NotifyAccess=all
 Environment=PATH=$bin:/usr/sbin:/usr/bin:/sbin:/bin
-ExecStart=/usr/bin/rootlesskit --net=slirp4netns --disable-host-loopback --copy-up=/etc --copy-up=/run --propagation=rslave --state-dir=%t/platform-builder-rootless $bin/dockerd --rootless --host=unix://$root/builder/docker.sock --data-root=$home/.local/share/docker-28 --storage-driver=overlay2
+ExecStart=/usr/bin/rootlesskit --net=slirp4netns --disable-host-loopback --copy-up=/etc --copy-up=/run --propagation=rslave --state-dir=%t/platform-builder-rootless $bin/start-dockerd --rootless --host=unix://$root/builder/docker.sock --data-root=$home/.local/share/docker-28 --storage-driver=overlay2
 Restart=on-failure
 TimeoutStartSec=120
 Delegate=yes
