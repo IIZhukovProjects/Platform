@@ -41,7 +41,10 @@ WantedBy=multi-user.target
         0o644,
     )
     node.command("systemctl", "daemon-reload")
-    node.command("systemctl", "enable", "--now", unit)
+    try:
+        node.command("systemctl", "is-active", "--quiet", unit)
+    except ClientError:
+        node.command("systemctl", "enable", "--now", unit)
 
 
 def configure_builder(installation, registry, password, wheels):
@@ -138,6 +141,10 @@ def configure_builder(installation, registry, password, wheels):
         "REGISTRY_AUTH_HTPASSWD_REALM=Platform",
         "-e",
         "REGISTRY_AUTH_HTPASSWD_PATH=/registry/htpasswd",
+        "-e",
+        "REGISTRY_HTTP_DEBUG_ADDR=127.0.0.1:5001",
+        "-e",
+        "OTEL_TRACES_EXPORTER=none",
         "registry:3",
     )
     builder = installation.release_dir + "/deploy/installation/builder.sh"

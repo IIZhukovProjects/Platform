@@ -208,7 +208,7 @@ class PlanRequest(Model):
     cpu: float = Field(default=1, ge=0.25, le=64)
     memoryBytes: int = Field(default=1073741824, ge=134217728)
     diskBytes: int = Field(default=10737418240, ge=1073741824)
-    backupTargetIds: list[str] = Field(min_length=1, max_length=8)
+    backupTargetIds: list[str] = Field(default_factory=list, max_length=8)
     restoreBackupId: str | None = None
 
     @model_validator(mode="after")
