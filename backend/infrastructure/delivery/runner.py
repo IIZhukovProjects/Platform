@@ -211,6 +211,7 @@ class DockerRunner:
                 env = {
                     **self.env,
                     "HOME": str(root),
+                    "BUILDX_CONFIG": str(root / "buildx"),
                     "PIP_CONFIG_FILE": "/dev/null",
                     "PYTHONNOUSERSITE": "1",
                 }

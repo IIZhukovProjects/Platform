@@ -4,7 +4,7 @@ root=$1
 user=platform-builder
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq uidmap rootlesskit slirp4netns fuse-overlayfs dbus-user-session acl
+apt-get install -y -qq uidmap rootlesskit slirp4netns dbus-user-session acl
 if ! id "$user" >/dev/null 2>&1; then
     useradd -m -d /var/lib/platform-builder -s /usr/sbin/nologin "$user"
 fi
@@ -12,7 +12,7 @@ fi
 bin="$root/builder-bin"
 install -d -m 0755 "$bin"
 if ! test -x "$bin/dockerd"; then
-    image=$(docker create docker:28-dind)
+    image=$(docker create docker:28-dind@sha256:2a232a42256f70d78e3cc5d2b5d6b3276710a0de0596c145f627ecfae90282ac)
     trap 'docker rm "$image" >/dev/null' EXIT
     for name in dockerd containerd containerd-shim-runc-v2 runc docker-proxy docker-init; do
         docker cp "$image:/usr/local/bin/$name" "$bin/$name"
