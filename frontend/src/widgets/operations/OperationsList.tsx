@@ -18,6 +18,7 @@ import {
   Field,
   Submit,
   formData,
+  validateJson,
 } from '../../shared/ui'
 
 export function OperationsList({
@@ -117,8 +118,7 @@ export function OperationsList({
   )
 }
 function CommandForm({ vpsId }: { vpsId: string }) {
-  const cmd = useCommand(),
-    [error, setError] = useState<unknown>()
+  const cmd = useCommand()
   return (
     <div className="desktop-control">
       <Panel title="Выполнить команду">
@@ -126,22 +126,12 @@ function CommandForm({ vpsId }: { vpsId: string }) {
           className="form"
           onSubmit={async (e) => {
             const d = formData(e)
-            setError(undefined)
-            let argv
-            try {
-              argv = JSON.parse(d.argv)
-              if (!Array.isArray(argv) || !argv.length || !argv.every((x) => typeof x === 'string'))
-                throw new Error()
-            } catch {
-              setError(new Error('Укажите argv в виде JSON-массива строк.'))
-              return
-            }
             await cmd.run(
               '/vps/' + vpsId + '/commands',
               {
                 method: 'POST',
                 body: {
-                  argv,
+                  argv: JSON.parse(d.argv),
                   cwd: d.cwd || undefined,
                   timeoutSeconds: Number(d.timeout),
                   maxOutputBytes: 65536,
@@ -152,7 +142,12 @@ function CommandForm({ vpsId }: { vpsId: string }) {
           }}
         >
           <Field label="argv" hint="Аргументы передаются без shell-интерпретации.">
-            <input name="argv" required placeholder={'["uname", "-a"]'} />
+            <input
+              name="argv"
+              required
+              onInput={(e) => validateJson(e, 'arguments')}
+              placeholder={'["uname", "-a"]'}
+            />
           </Field>
           <Field label="Рабочая директория">
             <input name="cwd" placeholder="/opt" />
@@ -160,7 +155,6 @@ function CommandForm({ vpsId }: { vpsId: string }) {
           <Field label="Таймаут (секунды)">
             <input name="timeout" type="number" min={1} max={3600} defaultValue={60} required />
           </Field>
-          <ErrorNotice error={error} />
           <CommandFeedback command={cmd} />
           <Submit busy={cmd.busy}>Выполнить</Submit>
         </form>

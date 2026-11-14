@@ -163,7 +163,7 @@ export function VpsListPage({ overview = false }: { overview?: boolean }) {
             )
           }
         >
-          {query.loading && !query.data ? <Busy /> : <VpsTable hosts={hosts} />}
+          {!query.error && (query.loading && !query.data ? <Busy /> : <VpsTable hosts={hosts} />)}
           <div className="panel-footer">
             <span>
               {query.data?.page?.total != null
@@ -241,13 +241,19 @@ export function AddVpsPage() {
               <input
                 name="name"
                 required
-                pattern="[a-z][a-z0-9-]{0,48}"
+                pattern="[a-z][a-z0-9\-]{0,48}"
                 placeholder="production-01"
               />
             </Field>
             <div className="form-row">
-              <Field label="SSH host">
-                <input name="host" required autoComplete="off" />
+              <Field label="Адрес SSH">
+                <input
+                  name="host"
+                  required
+                  autoComplete="off"
+                  pattern="[^\s\/?#@]+"
+                  title="Введите IP или имя хоста без протокола и пути."
+                />
               </Field>
               <Field label="Порт">
                 <input name="port" type="number" min={1} max={65535} defaultValue={22} required />
@@ -280,7 +286,6 @@ export function AddVpsPage() {
                 name="labels"
                 onInput={validateJson}
                 placeholder={'{"environment":"production"}'}
-                pattern={'\\{.*\\}'}
               />
             </Field>
             <CommandFeedback command={cmd} />

@@ -33,7 +33,9 @@ import {
 } from './Sections'
 import { OperationsList } from '../../widgets/operations/OperationsList'
 const TerminalPanel = lazy(() =>
-  import('../../features/terminal/ui').then((m) => ({ default: m.TerminalPanel })),
+  import('../../features/terminal/ui').then((m) => ({
+    default: m.TerminalPanel,
+  })),
 )
 
 export function VpsDetailPage() {
@@ -221,7 +223,7 @@ function Overview({ host }: { host: Vps }) {
                 <input
                   name="name"
                   defaultValue={host.name}
-                  pattern="[a-z][a-z0-9-]{0,48}"
+                  pattern="[a-z][a-z0-9\-]{0,48}"
                   required
                 />
               </Field>

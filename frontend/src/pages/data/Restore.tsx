@@ -62,6 +62,10 @@ export function RestoreForm({
       ['draft', 'failed', 'stopped'].includes(c.phase),
   )
   const canApprove = allows(session, 'data.placement.approve', [])
+  const readyHosts = list(vps.data, 'vps').filter((host) => host.preparationState === 'ready')
+  const zones = [
+    ...new Set(readyHosts.map((host) => host.labels.zone || host.region?.code || 'unknown')),
+  ].sort()
   return (
     <Panel
       title="Восстановление из бэкапа"
@@ -172,28 +176,33 @@ export function RestoreForm({
                   Пустой выбор — автоматический подбор сервером. Для single — одна VPS, для
                   HA/replicated — три.
                 </p>
-                {list(vps.data, 'vps')
-                  .filter((v) => v.preparationState === 'ready')
-                  .map((v) => (
-                    <label className="check-field" key={v.id}>
-                      <input
-                        type="checkbox"
-                        checked={machines.includes(v.id)}
-                        onChange={(e) =>
-                          setMachines(
-                            e.target.checked
-                              ? [...machines, v.id]
-                              : machines.filter((id) => id !== v.id),
-                          )
-                        }
-                      />
-                      {v.name}
-                    </label>
-                  ))}
+                {readyHosts.map((v) => (
+                  <label className="check-field" key={v.id}>
+                    <input
+                      type="checkbox"
+                      checked={machines.includes(v.id)}
+                      onChange={(e) =>
+                        setMachines(
+                          e.target.checked
+                            ? [...machines, v.id]
+                            : machines.filter((id) => id !== v.id),
+                        )
+                      }
+                    />
+                    {v.name}
+                  </label>
+                ))}
               </fieldset>
               <ErrorNotice error={vps.error} retry={vps.reload} />
-              <Field label="Зона" hint="Пустое поле — любая доступная зона.">
-                <input name="zone" maxLength={128} />
+              <Field label="Зона размещения">
+                <select name="zone">
+                  <option value="">Любая доступная зона</option>
+                  {zones.map((zone) => (
+                    <option key={zone} value={zone}>
+                      {zone === 'unknown' ? 'Без указанной зоны' : zone}
+                    </option>
+                  ))}
+                </select>
               </Field>
               <div className="backup-sizing">
                 <Field label="CPU на узел">
@@ -247,7 +256,11 @@ export function RestoreForm({
             e.preventDefault()
             const result = await apply.run(
               dataPath('data-placement-plans', plan.id) + '/apply',
-              { method: 'POST', revision: plan.revision, body: { specHash: plan.specHash } },
+              {
+                method: 'POST',
+                revision: plan.revision,
+                body: { specHash: plan.specHash },
+              },
               true,
             )
             if (result) onApplied(plan.clusterId)

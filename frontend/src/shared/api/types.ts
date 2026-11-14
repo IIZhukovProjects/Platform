@@ -86,7 +86,7 @@ export interface Vps {
     hostKeyFingerprint: string | null
     hostKeyState: string
   }
-  region: { name?: string; countryCode?: string; city?: string } | null
+  region: { code?: string; name?: string; countryCode?: string; city?: string } | null
   labels: Record<string, string>
   maintenance: boolean
   schedulingEnabled: boolean

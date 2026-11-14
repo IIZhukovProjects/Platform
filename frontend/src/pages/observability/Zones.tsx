@@ -81,8 +81,14 @@ export function ZonesPage() {
   )
 }
 function CreateZone({ onClose, onSaved }: { onClose: () => void; onSaved: (z: Zone) => void }) {
-  const [primary, setPrimary] = useState<Placement>({ vpsId: '', failureDomain: '' }),
-    [recovery, setRecovery] = useState<Placement>({ vpsId: '', failureDomain: '' }),
+  const [primary, setPrimary] = useState<Placement>({
+      vpsId: '',
+      failureDomain: '',
+    }),
+    [recovery, setRecovery] = useState<Placement>({
+      vpsId: '',
+      failureDomain: '',
+    }),
     [hasRecovery, setHasRecovery] = useState(false),
     cmd = useCommand()
   const conflict =
@@ -105,7 +111,11 @@ function CreateZone({ onClose, onSaved }: { onClose: () => void; onSaved: (z: Zo
           if (conflict) return
           const result = await cmd.run('/observability/zones', {
             method: 'POST',
-            body: { name: d.name, primary, recovery: hasRecovery ? recovery : null },
+            body: {
+              name: d.name,
+              primary,
+              recovery: hasRecovery ? recovery : null,
+            },
           })
           if (result) onSaved(result)
         }}
@@ -198,7 +208,11 @@ function ZoneCard({ id, tab }: { id: string; tab: string }) {
                 <button
                   className="btn desktop-control"
                   disabled={cmd.busy}
-                  onClick={() => void cmd.run(zonePath(id) + '/deployments', { method: 'POST' })}
+                  onClick={() =>
+                    void cmd.run(zonePath(id) + '/deployments', {
+                      method: 'POST',
+                    })
+                  }
                 >
                   Запустить установку
                 </button>
@@ -236,7 +250,9 @@ function DeploymentCard({ zone, deployment: d }: { zone: Zone; deployment: Deplo
   }, [reveal])
   const retry = async () => {
     reveal.clear()
-    await cmd.run(zonePath(zone.id) + '/deployments/' + d.site + '/retry', { method: 'POST' })
+    await cmd.run(zonePath(zone.id) + '/deployments/' + d.site + '/retry', {
+      method: 'POST',
+    })
   }
   return (
     <Panel title={siteLabel(d.site) + ' площадка'} action={<Status value={d.status} />}>
@@ -348,7 +364,7 @@ function Collectors({ zone, deployments }: { zone: Zone; deployments: Deployment
             ])}
           />
         )}
-        <ErrorNotice error={cmd.error} retry={query.reload} />
+        <ErrorNotice error={cmd.error} retry={query.reload} widget={false} />
         <form
           className="form desktop-control"
           onSubmit={async (e) => {

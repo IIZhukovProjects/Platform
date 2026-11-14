@@ -87,7 +87,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
       error?.code ?? 'REQUEST_FAILED',
       error?.message ?? (typeof detail === 'string' ? detail : `Ошибка API (${response.status})`),
       fields,
-      data?.meta?.requestId,
+      data?.meta?.requestId ?? response.headers.get('X-Request-Id') ?? undefined,
     )
   }
   if (text && data === undefined)

@@ -65,12 +65,12 @@ export function ProjectsPage() {
           onChange={(e) => setQ(e.target.value)}
         />
       </div>
-      <ErrorNotice error={query.error} retry={query.reload} />
       <Panel
         title="Все проекты"
         action={query.data && <span className="pill">{query.data.length}</span>}
       >
-        {query.loading && !query.data ? (
+        <ErrorNotice error={query.error} retry={query.reload} />
+        {query.error ? null : query.loading && !query.data ? (
           <Busy />
         ) : projects.length ? (
           <Table

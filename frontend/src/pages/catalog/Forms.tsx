@@ -139,7 +139,7 @@ export function ProjectForm({
       >
         <Metadata record={record} />
         <Labels value={record?.labels} />
-        <ErrorNotice error={cmd.error} retry={onReload} />
+        <ErrorNotice error={cmd.error} retry={onReload} widget={false} />
         <Submit busy={cmd.busy}>{record ? 'Сохранить' : 'Создать проект'}</Submit>
       </form>
     </Editor>
@@ -201,14 +201,22 @@ export function ApplicationForm({
             : {
                 name: d.name,
                 slug: d.slug || undefined,
-                repository: { provider: 'github', url: d.url, ref: d.ref.trim() || null },
+                repository: {
+                  provider: 'github',
+                  url: d.url,
+                  ref: d.ref.trim() || null,
+                },
                 environments: kinds,
               }
           const result = await cmd.run(
             record
               ? catalogPath('applications', record.id)
               : catalogPath('projects', projectId) + '/applications',
-            { method: record ? 'PATCH' : 'POST', revision: record?.revision, body },
+            {
+              method: record ? 'PATCH' : 'POST',
+              revision: record?.revision,
+              body,
+            },
           )
           if (result) onSaved(result)
         }}
@@ -233,7 +241,7 @@ export function ApplicationForm({
         )}
         <EnvironmentChoices environments={environments?.map((e) => e.kind)} />
         {record && <Labels value={record.labels} />}
-        <ErrorNotice error={cmd.error} retry={onReload} />
+        <ErrorNotice error={cmd.error} retry={onReload} widget={false} />
         <Submit busy={cmd.busy}>{record ? 'Сохранить' : 'Добавить приложение'}</Submit>
       </form>
     </Editor>
@@ -255,7 +263,11 @@ export function ServiceForm({
   onSaved,
   onClose,
   onReload,
-}: FormProps & { record?: Service; applicationId: string; onSaved: () => void }) {
+}: FormProps & {
+  record?: Service
+  applicationId: string
+  onSaved: () => void
+}) {
   const cmd = useCommand()
   return (
     <Editor title={record ? 'Изменить ручной сервис' : 'Новый ручной сервис'} onClose={onClose}>
@@ -308,7 +320,7 @@ export function ServiceForm({
             />
           </Field>
         </details>
-        <ErrorNotice error={cmd.error} retry={onReload} />
+        <ErrorNotice error={cmd.error} retry={onReload} widget={false} />
         <Submit busy={cmd.busy} />
       </form>
     </Editor>

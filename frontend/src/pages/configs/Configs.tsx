@@ -24,6 +24,8 @@ type Schema = {
   enum?: unknown[]
   minimum?: number
   maximum?: number
+  minLength?: number
+  maxLength?: number
   properties?: Record<string, Schema | boolean>
   required?: string[]
   additionalProperties?: boolean | Schema
@@ -67,18 +69,20 @@ export function ConfigListPage() {
           {!configs.data && configs.loading ? (
             <Busy />
           ) : (
-            <Table
-              heads={['Сервис', 'Приложение', 'Окружение', 'Схема', 'Ревизия']}
-              rows={(configs.data ?? []).map((item) => [
-                <Link className="text-link" to={'/configurations/' + encodeURIComponent(item.id)}>
-                  {item.serviceName}
-                </Link>,
-                item.applicationName,
-                item.environmentName,
-                <code title={item.schemaVersion}>{item.schemaVersion.slice(0, 12)}</code>,
-                item.revision || 'Не опубликовано',
-              ])}
-            />
+            !configs.error && (
+              <Table
+                heads={['Сервис', 'Приложение', 'Окружение', 'Схема', 'Ревизия']}
+                rows={(configs.data ?? []).map((item) => [
+                  <Link className="text-link" to={'/configurations/' + encodeURIComponent(item.id)}>
+                    {item.serviceName}
+                  </Link>,
+                  item.applicationName,
+                  item.environmentName,
+                  <code title={item.schemaVersion}>{item.schemaVersion.slice(0, 12)}</code>,
+                  item.revision || 'Не опубликовано',
+                ])}
+              />
+            )
           )}
         </Panel>
       )}
@@ -113,7 +117,13 @@ function ConfigField({
     <Field label={(field.title || name) + (required ? ' *' : '')}>
       {field.description && <small className="secondary">{field.description}</small>}
       {field.enum ? (
-        <select value={value} onChange={(e) => set(e.target.value)} required={required}>
+        <select
+          name={name}
+          data-field-path={'values.' + name}
+          value={value}
+          onChange={(e) => set(e.target.value)}
+          required={required}
+        >
           <option value="">Не задано</option>
           {field.enum.map((option, i) => (
             <option key={i} value={i}>
@@ -122,15 +132,31 @@ function ConfigField({
           ))}
         </select>
       ) : field.type === 'boolean' ? (
-        <select value={value} onChange={(e) => set(e.target.value)} required={required}>
+        <select
+          name={name}
+          data-field-path={'values.' + name}
+          value={value}
+          onChange={(e) => set(e.target.value)}
+          required={required}
+        >
           <option value="">Не задано</option>
           <option value="true">Да</option>
           <option value="false">Нет</option>
         </select>
       ) : field.type === 'string' ? (
-        <input value={value} onChange={(e) => set(e.target.value)} />
+        <input
+          name={name}
+          data-field-path={'values.' + name}
+          value={value}
+          onChange={(e) => set(e.target.value)}
+          required={required && (field.minLength ?? 0) > 0}
+          minLength={field.minLength}
+          maxLength={field.maxLength}
+        />
       ) : field.type === 'integer' || field.type === 'number' ? (
         <input
+          name={name}
+          data-field-path={'values.' + name}
           type="number"
           value={value}
           onChange={(e) => set(e.target.value)}
@@ -141,10 +167,35 @@ function ConfigField({
         />
       ) : (
         <textarea
+          name={name}
+          data-field-path={'values.' + name}
           rows={3}
           placeholder="JSON"
           value={value}
-          onChange={(e) => set(e.target.value)}
+          onChange={(e) => {
+            const control = e.currentTarget
+            try {
+              if (control.value.trim()) {
+                const parsed = JSON.parse(control.value)
+                if (field.type === 'array' && !Array.isArray(parsed)) throw new Error()
+                if (
+                  field.type === 'object' &&
+                  (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+                )
+                  throw new Error()
+              }
+              control.setCustomValidity('')
+            } catch {
+              control.setCustomValidity(
+                field.type === 'array'
+                  ? 'Введите JSON-массив.'
+                  : field.type === 'object'
+                    ? 'Введите JSON-объект.'
+                    : 'Введите корректный JSON.',
+              )
+            }
+            set(control.value)
+          }}
           required={required}
         />
       )}

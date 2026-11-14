@@ -3,6 +3,7 @@ import { useNavigate, useLocation } from 'react-router-dom'
 import { useUnit } from 'effector-react'
 import { $session, allows } from '../../entities/session/model'
 import { useResource } from '../../shared/api/model'
+import type { Project } from '../../entities/catalog/types'
 import type { User, Role, Membership, Invitation, Permission, Scope } from '../../shared/api/types'
 import {
   Heading,
@@ -47,6 +48,7 @@ function ScopeFields({
   optional?: boolean
 }) {
   const role = roles.find((r) => r.id === roleId)
+  const projects = useResource<Project[]>(scope === 'project' ? '/projects' : null)
   return (
     <>
       <Field label="Роль">
@@ -76,17 +78,29 @@ function ScopeFields({
         </select>
       </Field>
       {scope === 'project' && (
-        <Field
-          label="ID проекта"
-          hint="ID задаётся администратором. Каталог проектов ещё в разработке."
-        >
-          <input
-            value={project}
-            onChange={(e) => setProject(e.target.value)}
-            required
-            pattern="[a-zA-Z0-9_-]{1,100}"
-          />
-        </Field>
+        <>
+          <Field label="Проект">
+            <select
+              name="projectId"
+              value={project}
+              onChange={(e) => setProject(e.target.value)}
+              required
+            >
+              <option value="">
+                {projects.loading ? 'Загрузка проектов…' : 'Выберите проект'}
+              </option>
+              {project && !projects.data?.some((row) => row.id === project) && (
+                <option value={project}>{project}</option>
+              )}
+              {projects.data?.map((row) => (
+                <option key={row.id} value={row.id}>
+                  {row.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <ErrorNotice error={projects.error} retry={projects.reload} />
+        </>
       )}
     </>
   )
@@ -281,7 +295,9 @@ export function AccessPage({
                         className="btn"
                         disabled={mutate.busy}
                         onClick={() =>
-                          void mutate.run('/invitations/' + i.id, { method: 'DELETE' })
+                          void mutate.run('/invitations/' + i.id, {
+                            method: 'DELETE',
+                          })
                         }
                       >
                         Отозвать
@@ -331,7 +347,9 @@ export function AccessPage({
                           disabled={mutate.busy}
                           onClick={() => {
                             if (window.confirm('Удалить роль «' + r.name + '»?'))
-                              void mutate.run('/roles/' + r.id, { method: 'DELETE' })
+                              void mutate.run('/roles/' + r.id, {
+                                method: 'DELETE',
+                              })
                           }}
                         >
                           Удалить
@@ -370,7 +388,9 @@ export function AccessPage({
                           disabled={mutate.busy}
                           onClick={() => {
                             if (window.confirm('Отозвать назначение?'))
-                              void mutate.run('/memberships/' + m.id, { method: 'DELETE' })
+                              void mutate.run('/memberships/' + m.id, {
+                                method: 'DELETE',
+                              })
                           }}
                         >
                           Отозвать
@@ -424,7 +444,10 @@ export function AccessPage({
                 const d = formData(e)
                 if (section === 'users') {
                   const body = editUser
-                    ? { name: d.name, status: d.status === 'invited' ? undefined : d.status }
+                    ? {
+                        name: d.name,
+                        status: d.status === 'invited' ? undefined : d.status,
+                      }
                     : { name: d.name, email: d.email }
                   if (
                     await cmd.run('/users' + (editUser ? '/' + editUser.id : ''), {
@@ -535,7 +558,7 @@ export function AccessPage({
                       name="key"
                       defaultValue={editing?.key}
                       required
-                      pattern="[a-z][a-z0-9_.-]{0,99}"
+                      pattern="[a-z][a-z0-9_.\-]{0,99}"
                     />
                   </Field>
                   <Field label="Описание">

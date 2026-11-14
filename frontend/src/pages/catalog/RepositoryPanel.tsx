@@ -84,7 +84,10 @@ export function RepositoryPanel({ application }: { application: Application }) {
                   className="row-actions"
                   onSubmit={async (e) => {
                     e.preventDefault()
-                    await cmd.run(root + '/sync', { method: 'POST', body: { force } })
+                    await cmd.run(root + '/sync', {
+                      method: 'POST',
+                      body: { force },
+                    })
                   }}
                 >
                   <button
@@ -118,7 +121,7 @@ export function RepositoryPanel({ application }: { application: Application }) {
                   Изменить ref
                 </button>
               )}
-              <ErrorNotice error={cmd.error} retry={repository.reload} />
+              <ErrorNotice error={cmd.error} retry={repository.reload} widget={false} />
             </div>
             <p className="catalog-note">
               Автопроверка — каждые 10 минут по умолчанию. При неизменном SHA используется кеш;

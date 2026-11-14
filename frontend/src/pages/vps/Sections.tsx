@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useUnit } from 'effector-react'
 import { $session, allows } from '../../entities/session/model'
 import { useResource } from '../../shared/api/model'
+import type { Project } from '../../entities/catalog/types'
 import { useOperation, OperationReceipt } from '../../entities/operation/ui'
 import {
   single,
@@ -173,7 +174,12 @@ export function SshPage({ host }: { host: Vps }) {
 export function ConfigurationPage({ host }: { host: Vps }) {
   const query = useResource<Configuration>('/vps/' + host.id + '/configuration'),
     history = useResource<{
-      items: { id: string; generation: number; createdAt: string; spec: unknown }[]
+      items: {
+        id: string
+        generation: number
+        createdAt: string
+        spec: unknown
+      }[]
     }>('/vps/' + host.id + '/configuration-versions')
   const session = useUnit($session),
     cmd = useCommand(),
@@ -387,13 +393,15 @@ export function MetricsPage({ host }: { host: Vps }) {
       {query.loading && !query.data ? (
         <Busy />
       ) : (
-        <div className="chart-grid">
-          {series.map((s) => (
-            <MetricChart key={s.id} series={s} />
-          ))}
-        </div>
+        !query.error && (
+          <div className="chart-grid">
+            {series.map((s) => (
+              <MetricChart key={s.id} series={s} />
+            ))}
+          </div>
+        )
       )}
-      {series.length > 0 && (
+      {!query.error && series.length > 0 && (
         <p className="metric-caption">
           Последнее измерение:{' '}
           {date(
@@ -470,6 +478,11 @@ export function ProjectsPage({ host }: { host: Vps }) {
     cmd = useCommand(),
     stop = useCommand(),
     bindings = useResource<{ projectIds: string[] }>('/vps/' + host.id + '/project-bindings')
+  const canAssign = allows(session, 'vps.assign', [])
+  const catalog = useResource<Project[]>(canAssign ? '/projects' : null)
+  const boundIds = bindings.data?.projectIds ?? []
+  const choices = new Map(boundIds.map((id) => [id, id]))
+  for (const project of catalog.data ?? []) choices.set(project.id, project.name)
   const projects = useResource<{
     projects: {
       projectId: string
@@ -478,33 +491,52 @@ export function ProjectsPage({ host }: { host: Vps }) {
     observedAt: number
   }>(allows(session, 'vps.operations.read', []) ? '/vps/' + host.id + '/projects' : null)
   const routes = useResource<{
-    routes: { projectId: string; service: string; hostname: string; upstreamPort: number }[]
+    routes: {
+      projectId: string
+      service: string
+      hostname: string
+      upstreamPort: number
+    }[]
   }>(allows(session, 'vps.agent.manage', []) ? '/vps/' + host.id + '/routes' : null)
   return (
     <>
       <Panel title="Привязки доступа к проектам">
         <ErrorNotice error={bindings.error} retry={bindings.reload} />
-        <KV label="Проекты">{bindings.data?.projectIds.join(', ') || 'Нет привязок'}</KV>
-        {allows(session, 'vps.assign', []) && bindings.data && (
+        {bindings.data && (
+          <KV label="Проекты">
+            {boundIds.map((id) => choices.get(id)).join(', ') || 'Нет привязок'}
+          </KV>
+        )}
+        <ErrorNotice error={catalog.error} retry={catalog.reload} />
+        {canAssign && bindings.data && catalog.data && (
           <form
             className="form desktop-control"
             key={bindings.data.projectIds.join(',')}
             onSubmit={async (e) => {
-              const d = formData(e)
+              e.preventDefault()
               await cmd.run('/vps/' + host.id + '/project-bindings', {
                 method: 'PUT',
                 body: {
-                  projectIds: d.projects
-                    .split(',')
-                    .map((s) => s.trim())
-                    .filter(Boolean),
+                  projectIds: new FormData(e.currentTarget).getAll('projectIds'),
                 },
               })
             }}
           >
-            <Field label="ID проектов" hint="Через запятую. Пустое поле убирает все привязки.">
-              <input name="projects" defaultValue={bindings.data.projectIds.join(', ')} />
-            </Field>
+            <fieldset>
+              <legend>Проекты с доступом</legend>
+              {choices.size === 0 && <Empty>Нет доступных проектов</Empty>}
+              {[...choices].map(([id, name]) => (
+                <label className="check-field" key={id}>
+                  <input
+                    type="checkbox"
+                    name="projectIds"
+                    value={id}
+                    defaultChecked={boundIds.includes(id)}
+                  />
+                  {name}
+                </label>
+              ))}
+            </fieldset>
             <CommandFeedback command={cmd} />
             {cmd.result && (
               <p className="success-text" role="status">
@@ -648,7 +680,7 @@ export function DetachPage({ host }: { host: Vps }) {
                 </select>
               </Field>
               <Field label={'Введите имя сервера: ' + host.name}>
-                <input name="name" required pattern={host.name} />
+                <input name="name" required pattern={host.name.replaceAll('-', '\\-')} />
               </Field>
               <CommandFeedback command={cmd} />
               <button

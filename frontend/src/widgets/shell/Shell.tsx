@@ -17,30 +17,33 @@ import {
   Users,
   Menu,
   X,
-  Bell,
   LogOut,
 } from 'lucide-react'
 import { $session, $mock, allows, logoutFx } from '../../entities/session/model'
 import { Brand, ErrorNotice } from '../../shared/ui'
 const navigation = [
   { to: '/', label: 'Обзор', Icon: LayoutDashboard },
-  { to: '/documentation', label: 'Документация', Icon: BookOpen },
-  { to: '/projects', label: 'Проекты', Icon: FolderKanban },
-  { to: '/applications', label: 'Приложения', Icon: Layers },
-  { to: '/vps', label: 'Серверы', Icon: Server },
-  { to: '/deployments', label: 'Деплои', Icon: Rocket },
-  { to: '/traffic', label: 'Публичный прокси', Icon: Network },
-  { to: '/data', label: 'Данные', Icon: Database },
-  { to: '/observability', label: 'Наблюдаемость', Icon: Activity },
-  { to: '/operations', label: 'Операции', Icon: ListChecks },
+  { to: '/documentation', permission: 'documentation.read', label: 'Документация', Icon: BookOpen },
+  { to: '/projects', permission: 'project.read', label: 'Проекты', Icon: FolderKanban },
+  { to: '/applications', permission: 'application.read', label: 'Приложения', Icon: Layers },
+  { to: '/vps', permission: 'vps.read', label: 'Серверы', Icon: Server },
+  { to: '/deployments', permission: 'application.read', label: 'Деплои', Icon: Rocket },
+  { to: '/traffic', permission: 'traffic.read', label: 'Публичный прокси', Icon: Network },
+  { to: '/data', permission: 'data.cluster.read', label: 'Данные', Icon: Database },
+  {
+    to: '/observability',
+    permission: 'observability.zone.manage',
+    label: 'Наблюдаемость',
+    Icon: Activity,
+  },
+  { to: '/operations', permission: 'vps.operations.read', label: 'Операции', Icon: ListChecks },
   {
     to: '/configurations',
     label: 'Конфигурации',
     Icon: SlidersHorizontal,
     permission: 'config.read',
   },
-  { to: '/secrets', label: 'Секреты', Icon: KeyRound },
-  { to: '/users', label: 'Пользователи', Icon: Users },
+  { to: '/secrets', permission: 'secret.read', label: 'Секреты', Icon: KeyRound },
 ]
 export function Shell() {
   const session = useUnit($session)!,
@@ -52,9 +55,20 @@ export function Shell() {
     drawer.current?.close()
     window.scrollTo({ top: 0, behavior: 'auto' })
   }, [location.pathname])
+  const access = (
+    [
+      ['/users', 'identity.users.read'],
+      ['/invitations', 'identity.invitations.manage'],
+      ['/roles', 'identity.roles.read'],
+      ['/memberships', 'identity.memberships.manage'],
+    ] as const
+  ).find(([, permission]) => allows(session, permission, []))
+  const entries = access
+    ? [...navigation, { to: access[0], label: 'Пользователи', Icon: Users }]
+    : navigation
   const nav = (
     <nav aria-label="Основная навигация">
-      {navigation
+      {entries
         .filter(({ permission }) => !permission || allows(session, permission))
         .map(({ to, label, Icon }) => (
           <NavLink
@@ -144,9 +158,6 @@ export function Shell() {
           </div>
           <div className="top-right">
             {mock && <span className="pill mock-badge">Mock API</span>}
-            <button className="icon-button" popoverTarget="alerts" aria-label="Уведомления">
-              <Bell />
-            </button>
             <button
               className="icon-button"
               aria-label="Выйти"
@@ -164,22 +175,6 @@ export function Shell() {
           <ErrorNotice error={error} />
           <Outlet />
         </main>
-      </div>
-      <div id="alerts" popover="auto" className="alerts-popover">
-        <div className="popover-head">
-          <h2>Уведомления</h2>
-          <button
-            className="icon-button"
-            popoverTarget="alerts"
-            popoverTargetAction="hide"
-            aria-label="Закрыть уведомления"
-          >
-            <X />
-          </button>
-        </div>
-        <div className="empty">
-          В разработке<span className="secondary">API алертов пока не поддерживается.</span>
-        </div>
       </div>
     </>
   )

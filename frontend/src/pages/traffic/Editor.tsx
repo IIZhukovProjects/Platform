@@ -1,11 +1,20 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
+import { useUnit } from 'effector-react'
+import { $session, allows } from '../../entities/session/model'
+import { values, type Envelope, type Vps } from '../../shared/api/types'
 import type { PoolSpec, Backend, ProxyHost } from '../../entities/traffic/types'
 import type { Project, Application, Environment, Service } from '../../entities/catalog/types'
 import { useResource } from '../../shared/api/model'
 import { Field, Panel, ErrorNotice, Submit, useCommand } from '../../shared/ui'
 
 const key = () => crypto.randomUUID().replaceAll('-', '')
-const blank: PoolSpec = { name: '', acmeEmail: '', nodes: [], backends: [], routes: [] }
+const blank: PoolSpec = {
+  name: '',
+  acmeEmail: '',
+  nodes: [],
+  backends: [],
+  routes: [],
+}
 export function PoolEditor({
   initial,
   path,
@@ -23,6 +32,10 @@ export function PoolEditor({
     cmd = useCommand()
   const query = useResource<ProxyHost[]>('/traffic/hosts', 15000),
     hosts = query.data ?? []
+  const session = useUnit($session)
+  const servers = useResource<Envelope<Vps>>(allows(session, 'vps.read') ? '/vps' : null)
+  const publicIps = new Map(values(servers.data, 'vps').map((v) => [v.id, v.addresses]))
+  const bindList = useId()
   const patch = (values: Partial<PoolSpec>) => setSpec((s) => ({ ...s, ...values }))
   return (
     <Panel
@@ -48,6 +61,7 @@ export function PoolEditor({
         <ErrorNotice error={cmd.error} />
         <Field label="Название">
           <input
+            name="name"
             required
             value={spec.name}
             maxLength={120}
@@ -56,6 +70,7 @@ export function PoolEditor({
         </Field>
         <Field label="Email для сертификатов Let's Encrypt">
           <input
+            name="acmeEmail"
             type="email"
             required
             value={spec.acmeEmail}
@@ -72,14 +87,22 @@ export function PoolEditor({
             <Field label="VPS">
               <select
                 required
+                data-field-path={`spec.nodes.${index}.vpsId`}
                 value={node.vpsId}
-                onChange={(e) =>
+                onChange={(e) => {
+                  const vpsId = e.target.value
                   patch({
                     nodes: spec.nodes.map((n, i) =>
-                      i === index ? { ...n, vpsId: e.target.value } : n,
+                      i === index
+                        ? {
+                            ...n,
+                            vpsId,
+                            bindAddress: publicIps.get(vpsId)?.publicIpv4 ?? '',
+                          }
+                        : n,
                     ),
                   })
-                }
+                }}
               >
                 <option value="">Выберите VPS</option>
                 {hosts.map((h) => (
@@ -92,6 +115,8 @@ export function PoolEditor({
             <Field label="IP внешнего интерфейса">
               <input
                 required
+                data-field-path={`spec.nodes.${index}.bindAddress`}
+                list={bindList + index}
                 value={node.bindAddress}
                 placeholder="203.0.113.10"
                 onChange={(e) =>
@@ -103,6 +128,11 @@ export function PoolEditor({
                 }
               />
             </Field>
+            <datalist id={bindList + index}>
+              {publicIps.get(node.vpsId)?.publicIpv4 && (
+                <option value={publicIps.get(node.vpsId)?.publicIpv4 ?? ''} />
+              )}
+            </datalist>
             <button
               type="button"
               className="btn"
@@ -126,7 +156,9 @@ export function PoolEditor({
             backend={backend}
             hosts={hosts}
             onChange={(b) =>
-              patch({ backends: spec.backends.map((v, i) => (i === index ? b : v)) })
+              patch({
+                backends: spec.backends.map((v, i) => (i === index ? b : v)),
+              })
             }
             onRemove={() =>
               patch({
@@ -324,7 +356,11 @@ function BackendEditor({
             required
             value={b.applicationId}
             onChange={(e) =>
-              patch({ applicationId: e.target.value, environmentId: '', serviceId: '' })
+              patch({
+                applicationId: e.target.value,
+                environmentId: '',
+                serviceId: '',
+              })
             }
           >
             <option value="">Выберите приложение</option>

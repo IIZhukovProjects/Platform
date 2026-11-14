@@ -30,7 +30,11 @@ import { BindingSummary, BindingsEditor } from './Bindings'
 
 function useVault() {
   const [vault] = useState(createSecretValue)
-  const state = useUnit({ value: vault.$value, error: vault.$error, pending: vault.$pending })
+  const state = useUnit({
+    value: vault.$value,
+    error: vault.$error,
+    pending: vault.$pending,
+  })
   useEffect(() => {
     const hide = () => {
       if (document.hidden) vault.clear()
@@ -501,7 +505,11 @@ function SecretCard({ id, tab }: { id: string; tab: string }) {
                     </label>
                   </>
                 )}
-                <ErrorNotice error={editor === 'value' ? secure.error : cmd.error} retry={reload} />
+                <ErrorNotice
+                  error={editor === 'value' ? secure.error : cmd.error}
+                  retry={reload}
+                  widget={false}
+                />
                 <Submit busy={secure.pending || cmd.busy}>
                   {editor === 'archive' ? 'Архивировать' : 'Сохранить'}
                 </Submit>

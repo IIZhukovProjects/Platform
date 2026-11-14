@@ -152,21 +152,6 @@ form {
   color: #b23e39;
   overflow-wrap: anywhere;
 }
-.error-notice p {
-  margin-top: 5px;
-}
-.error-notice small {
-  display: block;
-  margin-top: 5px;
-}
-.error-notice .text-link {
-  display: block;
-  margin-top: 8px;
-  background: none;
-  padding: 0;
-  border: 0;
-  text-align: left;
-}
 .success {
   background: #eff8f2;
   color: var(--green);
@@ -373,9 +358,6 @@ form {
 }
 .responsive-table td .mono {
   overflow-wrap: anywhere;
-}
-.alerts-popover .empty {
-  padding: 35px 20px;
 }
 .panel-head .btn {
   display: inline-flex;
@@ -940,4 +922,84 @@ button.text-link:hover {
   .obs-backup {
     padding: 14px;
   }
+}
+
+.widget-unavailable {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding: 10px 14px;
+  border-radius: 6px;
+  background: #edf0f3;
+  color: #555f6b;
+  font-size: 13px;
+}
+.widget-unavailable .text-link {
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+.error-toasts {
+  position: fixed;
+  z-index: 1000;
+  top: max(16px, env(safe-area-inset-top));
+  right: max(16px, env(safe-area-inset-right));
+  display: grid;
+  gap: 8px;
+  width: min(360px, calc(100vw - 32px));
+  pointer-events: none;
+}
+.error-toast {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  border: 1px solid #f1d6d4;
+  border-left: 3px solid var(--red);
+  border-radius: 8px;
+  background: #fff7f6;
+  padding: 12px;
+  color: #8d302c;
+  box-shadow: 0 6px 20px #24324622;
+  overflow-wrap: anywhere;
+  max-height: min(280px, 20vh);
+  overflow-y: auto;
+  pointer-events: auto;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.error-toast p,
+.error-toast ul,
+.error-toast small {
+  display: block;
+  margin: 5px 0 0;
+}
+.error-toast ul {
+  padding-left: 16px;
+}
+.error-toast button {
+  display: grid;
+  place-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  padding: 3px;
+  cursor: pointer;
+}
+.error-toast button:hover {
+  background: #f6e0df;
+}
+input[aria-invalid='true'],
+select[aria-invalid='true'],
+textarea[aria-invalid='true'] {
+  border-color: #b94740;
+  box-shadow: 0 0 0 2px #b9474020;
+}
+.field .field-error {
+  color: #a3332e;
+}
+.field-error:empty {
+  display: none;
 }

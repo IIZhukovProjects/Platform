@@ -99,7 +99,7 @@ export function AuthPage({ invite = false }: { invite?: boolean }) {
                 name="login"
                 required
                 autoComplete="username"
-                pattern={invite ? '[a-zA-Z0-9][a-zA-Z0-9_.-]{2,63}' : undefined}
+                pattern={invite ? '[a-zA-Z0-9][a-zA-Z0-9_.\\-]{2,63}' : undefined}
               />
             </Field>
             <Field label="Пароль" hint={invite ? 'От 12 до 128 символов.' : undefined}>
@@ -113,17 +113,13 @@ export function AuthPage({ invite = false }: { invite?: boolean }) {
               />
             </Field>
             {invite && !token.current && (
-              <ErrorNotice
-                error={
-                  new Error(
-                    'В ссылке отсутствует токен приглашения. Откройте полную ссылку из приглашения.',
-                  )
-                }
-              />
+              <div className="widget-unavailable">Откройте полную ссылку из приглашения.</div>
             )}
             <ErrorNotice error={error} />
             <CommandFeedback command={cmd} />
-            <Submit busy={pending || cmd.busy}>{invite ? 'Активировать аккаунт' : 'Войти'}</Submit>
+            <Submit busy={pending || cmd.busy} disabled={invite && !token.current}>
+              {invite ? 'Активировать аккаунт' : 'Войти'}
+            </Submit>
           </form>
         )}
       </div>

@@ -277,25 +277,7 @@ function PolicyForm({
                 </select>
               </Field>
               <Field label="Часовой пояс">
-                <input
-                  name="timezone"
-                  required
-                  defaultValue={
-                    policy?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC'
-                  }
-                  maxLength={128}
-                  placeholder="Europe/Moscow"
-                  onInput={(e) => {
-                    try {
-                      new Intl.DateTimeFormat('ru', { timeZone: e.currentTarget.value })
-                      e.currentTarget.setCustomValidity('')
-                    } catch {
-                      e.currentTarget.setCustomValidity(
-                        'Укажите часовой пояс IANA, например Europe/Moscow',
-                      )
-                    }
-                  }}
-                />
+                <TimezoneSelect initial={policy?.timezone} />
               </Field>
               <Field label="Хранить последних">
                 <select name="keepLast" defaultValue={policy?.keepLast ?? 3}>
@@ -567,7 +549,10 @@ function Copies({
             const d = formData(e)
             const result = await remove.run(
               dataPath('backups', backup.id) + '/copies',
-              { method: 'DELETE', body: { targetId: deleting, allowLast: d.allowLast === 'on' } },
+              {
+                method: 'DELETE',
+                body: { targetId: deleting, allowLast: d.allowLast === 'on' },
+              },
               true,
             )
             if (result) setDeleting(null)
@@ -595,5 +580,26 @@ function Copies({
         </form>
       )}
     </>
+  )
+}
+
+function TimezoneSelect({ initial }: { initial?: string }) {
+  const local = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+  const zones = [
+    ...new Set([
+      'UTC',
+      local,
+      ...(initial ? [initial] : []),
+      ...Intl.supportedValuesOf('timeZone'),
+    ]),
+  ].sort()
+  return (
+    <select name="timezone" defaultValue={initial ?? local}>
+      {zones.map((zone) => (
+        <option key={zone} value={zone}>
+          {zone}
+        </option>
+      ))}
+    </select>
   )
 }

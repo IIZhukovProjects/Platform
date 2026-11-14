@@ -1,10 +1,11 @@
-import { type ReactNode, type FormEvent } from 'react'
+import { useId, type ReactNode, type FormEvent } from 'react'
 import { useCommand } from '../api/commands'
 export { useCommand } from '../api/commands'
 import { Link, NavLink } from 'react-router-dom'
-import { ArrowRight, RefreshCw, AlertCircle, LoaderCircle } from 'lucide-react'
-import { ApiError } from '../api/client'
-import { errorText, isRevisionError, invalidate } from '../api/model'
+import { ArrowRight, RefreshCw, LoaderCircle } from 'lucide-react'
+import { ErrorNotice } from './feedback'
+export { ErrorNotice, Notifications } from './feedback'
+export { FormValidation } from './validation'
 
 export function Brand() {
   return (
@@ -62,34 +63,6 @@ export function Busy() {
   return (
     <div role="status" className="empty">
       <LoaderCircle size={18} className="spin" /> Загрузка…
-    </div>
-  )
-}
-export function ErrorNotice({ error, retry }: { error: unknown; retry?: () => void }) {
-  if (!error) return null
-  return (
-    <div className="notice error-notice" role="alert">
-      <AlertCircle />
-      <div>
-        <strong>{errorText(error)}</strong>
-        {error instanceof ApiError &&
-          error.fields.map((field, i) => (
-            <p key={i}>
-              {field.path}: {field.message}
-            </p>
-          ))}
-        {isRevisionError(error) && (
-          <p>
-            Данные изменились. Обновите страницу и проверьте значения перед повторным сохранением.
-          </p>
-        )}
-        {error instanceof ApiError && error.requestId && <small>Запрос: {error.requestId}</small>}
-        {retry && (
-          <button type="button" className="text-link" onClick={retry}>
-            Обновить данные
-          </button>
-        )}
-      </div>
     </div>
   )
 }
@@ -224,11 +197,13 @@ export function Field({
   children: ReactNode
   hint?: string
 }) {
+  const errorId = useId()
   return (
     <label className="field">
       <span>{label}</span>
       {children}
       {hint && <small>{hint}</small>}
+      <small id={errorId} className="field-error" data-field-error aria-live="polite" />
     </label>
   )
 }
@@ -267,7 +242,7 @@ export const bytes = (n?: number | null) =>
 export const percent = (n?: number | null) => (n == null ? '—' : `${Math.round(n * 100)}%`)
 
 export function CommandFeedback({ command }: { command: ReturnType<typeof useCommand> }) {
-  return <ErrorNotice error={command.error} retry={() => invalidate()} />
+  return <ErrorNotice error={command.error} />
 }
 export function Submit({
   busy,
@@ -292,7 +267,7 @@ export function formData(event: FormEvent<HTMLFormElement>) {
 
 export function validateJson(
   event: import('react').FormEvent<HTMLInputElement | HTMLTextAreaElement>,
-  kind: 'object' | 'array' = 'object',
+  kind: 'object' | 'arguments' = 'object',
 ) {
   const input = event.currentTarget
   if (!input.value.trim()) {
@@ -301,16 +276,22 @@ export function validateJson(
   }
   try {
     const value = JSON.parse(input.value)
-    if (
-      kind === 'object' &&
-      (!value ||
-        Array.isArray(value) ||
-        typeof value !== 'object' ||
-        Object.values(value).some((v) => typeof v !== 'string'))
-    )
-      throw new Error()
+    const valid =
+      kind === 'arguments'
+        ? Array.isArray(value) &&
+          value.length > 0 &&
+          value.every((item) => typeof item === 'string')
+        : value &&
+          !Array.isArray(value) &&
+          typeof value === 'object' &&
+          Object.values(value).every((item) => typeof item === 'string')
+    if (!valid) throw new Error()
     input.setCustomValidity('')
   } catch {
-    input.setCustomValidity('Введите корректный JSON-объект со строковыми значениями.')
+    input.setCustomValidity(
+      kind === 'arguments'
+        ? 'Укажите команду и аргументы в виде JSON-массива строк.'
+        : 'Введите корректный JSON-объект со строковыми значениями.',
+    )
   }
 }
