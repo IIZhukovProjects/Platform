@@ -17,9 +17,9 @@ from threading import BoundedSemaphore, Event, Thread
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 if __package__:
-    from .otlp_journal import Journal, receipt_id
+    from .otlp_journal import PERMANENT_FAILURES, Journal, receipt_id
 else:
-    from otlp_journal import Journal, receipt_id
+    from otlp_journal import PERMANENT_FAILURES, Journal, receipt_id
 
 ROUTES = {
     "/v1/metrics": ("mimir", 9009, "/otlp/v1/metrics"),
@@ -249,6 +249,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self.server.read_slots.release()
 
     def do_POST(self):
+        host_credential = False
         replication = self.path.startswith("/internal/replica")
         route = (
             self.path.removeprefix("/internal/replica") if replication else self.path
@@ -269,6 +270,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 tenant = authenticate_host(
                     self.server.key, self.headers.get("Authorization", "")
                 )
+                host_credential = tenant is not None
             if not tenant:
                 self.reply(401)
                 return
@@ -318,6 +320,13 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if self.server.journal is None:
             self.reply(*forward(route, tenant, data))
             return
+        if host_credential and self.server.peer is None and route == "/v1/metrics":
+            # Host readings go to Mimir directly while its ingester is available.
+            # Preserve unaccepted batches in the journal if the ingester is down.
+            status, response = forward(route, tenant, data)
+            if 200 <= status < 300 or status in PERMANENT_FAILURES:
+                self.reply(status, response)
+                return
         try:
             self.server.journal.append(tenant, route, data)
         except sqlite3.Error as exc:
