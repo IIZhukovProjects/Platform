@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Protocol
 import agent
-from platform_backend.infrastructure.vps.client import AgentClient
+from platform_backend.infrastructure.vps.client import AgentClient, AgentHTTPError
 from platform_backend.modules.vps import repository, service as state
 from .readiness import await_identity
 from .dns import update_project_dns
@@ -19,6 +19,44 @@ class AgentConnection(Protocol):
 
 
 ClientFactory = Callable[[str, str], AgentConnection]
+
+
+def read_observation(store, host, client_factory):
+    client = client_factory(
+        json.loads(host["public"])["agentUrl"],
+        store.decrypt(host["credential"])["agent_token"],
+    )
+    try:
+        try:
+            sample = client.request("GET", "/v1/system/observation")
+        except AgentHTTPError as exc:
+            if exc.status_code != 404:
+                raise
+            sample = client.request("GET", "/v1/system")
+    finally:
+        client.close()
+    summary = {
+        key: sample[key]
+        for key in ("observedAt", "os", "osVersion", "architecture", "bootedAt")
+        if key in sample
+    }
+    fields = {
+        "agent": ("identity", "version", "credentialGeneration", "configGeneration"),
+        "configuration": ("phase", "drift"),
+        "distribution": ("name", "versionId"),
+        "runtime": ("dockerVersion", "composeVersion"),
+        "cpu": ("cores", "usageRatio"),
+        "memory": ("totalBytes", "usedBytes", "availableBytes"),
+        "disk": ("totalBytes", "usedBytes", "freeBytes"),
+        "docker": ("runningCount",),
+    }
+    for group, keys in fields.items():
+        value = sample.get(group)
+        if isinstance(value, dict):
+            summary[group] = {key: value[key] for key in keys if key in value}
+        elif group == "distribution" and value is None:
+            summary[group] = None
+    return summary
 
 
 def bootstrap_configuration(store, job, **overrides):
@@ -183,16 +221,9 @@ class ObserveJob:
 
     def __call__(self, store, job):
         host = store.host(job["host_id"])
-        client = self.client_factory(
-            json.loads(host["public"])["agentUrl"],
-            store.decrypt(host["credential"])["agent_token"],
-        )
-        try:
-            result = client.request("GET", "/v1/system")
-            repository.persist_observation_receipt(store, host, job, result)
-            return result
-        finally:
-            client.close()
+        result = read_observation(store, host, self.client_factory)
+        repository.persist_observation_receipt(store, host, job, result)
+        return result
 
 
 @dataclass(frozen=True)

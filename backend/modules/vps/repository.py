@@ -439,38 +439,15 @@ class Store:
                 == 1
             )
 
-    def schedule_observations(self, now=None, interval=15):
-        if now is None:
-            with self.engine.connect() as connection:
-                now = self.lease_time(connection)
-        for host in self.list_hosts():
-            if host["status"] != "ready":
-                continue
-            from .service import ensure_agent
+    def claim_probe(self):
+        from .probes import claim_probe
 
-            agent_state = ensure_agent(self, host["id"])
-            if (
-                agent_state["status"] == "revoked"
-                or agent_state.get("desired_status") == "revoked"
-            ):
-                continue
-            with self.engine.connect() as c:
-                pending = c.execute(
-                    select(jobs.c.id)
-                    .where(
-                        jobs.c.host_id == host["id"],
-                        jobs.c.kind == "vps.observe",
-                        jobs.c.status.in_(["queued", "running"]),
-                    )
-                    .limit(1)
-                ).first()
-            if not pending:
-                self.enqueue(
-                    host["id"],
-                    "vps.observe",
-                    {},
-                    "scheduled-" + str(int(now // interval)),
-                )
+        return claim_probe(self)
+
+    def finish_probe(self, probe, observation=None, *, error=None):
+        from .probes import finish_probe
+
+        return finish_probe(self, probe, observation, error=error)
 
 
 def initialize(store):

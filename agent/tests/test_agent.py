@@ -118,6 +118,12 @@ def test_system_reports_bounded_container_inventory_without_env(tmp_path, monkey
         assert docker['runningCount'] == 1
         assert docker['containers'][0]['Names'] == 'owned-web'
         assert 'not-for-observations' not in response.text
+        assert client.get('/v1/system/observation').status_code == 401
+        summary = client.get('/v1/system/observation', headers={'Authorization': 'Bearer ' + token}).json()
+        assert summary['docker'] == {'runningCount': 1}
+        assert summary['memory']['availableBytes'] > 0
+        assert 'stages' not in summary['configuration']
+        assert 'owned-web' not in json.dumps(summary)
 
 
 def test_only_used_management_routes_are_exposed(agent):

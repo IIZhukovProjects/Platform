@@ -8,7 +8,7 @@ from platform_backend.infrastructure.vps.client import AgentClient
 from platform_backend.modules.vps import service as state
 from .dispatch import create_dispatcher
 from platform_backend.infrastructure.data.agent import AgentTaskFailure
-from .jobs import AgentCommandFailure
+from .jobs import AgentCommandFailure, read_observation
 from platform_backend.infrastructure.execution import (
     LeaseLost,
     ReceiptWaitExpired,
@@ -25,6 +25,23 @@ from platform_backend.modules.vps.repository import agent_relay_credentials
 def run_job(store, job):
     state.authorize_queued_command(store, job)
     return create_dispatcher(AgentClient).execute(store, job)
+
+
+def observe_once(store, resolver=None):
+    probe = store.claim_probe()
+    if probe is None:
+        return False
+    try:
+        with resolver_scope(resolver):
+            sample = read_observation(store, probe["host"], AgentClient)
+    except Exception as exc:
+        store.finish_probe(probe, error=type(exc).__name__)
+    else:
+        try:
+            store.finish_probe(probe, sample)
+        except ValueError as exc:
+            store.finish_probe(probe, error=type(exc).__name__)
+    return True
 
 
 @contextmanager
@@ -179,10 +196,11 @@ def main():
                     schedule_certificates(store)
                     TrafficRepository(store).schedule_observations()
                 schedules.tick()
-                store.schedule_observations()
-                if not once(
+                queried = observe_once(store, resolver)
+                manual = once(
                     store, owner + "_observe", lane="observe", resolver=resolver
-                ):
+                )
+                if not queried and not manual:
                     stop.wait(store.config.worker_poll_seconds)
             except Exception as exc:
                 print("Observation worker error: " + type(exc).__name__, flush=True)

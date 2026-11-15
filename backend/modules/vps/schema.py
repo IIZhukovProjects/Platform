@@ -29,6 +29,7 @@ def initialize(engine):
         import_module("platform_backend.modules.data.repository")
         import_module("platform_backend.modules.data.infra_repository")
         import_module("platform_backend.modules.vps.state_repository")
+        import_module("platform_backend.modules.vps.probes")
 
         import_module("platform_backend.modules.observability.repository")
 
@@ -41,8 +42,12 @@ def initialize(engine):
         existing = set(connection.execute(select(versions.c.version)).scalars())
         if not existing:
             metadata.create_all(connection)
-        for version in range(1, 23):
+        for version in range(1, 24):
             if version not in existing:
+                if version == 23:
+                    from platform_backend.modules.vps.probes import probes
+
+                    probes.create(connection, checkfirst=True)
                 if version == 22:
                     from platform_backend.modules.identity.grafana import codes
 

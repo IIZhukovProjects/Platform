@@ -32,17 +32,22 @@ def test_lease_fencing_rejects_old_owner(store):
     assert store.finish(new, 'succeeded', {'real': True})
     assert json.loads(store.get_job(old['id'])['result']) == {'real': True}
 
-def test_durable_schedule_is_deduplicated(store):
-    store.schedule_observations(now=100)
-    store.schedule_observations(now=100)
-    store.schedule_observations(now=130)
-    assert len(store.list_jobs()) == 1
-    job = store.claim('worker')
-    store.finish(job, 'succeeded')
-    store.schedule_observations(now=130)
-    assert len(store.list_jobs()) == 2
-    store.schedule_observations(now=130)
-    assert len(store.list_jobs()) == 2
+def test_probe_schedule_is_exclusive_and_recovers_expired_lease(store, monkeypatch):
+    clock = [100]
+    monkeypatch.setattr(store, 'lease_time', lambda connection: clock[0])
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        claimed = list(pool.map(lambda _: store.claim_probe(), range(4)))
+    first, = [probe for probe in claimed if probe is not None]
+    assert first['host']['id'] == 'vps_one'
+    clock[0] += 61
+    retry = store.claim_probe()
+    assert retry['token'] != first['token']
+    assert not store.finish_probe(first, error='Expired')
+    assert store.finish_probe(retry, error='ConnectError')
+    assert store.claim_probe() is None
+    clock[0] += 15
+    assert store.claim_probe()
+    assert store.list_jobs() == []
 
 def test_persistence_reopen_and_no_plaintext_credentials(store):
     identity = store.enqueue('vps_one', 'vps.observe', {}, 'persist')['id']

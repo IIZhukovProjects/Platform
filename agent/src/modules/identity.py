@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from ..infrastructure.errors import AgentError
 
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 
 
 def digest(token):

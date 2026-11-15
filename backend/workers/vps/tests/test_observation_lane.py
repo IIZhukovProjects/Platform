@@ -1,4 +1,10 @@
+import json
+
+import pytest
+
 from platform_backend.api.tests.support import store
+from platform_backend.infrastructure.vps.client import AgentHTTPError
+from platform_backend.modules.vps import queries
 from platform_vps_worker import worker
 
 def test_observations_continue_while_control_job_owns_lease(store):
@@ -32,3 +38,38 @@ def test_late_observation_cannot_resurrect_detached_host(store, monkeypatch):
     worker.once(store, 'observer', lane='observe')
     assert store.get_job(operation['id'])['status'] == 'succeeded'
     assert store.host('vps_one')['status'] == 'detached' and store.host('vps_one')['observation'] == '{}'
+
+
+@pytest.mark.parametrize('legacy_agent', [False, True])
+def test_periodic_probe_updates_snapshot_without_operations(store, monkeypatch, legacy_agent):
+    paths = []
+
+    class Client:
+        def __init__(self, *args):
+            pass
+
+        def close(self):
+            pass
+
+        def request(self, method, path):
+            paths.append(path)
+            if legacy_agent and path == '/v1/system/observation':
+                raise AgentHTTPError(404)
+            return {
+                'agent': {'identity': 'remote', 'version': '0.2.1', 'configGeneration': 0},
+                'configuration': {'phase': 'applied', 'drift': 'in_sync', 'stages': {'detail': 'large'}},
+                'docker': {'runningCount': 1, 'containers': [{'Labels': 'details'}]},
+                'memory': {'availableBytes': 100},
+                'observedAt': 123,
+            }
+
+    monkeypatch.setattr(worker, 'AgentClient', Client)
+    assert worker.observe_once(store)
+    assert not worker.observe_once(store)
+    assert paths == ['/v1/system/observation'] + (['/v1/system'] if legacy_agent else [])
+    sample = json.loads(store.host('vps_one')['observation'])
+    assert sample['configuration'] == {'phase': 'applied', 'drift': 'in_sync'}
+    assert sample['docker'] == {'runningCount': 1}
+    assert len(queries.observation_records(store, 'vps_one')) == 1
+    assert not queries.audit_records(store, 'vps_one')
+    assert not store.list_jobs()

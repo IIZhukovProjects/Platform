@@ -155,7 +155,7 @@ class HostConfigurationView(ReadModel):
     agent: AgentView
 
 
-AGENT_VERSION = "0.2.1"
+AGENT_VERSION = "0.2.2"
 
 
 class HostKeyConfirmation(Model):

@@ -41,6 +41,7 @@ class SimulatedAgent:
         readers = {
             "/v1/identity": lambda: self.runtime.identity(host_id),
             "/v1/system": lambda: self.runtime.inventory(host_id),
+            "/v1/system/observation": lambda: self.runtime.inventory(host_id),
             "/v1/projects": lambda: {
                 "projects": deepcopy(self.runtime.projects.get(host_id, [])),
                 "observedAt": time.time(),

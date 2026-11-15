@@ -2,7 +2,7 @@
 import hashlib
 import json
 import time
-from sqlalchemy import select, insert, update
+from sqlalchemy import and_, func, select, insert, update
 from platform_backend.common.errors import DomainError
 from .repository import hosts, jobs, settings, identifier
 from platform_backend.infrastructure.pagination import keyset_page
@@ -413,6 +413,13 @@ def enqueue_configuration(store, id, payload, if_match, idempotency_key):
 
 def operation_page(store, filters, cursor, limit):
     query = select(jobs)
+    if filters.get("kind") != "vps.observe":
+        query = query.where(
+            ~and_(
+                jobs.c.kind == "vps.observe",
+                func.coalesce(jobs.c.idempotency, "").like("%:vps.observe:scheduled-%"),
+            )
+        )
     for name, column in [
         ("vpsId", jobs.c.host_id),
         ("targetId", jobs.c.host_id),
@@ -456,22 +463,6 @@ def audit_page(store, filters, cursor, limit):
 
 def persist_observation_receipt(store, host, job, result):
     with store.engine.begin() as connection:
-        current = (
-            connection.execute(
-                select(state.agents)
-                .where(state.agents.c.host_id == host["id"])
-                .with_for_update()
-            )
-            .mappings()
-            .one()
-        )
-        received = result.get("agent", {})
-        generation = received.get("configGeneration")
-        obsolete = (
-            received.get("identity") == current["remote_identity"]
-            and type(generation) is int
-            and (generation < current["applied_generation"])
-        )
         owned = connection.execute(
             select(jobs.c.id)
             .where(
@@ -483,19 +474,41 @@ def persist_observation_receipt(store, host, job, result):
             )
             .with_for_update()
         ).first()
-        if not obsolete and owned:
-            changed = connection.execute(
-                update(hosts)
-                .where(
-                    hosts.c.id == host["id"],
-                    hosts.c.status == "ready",
-                    hosts.c.credential == host["credential"],
-                    hosts.c.observation == host["observation"],
-                )
-                .values(
-                    observation=json.dumps(result),
-                    updated_at=store.lease_time(connection),
-                )
-            )
-            if changed.rowcount:
-                state.observe_agent(store, host["id"], result, connection=connection)
+        if owned:
+            write_snapshot(store, connection, host, result)
+
+
+def write_snapshot(store, connection, host, result):
+    current = (
+        connection.execute(
+            select(state.agents)
+            .where(state.agents.c.host_id == host["id"])
+            .with_for_update()
+        )
+        .mappings()
+        .one()
+    )
+    received = result.get("agent", {})
+    generation = received.get("configGeneration")
+    obsolete = (
+        received.get("identity") == current["remote_identity"]
+        and type(generation) is int
+        and (generation < current["applied_generation"])
+    )
+    if obsolete or "revoked" in (current["status"], current["desired_status"]):
+        return
+    changed = connection.execute(
+        update(hosts)
+        .where(
+            hosts.c.id == host["id"],
+            hosts.c.status == "ready",
+            hosts.c.credential == host["credential"],
+            hosts.c.observation == host["observation"],
+        )
+        .values(
+            observation=json.dumps(result),
+            updated_at=store.lease_time(connection),
+        )
+    )
+    if changed.rowcount:
+        state.observe_agent(store, host["id"], result, connection=connection)

@@ -37,6 +37,10 @@ def install_routes(
     async def system():
         return await inventory.system()
 
+    @app.get("/v1/system/observation", dependencies=[Depends(auth)])
+    async def observation():
+        return await inventory.system(compact=True)
+
     @app.post("/v1/commands", status_code=202, dependencies=[Depends(auth)])
     async def execute(command: Command):
         return await run_command.execute(command)

@@ -10,7 +10,7 @@ def test_http_readiness_wait_does_not_repeat_the_installer(monkeypatch):
         calls.append(True)
         if len(calls) < 3:
             raise httpx.ConnectError('process starting')
-        return {'identity': 'stable-agent', 'version': '0.2.1'}
+        return {'identity': 'stable-agent', 'version': '0.2.2'}
     assert client.await_identity(read)['identity'] == 'stable-agent'
     assert len(calls) == 3
     with pytest.raises(client.AgentReadinessError):
