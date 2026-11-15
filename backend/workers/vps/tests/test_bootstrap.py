@@ -40,6 +40,7 @@ def test_installer_only_installs_python_and_delegates_host_setup():
     assert 'websockets==17.4' in script and 'websockets==16.1.1' in script
     assert "python_version < '3.11'" in script and 'uvicorn==0.54.0' in script
     assert 'sha256sum -c' in script
+    assert script.index('-name __pycache__') < script.index('main.py configure')
     assert script.index('main.py configure') < script.index('systemctl restart platform-agent')
     assert script.count('--state-dir /var/lib/platform-agent') == 2
 
