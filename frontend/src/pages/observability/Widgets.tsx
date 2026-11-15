@@ -61,11 +61,20 @@ function Result({ widget, path }: { widget: Widget; path: string }) {
     }))
     .filter((row) => row.points.length)
   if (!series.length) return <Empty>Нет измерений</Empty>
-  const points = series.flatMap((row) => row.points)
-  const minX = Math.min(...points.map(([x]) => x))
-  const spanX = Math.max(...points.map(([x]) => x)) - minX || 1
-  const minY = Math.min(...points.map(([, y]) => y))
-  const spanY = Math.max(...points.map(([, y]) => y)) - minY || 1
+  let minX = Infinity,
+    maxX = -Infinity,
+    minY = Infinity,
+    maxY = -Infinity
+  for (const { points } of series) {
+    for (const [x, y] of points) {
+      minX = Math.min(minX, x)
+      maxX = Math.max(maxX, x)
+      minY = Math.min(minY, y)
+      maxY = Math.max(maxY, y)
+    }
+  }
+  const spanX = maxX - minX || 1
+  const spanY = maxY - minY || 1
   return (
     <div className="chart">
       {widget.kind === 'line' && (

@@ -245,7 +245,7 @@ class ClusterProvisioner:
                 )
             plan = records.one("plans", ctx.request["planId"])
             existing = any(p.clusterId == cluster.id for p in records.all("policies"))
-        if not existing:
+        if plan.backupTargetIds and not existing:
             self.service.set_policy(
                 SYSTEM,
                 cluster.id,

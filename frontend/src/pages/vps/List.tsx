@@ -4,12 +4,13 @@ import { useUnit } from 'effector-react'
 import { Server, Plus, Cpu, HardDrive, Activity } from 'lucide-react'
 import { $session, allows } from '../../entities/session/model'
 import { useResource } from '../../shared/api/model'
+import { useHostMetrics } from '../../entities/observability/host'
 import { single, values, type Envelope, type Operation, type Vps } from '../../shared/api/types'
 import {
   Heading,
   Panel,
   Status,
-  Table,
+  Empty,
   Field,
   Submit,
   useCommand,
@@ -24,32 +25,62 @@ import {
   date,
 } from '../../shared/ui'
 
-export function VpsTable({ hosts }: { hosts: Vps[] }) {
+function VpsRow({ v, readMetrics }: { v: Vps; readMetrics: boolean }) {
+  const metrics = useHostMetrics(readMetrics && v.preparationState === 'ready' ? v.id : undefined)
+  const heads = ['Сервер', 'Статус', 'CPU', 'RAM', 'Диск', 'Наблюдение']
+  const row = [
+    <Link to={'/vps/' + v.id} className="cell-title">
+      <span className="app-icon">
+        <Server />
+      </span>
+      <span className="name">
+        {v.name}
+        <span className="secondary mono">
+          {v.ssh.host} · {v.region?.name ?? v.os?.name ?? 'VPS'}
+        </span>
+      </span>
+    </Link>,
+    <Status value={v.preparationState === 'ready' ? v.availability : v.preparationState} />,
+    percent(metrics.latest.get('cpu_usage_ratio')),
+    bytes(metrics.latest.get('memory_used_bytes')),
+    bytes(metrics.latest.get('disk_used_bytes')),
+    <span>
+      <Status value={v.observation.freshness} />
+      <span className="secondary">{date(v.lastSeenAt)}</span>
+    </span>,
+  ]
   return (
-    <Table
-      heads={['Сервер', 'Статус', 'CPU', 'RAM', 'Диск', 'Наблюдение']}
-      rows={hosts.map((v) => [
-        <Link to={'/vps/' + v.id} className="cell-title">
-          <span className="app-icon">
-            <Server />
-          </span>
-          <span className="name">
-            {v.name}
-            <span className="secondary mono">
-              {v.ssh.host} · {v.region?.name ?? v.os?.name ?? 'VPS'}
-            </span>
-          </span>
-        </Link>,
-        <Status value={v.preparationState === 'ready' ? v.availability : v.preparationState} />,
-        percent(v.usage?.cpuRatio),
-        bytes(v.usage?.memoryUsedBytes),
-        bytes(v.usage?.diskUsedBytes),
-        <span>
-          <Status value={v.observation.freshness} />
-          <span className="secondary">{date(v.lastSeenAt)}</span>
-        </span>,
-      ])}
-    />
+    <tr>
+      {row.map((cell, index) => (
+        <td key={heads[index]} data-label={heads[index]}>
+          {cell}
+        </td>
+      ))}
+    </tr>
+  )
+}
+
+function VpsTable({ hosts }: { hosts: Vps[] }) {
+  const session = useUnit($session)
+  const readMetrics = allows(session, 'vps.metrics.read')
+  if (!hosts.length) return <Empty />
+  return (
+    <div className="table-wrap responsive-table">
+      <table>
+        <thead>
+          <tr>
+            {['Сервер', 'Статус', 'CPU', 'RAM', 'Диск', 'Наблюдение'].map((column) => (
+              <th key={column}>{column}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {hosts.map((v) => (
+            <VpsRow key={v.id} v={v} readMetrics={readMetrics} />
+          ))}
+        </tbody>
+      </table>
+    </div>
   )
 }
 export function VpsListPage({ overview = false }: { overview?: boolean }) {

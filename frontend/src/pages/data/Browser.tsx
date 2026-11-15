@@ -47,7 +47,11 @@ function useJob(resource: DataResource) {
   const [offset, setOffset] = useState(0)
   const id = (command.result as Job | undefined)?.id
   const path = id ? jobRoot + encodeURIComponent(id) : null
-  const state = useResource<Job>(path, id ? 1200 : 0)
+  const [finished, setFinished] = useState<string>()
+  const state = useResource<Job>(path, id && id !== finished ? 1200 : 0)
+  useEffect(() => {
+    if (id && id === state.data?.id && !pending(state.data.status)) setFinished(id)
+  }, [id, state.data?.id, state.data?.status])
   const running = Boolean(id) && pending(state.data?.status)
   const resultPath =
     path && state.data?.status === 'succeeded' && state.data.resultAvailable
@@ -66,7 +70,6 @@ function useJob(resource: DataResource) {
     status: state.data?.status,
     error: command.error ?? state.error ?? result.error ?? state.data?.error,
     busy: command.busy || running || result.loading,
-    offset,
     setOffset,
     async run(action: string, body: unknown = {}) {
       setOffset(0)

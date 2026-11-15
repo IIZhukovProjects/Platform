@@ -3,7 +3,8 @@ import { useParams } from 'react-router-dom'
 import { useUnit } from 'effector-react'
 import { $session, allows } from '../../entities/session/model'
 import { useResource } from '../../shared/api/model'
-import { single, values, type Envelope, type MetricSeries, type Vps } from '../../shared/api/types'
+import { useHostMetrics } from '../../entities/observability/host'
+import { single, type Envelope, type Vps } from '../../shared/api/types'
 import {
   Heading,
   Tabs,
@@ -113,15 +114,8 @@ function Overview({ host }: { host: Vps }) {
   const cmd = useCommand(),
     metadata = useCommand(),
     session = useUnit($session)
-  const metrics = useResource<Envelope<MetricSeries>>(
-    allows(session, 'vps.metrics.read')
-      ? '/vps/' + encodeURIComponent(host.id) + '/prometheus-metrics?latest=true'
-      : null,
-    15000,
-  )
-  const latest = new Map(
-    values(metrics.data, 'metricSeries').map((row) => [row.metric, row.points.at(-1)?.[1]]),
-  )
+  const metrics = useHostMetrics(allows(session, 'vps.metrics.read') ? host.id : undefined)
+  const { latest } = metrics
   return (
     <>
       <ErrorNotice error={metrics.error} retry={metrics.reload} />
