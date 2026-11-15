@@ -101,7 +101,7 @@ def render(spec, digest):
                         "proxy_set_header X-Forwarded-For $remote_addr; proxy_set_header X-Forwarded-Proto $scheme;",
                         "proxy_set_header Forwarded ''; proxy_set_header X-Real-IP $remote_addr; proxy_set_header X-Forwarded-Host $host; proxy_set_header X-Forwarded-Port $server_port;",
                         "proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection $connection_upgrade;",
-                        "proxy_connect_timeout 3s; proxy_read_timeout 60s; proxy_next_upstream error timeout;",
+                        "proxy_connect_timeout 3s; proxy_read_timeout 60s; proxy_next_upstream error timeout http_502 http_503 http_504;",
                         "proxy_next_upstream_tries 2;",
                     ]
                 )
