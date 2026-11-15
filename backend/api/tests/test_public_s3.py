@@ -1,14 +1,20 @@
 from dataclasses import replace
 
 from fastapi.testclient import TestClient
+import pytest
+from platform_backend.modules.data import service
+
 
 from platform_backend.app import create_app
 from platform_backend.modules.vps.tests.support import TOKEN, store as store
 
 
+@pytest.mark.parametrize("managed_prefix", ("dconn", "dbc"))
 def test_public_s3_is_opt_in_read_only_and_isolated_from_the_platform_origin(
-    store, monkeypatch
+    store, monkeypatch, managed_prefix
 ):
+    ident = service.ident
+    monkeypatch.setattr(service, "ident", lambda prefix: ident(managed_prefix if prefix == "dconn" else prefix))
     app = create_app(
         store,
         TOKEN,

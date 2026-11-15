@@ -9,7 +9,7 @@ from platform_backend.common.errors import DomainError
 
 from .s3 import S3Browser
 
-OBJECT_PATH = re.compile(r"/dconn_[a-f0-9]{32}/[^/]+/.+")
+OBJECT_PATH = re.compile(r"/(?:dconn|dbc)_[a-f0-9]{32}/[^/]+/.+")
 RANGE = re.compile(r"bytes=(?:[0-9]{1,19}-[0-9]{0,19}|-[0-9]{1,19})")
 INLINE_IMAGES = frozenset(
     ("image/avif", "image/gif", "image/jpeg", "image/png", "image/webp")
