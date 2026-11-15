@@ -14,6 +14,7 @@ from sqlalchemy import (
     update,
     delete,
 )
+from platform_backend.infrastructure.trace_jobs import remember
 from platform_backend.infrastructure.database import metadata
 from platform_backend.common.errors import DomainError
 from .repository import DataRepository, infra_jobs, now
@@ -157,6 +158,8 @@ class InfrastructureRecords:
             else update(infra_jobs).where(infra_jobs.c.id == data["id"])
         )
         self.connection.execute(stmt.values(**values))
+        if new:
+            remember(self.connection, data["id"])
 
 
 class InfrastructureRepository:

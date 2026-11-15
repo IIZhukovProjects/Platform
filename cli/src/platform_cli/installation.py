@@ -286,6 +286,7 @@ class Installation:
             env=self.bootstrap_env,
         )
         values["DATABASE_URL"] = self.hub.read(database_url).decode()
+        values["PLATFORM_TRACE_PROJECT_ID"] = project["id"]
         values["PLATFORM_DELIVERY_REGISTRY"] = (
             f"{hosts[self.builder]['mesh']}:{REGISTRY_PORT}"
         )

@@ -9,12 +9,14 @@ import shlex
 import socket
 import paramiko
 from .execution import checkpoint
+from agent.src.infrastructure.tracing import span, trace_call
 
 
 class SSHError(RuntimeError):
     pass
 
 
+@trace_call("ssh connect")
 def connect_ssh(host, state_dir):
     checkpoint()
     if host.get("host_key_confirmation_required") and not host.get(
@@ -57,7 +59,8 @@ def connect_ssh(host, state_dir):
     else:
         raise SSHError("SSH credential required")
     try:
-        client.connect(**args)
+        with span("authenticate", attributes={"server.address": args["hostname"], "server.port": args["port"]}):
+            client.connect(**args)
     except Exception:
         client.close()
         raise
@@ -88,6 +91,7 @@ def parse_private_key(value):
     raise SSHError("Unsupported SSH private key")
 
 
+@trace_call("ssh exec")
 def run_ssh(client, command, sudo=True):
     checkpoint()
     # Never include credentials in command text or returned diagnostics.
@@ -106,6 +110,7 @@ def run_ssh(client, command, sudo=True):
     return output
 
 
+@trace_call("sftp upload")
 def upload_file(client, destination, value, mode=0o600):
     """Write into an existing private SFTP directory; executes no remote command."""
     checkpoint()
@@ -118,6 +123,7 @@ def upload_file(client, destination, value, mode=0o600):
         sftp.close()
 
 
+@trace_call("ssh host key")
 def inspect_host_key(host, port):
     connection = socket.create_connection((host, port), timeout=10)
     transport = paramiko.Transport(connection)

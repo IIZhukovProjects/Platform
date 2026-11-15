@@ -5,6 +5,7 @@ import time
 from contextlib import contextmanager
 from uuid import uuid4
 
+from platform_backend.infrastructure.trace_jobs import remember
 from platform_backend.common.errors import DomainError
 from platform_backend.infrastructure.database import metadata
 from platform_backend.infrastructure.execution import LeaseLost
@@ -81,6 +82,9 @@ class Records:
         self.connection.execute(
             insert(table).values(id=identity, payload=json.dumps(value), **columns)
         )
+
+        if table is jobs:
+            remember(self.connection, identity)
 
     def save(self, table, identity, value, **columns):
         result = self.connection.execute(

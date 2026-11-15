@@ -39,7 +39,10 @@ def install_routes(
 
     @app.get("/v1/system/observation", dependencies=[Depends(auth)])
     async def observation():
-        return await inventory.system(compact=True)
+        return {
+            **(await inventory.system(compact=True)),
+            "traceExpiresAt": app.state.trace_destinations.expires(),
+        }
 
     @app.post("/v1/commands", status_code=202, dependencies=[Depends(auth)])
     async def execute(command: Command):

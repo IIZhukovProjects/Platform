@@ -4,6 +4,7 @@ import logging
 import signal
 import threading
 
+from platform_backend.infrastructure.tracing import start_worker_tracing, stop_worker_tracing
 from platform_backend.infrastructure.documentation import (
     DocumentationGitHub,
     DocumentationS3,
@@ -20,6 +21,7 @@ def main():
     logging.basicConfig(level=logging.INFO)
     settings = Settings.load()
     store = Store(config=settings)
+    tracing = start_worker_tracing(store, "platform-documentation-worker")
     provider = DocumentationGitHub(settings)
     builder = DocumentationBuilder(
         DocumentationRepository(store.engine),
@@ -42,6 +44,7 @@ def main():
                 stopped.wait(settings.worker_poll_seconds)
     finally:
         provider.close()
+        stop_worker_tracing(tracing)
         store.engine.dispose()
 
 

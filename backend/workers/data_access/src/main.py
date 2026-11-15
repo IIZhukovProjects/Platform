@@ -3,6 +3,7 @@
 import logging
 import signal
 import threading
+from platform_backend.infrastructure.tracing import start_worker_tracing, stop_worker_tracing
 from platform_backend.settings import Settings
 from platform_backend.modules.vps.repository import Store
 from platform_backend.modules.data.repository import DataRepository
@@ -21,6 +22,7 @@ def main():
     logging.basicConfig(level=logging.INFO)
     config = Settings.load()
     store = Store(config=config)
+    tracing = start_worker_tracing(store, "platform-data-access-worker")
     secrets = SecretService(
         SecretRepository(store.engine),
         ProjectRepository(store.engine),
@@ -52,6 +54,7 @@ def main():
             if not busy:
                 stopped.wait(config.worker_poll_seconds)
     finally:
+        stop_worker_tracing(tracing)
         store.engine.dispose()
 
 

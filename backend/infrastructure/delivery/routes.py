@@ -4,6 +4,7 @@ import hashlib
 import time
 from copy import deepcopy
 
+from platform_backend.infrastructure import traced_http
 from platform_backend.common.errors import DomainError
 from platform_backend.modules.delivery.contracts import Gateway
 from platform_backend.modules.delivery.management import fingerprint
@@ -184,9 +185,7 @@ class Routes:
         )
 
     def probe_public(self, pool, config, declared, check):
-        import httpx
-
-        with httpx.Client(timeout=5, trust_env=False) as client:
+        with traced_http.Client(timeout=5, trust_env=False) as client:
             for hostname in declared.ingress:
                 for node in pool.spec.nodes:
                     domain = (

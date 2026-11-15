@@ -2,6 +2,7 @@
 
 import threading
 from uuid import uuid4
+from platform_backend.infrastructure.trace_jobs import consume
 from platform_backend.common.errors import DomainError
 from .models import AccessJob
 from .ports import DataBrowser
@@ -23,6 +24,10 @@ class AccessWorker:
         claim = self.repository.claim(self.owner)
         if not claim:
             return False
+        with consume(self.repository.engine, 'data.access', claim["id"]):
+            return self._execute(claim)
+
+    def _execute(self, claim):
         job = AccessJob.model_validate_json(claim["payload"])
         stop, cancelled = threading.Event(), threading.Event()
 

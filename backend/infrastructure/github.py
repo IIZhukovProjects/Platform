@@ -10,6 +10,7 @@ import time
 from urllib.parse import quote, urlsplit
 
 import httpx
+from platform_backend.infrastructure import traced_http
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 from platform_backend.common.errors import DomainError
@@ -47,7 +48,7 @@ def _b64(value):
 class GitHubProvider:
     def __init__(self, settings, *, transport=None):
         self.settings = settings
-        self.client = httpx.Client(
+        self.client = traced_http.Client(
             base_url="https://api.github.com",
             timeout=20,
             follow_redirects=False,

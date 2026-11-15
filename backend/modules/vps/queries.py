@@ -3,6 +3,7 @@ import hashlib
 import json
 import time
 from sqlalchemy import and_, func, select, insert, update
+from platform_backend.infrastructure.trace_jobs import remember
 from platform_backend.common.errors import DomainError
 from .repository import hosts, jobs, settings, identifier
 from platform_backend.infrastructure.pagination import keyset_page
@@ -308,6 +309,7 @@ def enqueue_agent_action(store, host_id, action, version, revision, key):
                 ).hexdigest(),
             )
         )
+        remember(c, identity)
         c.execute(
             update(state.agents)
             .where(state.agents.c.host_id == host_id)
@@ -389,6 +391,7 @@ def enqueue_configuration(store, id, payload, if_match, idempotency_key):
                     ).hexdigest(),
                 )
             )
+            remember(c, identity)
             c.execute(
                 update(state.agents)
                 .where(state.agents.c.host_id == id)

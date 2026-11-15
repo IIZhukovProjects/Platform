@@ -4,6 +4,7 @@ import time
 from contextlib import contextmanager
 from uuid import uuid4
 
+from platform_backend.infrastructure.trace_jobs import remember
 from platform_backend.common.errors import DomainError
 from platform_backend.infrastructure.database import metadata
 from sqlalchemy import (
@@ -175,6 +176,7 @@ class DocumentationRepository:
                     payload=build.model_dump_json(),
                 )
             )
+            remember(c, build.id)
             source = source.model_copy(update={"requestedBuildId": build.id})
             c.execute(
                 update(sources)

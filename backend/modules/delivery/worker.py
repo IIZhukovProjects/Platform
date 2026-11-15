@@ -6,6 +6,7 @@ import time
 from contextlib import contextmanager
 from uuid import uuid4
 
+from platform_backend.infrastructure.trace_jobs import consume
 from platform_backend.common.errors import DomainError
 from platform_backend.infrastructure.execution import LeaseLost, guarded
 from platform_backend.modules.identity.permissions import Principal
@@ -118,6 +119,10 @@ class DeliveryWorker:
         operation = repository.claim(self.owner, kinds)
         if not operation:
             return False
+        with consume(repository.engine, f"delivery.{operation['kind']}", operation["id"]):
+            return self._execute(repository, operation)
+
+    def _execute(self, repository, operation):
         context = OperationContext(self.service, operation, self.owner)
         stopped = threading.Event()
 

@@ -4,6 +4,7 @@ import logging
 import signal
 import threading
 
+from platform_backend.infrastructure.tracing import start_worker_tracing, stop_worker_tracing
 from platform_backend.settings import Settings
 from platform_backend.modules.vps.repository import Store
 from platform_backend.modules.projects.repository import ProjectRepository
@@ -15,6 +16,7 @@ def main():
     logging.basicConfig(level=logging.INFO)
     settings = Settings.load()
     store = Store(config=settings)
+    tracing = start_worker_tracing(store, "platform-projects-worker")
     github = GitHubProvider(settings)
     worker = ProjectSynchronizer(
         ProjectRepository(store.engine),
@@ -35,6 +37,7 @@ def main():
                 stopped.wait(settings.worker_poll_seconds)
     finally:
         github.close()
+        stop_worker_tracing(tracing)
         store.engine.dispose()
 
 

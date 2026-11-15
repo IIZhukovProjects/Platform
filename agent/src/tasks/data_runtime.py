@@ -16,6 +16,9 @@ import tarfile
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from opentelemetry.trace import SpanKind
+from ..infrastructure.tracing import span, trace_call
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, SecretStr
@@ -85,7 +88,7 @@ class DataRuntime:
                     (request.taskId, digest, "queued", "{}"),
                 )
                 c.commit()
-                self.pool.submit(self.execute, request)
+                self.pool.submit(copy_context().run, self.execute, request)
         return self.status(request.taskId)
 
     def status(self, id):
@@ -129,6 +132,7 @@ class DataRuntime:
             if os.path.exists(tmp):
                 os.unlink(tmp)
 
+    @trace_call("agent subprocess", SpanKind.INTERNAL)
     def run(self, argv, *, input=None, timeout=900):
         process = subprocess.Popen(
             argv,
@@ -172,6 +176,10 @@ class DataRuntime:
         )
 
     def execute(self, request):
+        with span("agent " + request.action, SpanKind.INTERNAL):
+            return self._execute(request)
+
+    def _execute(self, request):
         with self.connect() as c:
             c.execute("UPDATE tasks SET status='running' WHERE id=?", (request.taskId,))
         try:

@@ -6,6 +6,7 @@ import time
 from types import SimpleNamespace
 
 import httpx
+from platform_backend.infrastructure import traced_http
 from platform_backend.common.errors import DomainError
 from platform_backend.infrastructure.data.agent import AgentTasks
 
@@ -66,7 +67,7 @@ class Agents:
     @staticmethod
     def ready(url, check, *, expected=None, timeout=240):
         deadline = time.monotonic() + timeout
-        with httpx.Client(timeout=3, trust_env=False, follow_redirects=False) as client:
+        with traced_http.Client(timeout=3, trust_env=False, follow_redirects=False) as client:
             while time.monotonic() < deadline:
                 check()
                 try:

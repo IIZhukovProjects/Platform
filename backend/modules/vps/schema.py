@@ -38,12 +38,16 @@ def initialize(engine):
         import_module("platform_backend.modules.documentation.repository")
         import_module("platform_backend.modules.dynamic_config.repository")
         import_module("platform_backend.modules.delivery.repository")
+        from platform_backend.infrastructure.trace_jobs import contexts
+
         versions.create(connection, checkfirst=True)
         existing = set(connection.execute(select(versions.c.version)).scalars())
         if not existing:
             metadata.create_all(connection)
-        for version in range(1, 24):
+        for version in range(1, 25):
             if version not in existing:
+                if version == 24:
+                    contexts.create(connection, checkfirst=True)
                 if version == 23:
                     from platform_backend.modules.vps.probes import probes
 

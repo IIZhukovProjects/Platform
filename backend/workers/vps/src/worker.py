@@ -7,6 +7,8 @@ from platform_backend.modules.vps.repository import Store
 from platform_backend.infrastructure.vps.client import AgentClient
 from platform_backend.modules.vps import service as state
 from .dispatch import create_dispatcher
+from platform_backend.infrastructure.trace_jobs import consume
+from platform_backend.infrastructure.tracing import PlatformTraceTargets, start_worker_tracing, stop_worker_tracing
 from platform_backend.infrastructure.data.agent import AgentTaskFailure
 from .jobs import AgentCommandFailure, read_observation
 from platform_backend.infrastructure.execution import (
@@ -27,13 +29,13 @@ def run_job(store, job):
     return create_dispatcher(AgentClient).execute(store, job)
 
 
-def observe_once(store, resolver=None):
+def observe_once(store, resolver=None, trace_targets=None):
     probe = store.claim_probe()
     if probe is None:
         return False
     try:
         with resolver_scope(resolver):
-            sample = read_observation(store, probe["host"], AgentClient)
+            sample = read_observation(store, probe["host"], AgentClient, trace_targets)
     except Exception as exc:
         store.finish_probe(probe, error=type(exc).__name__)
     else:
@@ -74,6 +76,11 @@ def once(store, owner, lane=None, *, resolver=None):
     job = store.claim(owner, lane=lane)
     if not job:
         return False
+    with consume(store.engine, job["kind"], job["id"]):
+        return _execute(store, job, resolver)
+
+
+def _execute(store, job, resolver):
     with lease_heartbeat(store, job) as execution:
         try:
             with guarded(execution), resolver_scope(resolver):
@@ -171,6 +178,8 @@ def main():
     from platform_backend.modules.traffic.repository import TrafficRepository
 
     store = Store()
+    tracing = start_worker_tracing(store, "platform-vps-worker")
+    trace_targets = PlatformTraceTargets(store) if tracing else None
     resolver = AgentEndpointResolver(
         lambda url: agent_relay_credentials(store, url),
         enabled=store.config.ssh_fallback,
@@ -196,7 +205,7 @@ def main():
                     schedule_certificates(store)
                     TrafficRepository(store).schedule_observations()
                 schedules.tick()
-                queried = observe_once(store, resolver)
+                queried = observe_once(store, resolver, trace_targets)
                 manual = once(
                     store, owner + "_observe", lane="observe", resolver=resolver
                 )
@@ -232,6 +241,7 @@ def main():
         observer.join(timeout=5)
         journal_worker.join(timeout=5)
         resolver.close()
+        stop_worker_tracing(tracing)
         store.engine.dispose()
 
 

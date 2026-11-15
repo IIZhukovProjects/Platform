@@ -1,10 +1,10 @@
 """Native resource/credential provisioning, separated from browser privileges."""
 
 import json
-import httpx
-import psycopg
+from platform_backend.infrastructure import traced_http
 from psycopg import sql
 from platform_backend.common.errors import DomainError
+from .traced_drivers import connect_postgres
 from .network import NetworkPolicy
 from .valkey import ValkeyBrowser
 
@@ -18,7 +18,7 @@ class NativeAdministration:
         credentials = json.loads(credential)
         hosts = [connection.host, *connection.fallbackHosts]
         addresses = [self.policy.address(h, connection.port) for h in hosts]
-        return psycopg.connect(
+        return connect_postgres(
             host=",".join(hosts),
             hostaddr=",".join(addresses),
             port=connection.port,
@@ -39,7 +39,7 @@ class NativeAdministration:
             address = "[" + address + "]"
         # Managed Garage's administrative channel is private WireGuard HTTP.
         scheme = "http" if connection.tlsMode == "disable" else "https"
-        with httpx.Client(
+        with traced_http.Client(
             base_url=f"{scheme}://{address}:{connection.port}",
             headers={"Authorization": "Bearer " + credentials["adminToken"],"Host":connection.host},
             timeout=20,

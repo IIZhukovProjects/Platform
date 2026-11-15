@@ -8,6 +8,7 @@ import redis
 from platform_backend.common.errors import DomainError
 from platform_backend.modules.data.key_search import key_regex
 from .network import NetworkPolicy
+from .traced_drivers import TracedRedis
 
 
 def text(value):
@@ -60,7 +61,7 @@ class ValkeyBrowser:
                 password=credentials["password"],
             )
 
-            class SentinelClient(redis.Redis):
+            class SentinelClient(TracedRedis):
                 def close(inner):
                     super().close()
                     manager = getattr(inner, "_sentinel_manager", None)
@@ -115,7 +116,7 @@ class ValkeyBrowser:
                 socket_timeout=10,
                 socket_connect_timeout=5,
             )
-        return redis.Redis(connection_pool=pool)
+        return TracedRedis(connection_pool=pool)
 
     def _key(self, resource, key):
         if not key or len(key.encode()) > 1024 or "\x00" in key:

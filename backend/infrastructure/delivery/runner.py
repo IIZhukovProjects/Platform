@@ -11,6 +11,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import httpx
+from agent.src.infrastructure.tracing import trace_call
+from opentelemetry.trace import SpanKind
+from platform_backend.infrastructure import traced_http
 import yaml
 from platform_backend.common.errors import DomainError
 from platform_backend.infrastructure.execution import checkpoint
@@ -77,6 +80,7 @@ class GitHubSource:
         shutil.rmtree(destination / ".git")
 
 
+@trace_call("delivery subprocess", SpanKind.INTERNAL)
 def run(argv, cwd, env, label, timeout=300):
     checkpoint()
     try:
@@ -110,7 +114,7 @@ class CodegenWheel:
             wheel = (self.directory / name).read_bytes()
         else:
             base = self.source.rstrip("/") + "/v" + version
-            with httpx.Client(
+            with traced_http.Client(
                 follow_redirects=True, timeout=45, trust_env=False
             ) as client:
                 checksum = self.download(client, base + "/SHA256SUMS", 65536).decode()

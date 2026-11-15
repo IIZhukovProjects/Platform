@@ -6,6 +6,7 @@ import ssl
 from urllib.parse import urlsplit, unquote
 import httpcore
 import httpx
+from platform_backend.infrastructure import traced_http
 from fastapi.responses import StreamingResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 from platform_backend.common.errors import DomainError
@@ -66,7 +67,7 @@ class TransferProxy:
         transport._pool = httpcore.AsyncConnectionPool(
             ssl_context=context, network_backend=Backend(), retries=0
         )
-        client = httpx.AsyncClient(
+        client = traced_http.AsyncClient(
             transport=transport,
             timeout=httpx.Timeout(connect=5, read=60, write=60, pool=5),
             trust_env=False,

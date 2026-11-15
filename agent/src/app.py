@@ -11,6 +11,8 @@ from .api.routers import (
     install_routes,
 )
 from .api.terminal import install_terminal_route
+from .api.telemetry import TraceDestinations
+from .infrastructure.tracing import Tracing, TraceMiddleware
 from .infrastructure.process import LocalProcessRunner
 from .infrastructure.storage import Receipts
 from .modules.applications import ApplicationManager
@@ -39,6 +41,8 @@ def create_app(
     runner = LocalProcessRunner(settings)
     executor = TaskExecutor(receipts, runner, settings)
     applications = ApplicationManager(receipts, runner)
+    destinations = TraceDestinations()
+    tracing = Tracing("platform-agent", destinations, settings.private_ip)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -53,6 +57,7 @@ def create_app(
             yield
         finally:
             await executor.cancel_all()
+            tracing.close()
             if hasattr(app.state,"data_runtime"):
                 app.state.data_runtime.close()
             owner_file.close()
@@ -66,6 +71,8 @@ def create_app(
     install_error_handler(app)
 
     auth = platform_auth(identity)
+    app.state.trace_destinations = destinations
+    destinations.install(app, auth, settings)
     install_platform_routes(
         app,
         identity,
@@ -105,6 +112,7 @@ def create_app(
     previous=app.exception_handlers[RequestValidationError]
     @app.exception_handler(RequestValidationError)
     async def data_validation(request,exc):
-        if not request.url.path.startswith("/v1/data/"): return await previous(request,exc)
+        if not (request.url.path.startswith("/v1/data/") or request.url.path == "/v1/telemetry/traces"): return await previous(request,exc)
         return JSONResponse({"detail":[{"loc":e["loc"],"type":e["type"],"msg":e["msg"]} for e in exc.errors()]},status_code=422)
+    app.add_middleware(TraceMiddleware, runtime=tracing, only_propagated=True)
     return app

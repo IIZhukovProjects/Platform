@@ -11,6 +11,8 @@ from botocore.httpsession import URLLib3Session
 from botocore.awsrequest import AWSHTTPConnectionPool, AWSHTTPSConnectionPool
 from urllib3.util.connection import create_connection
 from platform_backend.common.errors import DomainError
+from agent.src.infrastructure.tracing import span
+from opentelemetry.trace import Status, StatusCode
 from .network import NetworkPolicy
 
 
@@ -77,7 +79,23 @@ class S3Browser:
                 s3={"addressing_style": "path"},
             ),
         )
-        session = URLLib3Session(
+        class TracedSession(URLLib3Session):
+            def send(self, request):
+                with span(
+                    "S3 " + request.method,
+                    attributes={
+                        "rpc.system": "aws-api", "rpc.service": "S3",
+                        "http.request.method": request.method,
+                        "server.address": selected, "server.port": connection.port,
+                    },
+                ) as current:
+                    response = super().send(request)
+                    current.set_attribute("http.response.status_code", response.status_code)
+                    if response.status_code >= 400:
+                        current.set_status(Status(StatusCode.ERROR))
+                    return response
+
+        session = TracedSession(
             verify=connection.tlsMode == "verify-full", timeout=(5, 15), proxies={}
         )
         session._manager.pool_classes_by_scheme = {"http": HTTPPool, "https": HTTPSPool}

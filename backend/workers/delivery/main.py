@@ -6,6 +6,7 @@ import signal
 import threading
 
 from platform_backend.app import create_app
+from platform_backend.infrastructure.tracing import start_worker_tracing, stop_worker_tracing
 from platform_backend.infrastructure.delivery.agents import Agents
 from platform_backend.infrastructure.delivery.routes import Routes
 from platform_backend.infrastructure.delivery.runner import CodegenWheel, DockerRunner
@@ -21,7 +22,8 @@ def main():
     logging.basicConfig(level=logging.INFO)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     store = Store()
-    app = create_app(store=store)
+    tracing = start_worker_tracing(store, "platform-delivery-worker")
+    app = create_app(store=store, tracing=False)
     service = app.state.delivery
     role = os.getenv("PLATFORM_DELIVERY_WORKER_ROLE", "all")
     if role not in {"all", "build", "rollout"}:
@@ -65,6 +67,7 @@ def main():
     finally:
         service.source.provider.close()
         app.state.agent_resolver.close()
+        stop_worker_tracing(tracing)
         store.engine.dispose()
 
 

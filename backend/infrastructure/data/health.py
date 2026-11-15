@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import ssl
 import tempfile
-import httpx
+from platform_backend.infrastructure import traced_http
 from .browser import BrowserRegistry
 
 
@@ -50,7 +50,7 @@ class ClusterHealth:
                 for node in nodes:
                     try:
                         ip = self.admin.policy.address(node.address, node.port + 3)
-                        with httpx.Client(timeout=5, trust_env=False) as client:
+                        with traced_http.Client(timeout=5, trust_env=False) as client:
                             response = client.get(
                                 f"http://{ip}:{node.port + 3}/patroni",
                                 auth=("platform", secrets["patroniPassword"]),
@@ -166,7 +166,7 @@ class ClusterHealth:
             key.chmod(0o600)
             context.load_cert_chain(cert, key)
         address = self.admin.policy.address(node.address, node.port + 1)
-        with httpx.Client(verify=context, timeout=5, trust_env=False) as client:
+        with traced_http.Client(verify=context, timeout=5, trust_env=False) as client:
             response = client.get(f"https://{address}:{node.port + 1}/health")
             response.raise_for_status()
             if str(response.json().get("health")).lower() != "true":

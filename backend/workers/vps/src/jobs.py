@@ -2,7 +2,9 @@
 
 import json
 import time
-from dataclasses import dataclass
+
+import httpx
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable, Protocol
 import agent
@@ -21,7 +23,7 @@ class AgentConnection(Protocol):
 ClientFactory = Callable[[str, str], AgentConnection]
 
 
-def read_observation(store, host, client_factory):
+def read_observation(store, host, client_factory, trace_targets=None):
     client = client_factory(
         json.loads(host["public"])["agentUrl"],
         store.decrypt(host["credential"])["agent_token"],
@@ -33,6 +35,15 @@ def read_observation(store, host, client_factory):
             if exc.status_code != 404:
                 raise
             sample = client.request("GET", "/v1/system")
+        expires = sample.get("traceExpiresAt")
+        if trace_targets is not None and type(expires) is int and expires < time.time() + 600:
+            targets = trace_targets()
+            if targets:
+                try:
+                    client.request("PUT", "/v1/telemetry/traces", [asdict(target) for target in targets])
+                except (AgentHTTPError, httpx.TransportError, OSError, TimeoutError):
+                    # A telemetry configuration failure cannot hide agent health.
+                    pass
     finally:
         client.close()
     summary = {

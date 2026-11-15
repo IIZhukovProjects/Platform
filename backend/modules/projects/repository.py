@@ -21,6 +21,7 @@ from sqlalchemy import (
     delete,
 )
 from sqlalchemy.exc import IntegrityError
+from platform_backend.infrastructure.trace_jobs import remember
 from platform_backend.infrastructure.database import metadata
 from platform_backend.common.errors import DomainError
 from .models import Project, Application, Repository, Environment, Service, SyncJob
@@ -198,6 +199,7 @@ class Records:
             repository_revision=repository.revision,
             fence=0,
         )
+        remember(self.connection, job.id)
         self.save(
             "repositories",
             repository.model_copy(update={"syncStatus": "queued"}),

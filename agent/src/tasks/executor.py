@@ -9,6 +9,8 @@ from typing import Literal, Protocol, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from opentelemetry.trace import SpanKind
+from ..infrastructure.tracing import span
 from ..infrastructure.errors import AgentError
 from ..infrastructure.process import ProcessRunner, process_stamp
 from ..infrastructure.storage import Receipts
@@ -191,6 +193,10 @@ class TaskExecutor:
                 self.post_actions.pop(identity, None)
 
     async def run(self, command: Command):
+        with span("agent command", SpanKind.INTERNAL):
+            await self._run(command)
+
+    async def _run(self, command: Command):
         if command.serializationKey or "--project-name" in command.argv:
             key = (
                 command.serializationKey

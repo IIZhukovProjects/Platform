@@ -31,6 +31,7 @@ def test_main_stops_cleanly(monkeypatch):
             return True
 
     monkeypatch.setattr(entry, "Store", Store)
+    monkeypatch.setattr(entry, "start_worker_tracing", lambda *_: None)
     monkeypatch.setattr(entry, "GitHubProvider", Provider)
     monkeypatch.setattr(entry, "ProjectSynchronizer", Worker)
     monkeypatch.setattr(

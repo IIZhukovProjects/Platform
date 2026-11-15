@@ -12,6 +12,7 @@ from uuid import UUID
 import psycopg
 from psycopg import sql
 from platform_backend.common.errors import DomainError
+from .traced_drivers import connect_postgres
 
 
 def value(item):
@@ -76,7 +77,7 @@ class PostgreSQLBrowser:
                 "forbidden", "Connection purpose does not permit this operation"
             )
         done = threading.Event()
-        conn = psycopg.connect(
+        conn = connect_postgres(
             host=",".join(hosts),
             hostaddr=address,
             port=connection.port,

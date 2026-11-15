@@ -19,6 +19,7 @@ from sqlalchemy import (
     delete,
 )
 from sqlalchemy.exc import IntegrityError
+from platform_backend.infrastructure.trace_jobs import remember
 from platform_backend.infrastructure.database import metadata
 from platform_backend.common.errors import DomainError
 from .models import Cluster, Connection, Resource, AccessJob, DataAudit
@@ -267,6 +268,7 @@ class Records:
                 fence=0,
             )
         )
+        remember(self.connection, job.id)
 
     def events(self):
         events = [

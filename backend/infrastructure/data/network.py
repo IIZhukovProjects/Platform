@@ -2,6 +2,7 @@
 
 import ipaddress
 import socket
+from agent.src.infrastructure.tracing import span
 from platform_backend.common.errors import DomainError
 
 
@@ -12,9 +13,10 @@ class NetworkPolicy:
         ]
 
     def address(self, host, port):
-        addresses = sorted(
-            {r[4][0] for r in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)}
-        )
+        with span("resolve database endpoint", attributes={"server.address": host, "server.port": port}):
+            addresses = sorted(
+                {r[4][0] for r in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)}
+            )
         if not addresses or any(
             not any(ipaddress.ip_address(a) in n for n in self.networks)
             for a in addresses

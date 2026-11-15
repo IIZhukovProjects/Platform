@@ -2,6 +2,8 @@
 
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
+from agent.src.infrastructure.tracing import TraceMiddleware
+from .infrastructure.tracing import create_tracing
 from .settings import Settings
 from .infrastructure.vps.client import agent_connection_scope
 from .infrastructure.vps.endpoints import AgentEndpointResolver, resolver_scope
@@ -40,9 +42,12 @@ def create_app(
     invitation_delivery=None,
     observability_client_factory=None,
     documentation_provider=None, documentation_storage=None, documentation_oidc=None,
+    tracing=None,
 ):
     settings = settings or (store.config if store is not None else Settings.load())
     database = store or Store(config=settings)
+    if tracing is None:
+        tracing = create_tracing(database, "platform-api")
     identity = IdentityService(
         IdentityRepository(database.engine), settings, invitation_delivery
     )
@@ -56,6 +61,8 @@ def create_app(
         try:
             yield
         finally:
+            if tracing:
+                tracing.close()
             resolver.close()
             app.state.delivery.source.provider.close()
             if documentation_provider is None:
@@ -168,4 +175,6 @@ def create_app(
         with resolver_scope(resolver), agent_connection_scope(agent_connection_factory):
             return await call_next(request)
 
+    if tracing:
+        app.add_middleware(TraceMiddleware, runtime=tracing)
     return app

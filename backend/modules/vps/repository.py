@@ -7,6 +7,7 @@ import secrets
 import time
 from pathlib import Path
 from uuid import uuid4
+from platform_backend.infrastructure.trace_jobs import remember
 from platform_backend.infrastructure.database import connect_database
 from platform_backend.infrastructure.encryption import (
     create_cipher,
@@ -233,6 +234,7 @@ class Store:
                             actor_session_id=actor.session_id if actor else None,
                         )
                     )
+                    remember(c, ident)
             except IntegrityError:
                 previous = (
                     c.execute(select(jobs).where(jobs.c.idempotency == scope))

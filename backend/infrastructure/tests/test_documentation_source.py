@@ -63,7 +63,12 @@ def test_nested_documentation_root_and_manifest(symlink):
             },
         )
 
-    provider = DocumentationGitHub(Settings(), transport=httpx.MockTransport(respond))
+    settings = Settings(
+        github_app_id="1",
+        github_installation_id="1",
+        github_private_key_file="/unused-for-mock",
+    )
+    provider = DocumentationGitHub(settings, transport=httpx.MockTransport(respond))
     provider._installation_token = lambda: "test-read-only-token"
     try:
         repository = SimpleNamespace(url="https://github.com/example/repo", ref="main")

@@ -5,6 +5,7 @@ import hashlib
 import json
 import time
 import httpx
+from platform_backend.infrastructure import traced_http
 from platform_backend.modules.vps.service import agent_client, require_host
 from platform_backend.common.errors import DomainError
 
@@ -102,7 +103,7 @@ class AgentTasks:
         host = require_host(self.store, vps)
         public = json.loads(host["public"])
         token = self.store.decrypt(host["credential"])["agent_token"]
-        return httpx.Client(
+        return traced_http.Client(
             base_url=public["agentUrl"],
             headers={"Authorization": "Bearer " + token},
             timeout=60,

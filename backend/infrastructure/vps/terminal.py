@@ -1,18 +1,28 @@
 """Agent terminal WebSocket transport."""
 from urllib.parse import urlsplit, urlunsplit
+from contextlib import asynccontextmanager
+
+from agent.src.infrastructure.tracing import current_traceparent, span
 
 
-def upstream_connect(uri, token):
+@asynccontextmanager
+async def upstream_connect(uri, token):
     import websockets
 
-    return websockets.connect(
-        uri,
-        additional_headers={"Authorization": "Bearer " + token},
-        max_size=16384,
-        open_timeout=5,
-        close_timeout=2,
-        ping_interval=20,
-    )
+    parsed = urlsplit(uri)
+    with span("agent websocket", attributes={"server.address": parsed.hostname, "server.port": parsed.port}):
+        headers = {"Authorization": "Bearer " + token}
+        if parent := current_traceparent():
+            headers["traceparent"] = parent
+        async with websockets.connect(
+            uri,
+            additional_headers=headers,
+            max_size=16384,
+            open_timeout=5,
+            close_timeout=2,
+            ping_interval=20,
+        ) as connection:
+            yield connection
 
 
 def upstream_url(value):

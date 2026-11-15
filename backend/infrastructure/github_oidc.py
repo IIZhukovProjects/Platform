@@ -4,6 +4,7 @@ import threading
 import time
 
 import httpx
+from platform_backend.infrastructure import traced_http
 import jwt
 from platform_backend.common.errors import DomainError
 
@@ -18,7 +19,7 @@ class GitHubActionsIdentity:
 
     def _fetch(self):
         with (
-            httpx.Client(timeout=10, trust_env=False, follow_redirects=False) as client,
+            traced_http.Client(timeout=10, trust_env=False, follow_redirects=False) as client,
             client.stream("GET", ISSUER + "/.well-known/jwks") as response,
         ):
             response.raise_for_status()
