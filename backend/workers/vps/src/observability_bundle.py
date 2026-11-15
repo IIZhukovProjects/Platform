@@ -32,6 +32,8 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
                 "GF_SECURITY_ADMIN_PASSWORD": password,
                 "GF_USERS_ALLOW_SIGN_UP": "false",
                 "GF_AUTH_ANONYMOUS_ENABLED": "false",
+                "GF_DATABASE_WAL": "true",
+                "GF_DATABASE_QUERY_RETRIES": "10",
                 "GF_ANALYTICS_REPORTING_ENABLED": "false",
                 "GF_ANALYTICS_CHECK_FOR_UPDATES": "false",
             },
