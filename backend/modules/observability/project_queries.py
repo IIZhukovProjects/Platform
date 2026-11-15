@@ -60,7 +60,7 @@ class ProjectQueries:
             raise DomainError("unavailable", "Project read gateway is not deployed")
         key = read_key(bytes.fromhex(self.zones.repository.signing_key(zone_id)))
         token = issue_token(key, scope, int(time.time()) + 30)
-        return self.fetch(endpoints, path, token, route.startswith("traces/"))
+        return self.fetch(endpoints, path, token, route.startswith("traces/") or "/traces/" in route)
 
     def fetch(self, endpoints, path, token, trace):
         missing = 0

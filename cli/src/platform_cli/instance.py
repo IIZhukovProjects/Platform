@@ -425,6 +425,9 @@ class Control:
 def add_commands(sub):
     actions = sub.add_parser("instance").add_subparsers(dest="action", required=True)
     actions.add_parser("list")
+    standby = actions.add_parser("attach-standby")
+    standby.add_argument("name")
+    standby.add_argument("address", help="Existing VPS IPv4 address")
     for action in ("install", "redeploy"):
         command = actions.add_parser(action)
         command.add_argument("name")
@@ -438,6 +441,8 @@ def add_commands(sub):
                 type=Path,
                 help="Directory with release wheels and SHA256SUMS",
             )
+        else:
+            command.add_argument("--single-replica", action="store_true")
 
 
 def execute_instance(args):
@@ -491,6 +496,22 @@ def run_instance(args, path, directory):
             for host in topology.hosts
         }
     topology.validate_dns()
+    if args.action == "attach-standby":
+        from .installation import Installation
+        from .postgres_standby import attach
+
+        with connections(topology, passwords, state.get("pins", {})) as nodes:
+            installation = Installation(topology, nodes, state["commit"])
+            values = installation.read_config()
+            with installation.control(topology.replicas[0], values["PLATFORM_CONTROL_TOKEN"]) as api:
+                state["databaseStandby"] = attach(installation, api, state, validated_ip(args.address))
+            private_write(path, json.dumps(state, indent=2) + "\n")
+        print(f"{topology.name} standby {state['databaseStandby']['standby']} streaming")
+        return 0
+    removed = []
+    if getattr(args, "single_replica", False):
+        removed = topology.replicas[1:]
+        topology.replicas = topology.replicas[:1]
     with (
         release(args.repo, args.commit) as (sha, archive, prepare),
         connections(topology, passwords, state.get("pins", {})) as nodes,
@@ -507,6 +528,9 @@ def run_instance(args, path, directory):
             print("Administrator invitation: " + invite)
         else:
             installation.redeploy(state)
+            if removed:
+                installation.consolidate(state, removed)
+                state["replicas"] = topology.replicas
             state["commit"] = sha
             private_write(path, json.dumps(state, indent=2) + "\n")
     print(f"{topology.name} {sha} {topology.url}")

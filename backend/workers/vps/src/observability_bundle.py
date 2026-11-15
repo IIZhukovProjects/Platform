@@ -27,7 +27,7 @@ SERVICE_MEMORY = {
 }
 
 
-def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id=None):
+def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id=None, grafana_url=None):
     def mounted(name, path):
         return f"./{name}:{path}:ro"
 
@@ -291,6 +291,19 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
             "usage_report": {"reporting_enabled": False},
         },
     }
+    if grafana_url:
+        services["grafana"]["environment"].update({
+            "GF_SERVER_ROOT_URL": grafana_url + "/",
+            "GF_SECURITY_COOKIE_SECURE": "true",
+            "GF_AUTH_DISABLE_LOGIN_FORM": "true",
+        })
+        configs["grafana.json"] = {
+            "apiVersion": 1,
+            "deleteDatasources": [
+                {"name": name, "orgId": 1}
+                for name in ("Prometheus", "VPS metrics", "Loki", "Tempo")
+            ],
+        }
     return {
         **{name: json.dumps(config) for name, config in configs.items()},
         **({"collector.json": collector_config} if collector_config else {}),

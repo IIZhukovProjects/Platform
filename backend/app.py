@@ -95,6 +95,20 @@ def create_app(
             observability, query_client_factory=observability_client_factory
         ).routes
     )
+    if settings.grafana_url:
+        from .api.auth.grafana import create_router as grafana_router
+        from .modules.identity.grafana import GrafanaOAuth
+        from .modules.observability.grafana import Grafana
+        from .modules.observability.service import ProjectQueries
+
+        oauth = GrafanaOAuth(identity, settings.grafana_url, settings.encryption_key)
+        app.state.grafana = Grafana(
+            observability, oauth, settings.public_url,
+            settings.grafana_url, settings.grafana_zone_name,
+        )
+        app.router.routes.extend(grafana_router(
+            app.state.grafana, identity, ProjectQueries(observability, observability_client_factory)
+        ).routes)
     secrets = SecretService(
         SecretRepository(database.engine),
         ProjectRepository(database.engine),

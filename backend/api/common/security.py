@@ -5,6 +5,8 @@ import time
 from uuid import uuid4
 
 from fastapi import Request
+from platform_backend.api.auth.grafana import BROWSER_AUTH, TOKEN, USERINFO
+from platform_backend.modules.observability.grafana import DATASOURCES
 from platform_backend.api.dynamic_config.routers import RUNTIME_PATH
 from fastapi.responses import JSONResponse
 from platform_backend.common.errors import DomainError
@@ -80,6 +82,7 @@ for action in (
 ):
     POLICIES[("POST", "/vps/{id}/agent/" + action)] = "vps.agent.manage"
 IDENTITY_PREFIXES = (
+    "/grafana/configure",
     "/configurations",
     "/documentation",
     "/traffic",
@@ -149,6 +152,16 @@ def authenticated(request: Request):
 
 def install_security(app, identity, store, settings, control_token):
     def authorize(request, route_path, parameters):
+        if hasattr(app.state, "grafana"):
+            if route_path in BROWSER_AUTH or route_path == TOKEN:
+                return  # The OAuth endpoints authenticate the browser or client themselves.
+            if route_path == USERINFO or route_path.startswith(DATASOURCES + "/"):
+                actor, user = app.state.grafana.oauth.authenticate(
+                    request.headers.get("authorization", "")
+                )
+                request.state.principal = actor
+                request.state.grafana_user = user
+                return
         if (request.method, route_path) in (("POST", "/api/v1/documentation/sources/{id}/ci-builds"), ("GET", "/api/v1/documentation/sources/{id}/ci-builds/{build_id}")):
             claims = app.state.documentation.authenticate_ci(parameters["id"], request.headers.get("authorization", ""))
             request.state.documentation_ci = claims

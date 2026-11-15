@@ -21,6 +21,8 @@ class Settings:
         }
     )
     public_url: str = "http://localhost:8080"
+    grafana_url: str | None = None
+    grafana_zone_name: str = "Platform observability"
     secure_cookies: bool = True
     session_seconds: int = 604800
     session_idle_seconds: int = 86400
@@ -80,6 +82,16 @@ class Settings:
         ):
             raise ValueError("Invalid PLATFORM_PUBLIC_URL")
         default_origins = public_url
+        grafana_url = e.get("PLATFORM_GRAFANA_URL", "").rstrip("/")
+        if grafana_url:
+            grafana = urlsplit(grafana_url)
+            if (
+                parsed.scheme != "https" or grafana.scheme != "https"
+                or not grafana.hostname or grafana.hostname == parsed.hostname
+                or grafana.username or grafana.password or grafana.path
+                or grafana.query or grafana.fragment or not e.get("PLATFORM_ENCRYPTION_KEY")
+            ):
+                raise ValueError("Grafana requires a distinct HTTPS origin and a shared encryption key")
         if parsed.hostname in ("localhost", "127.0.0.1"):
             default_origins += ",http://localhost:8000,http://127.0.0.1:8000"
         settings = cls(
@@ -109,6 +121,8 @@ class Settings:
                 ).split(",")
             ),
             public_url=public_url,
+            grafana_url=grafana_url or None,
+            grafana_zone_name=e.get("PLATFORM_GRAFANA_ZONE_NAME", "Platform observability"),
             secure_cookies=boolean("PLATFORM_SECURE_COOKIES", True),
             session_seconds=int(e.get("PLATFORM_SESSION_SECONDS", 604800)),
             session_idle_seconds=int(e.get("PLATFORM_SESSION_IDLE_SECONDS", 86400)),

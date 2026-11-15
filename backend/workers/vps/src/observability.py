@@ -39,6 +39,11 @@ def deploy_zone_site(store, job):
     directories.append(COLLECTOR_VOLUME)
     port = grafana_port(record["id"])
     password = store.decrypt(record["credential"])["password"]
+    grafana_url = (
+        store.config.grafana_url
+        if site == "primary" and repository.one(zone_id).name == store.config.grafana_zone_name
+        else None
+    )
     node = SimpleNamespace(instanceId=f"{zone_id}-{site}", vpsId=host["id"])
     context = SimpleNamespace(
         job={**job, "generation": record["generation"]}, check=checkpoint
@@ -56,6 +61,7 @@ def deploy_zone_site(store, job):
                 repository.signing_key(zone_id),
                 peer=peer,
                 host_id=host["id"],
+                grafana_url=grafana_url,
             ),
             "directories": directories,
             "groupWritableDirectories": [COLLECTOR_VOLUME],

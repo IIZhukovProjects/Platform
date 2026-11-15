@@ -7,6 +7,24 @@ from .installation import UI_PORT
 from .instance import poll
 
 
+def retain_platform_replicas(api, replica_ids):
+    pools = api.request("GET", "/traffic/pools")
+    pool = next((row for row in pools if row["spec"]["name"] == "Platform ingress"), None)
+    if pool is None:
+        raise ClientError("Platform ingress pool was not found")
+    spec = pool["spec"]
+    backend = next(row for row in spec["backends"] if row["id"] == "platform-ui")
+    wanted = [row for row in backend["replicas"] if row["vpsId"] in replica_ids]
+    if {row["vpsId"] for row in wanted} != set(replica_ids):
+        raise ClientError("Platform ingress does not contain the selected replicas")
+    base = "/traffic/pools/" + pool["id"]
+    if backend["replicas"] != wanted:
+        backend["replicas"] = wanted
+        api.request("PUT", base, {"revision": pool["revision"], "spec": spec})
+    for node in api.request("GET", base + "/deployments"):
+        api.wait({"data": {"id": node["operationId"]}}, "operations")
+
+
 def configure_ingress(installation, api, hosts, project, grafana):
     topology = installation.topology
     project_id = project["id"]

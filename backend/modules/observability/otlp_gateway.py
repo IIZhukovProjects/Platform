@@ -70,6 +70,8 @@ def query_target(path):
     url = urlsplit(path)
     if url.scheme or url.netloc or url.fragment:
         raise ValueError("Invalid query path")
+    if url.path.startswith("/read/grafana/"):
+        return grafana_query_target(url)
     params = parse_qsl(
         url.query, keep_blank_values=True, strict_parsing=True, max_num_fields=4
     )
@@ -133,6 +135,24 @@ def query_target(path):
             raise ValueError("Invalid log range or limit")
         return "loki", 3100, "/loki/api/v1/query_range?" + urlencode(query)
     raise ValueError("Unsupported query")
+
+
+def grafana_query_target(url):
+    _, _, _, signal, suffix = url.path.split("/", 4)
+    params = parse_qsl(url.query, keep_blank_values=True, strict_parsing=True, max_num_fields=20)
+    if signal == "prometheus" and re.fullmatch(
+        r"api/v1/(?:query(?:_range)?|series|labels|label/[a-zA-Z_][a-zA-Z0-9_]*/values|status/buildinfo)", suffix
+    ):
+        return "mimir", 9009, "/prometheus/" + suffix + "?" + urlencode(params)
+    if signal == "loki" and re.fullmatch(
+        r"loki/api/v1/(?:query(?:_range)?|series|labels|label/[a-zA-Z_][a-zA-Z0-9_]*/values|index/stats)", suffix
+    ):
+        return "loki", 3100, "/" + suffix + "?" + urlencode(params)
+    if signal == "tempo" and re.fullmatch(
+        r"api/(?:v2/)?(?:traces/[a-f0-9]{32}|search|search/tags|search/tag/[A-Za-z0-9_.:-]+/values)", suffix
+    ):
+        return "tempo", 3200, "/" + suffix + "?" + urlencode(params)
+    raise ValueError("Unsupported Grafana query")
 
 
 def issue_token(key, project_id, expires):

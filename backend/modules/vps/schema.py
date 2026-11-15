@@ -22,6 +22,7 @@ def initialize(engine):
         from importlib import import_module
 
         import_module("platform_backend.modules.identity.repository")
+        import_module("platform_backend.modules.identity.grafana")
         import_module("platform_backend.modules.network.repository")
         import_module("platform_backend.modules.projects.repository")
         import_module("platform_backend.modules.secrets.repository")
@@ -40,8 +41,12 @@ def initialize(engine):
         existing = set(connection.execute(select(versions.c.version)).scalars())
         if not existing:
             metadata.create_all(connection)
-        for version in range(1, 22):
+        for version in range(1, 23):
             if version not in existing:
+                if version == 22:
+                    from platform_backend.modules.identity.grafana import codes
+
+                    codes.create(connection, checkfirst=True)
                 if version == 21:
                     from platform_backend.modules.delivery.repository import TABLES as delivery_tables
 

@@ -262,6 +262,8 @@ class Installation:
             "PLATFORM_VPN_ENDPOINT": self.builder + ":51821",
             "PLATFORM_SECURE_COOKIES": "false" if self.topology.private else "true",
         }
+        if self.topology.grafana_domain:
+            values["PLATFORM_GRAFANA_URL"] = "https://" + self.topology.grafana_domain
         try:
             saved = self.hub.read(self.bootstrap_env)
         except FileNotFoundError:
@@ -308,6 +310,8 @@ class Installation:
                 self.configure_ingress(api, hosts, project, grafana)
             if not self.topology.private:
                 self.public_ready()
+            if self.topology.grafana_domain:
+                api.request("POST", "/grafana/configure")
             invite = api.request(
                 "POST",
                 "/invitations",
@@ -510,11 +514,40 @@ class Installation:
 
         poll("public HTTPS readiness", ready, bool, timeout=90)
 
-    def redeploy(self, state):
-        values = dict(
+    def read_config(self):
+        return dict(
             line.split("=", 1)
             for line in self.hub.read(self.config).decode().splitlines()
         )
+
+    def consolidate(self, state, removed):
+        from .installation_ingress import retain_platform_replicas
+
+        hosts = state["hostsState"]
+        with self.control(self.builder, self.read_config()["PLATFORM_CONTROL_TOKEN"]) as api:
+            if self.topology.domain:
+                retain_platform_replicas(api, [hosts[address]["id"] for address in self.topology.replicas])
+        fence = time.time_ns() // 10**9
+        for address in removed:
+            self.runtime("stop", {"host": hosts[address]["id"], "instance": self.id, "fence": fence})
+        if self.topology.hub in removed:
+            self.configure_mesh_api(hosts)
+            endpoint = hosts[self.topology.hub]["mesh"]
+            with self.hub.forward(endpoint, CONTROL_PORT) as port:
+                def mesh_ready():
+                    try:
+                        return httpx.get(f"http://127.0.0.1:{port}/readyz", timeout=5, trust_env=False).is_success
+                    except httpx.TransportError:
+                        return False
+
+                poll("private Platform relay", mesh_ready, bool, timeout=90)
+        if not self.topology.private:
+            self.public_ready()
+
+    def redeploy(self, state):
+        values = self.read_config()
+        if self.topology.grafana_domain:
+            values["PLATFORM_GRAFANA_URL"] = "https://" + self.topology.grafana_domain
         token = values["PLATFORM_CONTROL_TOKEN"]
         previous = Installation(self.topology, self.nodes, state["commit"])
         hosts = state["hostsState"]

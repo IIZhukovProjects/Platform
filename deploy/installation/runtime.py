@@ -130,7 +130,7 @@ def register_reader(values):
     )
 
 
-def apply(vps_id, instance_id, fence, bundle):
+def apply(vps_id, instance_id, fence, bundle, *, stop=False):
     store = Store(config=Settings.load())
     context = SimpleNamespace(
         job={"id": uuid4().hex, "generation": fence, "fence": 1},
@@ -138,8 +138,8 @@ def apply(vps_id, instance_id, fence, bundle):
     )
     AgentTasks(store).call(
         SimpleNamespace(vpsId=vps_id, instanceId=instance_id),
-        "apply",
-        {"files": bundle},
+        "stop" if stop else "apply",
+        {} if stop else {"files": bundle},
         context,
         "installation",
     )
@@ -153,6 +153,8 @@ def main():
         register_reader(values)
     elif values["action"] == "apply":
         apply(values["host"], values["instance"], values["fence"], values["files"])
+    elif values["action"] == "stop":
+        apply(values["host"], values["instance"], values["fence"], None, stop=True)
     else:
         raise ValueError("Unknown installer action")
 

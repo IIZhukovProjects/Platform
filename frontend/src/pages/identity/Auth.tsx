@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react'
+import { useEffect, useState, useRef } from 'react'
 import { useUnit } from 'effector-react'
 import { Link, Navigate, useLocation } from 'react-router-dom'
 import { loginFx, $session } from '../../entities/session/model'
@@ -18,6 +18,14 @@ export function AuthPage({ invite = false }: { invite?: boolean }) {
   const [error, setError] = useState<unknown>(),
     [accepted, setAccepted] = useState(false)
   const location = useLocation()
+  const grafanaResume = new URLSearchParams(location.search).get('grafanaResume')
+  const resumeGrafana =
+    grafanaResume === '/api/v1/grafana/oauth/launch' ||
+    grafanaResume?.startsWith('/api/v1/grafana/oauth/authorize?')
+  useEffect(() => {
+    if (session && !invite && resumeGrafana && grafanaResume)
+      window.location.replace(grafanaResume)
+  }, [session, invite, resumeGrafana, grafanaResume])
   const token = useRef<string | null>(null)
   // Consume only once; never persist the token or put it in query strings.
   if (invite && token.current === null) {
@@ -30,6 +38,7 @@ export function AuthPage({ invite = false }: { invite?: boolean }) {
       )
   }
   const cmd = useCommand()
+  if (session && !invite && resumeGrafana) return null
   if (session && !invite)
     return (
       <Navigate replace to={typeof location.state?.from === 'string' ? location.state.from : '/'} />
