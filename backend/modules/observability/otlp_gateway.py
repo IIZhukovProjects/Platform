@@ -29,6 +29,9 @@ ROUTES = {
 MAX_BODY = 4 * 1024 * 1024
 MAX_RESPONSE = 64 * 1024
 MAX_QUERY_RESPONSE = 2 * 1024 * 1024
+JSON = "application/json"
+PROTOBUF = "application/protobuf"
+TEXT = "text/plain"
 TOKEN = re.compile(r"v1\.([0-9a-f]{40})\.([0-9]{1,12})\.([0-9a-f]{64})")
 
 
@@ -138,6 +141,17 @@ def query_target(path):
     raise ValueError("Unsupported query")
 
 
+def query_media_type(path, accept):
+    route = urlsplit(path).path
+    if route == "/read/grafana/tempo/api/echo":
+        return TEXT
+    if any(item.strip() == PROTOBUF for item in accept.split(",")) and re.fullmatch(
+        r"/read/grafana/tempo/api/(?:v2/)?traces/[a-f0-9]{32}", route
+    ):
+        return PROTOBUF
+    return JSON
+
+
 def grafana_query_target(url):
     _, _, _, signal, suffix = url.path.split("/", 4)
     params = parse_qsl(url.query, keep_blank_values=True, strict_parsing=True, max_num_fields=20)
@@ -149,6 +163,8 @@ def grafana_query_target(url):
         r"loki/api/v1/(?:query(?:_range)?|series|labels|label/[a-zA-Z_][a-zA-Z0-9_]*/values|index/stats)", suffix
     ):
         return "loki", 3100, "/" + suffix + "?" + urlencode(params)
+    if signal == "tempo" and suffix == "api/echo" and not params:
+        return "tempo", 3200, "/api/echo"
     if signal == "tempo" and re.fullmatch(
         r"api/(?:v2/)?(?:traces/[a-f0-9]{32}|search|search/tags|search/tag/[A-Za-z0-9_.:-]+/values)", suffix
     ):
@@ -243,8 +259,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self.reply(503)
             return
         try:
-            status, payload = read_upstream(host, port, path, tenant)
-            self.reply(status, payload, content_type="application/json")
+            media_type = query_media_type(self.path, self.headers.get("Accept", ""))
+            status, payload = read_upstream(host, port, path, tenant, media_type)
+            self.reply(status, payload, content_type=media_type)
         finally:
             self.server.read_slots.release()
 
@@ -424,7 +441,7 @@ def post(host, port, path, data, headers):
         connection.close()
 
 
-def read_upstream(host, port, path, tenant):
+def read_upstream(host, port, path, tenant, media_type=JSON):
     connection = HTTPConnection(host, port, timeout=7)
     try:
         connection.request(
@@ -432,7 +449,7 @@ def read_upstream(host, port, path, tenant):
             path,
             headers={
                 "X-Scope-OrgID": tenant,
-                "Accept": "application/json",
+                "Accept": media_type,
             },
         )
         response = connection.getresponse()
@@ -440,7 +457,7 @@ def read_upstream(host, port, path, tenant):
             return (response.status if response.status in (400, 404, 422) else 503), b""
         if (
             response.getheader("Content-Type", "").split(";", 1)[0]
-            != "application/json"
+            != media_type
         ):
             return 502, b""
         data = response.read(MAX_QUERY_RESPONSE + 1)

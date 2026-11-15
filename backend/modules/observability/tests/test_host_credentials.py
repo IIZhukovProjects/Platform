@@ -58,3 +58,43 @@ def test_host_metrics_fall_back_to_the_journal_when_mimir_is_unavailable(monkeyp
     handler.do_POST()
     assert bool(appended) == queued
     assert replies == [200 if queued else status]
+
+
+def test_grafana_tempo_reads_preserve_the_negotiated_format_and_tenant(monkeypatch):
+    from threading import BoundedSemaphore
+    from time import time
+
+    key = bytes(range(32))
+    trace_path = "/read/grafana/tempo/api/v2/traces/" + "a" * 32
+    reply = []
+    handler = object.__new__(otlp_gateway.GatewayHandler)
+    handler.server = SimpleNamespace(key=key, read_slots=BoundedSemaphore(1))
+    handler.path = trace_path
+    handler.headers = Message()
+    handler.headers["Authorization"] = "Bearer " + issue_token(read_key(key), "platform", int(time()) + 30)
+    handler.reply = lambda status, body, *, content_type: reply.append((status, body, content_type))
+    payload = b"\x0a\x03\x0a\x01\x00"
+
+    class Tempo:
+        def __init__(self, host, port, *, timeout):
+            assert (host, port) == ("tempo", 3200)
+
+        def request(self, method, path, *, headers):
+            assert method == "GET"
+            assert path.rstrip("?") == trace_path.removeprefix("/read/grafana/tempo")
+            assert headers == {"X-Scope-OrgID": tenant_id("platform"), "Accept": otlp_gateway.PROTOBUF}
+
+        def getresponse(self):
+            return SimpleNamespace(
+                status=200,
+                getheader=lambda *_: otlp_gateway.PROTOBUF,
+                read=lambda limit: payload,
+            )
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(otlp_gateway, "HTTPConnection", Tempo)
+    handler.headers["Accept"] = otlp_gateway.PROTOBUF
+    handler.do_GET()
+    assert reply == [(200, payload, otlp_gateway.PROTOBUF)]

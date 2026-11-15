@@ -11,6 +11,8 @@ from platform_backend.infrastructure.http import create_http_client
 
 from .otlp_gateway import (
     INFRASTRUCTURE_SCOPE,
+    JSON,
+    query_media_type,
     MAX_QUERY_RESPONSE,
     issue_token,
     query_target,
@@ -35,7 +37,7 @@ class ProjectQueries:
         self.zones.repository.one(zone_id)
         return self.query_zone(zone_id, INFRASTRUCTURE_SCOPE, route, params)
 
-    def query_zone(self, zone_id, scope, route, params):
+    def query_zone(self, zone_id, scope, route, params, *, accept=JSON):
         path = "/read/" + route
         if params is not None:
             path += "?" + urlencode(params)
@@ -60,9 +62,12 @@ class ProjectQueries:
             raise DomainError("unavailable", "Project read gateway is not deployed")
         key = read_key(bytes.fromhex(self.zones.repository.signing_key(zone_id)))
         token = issue_token(key, scope, int(time.time()) + 30)
-        return self.fetch(endpoints, path, token, route.startswith("traces/") or "/traces/" in route)
+        return self.fetch(
+            endpoints, path, token, route.startswith("traces/") or "/traces/" in route,
+            query_media_type(path, accept),
+        )
 
-    def fetch(self, endpoints, path, token, trace):
+    def fetch(self, endpoints, path, token, trace, media_type):
         missing = 0
         with self.client_factory(timeout=10, connect_timeout=2) as client:
             for endpoint in endpoints:
@@ -72,7 +77,7 @@ class ProjectQueries:
                         endpoint + path,
                         headers={
                             "Authorization": "Bearer " + token,
-                            "Accept": "application/json",
+                            "Accept": media_type,
                         },
                     ) as response:
                         if response.status_code in (400, 413, 422):
@@ -91,6 +96,10 @@ class ProjectQueries:
                                 raise DomainError(
                                     "invalid_input", "Query response too large"
                                 )
+                        if media_type != JSON:
+                            if response.headers.get("content-type", "").split(";", 1)[0] == media_type:
+                                return bytes(data)
+                            continue
                         try:
                             parsed = json.loads(data)
                         except (ValueError, UnicodeError):

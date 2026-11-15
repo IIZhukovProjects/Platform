@@ -5,13 +5,13 @@ import binascii
 from urllib.parse import parse_qsl, urlencode
 
 from fastapi import APIRouter, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from platform_backend.common.errors import DomainError
 from platform_backend.modules.identity.grafana import FLOW
 from platform_backend.modules.observability.grafana import DATASOURCES, INFRASTRUCTURE
-from platform_backend.modules.observability.otlp_gateway import INFRASTRUCTURE_SCOPE
+from platform_backend.modules.observability.otlp_gateway import INFRASTRUCTURE_SCOPE, query_media_type
 
 BROWSER_AUTH = {FLOW + "/authorize", FLOW + "/launch"}
 TOKEN = FLOW + "/token"
@@ -104,6 +104,10 @@ def create_router(grafana, identity, queries):
                 raise DomainError("not_found", "Grafana project source is not configured for this zone")
             tenant = scope
         route = "grafana/" + signal + "/" + suffix
-        return await run_in_threadpool(queries.query_zone, zone.id, tenant, route, params)
+        accept = request.headers.get("accept", "")
+        result = await run_in_threadpool(queries.query_zone, zone.id, tenant, route, params, accept=accept)
+        if isinstance(result, bytes):
+            return Response(result, media_type=query_media_type("/read/" + route, accept))
+        return result
 
     return router
