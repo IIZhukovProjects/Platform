@@ -173,3 +173,17 @@ class Sessions:
             for session in records.all("sessions", user_id=user["id"]):
                 records.change("sessions", session["id"], revoked=True)
             record_audit(records, actor.user_id, "password.changed", user["id"])
+
+
+def check_session(identity, session_id):
+    row = identity.repository.one("sessions", id=session_id)
+    now = time.time()
+    if (
+        not row or row["revoked"] or row["expires_at"] <= now
+        or row["last_seen_at"] + identity.sessions.settings.session_idle_seconds <= now
+    ):
+        raise DomainError("unauthenticated", "Platform session expired")
+    user = identity.repository.one("users", id=row["user_id"])
+    if not user or user["status"] != "active":
+        raise DomainError("unauthenticated", "Platform session expired")
+    return principal_for(identity.repository, user, row), user, row["expires_at"]

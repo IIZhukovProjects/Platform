@@ -3,7 +3,7 @@
 from urllib.parse import urlsplit
 
 from .client import ClientError
-from .installation import UI_PORT
+from .installation import CONTROL_PORT, UI_PORT
 from .instance import poll
 
 
@@ -103,6 +103,19 @@ def configure_ingress(installation, api, hosts, project, grafana):
                 "tls": "automatic",
             }
         )
+    if topology.s3_domain:
+        service = services.get("platform-public-s3")
+        if service is None:
+            services["platform-public-s3"] = api.request("POST", base, {
+                "key": "platform-public-s3", "name": "Public S3",
+            })["id"]
+        spec["backends"].append(backend(
+            "platform-public-s3", [(hosts[host]["id"], CONTROL_PORT) for host in topology.replicas],
+        ))
+        spec["routes"].append({
+            "id": "platform-public-s3", "hostname": topology.s3_domain,
+            "pathPrefix": "/", "backendPoolId": "platform-public-s3", "tls": "automatic",
+        })
     old = next(
         (
             item
@@ -119,23 +132,72 @@ def configure_ingress(installation, api, hosts, project, grafana):
             f"/traffic/pools/{old['id']}",
             {"revision": old["revision"], "spec": spec},
         )
+    wait_for_routes(api, pool["id"])
+    return pool
+
+
+def configure_public_s3(api, topology, hosts):
+    pool = next((item for item in api.request("GET", "/traffic/pools")
+                 if item["spec"]["name"] == "Platform ingress"), None)
+    if pool is None:
+        raise ClientError("Platform ingress pool was not found")
+    spec = pool["spec"]
+    existing = next((item for item in spec["backends"] if item["id"] == "platform-ui"), None)
+    if existing is None:
+        raise ClientError("Platform UI backend was not found")
+    if any(item["hostname"] == topology.s3_domain and item["id"] != "platform-public-s3"
+           for item in spec["routes"]):
+        raise ClientError("The requested S3 domain already has an ingress route")
+    service_base = f"/applications/{existing['applicationId']}/services"
+    service = next((item for item in api.request("GET", service_base)
+                    if item["key"] == "platform-public-s3"), None)
+    if service is None:
+        service = api.request("POST", service_base, {"key": "platform-public-s3", "name": "Public S3"})
+    backend = {
+        **{key: existing[key] for key in ("projectId", "applicationId", "environmentId")},
+        "id": "platform-public-s3", "serviceId": service["id"], "algorithm": "least_conn",
+        "replicas": [
+            {"id": hosts[host]["id"] + "-platform-public-s3", "vpsId": hosts[host]["id"],
+             "port": CONTROL_PORT, "state": "ready", "weight": 1}
+            for host in topology.replicas
+        ],
+    }
+    route = {"id": "platform-public-s3", "hostname": topology.s3_domain, "backendPoolId": backend["id"],
+             "pathPrefix": "/", "tls": "automatic"}
+    changed = False
+    for key, item in (("backends", backend), ("routes", route)):
+        previous = next((row for row in spec[key] if row["id"] == item["id"]), None)
+        if previous != item:
+            spec[key] = [row for row in spec[key] if row["id"] != item["id"]] + [item]
+            changed = True
     path = f"/traffic/pools/{pool['id']}"
+    # Pool revision protects any routes installed concurrently by app delivery.
+    if changed:
+        pool = api.request("PUT", path, {"revision": pool["revision"], "spec": spec})
+    wait_for_routes(api, pool["id"], domain=topology.s3_domain)
+    return pool
+
+
+def wait_for_routes(api, pool_id, domain=None):
+    path = f"/traffic/pools/{pool_id}"
     for node in api.request("GET", path + "/deployments"):
         api.wait({"data": {"id": node["operationId"]}}, "operations")
 
     def certificates_ready(state):
-        if state["status"] in {"failed", "needs_attention"}:
+        targets = [item for item in state["domains"] if not domain or item["hostname"] == domain]
+        if state["status"] in {"failed", "needs_attention"} and (not domain or any(
+            item["status"] != "ready" for item in targets
+        )):
             raise ClientError(
                 "Ingress certificate issuance failed: " + str(state["error"])
             )
-        return all(domain["status"] == "ready" for domain in state["domains"])
+        return bool(targets) and all(item["status"] == "ready" for item in targets)
 
     poll(
-        "TLS for Platform and Grafana",
+        "Public ingress TLS",
         lambda: api.request("GET", path + "/certificates"),
         certificates_ready,
         timeout=1200,
     )
     for node in api.request("GET", path + "/deployments"):
         api.wait({"data": {"id": node["operationId"]}}, "operations")
-    return pool

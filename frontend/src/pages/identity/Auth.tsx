@@ -18,14 +18,19 @@ export function AuthPage({ invite = false }: { invite?: boolean }) {
   const [error, setError] = useState<unknown>(),
     [accepted, setAccepted] = useState(false)
   const location = useLocation()
-  const grafanaResume = new URLSearchParams(location.search).get('grafanaResume')
-  const resumeGrafana =
+  const params = new URLSearchParams(location.search)
+  const grafanaResume = params.get('grafanaResume')
+  const oidcResume = params.get('oidcResume')
+  const resume =
     grafanaResume === '/api/v1/grafana/oauth/launch' ||
     grafanaResume?.startsWith('/api/v1/grafana/oauth/authorize?')
+      ? grafanaResume
+      : oidcResume?.startsWith('/api/v1/oidc/authorize?')
+        ? oidcResume
+        : null
   useEffect(() => {
-    if (session && !invite && resumeGrafana && grafanaResume)
-      window.location.replace(grafanaResume)
-  }, [session, invite, resumeGrafana, grafanaResume])
+    if (session && !invite && resume) window.location.replace(resume)
+  }, [session, invite, resume])
   const token = useRef<string | null>(null)
   // Consume only once; never persist the token or put it in query strings.
   if (invite && token.current === null) {
@@ -38,7 +43,7 @@ export function AuthPage({ invite = false }: { invite?: boolean }) {
       )
   }
   const cmd = useCommand()
-  if (session && !invite && resumeGrafana) return null
+  if (session && !invite && resume) return null
   if (session && !invite)
     return (
       <Navigate replace to={typeof location.state?.from === 'string' ? location.state.from : '/'} />

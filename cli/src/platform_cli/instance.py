@@ -57,6 +57,7 @@ class Topology:
     acme_email: str = ""
     private: bool = False
     grafana_domain: str = ""
+    s3_domain: str = ""
 
     def __post_init__(self):
         if not NAME.fullmatch(self.name):
@@ -94,6 +95,11 @@ class Topology:
             or self.grafana_domain == self.domain
         ):
             raise ClientError("Enter a distinct public domain for Grafana")
+        if self.s3_domain and (
+            not self.domain or len(self.s3_domain) > 253 or not DOMAIN.fullmatch(self.s3_domain)
+            or self.s3_domain in (self.domain, self.grafana_domain)
+        ):
+            raise ClientError("Enter a distinct public domain for S3")
         if self.private and self.domain:
             raise ClientError("Private mode does not take a public domain")
         if self.ingress is None:
@@ -113,10 +119,10 @@ class Topology:
         ):
             raise ClientError("Enter an email address for ACME")
 
-    def validate_dns(self):
+    def validate_dns(self, *, include_s3=True):
         if not self.domain:
             return
-        for domain in filter(None, (self.domain, self.grafana_domain)):
+        for domain in filter(None, (self.domain, self.grafana_domain, self.s3_domain if include_s3 else "")):
             addresses = {
                 info[4][0] for info in socket.getaddrinfo(domain, None, socket.AF_INET)
             }
@@ -432,6 +438,7 @@ def add_commands(sub):
         command = actions.add_parser(action)
         command.add_argument("name")
         command.add_argument("--repo", type=Path, default=Path.cwd())
+        command.add_argument("--s3-domain", help="Dedicated HTTPS origin for public S3 objects")
         command.add_argument(
             "--commit", help="Git ref or SHA. Default: fetch origin main."
         )
@@ -495,7 +502,10 @@ def run_instance(args, path, directory):
             host: getpass.getpass(f"root password for {host}: ")
             for host in topology.hosts
         }
-    topology.validate_dns()
+    if getattr(args, "s3_domain", None):
+        topology.s3_domain = args.s3_domain.strip().lower().rstrip(".")
+        topology.__post_init__()
+    topology.validate_dns(include_s3=args.action == "install" or bool(getattr(args, "s3_domain", None)))
     if args.action == "attach-standby":
         from .installation import Installation
         from .postgres_standby import attach
@@ -532,6 +542,13 @@ def run_instance(args, path, directory):
                 installation.consolidate(state, removed)
                 state["replicas"] = topology.replicas
             state["commit"] = sha
+            state["s3_domain"] = topology.s3_domain
             private_write(path, json.dumps(state, indent=2) + "\n")
+            if topology.s3_domain:
+                from .installation_ingress import configure_public_s3
+
+                token = installation.read_config()["PLATFORM_CONTROL_TOKEN"]
+                with installation.control(topology.replicas[0], token) as api:
+                    configure_public_s3(api, topology, state["hostsState"])
     print(f"{topology.name} {sha} {topology.url}")
     return 0

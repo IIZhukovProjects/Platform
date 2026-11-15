@@ -209,6 +209,8 @@ class DataService:
             return self._public(principal, resource)
 
     def update(self, principal, kind, id, revision, changes):
+        if kind == "resources" and "publicRead" in changes and not principal.admin:
+            raise DomainError("forbidden", "Only an administrator can publish a bucket")
         if kind == "resources" and "platformInternal" in changes:
             if not principal.admin:
                 raise DomainError("forbidden", "Only an administrator can protect internal data")
@@ -254,8 +256,19 @@ class DataService:
                 }
             )
             if kind == "resources":
+                if entity.publicRead and "readConnectionId" in changes and not principal.admin:
+                    raise DomainError("forbidden", "Only an administrator can change a public bucket connection")
+                if updated.publicRead and (
+                    updated.kind != "s3-bucket" or updated.platformInternal or not updated.readConnectionId
+                ):
+                    raise DomainError("invalid_input", "Public reading requires an S3 bucket with a read connection")
                 self._connections(records, updated)
             if kind == "connections":
+                if not principal.admin and any(
+                    item.status != "archived" and item.publicRead
+                    for item in records.resources_using_read_connection(id)
+                ):
+                    raise DomainError("forbidden", "Only an administrator can change a public bucket connection")
                 updated = updated.model_copy(
                     update={"status": "unchecked", "lastCheckedAt": None}
                 )

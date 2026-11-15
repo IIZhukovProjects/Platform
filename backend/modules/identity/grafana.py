@@ -12,7 +12,7 @@ from sqlalchemy import Column, Float, ForeignKey, String, Table, delete, insert
 from platform_backend.common.errors import DomainError
 from platform_backend.infrastructure.database import metadata
 
-from .access import principal_for
+from .sessions import check_session
 from .passwords import token_hash
 from .repository import sessions
 
@@ -35,20 +35,6 @@ codes = Table(
 
 def derive(secret, purpose):
     return hmac.digest(secret.encode(), ("grafana-oauth-v1:" + purpose).encode(), "sha256")
-
-
-def check_session(identity, session_id):
-    row = identity.repository.one("sessions", id=session_id)
-    now = time.time()
-    if (
-        not row or row["revoked"] or row["expires_at"] <= now
-        or row["last_seen_at"] + identity.sessions.settings.session_idle_seconds <= now
-    ):
-        raise DomainError("unauthenticated", "Platform session expired")
-    user = identity.repository.one("users", id=row["user_id"])
-    if not user or user["status"] != "active":
-        raise DomainError("unauthenticated", "Platform session expired")
-    return principal_for(identity.repository, user, row), user, row["expires_at"]
 
 
 class GrafanaOAuth:

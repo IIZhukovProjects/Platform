@@ -82,6 +82,7 @@ class EditResource(Model):
     readConnectionId: Id | None = None
     writeConnectionId: Id | None = None
     platformInternal: Literal[True] | None = None
+    publicRead: bool | None = None
 
 
 class Introspection(Model):

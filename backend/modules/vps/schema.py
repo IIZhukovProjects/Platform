@@ -23,6 +23,7 @@ def initialize(engine):
 
         import_module("platform_backend.modules.identity.repository")
         import_module("platform_backend.modules.identity.grafana")
+        import_module("platform_backend.modules.identity.oidc")
         import_module("platform_backend.modules.network.repository")
         import_module("platform_backend.modules.projects.repository")
         import_module("platform_backend.modules.secrets.repository")
@@ -44,8 +45,12 @@ def initialize(engine):
         existing = set(connection.execute(select(versions.c.version)).scalars())
         if not existing:
             metadata.create_all(connection)
-        for version in range(1, 25):
+        for version in range(1, 26):
             if version not in existing:
+                if version == 25:
+                    from platform_backend.modules.identity.oidc import TABLES as oidc_tables
+
+                    metadata.create_all(connection, tables=oidc_tables)
                 if version == 24:
                     contexts.create(connection, checkfirst=True)
                 if version == 23:

@@ -22,11 +22,12 @@ import {
   Empty,
 } from '../../shared/ui'
 
-const accessTabs: [string, string][] = [
+export const accessTabs: [string, string][] = [
   ['/users', 'Пользователи'],
   ['/invitations', 'Приглашения'],
   ['/roles', 'Роли'],
   ['/memberships', 'Назначения'],
+  ['/oidc-clients', 'OIDC-клиенты'],
 ]
 function ScopeFields({
   roles,
@@ -215,7 +216,9 @@ export function AccessPage({
           )
         }
       />
-      <Tabs items={accessTabs} />
+      <Tabs items={accessTabs.filter(([path]) =>
+        path !== '/oidc-clients' || session?.user.platformRole === 'administrator'
+      )} />
       {!visible ? (
         <Empty>Недостаточно прав для просмотра этого раздела.</Empty>
       ) : (

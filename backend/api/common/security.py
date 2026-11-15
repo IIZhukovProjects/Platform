@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from fastapi import Request
 from platform_backend.api.auth.grafana import BROWSER_AUTH, TOKEN, USERINFO
+from platform_backend.api.auth.oidc import CLIENTS as OIDC_CLIENTS, PUBLIC_ROUTES as OIDC_ROUTES
 from platform_backend.modules.observability.grafana import DATASOURCES
 from platform_backend.api.dynamic_config.routers import RUNTIME_PATH
 from fastapi.responses import JSONResponse
@@ -87,6 +88,7 @@ IDENTITY_PREFIXES = (
     "/documentation",
     "/traffic",
     "/users",
+    OIDC_CLIENTS.removeprefix("/api/v1"),
     "/roles",
     "/permissions",
     "/memberships",
@@ -152,6 +154,8 @@ def authenticated(request: Request):
 
 def install_security(app, identity, store, settings, control_token):
     def authorize(request, route_path, parameters):
+        if route_path in OIDC_ROUTES:
+            return  # These endpoints enforce cookie, client or bearer authentication in their handlers.
         if hasattr(app.state, "grafana"):
             if route_path in BROWSER_AUTH or route_path == TOKEN:
                 return  # The OAuth endpoints authenticate the browser or client themselves.

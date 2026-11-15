@@ -19,6 +19,7 @@ import { ApplicationPage } from '../pages/catalog/Application'
 import { AuthPage } from '../pages/identity/Auth'
 import { ProfilePage } from '../pages/identity/Profile'
 import { AccessPage } from '../pages/identity/Access'
+import { OIDCClientsPage } from '../pages/identity/OIDCClients'
 import { VpsListPage, AddVpsPage } from '../pages/vps/List'
 import { VpsDetailPage } from '../pages/vps/Detail'
 import { OperationsPage, OperationPage } from '../pages/operations/Operations'
@@ -106,6 +107,7 @@ export function App() {
                 <Route path="vps/:id" element={<VpsDetailPage />} />
                 <Route path="vps/:id/:tab" element={<VpsDetailPage />} />
                 <Route path="profile" element={<ProfilePage />} />
+                <Route path="oidc-clients" element={<OIDCClientsPage />} />
                 {(['users', 'invitations', 'roles', 'memberships'] as const).map((section) => (
                   <Route
                     path={section}

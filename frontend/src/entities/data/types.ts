@@ -23,6 +23,7 @@ export interface DataResource extends Entity {
   status: string
   readConnectionId: string | null
   writeConnectionId: string | null
+  publicRead?: boolean
   allowedActions: string[]
 }
 export interface BackupTarget extends Entity {

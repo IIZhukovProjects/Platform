@@ -22,6 +22,7 @@ class Settings:
     )
     public_url: str = "http://localhost:8080"
     grafana_url: str | None = None
+    public_s3_host: str | None = None
     grafana_zone_name: str = "Platform observability"
     secure_cookies: bool = True
     session_seconds: int = 604800
@@ -94,6 +95,7 @@ class Settings:
                 raise ValueError("Grafana requires a distinct HTTPS origin and a shared encryption key")
         if parsed.hostname in ("localhost", "127.0.0.1"):
             default_origins += ",http://localhost:8000,http://127.0.0.1:8000"
+        public_s3_host = e.get("PLATFORM_PUBLIC_S3_HOST", "").strip().lower() or None
         settings = cls(
             documentation_s3_endpoint=e.get("PLATFORM_DOCUMENTATION_S3_ENDPOINT") or None,
             documentation_s3_bucket=e.get("PLATFORM_DOCUMENTATION_S3_BUCKET") or None,
@@ -122,6 +124,7 @@ class Settings:
             ),
             public_url=public_url,
             grafana_url=grafana_url or None,
+            public_s3_host=public_s3_host,
             grafana_zone_name=e.get("PLATFORM_GRAFANA_ZONE_NAME", "Platform observability"),
             secure_cookies=boolean("PLATFORM_SECURE_COOKIES", True),
             session_seconds=int(e.get("PLATFORM_SESSION_SECONDS", 604800)),
@@ -163,6 +166,13 @@ class Settings:
             raise ValueError("GitHub App and installation IDs must be positive integers")
         import ipaddress
         import re
+        if public_s3_host and (
+            parsed.scheme != "https" or public_s3_host in (parsed.hostname, urlsplit(grafana_url).hostname)
+            or "." not in public_s3_host or len(public_s3_host) > 253
+            or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part)
+                   for part in public_s3_host.split("."))
+        ):
+            raise ValueError("Public S3 requires a distinct HTTPS hostname")
         pool = ipaddress.ip_network(settings.vpn_cidr)
         address = ipaddress.ip_address(settings.vpn_address)
         if pool.version != 4 or not pool.is_private or not 24 <= pool.prefixlen <= 28 or address not in pool.hosts():

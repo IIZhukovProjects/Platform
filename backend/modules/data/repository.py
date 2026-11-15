@@ -142,6 +142,10 @@ class Records:
             ).scalars()
         ]
 
+    def resources_using_read_connection(self, connection_id):
+        query = select(resources.c.payload).where(resources.c.read_connection_id == connection_id)
+        return [Resource.model_validate_json(value) for value in self.connection.scalars(query)]
+
     def one(self, kind, identifier):
         table, model = ENTITIES[kind]
         p = self.connection.execute(
@@ -301,6 +305,25 @@ class Records:
 class DataRepository:
     def __init__(self, engine):
         self.engine = engine
+
+    def public_s3_connection(self, connection_id, bucket):
+        with self.engine.connect() as conn:
+            records = Records(conn)
+            public = next((
+                item for item in records.resources_using_read_connection(connection_id)
+                if item.name == bucket and item.kind == "s3-bucket" and item.publicRead
+                and not item.platformInternal and item.status == "registered"
+            ), None)
+            if public:
+                connection = records.one("connections", connection_id)
+                cluster = records.one("clusters", public.clusterId)
+                if (
+                    cluster.kind == "s3" and cluster.phase != "archived"
+                    and connection.clusterId == cluster.id and connection.purpose == "browsing-read"
+                    and connection.database == bucket
+                ):
+                    return connection
+        raise DomainError("not_found", "Public object not found")
 
     @contextmanager
     def transaction(self):

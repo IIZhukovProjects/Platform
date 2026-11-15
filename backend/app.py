@@ -81,6 +81,12 @@ def create_app(
         host_key_inspector=host_key_inspector,
     )
     app.router.routes.extend(auth_router(identity, settings).routes)
+    from .api.auth.oidc import create_router as oidc_router
+    from .modules.identity.oidc import ApplicationOIDC
+
+    app.router.routes.extend(oidc_router(
+        ApplicationOIDC(database, identity, settings.public_url), settings.public_url,
+    ).routes)
     app.router.routes.extend(users_router(identity).routes)
     projects = ProjectService(
         ProjectRepository(database.engine),
@@ -167,6 +173,17 @@ def create_app(
         app.state.observability_workloads, app.state.traffic,
     )
     app.router.routes.extend(delivery_router(app.state.delivery).routes)
+    if settings.public_s3_host:
+        from .api.data.public_s3 import install as install_public_objects
+        from .infrastructure.data.public_s3 import PublicObjects
+        from .modules.identity.permissions import Principal
+
+        reader = Principal("service:public-objects", True)
+        install_public_objects(
+            app, PublicObjects(data.repository, lambda ref: secrets.reveal(reader, ref)["value"],
+                               settings.data_allowed_networks),
+            settings.public_s3_host,
+        )
     install_domain_errors(app)
     install_security(app, identity, database, settings, token or settings.control_token)
 

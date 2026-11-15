@@ -150,7 +150,9 @@ export function Shell() {
             <span>
               {location.pathname.startsWith('/profile')
                 ? 'Профиль'
-                : ['/roles', '/memberships', '/invitations'].includes(location.pathname)
+                : ['/roles', '/memberships', '/invitations', '/oidc-clients'].includes(
+                      location.pathname,
+                    )
                   ? 'Пользователи'
                   : (navigation.find((n) => n.to !== '/' && location.pathname.startsWith(n.to))
                       ?.label ?? 'Обзор')}

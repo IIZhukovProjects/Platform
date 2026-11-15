@@ -102,6 +102,7 @@ class Resource(Entity):
     readConnectionId: Id | None = None
     writeConnectionId: Id | None = None
     platformInternal: bool = False
+    publicRead: bool = False
     bindings: list[Scope] = Field(default_factory=list)
     allowedActions: list[str] = Field(default_factory=list)
 

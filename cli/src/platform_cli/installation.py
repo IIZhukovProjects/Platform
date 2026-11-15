@@ -264,6 +264,8 @@ class Installation:
         }
         if self.topology.grafana_domain:
             values["PLATFORM_GRAFANA_URL"] = "https://" + self.topology.grafana_domain
+        if self.topology.s3_domain:
+            values["PLATFORM_PUBLIC_S3_HOST"] = self.topology.s3_domain
         try:
             saved = self.hub.read(self.bootstrap_env)
         except FileNotFoundError:
@@ -549,6 +551,8 @@ class Installation:
         values = self.read_config()
         if self.topology.grafana_domain:
             values["PLATFORM_GRAFANA_URL"] = "https://" + self.topology.grafana_domain
+        if self.topology.s3_domain:
+            values["PLATFORM_PUBLIC_S3_HOST"] = self.topology.s3_domain
         token = values["PLATFORM_CONTROL_TOKEN"]
         previous = Installation(self.topology, self.nodes, state["commit"])
         hosts = state["hostsState"]

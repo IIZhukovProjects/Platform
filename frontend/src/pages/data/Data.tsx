@@ -197,6 +197,8 @@ function ClusterCard({ id, tab }: { id: string; tab: string }) {
 function Resources({ clusterId }: { clusterId: string }) {
   const resource = useResource<DataResource[]>(dataPath('data-clusters', clusterId) + '/resources')
   const [selected, setSelected] = useState<string>()
+  const session = useUnit($session)
+  const publish = useCommand()
   const current = resource.data?.find((row) => row.id === selected)
   if (current)
     return (
@@ -206,16 +208,44 @@ function Resources({ clusterId }: { clusterId: string }) {
     <>
       <Panel title="Ресурсы кластера">
         <ErrorNotice error={resource.error} retry={resource.reload} />
+        <ErrorNotice error={publish.error} />
         {!resource.data && resource.loading ? (
           <Busy />
         ) : (
           !resource.error && (
             <Table
-              heads={['Название', 'Тип', 'Статус', '']}
+              heads={['Название', 'Тип', 'Статус', 'Публичное чтение', '']}
               rows={(resource.data ?? []).map((row) => [
                 row.name,
                 row.kind,
                 row.status,
+                row.kind === 's3-bucket' && row.status !== 'archived' ? (
+                  session?.user.platformRole === 'administrator' && row.readConnectionId ? (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={publish.busy}
+                      onClick={async () => {
+                        if (
+                          await publish.run(dataPath('data-resources', row.id), {
+                            method: 'PATCH',
+                            revision: row.revision,
+                            body: { publicRead: !row.publicRead },
+                          })
+                        )
+                          resource.reload()
+                      }}
+                    >
+                      {row.publicRead ? 'Закрыть публичное чтение' : 'Открыть чтение всего бакета'}
+                    </button>
+                  ) : row.publicRead ? (
+                    'Открыто'
+                  ) : (
+                    'Закрыто'
+                  )
+                ) : (
+                  '—'
+                ),
                 row.status !== 'archived' &&
                   row.allowedActions.some((right) =>
                     ['data.content.read', 'data.sql.read', 'data.sql.write'].includes(right),
