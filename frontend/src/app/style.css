@@ -706,9 +706,6 @@ form {
   .catalog-repo-controls {
     padding: 14px;
   }
-  .catalog-editor {
-    display: none !important;
-  }
   .catalog-description {
     font-size: 11px;
   }
