@@ -59,7 +59,8 @@ GRAFANA_TENANT_BUNDLE_VERSION = 7
 HOST_METRIC_LABELS_VERSION = 8
 SIGNAL_REPLAY_VERSION = 9
 GRAFANA_SQLITE_VERSION = 10
-BUNDLE_VERSION = GRAFANA_SQLITE_VERSION
+BOUNDED_RESOURCE_VERSION = 11
+BUNDLE_VERSION = BOUNDED_RESOURCE_VERSION
 
 
 def ingestion_port(deployment_id):
@@ -182,6 +183,13 @@ class ZoneRepository:
             query = query.where(deployments.c.zone_id == zone_id)
         with self.engine.connect() as connection:
             return [dict(row) for row in connection.execute(query).mappings()]
+
+    def applied_version(self, row, job):
+        if not job or job["status"] != "succeeded":
+            job = self.store.last_successful_job(
+                row["host_id"], "observability.deploy", f"{row['zone_id']}:{row['site']}:"
+            )
+        return json.loads(job["result"]).get("bundleVersion", 0) if job else 0
 
     def create(self, zone, placements):
         from sqlalchemy.exc import IntegrityError

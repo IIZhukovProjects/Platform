@@ -100,11 +100,12 @@ class ZoneService:
     def _deployment(self, row, config=None):
         job = self.job_lookup(row["job_id"])
         status = job["status"] if job else "needs_attention"
+        version = self.repository.applied_version(row, job)
         name = (
             published_site_name(
                 row, config if config is not None else self.repository.store.network()
             )
-            if status == "succeeded"
+            if version
             else None
         )
         return ZoneDeployment(
@@ -115,14 +116,12 @@ class ZoneService:
             status=status,
             otlpUrl=(
                 f"http://{row['mesh_ip']}:{ingestion_port(row['id'])}"
-                if status == "succeeded"
-                and json.loads(job["result"]).get("bundleVersion", 0)
-                >= INGEST_BUNDLE_VERSION
+                if version >= INGEST_BUNDLE_VERSION
                 else None
             ),
             grafanaUrl=(
                 f"http://{row['mesh_ip']}:{grafana_port(row['id'])}"
-                if status == "succeeded"
+                if version
                 else None
             ),
         )

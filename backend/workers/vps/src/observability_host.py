@@ -52,12 +52,7 @@ def configure_host_collector(store, job):
     endpoint = None
     for site in zones.deployment_records(record["zone_id"]):
         operation = store.get_job(site["job_id"])
-        if (
-            operation
-            and operation["status"] == "succeeded"
-            and json.loads(operation["result"]).get("bundleVersion", 0)
-            >= INGEST_BUNDLE_VERSION
-        ):
+        if zones.applied_version(site, operation) >= INGEST_BUNDLE_VERSION:
             try:
                 gateway, _ = active_host(store, site["host_id"])
             except DomainError:

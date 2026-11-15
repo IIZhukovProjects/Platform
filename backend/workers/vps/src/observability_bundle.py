@@ -18,6 +18,13 @@ SERVICES = frozenset(
 
 
 JOURNAL_VOLUME = "volume-otlp-journal"
+SERVICE_MEMORY = {
+    "grafana": 384,
+    "prometheus": 192,
+    "loki": 512,
+    "tempo": 512,
+    "mimir": 640,
+}
 
 
 def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id=None):
@@ -131,12 +138,17 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
             REPLICA_PORT=str(peer[1]),
             OTLP_JOURNAL_PATH="/journal/receipts.sqlite",
         )
-    for service in services.values():
+    for name, service in services.items():
         service["restart"] = "unless-stopped"
         # The agent installs bundle files as UID 999 with mode 0600.
         service["user"] = "999:999"
         service["security_opt"] = ["no-new-privileges:true"]
         service["cap_drop"] = ["ALL"]
+        service["logging"] = {"driver": "local"}
+        if name in SERVICE_MEMORY:
+            memory = SERVICE_MEMORY[name]
+            service["mem_limit"] = f"{memory}m"
+            service.setdefault("environment", {})["GOMEMLIMIT"] = f"{memory * 4 // 5}MiB"
     collector_config = None
     if host_id is not None:
         from .observability_collector import render_collector

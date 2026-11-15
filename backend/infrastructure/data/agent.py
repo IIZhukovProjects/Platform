@@ -43,9 +43,20 @@ class AgentTasks:
             "payload": json.dumps(payload),
         }
         client = self.client(node.vpsId)
+
+        def send(method, path, *body):
+            for delay in (1, 2, 4, None):
+                context.check()
+                try:
+                    return client.request(method, path, *body)
+                except httpx.TransportError:
+                    if delay is None:
+                        raise
+                    time.sleep(delay)
+
         try:
             try:
-                capabilities = client.request("GET", "/v1/data/capabilities")
+                capabilities = send("GET", "/v1/data/capabilities")
             except Exception as exc:
                 if getattr(exc, "status_code", None) == 404:
                     raise DomainError(
@@ -61,7 +72,7 @@ class AgentTasks:
                 raise DomainError(
                     "unavailable", "Upgrade the VPS agent to enable " + feature
                 )
-            data = client.request("POST", "/v1/data/tasks", request)
+            data = send("POST", "/v1/data/tasks", request)
             deadline = time.monotonic() + 7200
             while data["status"] in ("queued", "running"):
                 context.check()
@@ -70,7 +81,7 @@ class AgentTasks:
                         "unavailable", "Agent data task timed out; inspect before retry"
                     )
                 time.sleep(1 if feature == "delivery-v1" else 0.3)
-                data = client.request("GET", "/v1/data/tasks/" + identity)
+                data = send("GET", "/v1/data/tasks/" + identity)
             if data["status"] != "succeeded":
                 code = data.get("result", {}).get("errorCode")
                 if code in {

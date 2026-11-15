@@ -132,6 +132,9 @@ def render_collector(key, host_id, address, otlp_port, health_port):
         "read_only": True,
         "mem_limit": "256m",
         "pids_limit": 64,
+        # The filelog receiver reads Docker JSON logs. Keep collector diagnostics
+        # accessible through Docker without feeding its retry logs back into itself.
+        "logging": {"driver": "local"},
         "security_opt": ["no-new-privileges:true"],
         "restart": "unless-stopped",
     }

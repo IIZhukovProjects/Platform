@@ -47,12 +47,7 @@ class ProjectQueries:
         endpoints = []
         for row in records:
             job = self.zones.job_lookup(row["job_id"])
-            if (
-                job
-                and job["status"] == "succeeded"
-                and json.loads(job["result"]).get("bundleVersion", 0)
-                >= READ_BUNDLE_VERSION
-            ):
+            if self.zones.repository.applied_version(row, job) >= READ_BUNDLE_VERSION:
                 address = IPv4Address(row["mesh_ip"])
                 if (
                     address.is_private

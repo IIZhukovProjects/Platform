@@ -431,11 +431,14 @@ if __name__ == "__main__":
     peer = (peer_host, int(os.environ["REPLICA_PORT"])) if peer_host else None
     journal = Journal(os.environ["OTLP_JOURNAL_PATH"])
     stop = Event()
-    for route in ROUTES:
-        Thread(target=journal.run, args=(route, forward, stop), daemon=True).start()
-    try:
-        GatewayServer(
-            ("0.0.0.0", 4318), signing_key, journal=journal, peer=peer
-        ).serve_forever()
-    finally:
-        stop.set()
+    # Keep a connection open so short-lived request connections do not trigger
+    # a checkpoint on every last SQLite close.
+    with journal.connection(), GatewayServer(
+        ("0.0.0.0", 4318), signing_key, journal=journal, peer=peer
+    ) as server:
+        for route in ROUTES:
+            Thread(target=journal.run, args=(route, forward, stop), daemon=True).start()
+        try:
+            server.serve_forever()
+        finally:
+            stop.set()

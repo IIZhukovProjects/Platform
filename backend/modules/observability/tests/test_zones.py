@@ -141,6 +141,16 @@ def test_zone_placement_and_exclusive_assignment():
         from platform_backend.modules.observability.repository import ZoneRepository
 
         zone_repo = ZoneRepository(app.state.mock_runtime.store)
+        # A retry must not revoke live collectors' access to the already applied site.
+        records = zone_repo.deployment_records(zone["id"])
+        with zone_repo.engine.begin() as connection:
+            for row in records:
+                zone_repo._enqueue(
+                    connection, row["id"], row["host_id"], zone["id"], row["site"], 2
+                )
+        current = admin.post(runtime)
+        assert current.status_code == 200, current.text
+        assert current.json()["fallbackEndpoints"] == config["fallbackEndpoints"]
         assert authenticate(
             bytes.fromhex(zone_repo.signing_key(zone["id"])), header
         ) == tenant_id("lectify")

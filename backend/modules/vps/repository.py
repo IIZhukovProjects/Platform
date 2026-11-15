@@ -251,6 +251,18 @@ class Store:
             row = c.execute(select(jobs).where(jobs.c.id == ident)).mappings().first()
         return dict(row) if row else None
 
+    def last_successful_job(self, host_id, kind, idempotency_prefix):
+        scope = f"{host_id}:{kind}:{idempotency_prefix}"
+        query = select(jobs).where(
+            jobs.c.host_id == host_id,
+            jobs.c.kind == kind,
+            jobs.c.status == "succeeded",
+            jobs.c.idempotency.startswith(scope, autoescape=True),
+        ).order_by(jobs.c.created_at.desc(), jobs.c.id.desc()).limit(1)
+        with self.engine.connect() as connection:
+            row = connection.execute(query).mappings().first()
+        return dict(row) if row else None
+
     def has_pending_job(self, host_id, kind):
         with self.engine.connect() as connection:
             return connection.execute(
