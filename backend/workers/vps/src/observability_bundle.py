@@ -198,11 +198,20 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
             ],
         },
         "prometheus.json": {
-            "global": {"scrape_interval": "15s"},
+            "global": {"scrape_interval": "60s"},
+            "remote_write": [{
+                "url": "http://mimir:9009/api/v1/push",
+                "headers": {"X-Scope-OrgID": infrastructure_tenant},
+            }],
             "scrape_configs": [
                 {
                     "job_name": service,
                     "static_configs": [{"targets": [target]}],
+                    "metric_relabel_configs": [{
+                        "source_labels": ["__name__"],
+                        "regex": "process_cpu_seconds_total|process_resident_memory_bytes",
+                        "action": "keep",
+                    }],
                 }
                 for service, target in (
                     ("prometheus", "prometheus:9090"),
@@ -234,6 +243,11 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
                 "compactor_blocks_retention_period": "720h",
                 "out_of_order_time_window": "2h",
                 "promote_otel_resource_attributes": "platform.vps.id",
+                "metric_relabel_configs": [{
+                    "source_labels": ["__name__"],
+                    "regex": "(service_operation_duration(_seconds)?|storage_s3_object_size(_bytes)?)_(bucket|count|sum)",
+                    "action": "drop",
+                }],
             },
             "usage_stats": {"enabled": False},
         },
@@ -304,6 +318,25 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
                 for name in ("Prometheus", "VPS metrics", "Loki", "Tempo")
             ],
         }
+    else:
+        from platform_backend.modules.observability.dashboards import INFRASTRUCTURE_DASHBOARDS
+
+        grafana_volumes = services["grafana"]["volumes"]
+        grafana_volumes.append(mounted("dashboard-provider.json", "/etc/grafana/provisioning/dashboards/platform.yaml"))
+        configs["dashboard-provider.json"] = {
+            "apiVersion": 1,
+            "providers": [{
+                "name": "Platform", "type": "file", "folder": "Платформа",
+                "allowUiUpdates": False, "options": {"path": "/platform-dashboards"},
+            }],
+        }
+        for dashboard in INFRASTRUCTURE_DASHBOARDS:
+            filename = dashboard["uid"] + ".json"
+            configs[filename] = {**dashboard, "panels": [
+                {**panel, "datasource": {"type": "prometheus", "uid": "infrastructure-mimir"}}
+                for panel in dashboard["panels"]
+            ]}
+            grafana_volumes.append(mounted(filename, "/platform-dashboards/" + filename))
     return {
         **{name: json.dumps(config) for name, config in configs.items()},
         **({"collector.json": collector_config} if collector_config else {}),

@@ -1,3 +1,4 @@
+import { MetricChart } from '../../shared/ui/Metrics'
 import { useState } from 'react'
 import { useUnit } from 'effector-react'
 import { $session, allows } from '../../entities/session/model'
@@ -29,8 +30,6 @@ import {
   Table,
   JsonView,
   date,
-  percent,
-  bytes,
   Empty,
 } from '../../shared/ui'
 
@@ -408,60 +407,6 @@ export function MetricsPage({ host }: { host: Vps }) {
         <Empty>Нет измерений за выбранный период.</Empty>
       )}
     </>
-  )
-}
-function MetricChart({ series: s }: { series: MetricSeries }) {
-  const points = s.points as unknown as [string, number | null][],
-    valid = points.filter((p): p is [string, number] => p[1] !== null),
-    max = s.unit === 'ratio' ? 1 : Math.max(...valid.map((p) => p[1]), 1) * 1.1
-  const first = valid[0],
-    last = valid.at(-1),
-    timeStart = points[0] ? Date.parse(points[0][0]) : 0,
-    timeEnd = points.at(-1) ? Date.parse(points.at(-1)![0]) : 1
-  const segments: string[] = []
-  let segment = ''
-  for (const [timestamp, value] of points) {
-    if (value === null) {
-      if (segment) segments.push(segment)
-      segment = ''
-      continue
-    }
-    const x = ((Date.parse(timestamp) - timeStart) / Math.max(timeEnd - timeStart, 1)) * 300,
-      y = 90 - (value / max) * 80
-    segment += (segment ? ' L' : 'M') + x.toFixed(2) + ',' + y.toFixed(2)
-  }
-  if (segment) segments.push(segment)
-  const names: Record<string, string> = {
-    cpu_usage_ratio: 'CPU',
-    memory_used_bytes: 'RAM',
-    disk_used_bytes: 'Диск',
-  }
-  return (
-    <Panel title={names[s.metric] ?? s.metric}>
-      <div className="chart">
-        <div className="chart-value">
-          {last ? (s.unit === 'ratio' ? percent(last[1]) : bytes(last[1])) : '—'}
-        </div>
-        {valid.length ? (
-          <svg
-            viewBox="0 0 300 100"
-            preserveAspectRatio="none"
-            role="img"
-            aria-label={names[s.metric] ?? s.metric}
-          >
-            {segments.map((d, i) => (
-              <path key={i} d={d} stroke="#7498df" fill="none" vectorEffect="non-scaling-stroke" />
-            ))}
-          </svg>
-        ) : (
-          <Empty>{String(s.missingReason ?? 'Нет измерений')}</Empty>
-        )}
-        <div className="chart-bottom">
-          <span>{first ? date(first[0]) : '—'}</span>
-          <span>{last ? date(last[0]) : '—'}</span>
-        </div>
-      </div>
-    </Panel>
   )
 }
 export function ProjectsPage({ host }: { host: Vps }) {

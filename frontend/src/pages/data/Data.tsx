@@ -1,3 +1,4 @@
+import { ResourceMetrics } from '../../shared/ui/Metrics'
 import { useState } from 'react'
 import { useNavigate, useParams, Link } from 'react-router-dom'
 import { useUnit } from 'effector-react'
@@ -122,6 +123,7 @@ function ClusterCard({ id, tab }: { id: string; tab: string }) {
           [`/data/${encodeURIComponent(id)}`, 'Бэкапы'],
           [`/data/${encodeURIComponent(id)}/resources`, 'Ресурсы'],
           [`/data/${encodeURIComponent(id)}/settings`, 'Настройки'],
+          [`/data/${encodeURIComponent(id)}/metrics`, 'Метрики'],
         ]}
       />
       {!tab &&
@@ -182,7 +184,8 @@ function ClusterCard({ id, tab }: { id: string; tab: string }) {
         </>
       )}
       {tab === 'resources' && <Resources clusterId={id} />}
-      {tab && !['resources', 'settings'].includes(tab) && (
+      {tab === 'metrics' && <ResourceMetrics path={path + '/prometheus-metrics'} />}
+      {tab && !['resources', 'settings', 'metrics'].includes(tab) && (
         <Panel>
           <p className="empty">Раздел не найден.</p>
         </Panel>

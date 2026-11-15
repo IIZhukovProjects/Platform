@@ -61,6 +61,10 @@ def install_routes(app, auth, runtime):
                 )
                 if response["state"] == "degraded":
                     response["errorCode"] = "PUBLIC_PROXY_VERSION_MISMATCH"
+                try:
+                    response["metrics"] = manager.counters(pool_id)
+                except (RuntimeError, ValueError, IndexError):
+                    pass  # An older Nginx configuration remains valid without metrics.
         except RuntimeError:
             response.update(state="unavailable", errorCode="PUBLIC_PROXY_PROBE_FAILED")
         return response

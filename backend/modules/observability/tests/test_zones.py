@@ -110,7 +110,9 @@ def test_zone_placement_and_exclusive_assignment():
             admin.put(assignment, json={"zoneId": other.json()["id"]}).status_code
             == 409
         )
-        assert viewer.get(assignment).json() == {"projectId": "lectify", **body}
+        assert viewer.get(assignment).json() == {
+            "projectId": "lectify", **body, "zoneName": "Production", "grafanaPublicUrl": None,
+        }
         repository = app.state.projects.repository
         applications = repository.all("applications", project_id="lectify")
         application = next(item for item in applications if item.name == "Lectify")

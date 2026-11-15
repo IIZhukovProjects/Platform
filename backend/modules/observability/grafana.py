@@ -7,10 +7,12 @@ from platform_backend.common.errors import DomainError
 from platform_backend.infrastructure.http import create_http_client
 from platform_backend.modules.identity.grafana import CLIENT_ID, FLOW
 from platform_backend.modules.identity.permissions import Principal
+from .dashboards import INFRASTRUCTURE_DASHBOARDS, PROJECT_DASHBOARD
 
 SYSTEM = Principal("service:grafana", True)
 DATASOURCES = "/api/v1/grafana/datasources"
 INFRASTRUCTURE = "infrastructure"
+INFRASTRUCTURE_ADMIN = "infrastructure-admin"
 
 
 class Grafana:
@@ -39,6 +41,8 @@ class Grafana:
             if actor.allows("observability.read", [project.id])
         ]
         if actor.allows("observability.zone.manage"):
+            result.append(INFRASTRUCTURE_ADMIN)
+        elif actor.allows("observability.zone.read"):
             result.append(INFRASTRUCTURE)
         if not result:
             raise DomainError("forbidden", "No Grafana project access")
@@ -54,7 +58,7 @@ class Grafana:
             "organizations": self.organizations(actor, self.zone()),
         }
 
-    def sync(self, actor):
+    def sync(self, actor, *, dashboards=False):
         zone = self.zone()
         self.organizations(actor, zone)
         site = self.zones.grafana_credentials(SYSTEM, zone.id, "primary")
@@ -62,22 +66,27 @@ class Grafana:
         with create_http_client(timeout=10, connect_timeout=3) as client:
             client.base_url = httpx.URL(site["url"])
             client.auth = (site["username"], site["password"])
-            self.sync_organizations(client, zone, public)
+            self.sync_organizations(client, zone, public, dashboards=dashboards)
 
-    def sync_organizations(self, client, zone, oauth_base):
+    def sync_organizations(self, client, zone, oauth_base, *, dashboards=False):
         orgs = {org["name"]: org["id"] for org in self.request(client, "GET", "/api/orgs")}
-        mapping = [INFRASTRUCTURE + ":1:Admin"]
+        mapping = [INFRASTRUCTURE_ADMIN + ":1:Admin", INFRASTRUCTURE + ":1:Viewer"]
         self.sync_sources(client, 1, INFRASTRUCTURE)
+        if dashboards:
+            self.sync_dashboards(client, 1, INFRASTRUCTURE_DASHBOARDS)
         for project in self.projects(zone):
             org_name = "Platform " + project.id
             org_id = orgs.get(org_name)
-            if org_id is None:
+            new_org = org_id is None
+            if new_org:
                 created = self.request(client, "POST", "/api/orgs", {"name": org_name}, allow_conflict=True)
                 org_id = (
                     created["orgId"] if created else
                     self.request(client, "GET", "/api/orgs/name/" + quote(org_name, safe=""))["id"]
                 )
             self.sync_sources(client, org_id, project.id)
+            if new_org or dashboards:
+                self.sync_dashboards(client, org_id, (PROJECT_DASHBOARD,))
             mapping.append(f"{project.id}:{org_id}:Viewer")
         settings = {
             "name": "Platform",
@@ -100,6 +109,13 @@ class Grafana:
         current = self.request(client, "GET", path).get("settings", {})
         if any(current.get(key) != value for key, value in settings.items() if key != "clientSecret"):
             self.request(client, "PUT", path, {"settings": settings})
+
+    def sync_dashboards(self, client, org, dashboards):
+        headers = {"X-Grafana-Org-Id": str(org)}
+        for dashboard in dashboards:
+            self.request(client, "POST", "/api/dashboards/db", {
+                "dashboard": dashboard, "overwrite": True,
+            }, headers=headers)
 
     def sync_sources(self, client, org, scope):
         headers = {"X-Grafana-Org-Id": str(org)}

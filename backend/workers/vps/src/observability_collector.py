@@ -17,15 +17,12 @@ def render_collector(key, host_id, address, otlp_port, health_port):
         "receivers": {
             "hostmetrics": {
                 "root_path": "/hostfs",
-                "collection_interval": "15s",
+                "collection_interval": "30s",
                 "scrapers": {
                     name: {}
                     for name in (
                         "cpu",
                         "memory",
-                        "load",
-                        "disk",
-                        "network",
                         "filesystem",
                     )
                 },
@@ -80,6 +77,18 @@ def render_collector(key, host_id, address, otlp_port, health_port):
                 "send_batch_max_size": 128,
                 "timeout": "5s",
             },
+            "filter/host_metrics": {
+                "error_mode": "ignore",
+                "metrics": {
+                    "metric": [
+                        'name != "system.cpu.time" and name != "system.memory.usage" and name != "system.filesystem.usage"'
+                    ],
+                    "datapoint": [
+                        'metric.name == "system.cpu.time" and attributes["state"] != "idle"',
+                        'metric.name == "system.filesystem.usage" and (attributes["mountpoint"] != "/" or attributes["state"] != "used")',
+                    ],
+                },
+            },
         },
         "exporters": {
             "otlphttp": {
@@ -106,7 +115,7 @@ def render_collector(key, host_id, address, otlp_port, health_port):
             "pipelines": {
                 "metrics": {
                     "receivers": ["hostmetrics"],
-                    "processors": ["memory_limiter", "resource", "batch"],
+                    "processors": ["memory_limiter", "filter/host_metrics", "resource", "batch"],
                     "exporters": ["otlphttp"],
                 },
                 "logs": {

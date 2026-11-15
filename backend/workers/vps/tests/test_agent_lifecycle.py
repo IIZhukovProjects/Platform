@@ -9,7 +9,7 @@ from agent.src.modules.identity import reset_token_state
 def test_controller_rotates_real_agent_and_replays_without_second_rotation(store, bridge):
     client, root = bridge
     state.ensure_agent(store, 'vps_one')
-    job = store.enqueue('vps_one', 'agent.rotate-credential', {'version': '0.2.0'}, 'rotation')
+    job = store.enqueue('vps_one', 'agent.rotate-credential', {'version': '0.2.1'}, 'rotation')
     job = store.claim('worker')
     result = run_agent_job(store, job)
     assert result['credentialGeneration'] == 2
@@ -23,7 +23,7 @@ def test_controller_rotates_real_agent_and_replays_without_second_rotation(store
     assert active not in raw and TOKEN not in raw
 
 def test_controller_revoke_blocks_agent_and_persists_status(store, bridge, api):
-    job = store.enqueue('vps_one', 'agent.revoke', {'version': '0.2.0'}, 'revoke')
+    job = store.enqueue('vps_one', 'agent.revoke', {'version': '0.2.1'}, 'revoke')
     job = store.claim('worker')
     assert run_agent_job(store, job)['revoked']
     client, _ = bridge
@@ -32,7 +32,7 @@ def test_controller_revoke_blocks_agent_and_persists_status(store, bridge, api):
     assert record['status'] == 'revoked'
     response = api.post('/api/v1/vps/vps_one/agent/check', json={}, headers={'If-Match': f'"{record['revision']}"', 'Idempotency-Key': 'check'})
     assert response.status_code == 409
-    state.observe_agent(store, 'vps_one', {'identity': record['remote_identity'], 'version': '0.2.0'})
+    state.observe_agent(store, 'vps_one', {'identity': record['remote_identity'], 'version': '0.2.1'})
     assert state.get_agent(store, 'vps_one')['status'] == 'revoked'
 
 def test_failed_agent_action_records_safe_step_events(store, monkeypatch):
@@ -48,7 +48,7 @@ def test_failed_agent_action_records_safe_step_events(store, monkeypatch):
         def close(self):
             pass
     monkeypatch.setattr('platform_vps_worker.agents.AgentClient', Broken)
-    job = store.enqueue('vps_one', 'agent.check', {'version': '0.2.0'}, 'bad')
+    job = store.enqueue('vps_one', 'agent.check', {'version': '0.2.1'}, 'bad')
     job = store.claim('worker')
     with pytest.raises(RuntimeError):
         run_agent_job(store, job)
@@ -61,14 +61,14 @@ def test_upgrade_uses_pinned_bootstrap_and_durable_spec_callback(store, bridge, 
     called = []
 
     def install(host, config):
-        assert config['agent_version'] == '0.2.0'
+        assert config['agent_version'] == '0.2.1'
         saved = config['_persist_spec'](host['id'], {'hostId': host['id'], 'generation': 10, 'agent': {'token': host['agent_token']}})
         called.append(saved)
         return {'agent_url': 'http://agent'}
     monkeypatch.setattr('platform_vps_worker.bootstrap.bootstrap_host', install)
-    job = store.enqueue('vps_one', 'agent.upgrade', {'version': '0.2.0'}, 'upgrade')
+    job = store.enqueue('vps_one', 'agent.upgrade', {'version': '0.2.1'}, 'upgrade')
     job = store.claim('worker')
-    assert run_agent_job(store, job)['observedVersion'] == '0.2.0'
+    assert run_agent_job(store, job)['observedVersion'] == '0.2.1'
     assert called[0]['generation'] == 1
     assert state.get_agent(store, 'vps_one')['desired_generation'] == 1
 
@@ -83,7 +83,7 @@ def test_explicit_ssh_reenrollment_accepts_replacement_agent_identity(store, bri
         reset_token_state(path, host['agent_token'])
         return {'agent_url': 'http://agent'}
     monkeypatch.setattr('platform_vps_worker.bootstrap.bootstrap_host', install)
-    job = store.enqueue('vps_one', 'agent.re-enroll', {'version': '0.2.0'}, 'replacement')
+    job = store.enqueue('vps_one', 'agent.re-enroll', {'version': '0.2.1'}, 'replacement')
     claimed = store.claim('worker')
     result = run_agent_job(store, claimed)
     assert result['remoteIdentity'] != 'lost-device-identity'

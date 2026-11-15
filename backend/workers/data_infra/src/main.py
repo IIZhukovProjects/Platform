@@ -21,6 +21,7 @@ from platform_backend.modules.data.service import (
 from platform_backend.infrastructure.secret_storage import EncryptedSecretStorage
 from platform_backend.infrastructure.data.provisioning import ClusterProvisioner
 from platform_backend.infrastructure.data.backups import BackupManager
+from platform_backend.modules.observability.infrastructure_metrics import InfrastructureMetrics
 
 
 def main():
@@ -42,7 +43,7 @@ def main():
         infrastructure_repository(store.engine), data, store
     )
     provisioner = ClusterProvisioner(
-        infrastructure, secrets, config.data_allowed_networks
+        infrastructure, secrets, config.data_allowed_networks, metrics=InfrastructureMetrics(store)
     )
     worker = InfrastructureWorker(
         infrastructure,

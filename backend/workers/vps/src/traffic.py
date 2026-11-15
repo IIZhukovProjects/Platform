@@ -224,6 +224,7 @@ def observe_proxy(store, job):
             )
         finally:
             client.close()
+        metrics = result.get("metrics", {})
         result = {
             key: result.get(key)
             for key in ("state", "revision", "checkedAt", "errorCode")
@@ -238,10 +239,19 @@ def observe_proxy(store, job):
             raise ValueError("Invalid proxy status")
         result["checkedAt"] = time.time()
     except (DomainError, RuntimeError, httpx.HTTPError, ValueError, OSError):
+        metrics = {}
         result = {
             "state": "unavailable",
             "checkedAt": time.time(),
             "errorCode": "PUBLIC_PROXY_AGENT_UNAVAILABLE",
         }
     repository.record_observation(job["host_id"], request["poolId"], result)
+    from platform_backend.modules.observability.infrastructure_metrics import InfrastructureMetrics
+
+    InfrastructureMetrics(store).emit(
+        {"platform_pool_id": request["poolId"], "platform_vps_id": job["host_id"]},
+        {"platform_ingress_up": int(result["state"] == "running"),
+         "platform_ingress_connections": metrics.get("activeConnections")},
+        {"platform_ingress_requests_total": metrics.get("requests")},
+    )
     return result

@@ -1,3 +1,4 @@
+import { ResourceMetrics } from '../../shared/ui/Metrics'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useUnit } from 'effector-react'
@@ -169,6 +170,7 @@ function ProxyPoolDetail({ poolId }: { poolId: string }) {
         }
       />
       <ErrorNotice error={pool.error || deployments.error || certificates.error || cmd.error} />
+      <ResourceMetrics path={path + '/prometheus-metrics'} />
       {draft && canManage && !deleting && draft.revision !== p.revision && (
         <div className="notice" role="alert">
           На сервере появилась версия {p.revision}. Черновик сохранён; перед отправкой сверьте

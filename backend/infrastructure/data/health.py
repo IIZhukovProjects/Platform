@@ -13,7 +13,7 @@ class ClusterHealth:
         self.admin = admin
         self.browser = BrowserRegistry(networks)
 
-    def inspect(self, cluster, nodes, connection, credential):
+    def inspect(self, cluster, nodes, connection, credential, *, measurements=False):
         if cluster.kind == "postgresql":
             with self.admin.postgres(connection, credential) as conn:
                 conn.execute("SELECT 1")
@@ -25,6 +25,17 @@ class ClusterHealth:
                     if len(nodes) > 1
                     else []
                 )
+                gauges, counters = {}, {}
+                if measurements:
+                    try:
+                        connections, transactions = conn.execute(
+                            "SELECT COALESCE(sum(numbackends), 0), COALESCE(sum(xact_commit + xact_rollback), 0) "
+                            "FROM pg_stat_database WHERE datname IS NOT NULL"
+                        ).fetchone()
+                        gauges = {"platform_postgresql_connections": int(connections)}
+                        counters = {"platform_postgresql_transactions_total": int(transactions)}
+                    except Exception:
+                        pass
             result = {
                 n.id: {
                     "healthy": True,
@@ -57,12 +68,23 @@ class ClusterHealth:
                 "healthy": len(replicas) >= max(0, len(nodes) - 1)
                 and all(v["healthy"] for v in result.values()),
                 "nodes": result,
+                "gauges": gauges,
+                "counters": counters,
             }
         if cluster.kind == "kv":
             client = self.admin.kv.client(connection, credential)
             try:
                 client.ping()
                 primary = client.info("replication")
+                gauges = {}
+                if measurements:
+                    try:
+                        gauges = {
+                            "platform_kv_memory_bytes": client.info("memory").get("used_memory"),
+                            "platform_kv_operations_per_second": client.info("stats").get("instantaneous_ops_per_sec"),
+                        }
+                    except Exception:
+                        pass
                 healthy = (
                     len(nodes) <= 1
                     or primary.get("connected_slaves", 0) >= len(nodes) - 1
@@ -115,6 +137,7 @@ class ClusterHealth:
             return {
                 "healthy": healthy and all(v["healthy"] for v in result.values()),
                 "nodes": result,
+                "gauges": gauges,
             }
         health = self.admin.garage(connection, credential, "GetClusterHealth")
         status = self.admin.garage(connection, credential, "GetClusterStatus")

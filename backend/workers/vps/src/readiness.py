@@ -6,7 +6,7 @@ class AgentReadinessError(RuntimeError):
     pass
 
 
-def await_identity(read, expected_version="0.2.0", timeout=90):
+def await_identity(read, expected_version="0.2.1", timeout=90):
     """Wait for HTTP readiness after systemd accepted a start; never rerun installer."""
     import time
 

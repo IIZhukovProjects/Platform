@@ -40,7 +40,7 @@ def render(spec, digest):
         "access_log /dev/stdout edge;",
         "server_tokens off;",
         "map $http_upgrade $connection_upgrade { default upgrade; '' ''; }",
-        f'server {{ listen 127.0.0.1:18081; location / {{ return 200 "{digest}"; }} }}',
+        f'server {{ listen 127.0.0.1:18081; access_log off; location = /status {{ stub_status; }} location / {{ return 200 "{digest}"; }} }}',
         "server { listen 80 default_server; server_name _; return 444; }",
         "server { listen 443 ssl default_server; ssl_reject_handshake on; }",
     ]
@@ -178,7 +178,7 @@ class PublicProxy:
             )
             return {"revision": spec.revision, "disabled": True}
         digest = hashlib.sha256(
-            json.dumps(spec.model_dump(), sort_keys=True).encode()
+            ("status-v1:" + json.dumps(spec.model_dump(), sort_keys=True)).encode()
         ).hexdigest()
         candidate = render(spec, digest)
         previous = (
@@ -353,6 +353,15 @@ class PublicProxy:
                 pass
             time.sleep(0.2)
         raise RuntimeError("Nginx did not activate the requested configuration")
+
+    def counters(self, pool_id):
+        sample = self.run(
+            "docker", "exec", self.name(pool_id), "wget", "-qO-",
+            "http://127.0.0.1:18081/status", timeout=3,
+        ).decode().splitlines()
+        if len(sample) != 4 or not sample[0].startswith("Active connections:"):
+            raise ValueError("Invalid proxy status counters")
+        return {"activeConnections": int(sample[0].split()[-1]), "requests": int(sample[2].split()[2])}
 
     def certificate(self, payload):
         current = self.current()

@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Header, Query, Request, Response
 from platform_backend.modules.observability.host_metrics import HostMetrics
+from platform_backend.modules.observability.infrastructure_series import resource_series
 from platform_backend.modules.observability.widgets import Widgets
 from .metrics import metric_response
 from platform_backend.modules.observability.models import (
@@ -42,6 +43,19 @@ def create_router(service, *, query_client_factory=None):
     queries = ProjectQueries(service, query_client_factory)
     host_metrics = HostMetrics(queries)
     router = APIRouter(prefix="/api/v1", tags=["observability"])
+
+    @router.get("/data-clusters/{id}/prometheus-metrics")
+    def cluster_metrics(id: str, request: Request, seconds: int = Query(3600, ge=60, le=86400)):
+        actor = request.state.principal
+        cluster = request.app.state.data.get(actor, "clusters", id)
+        return metric_response(
+            resource_series(queries, "database", id, seconds, 60, cluster.kind), source="mimir",
+        )
+
+    @router.get("/traffic/pools/{id}/prometheus-metrics")
+    def ingress_metrics(id: str, request: Request, seconds: int = Query(3600, ge=60, le=86400)):
+        request.app.state.traffic.get(request.state.principal, id)
+        return metric_response(resource_series(queries, "ingress", id, seconds, 60), source="mimir")
 
     @router.get("/vps/{id}/prometheus-metrics")
     def prometheus_metrics(

@@ -610,6 +610,19 @@ def install_data_routes(app, auth, settings):
     def status(id: str):
         return runtime.status(id)
 
+    @router.get("/instances/{id}/usage")
+    def usage(id: str):
+        from ..modules.container_metrics import usage as container_usage
+
+        if not SAFE.fullmatch(id):
+            raise HTTPException(422, "Invalid data instance")
+        if not (runtime.root / "instances" / id / "compose.json").is_file():
+            raise HTTPException(404, "Data instance not found")
+        try:
+            return container_usage(runtime, id)
+        except RuntimeError:
+            raise HTTPException(503, "Instance metrics unavailable") from None
+
     @router.get("/exports/{id}")
     def export(id: str):
         path = runtime.root / "exports" / (safe(id) + ".tar.gz")

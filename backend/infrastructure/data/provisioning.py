@@ -17,11 +17,12 @@ SYSTEM = Principal("service:data-infrastructure", True)
 
 
 class ClusterProvisioner:
-    def __init__(self, service, secrets_service, networks, agents=None):
+    def __init__(self, service, secrets_service, networks, agents=None, metrics=None):
         self.service = service
         self.repository = service.repository
         self.secrets = secrets_service
         self.agents = agents or AgentTasks(service.store)
+        self.metrics = metrics
         self.bundles = EngineBundles()
         self.admin = NativeAdministration(networks)
         from .health import ClusterHealth
@@ -323,12 +324,14 @@ class ClusterProvisioner:
             connection = records.catalog.one("connections", cluster.adminConnectionId)
         return connection, self.secret(connection.credentialRef)
 
-    def inspect_health(self, ctx):
+    def inspect_health(self, ctx, *, measurements=False):
         import threading
 
         cluster, nodes = self.context(ctx)
         if cluster.adminConnectionId:
             connection, credential = self._administration(cluster)
+            if measurements:
+                return self.health.inspect(cluster, nodes, connection, credential, measurements=True)
             return self.health.inspect(cluster, nodes, connection, credential)
         resources = self._catalog_resources(cluster.id)
         if not resources:
@@ -387,7 +390,7 @@ class ClusterProvisioner:
 
     def observe(self, ctx):
         try:
-            health = self.inspect_health(ctx)
+            health = self.inspect_health(ctx, measurements=bool(self.metrics))
         except Exception:
             health = {"healthy": False, "nodes": {}}
         with ctx.transaction() as records:
@@ -403,20 +406,48 @@ class ClusterProvisioner:
                 "clusters",
                 cluster.model_copy(update={"phase": phase, "lastObservedAt": now()}),
             )
-            for node in records.all("nodes"):
-                if node.clusterId == cluster.id:
-                    records.save(
-                        "nodes",
-                        node.model_copy(
-                            update={
-                                **health["nodes"].get(
-                                    node.id,
-                                    {"healthy": False, "observedRole": "unknown"},
-                                ),
-                                "observedAt": now(),
-                            }
-                        ),
-                    )
+            nodes = [node for node in records.all("nodes") if node.clusterId == cluster.id]
+            for node in nodes:
+                records.save(
+                    "nodes",
+                    node.model_copy(
+                        update={
+                            **health["nodes"].get(
+                                node.id,
+                                {"healthy": False, "observedRole": "unknown"},
+                            ),
+                            "observedAt": now(),
+                        }
+                    ),
+                )
+        if self.metrics:
+            self.observe_metrics(cluster, nodes, health)
+
+    def observe_metrics(self, cluster, nodes, health):
+        from platform_backend.modules.vps.service import active_host, agent_client
+
+        labels = {"platform_cluster_id": cluster.id, "platform_engine": cluster.kind}
+        gauges = health.get("gauges", {}).copy()
+        if health["healthy"] is not None:
+            gauges["platform_database_up"] = int(health["healthy"])
+        self.metrics.emit(labels, gauges, health.get("counters"))
+        for node in nodes:
+            if node.state != "running":
+                continue
+            try:
+                host, _ = active_host(self.service.store, node.vpsId)
+                client = agent_client(self.service.store, host)
+                try:
+                    usage = client.request("GET", "/v1/data/instances/" + node.instanceId + "/usage")
+                finally:
+                    client.close()
+            except Exception:
+                continue
+            self.metrics.emit(
+                {**labels, "platform_node_id": node.id, "platform_vps_id": node.vpsId},
+                {"platform_database_memory_bytes": usage.get("memoryBytes")},
+                {"platform_database_cpu_seconds_total": usage.get("cpuSeconds")},
+            )
 
     def stop(self, ctx):
         cluster, nodes = self.context(ctx)

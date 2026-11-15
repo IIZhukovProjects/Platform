@@ -69,7 +69,7 @@ def create_router(grafana, identity, queries):
     def configure(request: Request):
         actor = request.state.principal
         actor.require("observability.zone.manage")
-        grafana.sync(actor)
+        grafana.sync(actor, dashboards=True)
 
     @router.post(TOKEN)
     async def exchange(request: Request):
@@ -96,7 +96,7 @@ def create_router(grafana, identity, queries):
         actor = request.state.principal
         zone = await run_in_threadpool(grafana.zone)
         if scope == INFRASTRUCTURE:
-            actor.require("observability.zone.manage")
+            actor.require("observability.zone.read" if signal == "prometheus" else "observability.zone.manage")
             tenant = INFRASTRUCTURE_SCOPE
         else:
             assigned = await run_in_threadpool(grafana.zones.assignment, actor, scope)
