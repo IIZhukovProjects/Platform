@@ -3,6 +3,7 @@
 import re
 from pathlib import Path
 
+from opentelemetry.trace import get_current_span
 from sqlalchemy import MetaData, create_engine, event
 
 from agent.src.infrastructure.tracing import span
@@ -33,18 +34,27 @@ def _instrument_engine(engine):
 
     @event.listens_for(engine, "before_cursor_execute")
     def before(connection, cursor, statement, parameters, context, executemany):
+        if not get_current_span().get_span_context().trace_flags.sampled:
+            return
+        destination = dict(attributes)
+        peer = getattr(getattr(cursor, "connection", None), "info", None)
+        if engine.dialect.name == "postgresql" and peer is not None:
+            # With libpq failover hosts in URL query parameters, URL.host is empty.
+            destination.update({"server.address": peer.host, "server.port": peer.port})
         match = operation_prefix.match(statement)
         operation = match[1].upper() if match else "QUERY"
         context.platform_trace = span(
             engine.dialect.name + " " + operation,
-            attributes={**attributes, "db.operation.name": operation},
+            attributes={**destination, "db.operation.name": operation},
         )
         context.platform_trace.__enter__()
 
     @event.listens_for(engine, "after_cursor_execute")
     def complete(connection, cursor, statement, parameters, context, executemany):
-        manager, context.platform_trace = context.platform_trace, None
-        manager.__exit__(None, None, None)
+        manager = getattr(context, "platform_trace", None)
+        if manager:
+            context.platform_trace = None
+            manager.__exit__(None, None, None)
 
     @event.listens_for(engine, "handle_error")
     def error(context):
