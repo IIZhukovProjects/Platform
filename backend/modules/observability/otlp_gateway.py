@@ -163,8 +163,8 @@ def grafana_query_target(url):
         r"loki/api/v1/(?:query(?:_range)?|series|labels|label/[a-zA-Z_][a-zA-Z0-9_]*/values|index/stats)", suffix
     ):
         return "loki", 3100, "/" + suffix + "?" + urlencode(params)
-    if signal == "tempo" and suffix == "api/echo" and not params:
-        return "tempo", 3200, "/api/echo"
+    if signal == "tempo" and suffix in ("api/echo", "api/status/buildinfo") and not params:
+        return "tempo", 3200, "/" + suffix
     if signal == "tempo" and re.fullmatch(
         r"api/(?:v2/)?(?:traces/[a-f0-9]{32}|search|search/tags|search/tag/[A-Za-z0-9_.:-]+/values)", suffix
     ):

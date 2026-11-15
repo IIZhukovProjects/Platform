@@ -97,6 +97,7 @@ def test_grafana_query_upstream_is_fixed_and_read_only():
     assert query_media_type(trace, JSON) == JSON
     echo = "/read/grafana/tempo/api/echo"
     assert query_target(echo) == ("tempo", 3200, "/api/echo")
+    assert query_target("/read/grafana/tempo/api/status/buildinfo") == ("tempo", 3200, "/api/status/buildinfo")
     assert query_media_type(echo, "*/*") == TEXT
     assert query_media_type("/read/grafana/tempo/api/search", PROTOBUF) == JSON
     for value in (

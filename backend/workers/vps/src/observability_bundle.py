@@ -310,6 +310,8 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
             "GF_SERVER_ROOT_URL": grafana_url + "/",
             "GF_SECURITY_COOKIE_SECURE": "true",
             "GF_AUTH_DISABLE_LOGIN_FORM": "true",
+            # Viewer can run Explore queries and still cannot save dashboards.
+            "GF_USERS_VIEWERS_CAN_EDIT": "true",
         })
         configs["grafana.json"] = {
             "apiVersion": 1,
