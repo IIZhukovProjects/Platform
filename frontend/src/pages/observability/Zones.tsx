@@ -1,10 +1,7 @@
-import { useEffect, useState } from 'react'
-import { useUnit } from 'effector-react'
+import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { $session } from '../../entities/session/model'
 import type { Zone, Placement, Deployment, Collector } from '../../entities/observability/types'
 import { zonePath, siteLabel } from '../../entities/observability/types'
-import { createGrafanaReveal } from '../../features/observability/model'
 import { useResource } from '../../shared/api/model'
 import {
   Heading,
@@ -21,34 +18,37 @@ import {
   formData,
   useCommand,
 } from '../../shared/ui'
-import { useReadyHosts, useZoneRights, PlacementFields, OperationState } from './Shared'
+import {
+  useReadyHosts,
+  useZoneRights,
+  useZoneRead,
+  GrafanaLink,
+  PlacementFields,
+  OperationState,
+} from './Shared'
 import { ZoneBackups } from './ZoneBackups'
 export function ZonesPage() {
   const manage = useZoneRights(),
-    zones = useResource<Zone[]>(manage ? '/observability/zones' : null, 3000),
-    hosts = useReadyHosts(manage),
+    read = useZoneRead(),
+    zones = useResource<Zone[]>(read ? '/observability/zones' : null, 3000),
     navigate = useNavigate()
   const [creating, setCreating] = useState(false)
-  if (!manage)
-    return (
-      <>
-        <Heading title="Observability" />
-        <Panel>
-          <Empty>
-            Управление зонами требует observability.zone.manage на платформе. Телеметрия доступна во
-            вкладке проекта.
-          </Empty>
-        </Panel>
-      </>
-    )
+  if (!read) return <Empty>Наблюдаемость доступна во вкладке проекта.</Empty>
   return (
     <>
       <Heading
-        title="Зоны observability"
+        title="Наблюдаемость"
         actions={
-          <button className="btn primary desktop-control" onClick={() => setCreating(true)}>
-            Создать зону
-          </button>
+          <>
+            <GrafanaLink
+              url={zones.data?.find((zone) => zone.grafanaPublicUrl)?.grafanaPublicUrl}
+            />
+            {manage && (
+              <button className="btn primary desktop-control" onClick={() => setCreating(true)}>
+                Создать зону
+              </button>
+            )}
+          </>
         }
       />
       <ErrorNotice error={zones.error} retry={zones.reload} />
@@ -57,21 +57,17 @@ export function ZonesPage() {
           <Busy />
         ) : (
           <Table
-            heads={['Зона', 'Основная VPS', 'Резервная VPS', 'Статус']}
+            heads={['Зона', 'Статус']}
             rows={(zones.data ?? []).map((z) => [
               <Link className="text-link" to={'/observability/' + encodeURIComponent(z.id)}>
                 {z.name}
               </Link>,
-              `${hosts.hosts.find((h) => h.id === z.primary.vpsId)?.name ?? z.primary.vpsId} · ${z.primary.failureDomain}`,
-              z.recovery
-                ? `${hosts.hosts.find((h) => h.id === z.recovery?.vpsId)?.name ?? z.recovery.vpsId} · ${z.recovery.failureDomain}`
-                : '—',
               <Status value={z.status} />,
             ])}
           />
         )}
       </Panel>
-      {creating && (
+      {manage && creating && (
         <CreateZone
           onClose={() => setCreating(false)}
           onSaved={(z) => navigate('/observability/' + encodeURIComponent(z.id))}
@@ -159,17 +155,16 @@ export function ZonePage() {
 }
 function ZoneCard({ id, tab }: { id: string; tab: string }) {
   const manage = useZoneRights(),
-    zones = useResource<Zone[]>(manage ? '/observability/zones' : null, 3000),
+    read = useZoneRead(),
+    zones = useResource<Zone[]>(read ? '/observability/zones' : null, 3000),
     zone = zones.data?.find((z) => z.id === id)
-  const deployments = useResource<Deployment[]>(
-      manage ? zonePath(id) + '/deployments' : null,
-      2000,
-    ),
-    cmd = useCommand()
-  if (!manage)
+  const deployments = useResource<Deployment[]>(read ? zonePath(id) + '/deployments' : null, 2000),
+    cmd = useCommand(),
+    hosts = useReadyHosts(read)
+  if (!read)
     return (
       <Panel>
-        <Empty>Нет права observability.zone.manage.</Empty>
+        <Empty>Нет доступа к зоне наблюдаемости.</Empty>
       </Panel>
     )
   if (!zone)
@@ -185,7 +180,15 @@ function ZoneCard({ id, tab }: { id: string; tab: string }) {
       <Link className="text-link" to="/observability">
         ← Все зоны
       </Link>
-      <Heading title={zone.name} actions={<Status value={zone.status} />} />
+      <Heading
+        title={zone.name}
+        actions={
+          <>
+            <Status value={zone.status} />
+            <GrafanaLink url={zone.grafanaPublicUrl} />
+          </>
+        }
+      />
       <Tabs
         items={[
           [root, 'Площадки'],
@@ -200,119 +203,99 @@ function ZoneCard({ id, tab }: { id: string; tab: string }) {
           {deployments.loading && !deployments.data ? (
             <Busy />
           ) : deployments.data?.length ? (
-            deployments.data.map((d) => <DeploymentCard key={d.site} zone={zone} deployment={d} />)
+            deployments.data.map((d) => (
+              <DeploymentCard
+                key={d.site}
+                zone={zone}
+                deployment={d}
+                manage={manage}
+                hostName={hosts.hosts.find((host) => host.id === d.vpsId)?.name ?? d.vpsId}
+              />
+            ))
           ) : (
             <Panel>
               <div className="form">
                 <Empty>Установка ещё не запущена.</Empty>
-                <button
-                  className="btn desktop-control"
-                  disabled={cmd.busy}
-                  onClick={() =>
-                    void cmd.run(zonePath(id) + '/deployments', {
-                      method: 'POST',
-                    })
-                  }
-                >
-                  Запустить установку
-                </button>
+                {manage && (
+                  <button
+                    className="btn desktop-control"
+                    disabled={cmd.busy}
+                    onClick={() =>
+                      void cmd.run(zonePath(id) + '/deployments', {
+                        method: 'POST',
+                      })
+                    }
+                  >
+                    Запустить установку
+                  </button>
+                )}
                 <ErrorNotice error={cmd.error} />
               </div>
             </Panel>
           )}
         </>
       )}
-      {tab === 'collectors' && <Collectors zone={zone} deployments={deployments.data ?? []} />}
-      {tab === 'backups' && <ZoneBackups zone={zone} deployments={deployments.data ?? []} />}
+      {tab === 'collectors' && (
+        <Collectors zone={zone} deployments={deployments.data ?? []} manage={manage} />
+      )}
+      {tab === 'backups' && (
+        <ZoneBackups zone={zone} deployments={deployments.data ?? []} manage={manage} />
+      )}
       {tab && !['collectors', 'backups'].includes(tab) && <Empty>Раздел не найден.</Empty>}
     </>
   )
 }
-function DeploymentCard({ zone, deployment: d }: { zone: Zone; deployment: Deployment }) {
-  const cmd = useCommand(),
-    [reveal] = useState(createGrafanaReveal),
-    credentials = useUnit(reveal.$credentials),
-    error = useUnit(reveal.$error),
-    pending = useUnit(reveal.$pending),
-    session = useUnit($session)
-  useEffect(() => {
-    reveal.clear()
-  }, [session, reveal])
-  useEffect(() => {
-    const hide = () => {
-      if (document.hidden) reveal.clear()
-    }
-    document.addEventListener('visibilitychange', hide)
-    return () => {
-      document.removeEventListener('visibilitychange', hide)
-      reveal.dispose()
-    }
-  }, [reveal])
-  const retry = async () => {
-    reveal.clear()
-    await cmd.run(zonePath(zone.id) + '/deployments/' + d.site + '/retry', {
-      method: 'POST',
-    })
-  }
+function DeploymentCard({
+  zone,
+  deployment: d,
+  manage,
+  hostName,
+}: {
+  zone: Zone
+  deployment: Deployment
+  manage: boolean
+  hostName: string
+}) {
+  const cmd = useCommand()
   return (
     <Panel title={siteLabel(d.site) + ' площадка'} action={<Status value={d.status} />}>
-      <KV label="VPS">{d.vpsId}</KV>
-      <KV label="Домен отказа">
-        {(d.site === 'primary' ? zone.primary : zone.recovery)?.failureDomain}
-      </KV>
-      <KV label="Grafana">
-        {d.grafanaUrl ? (
-          <a className="text-link" href={d.grafanaUrl} target="_blank" rel="noreferrer">
-            {d.grafanaUrl}
-          </a>
-        ) : (
-          '—'
-        )}
-      </KV>
-      <KV label="DNS">{d.dnsName ?? '—'}</KV>
-      <OperationState id={d.operationId} />
-      <div className="form">
-        <div className="row-actions">
-          {d.grafanaUrl && (
-            <button
-              className="btn"
-              disabled={pending}
-              onClick={() =>
-                credentials
-                  ? reveal.clear()
-                  : reveal.reveal(
-                      zonePath(zone.id) + '/deployments/' + d.site + '/grafana-credentials',
-                    )
-              }
-            >
-              {credentials ? 'Скрыть credentials' : 'Получить credentials Grafana'}
-            </button>
-          )}
-          {['failed', 'needs_attention', 'cancelled'].includes(d.status) && (
-            <button
-              className="btn desktop-control"
-              disabled={cmd.busy}
-              onClick={() => void retry()}
-            >
-              Повторить установку
-            </button>
-          )}
+      <KV label="VPS">{hostName}</KV>
+      <details className="padded">
+        <summary>Сведения о площадке</summary>
+        <KV label="Домен отказа">
+          {(d.site === 'primary' ? zone.primary : zone.recovery)?.failureDomain}
+        </KV>
+        {d.dnsName && <KV label="Внутренний DNS">{d.dnsName}</KV>}
+        <OperationState id={d.operationId} />
+      </details>
+      {manage && ['failed', 'needs_attention', 'cancelled'].includes(d.status) && (
+        <div className="padded">
+          <button
+            className="btn"
+            disabled={cmd.busy}
+            onClick={() =>
+              void cmd.run(zonePath(zone.id) + '/deployments/' + d.site + '/retry', {
+                method: 'POST',
+              })
+            }
+          >
+            Повторить установку
+          </button>
+          <ErrorNotice error={cmd.error} />
         </div>
-        <ErrorNotice error={cmd.error} />
-        <ErrorNotice error={error} />
-        {credentials && (
-          <div className="obs-credentials">
-            <KV label="Логин">{credentials.username}</KV>
-            <KV label="Пароль">
-              <code>{credentials.password}</code>
-            </KV>
-          </div>
-        )}
-      </div>
+      )}
     </Panel>
   )
 }
-function Collectors({ zone, deployments }: { zone: Zone; deployments: Deployment[] }) {
+function Collectors({
+  zone,
+  deployments,
+  manage,
+}: {
+  zone: Zone
+  deployments: Deployment[]
+  manage: boolean
+}) {
   const query = useResource<Collector[]>(zonePath(zone.id) + '/collectors', 2000),
     hosts = useReadyHosts(),
     cmd = useCommand(),
@@ -340,7 +323,7 @@ function Collectors({ zone, deployments }: { zone: Zone; deployments: Deployment
           <Busy />
         ) : (
           <Table
-            heads={['VPS', 'Сбор', 'Статус', 'Generation', '']}
+            heads={['VPS', 'Сбор', 'Статус', ...(manage ? [''] : [])]}
             rows={(query.data ?? []).map((c) => [
               hosts.hosts.find((h) => h.id === c.vpsId)?.name ?? c.vpsId,
               c.enabled ? 'Включён' : 'Отключён',
@@ -348,50 +331,58 @@ function Collectors({ zone, deployments }: { zone: Zone; deployments: Deployment
                 <Status value={c.status} />
                 <OperationState id={c.operationId} />
               </>,
-              String(c.generation),
-              <button
-                className="btn desktop-control"
-                disabled={cmd.busy || ['queued', 'running'].includes(c.status)}
-                onClick={() =>
-                  void cmd.run(zonePath(zone.id) + '/collectors/' + encodeURIComponent(c.vpsId), {
-                    method: 'PUT',
-                    body: { enabled: !c.enabled, generation: c.generation },
-                  })
-                }
-              >
-                {c.enabled ? 'Отключить' : 'Включить'}
-              </button>,
+              ...(manage
+                ? [
+                    <button
+                      className="btn desktop-control"
+                      disabled={cmd.busy || ['queued', 'running'].includes(c.status)}
+                      onClick={() =>
+                        void cmd.run(
+                          zonePath(zone.id) + '/collectors/' + encodeURIComponent(c.vpsId),
+                          {
+                            method: 'PUT',
+                            body: { enabled: !c.enabled, generation: c.generation },
+                          },
+                        )
+                      }
+                    >
+                      {c.enabled ? 'Отключить' : 'Включить'}
+                    </button>,
+                  ]
+                : []),
             ])}
           />
         )}
         <ErrorNotice error={cmd.error} retry={query.reload} widget={false} />
-        <form
-          className="form desktop-control"
-          onSubmit={async (e) => {
-            e.preventDefault()
-            await cmd.run(zonePath(zone.id) + '/collectors/' + encodeURIComponent(vpsId), {
-              method: 'PUT',
-              body: { enabled: true, generation: 0 },
-            })
-          }}
-        >
-          <Field label="Подключить VPS">
-            <select required value={vpsId} onChange={(e) => setVpsId(e.target.value)}>
-              <option value="">Выберите VPS</option>
-              {hosts.hosts
-                .filter(
-                  (v) => !siteHosts.includes(v.id) && !query.data?.some((c) => c.vpsId === v.id),
-                )
-                .map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.name}
-                  </option>
-                ))}
-            </select>
-          </Field>
-          <ErrorNotice error={hosts.error} retry={hosts.reload} />
-          <Submit busy={cmd.busy}>Включить сборщик</Submit>
-        </form>
+        {manage && (
+          <form
+            className="form desktop-control"
+            onSubmit={async (e) => {
+              e.preventDefault()
+              await cmd.run(zonePath(zone.id) + '/collectors/' + encodeURIComponent(vpsId), {
+                method: 'PUT',
+                body: { enabled: true, generation: 0 },
+              })
+            }}
+          >
+            <Field label="Подключить VPS">
+              <select required value={vpsId} onChange={(e) => setVpsId(e.target.value)}>
+                <option value="">Выберите VPS</option>
+                {hosts.hosts
+                  .filter(
+                    (v) => !siteHosts.includes(v.id) && !query.data?.some((c) => c.vpsId === v.id),
+                  )
+                  .map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.name}
+                    </option>
+                  ))}
+              </select>
+            </Field>
+            <ErrorNotice error={hosts.error} retry={hosts.reload} />
+            <Submit busy={cmd.busy}>Включить сборщик</Submit>
+          </form>
+        )}
       </Panel>
     </>
   )

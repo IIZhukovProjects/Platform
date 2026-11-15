@@ -208,9 +208,10 @@ export function TargetForm({ onClose }: { onClose: () => void }) {
 export function TargetsPage() {
   const session = useUnit($session),
     can = allows(session, 'data.backup-target.manage', []),
-    resource = useResource<BackupTarget[]>(can ? '/backup-targets' : null)
-  const hosts = useResource<Envelope<Vps>>(can ? '/vps' : null),
-    buckets = useResource<DataResource[]>(can ? '/data-resources' : null)
+    read = can || allows(session, 'data.backup-target.read', []),
+    resource = useResource<BackupTarget[]>(read ? '/backup-targets' : null)
+  const hosts = useResource<Envelope<Vps>>(read ? '/vps' : null),
+    buckets = useResource<DataResource[]>(read ? '/data-resources' : null)
   const [creating, setCreating] = useState(false),
     [archive, setArchive] = useState<BackupTarget | null>(null),
     cmd = useCommand()
@@ -234,9 +235,9 @@ export function TargetsPage() {
           </>
         }
       />
-      {!can ? (
+      {!read ? (
         <Panel>
-          <p className="empty">Нет права на управление назначениями хранения.</p>
+          <p className="empty">Нет доступа к назначениям хранения.</p>
         </Panel>
       ) : (
         <>
@@ -254,7 +255,7 @@ export function TargetsPage() {
                     ? `${list(hosts.data, 'vps').find((v) => v.id === t.vpsId)?.name ?? t.vpsId} / ${t.directory}`
                     : `${buckets.data?.find((r) => r.id === t.resourceId)?.name ?? t.resourceId} / ${t.prefix}`,
                   t.status === 'active' ? 'Активно' : 'В архиве',
-                  t.status === 'active' && (
+                  can && t.status === 'active' && (
                     <button
                       className="text-link desktop-control"
                       onClick={() => {

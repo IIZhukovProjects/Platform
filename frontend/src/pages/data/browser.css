@@ -1,0 +1,107 @@
+.database-workspace {
+  display: grid;
+  grid-template-columns: minmax(190px, 250px) minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+}
+
+.database-result {
+  min-width: 0;
+}
+.database-result .tabs {
+  margin-bottom: 12px;
+}
+.database-result .tab {
+  border: 0;
+  cursor: pointer;
+}
+.database-table-picker > input {
+  width: 100%;
+}
+.database-table-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  max-height: 56vh;
+  overflow: auto;
+}
+
+.database-table-list button {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  border: 0;
+  border-radius: 6px;
+  padding: 9px 8px;
+  color: inherit;
+  background: transparent;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.database-table-list button:hover,
+.database-table-list button[aria-pressed='true'] {
+  background: var(--surface-hover, rgba(128, 128, 128, 0.15));
+}
+.database-table-list small {
+  opacity: 0.72;
+}
+.data-result-grid {
+  max-height: 60vh;
+  overflow: auto;
+}
+.data-result-grid th {
+  position: sticky;
+  top: 0;
+}
+.data-result-grid td {
+  min-width: 90px;
+  max-width: 450px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.sql-editor {
+  min-height: 160px;
+  font-family: 'IBM Plex Mono', monospace;
+  tab-size: 2;
+}
+.sql-options summary,
+.database-workspace summary {
+  cursor: pointer;
+}
+.sql-options .field {
+  margin-top: 12px;
+}
+.object-breadcrumb,
+.object-breadcrumb span,
+.object-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.object-breadcrumb {
+  flex-wrap: wrap;
+}
+.object-breadcrumb [aria-current='location'] {
+  color: inherit;
+  cursor: default;
+}
+.object-entry,
+.key-snippet {
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.object-entry svg {
+  flex: 0 0 auto;
+}
+
+@media (max-width: 850px) {
+  .database-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .database-table-list {
+    max-height: 32vh;
+  }
+}

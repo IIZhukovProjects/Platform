@@ -133,7 +133,7 @@ class PostgreSQLBrowser:
                 if cancelled.is_set():
                     raise DomainError("conflict", "Operation cancelled")
                 if action == "introspect":
-                    result = self._introspect(conn)
+                    result = self._introspect(conn, tables_only=request.get("tablesOnly", False))
                 elif action == "rows":
                     result = self._rows(conn, request)
                 elif action == "mutations":
@@ -151,8 +151,22 @@ class PostgreSQLBrowser:
                         "invalid_input", "Result exceeds 10 MiB; narrow the selection"
                     )
                 return result
-        except psycopg.Error:
+        except psycopg.Error as exc:
             # SQL exceptions may echo values. Detailed DB error text is never a public result.
+            if action == "query":
+                messages = {
+                    "42601": "Синтаксическая ошибка SQL",
+                    "42P01": "Таблица или представление не найдены",
+                    "42703": "Столбец не найден",
+                    "42501": "Недостаточно прав для запроса",
+                    "25006": "В режиме чтения можно выполнять только запросы на чтение",
+                    "57014": "Запрос остановлен или превысил лимит времени",
+                }
+                if message := messages.get(exc.sqlstate):
+                    position = str(exc.diag.statement_position or "")
+                    if position.isdecimal():
+                        message += f" (позиция {position})"
+                    raise DomainError("invalid_input", message) from None
             raise DomainError(
                 "upstream_unavailable", "Database rejected or interrupted the operation"
             ) from None
@@ -207,7 +221,17 @@ class PostgreSQLBrowser:
             cursor.execute(request["sql"], request.get("params") or None)
             return self._collect(cursor, request["limit"])
 
-    def _introspect(self, conn):
+    def _introspect(self, conn, *, tables_only=False):
+        if tables_only:
+            rows = conn.execute(
+                "SELECT table_schema, table_name, table_type FROM information_schema.tables "
+                "WHERE table_schema NOT IN ('pg_catalog','information_schema') "
+                "ORDER BY table_schema,table_name LIMIT 1001"
+            ).fetchall()
+            return {
+                "columns": [{"name": name} for name in ("schema", "table", "tableType")],
+                "rows": rows[:1000], "truncated": len(rows) > 1000,
+            }
         rows = conn.execute(
             "SELECT table_schema, table_name, column_name, data_type, is_nullable, ordinal_position FROM information_schema.columns WHERE table_schema NOT IN ('pg_catalog','information_schema') ORDER BY table_schema,table_name,ordinal_position LIMIT 1001"
         ).fetchall()

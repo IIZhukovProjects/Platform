@@ -1,9 +1,38 @@
 """SPA workflows run over the production data API without real DB traffic."""
 
 from fastapi.testclient import TestClient
+from uuid import uuid4
 
 from mock.app import create_app
 from mock.tests.test_projects import login
+
+
+def test_browser_lists_regex_matches_and_folders():
+    with TestClient(create_app(delay=0)) as client:
+        login(client)
+        resources = client.get('/api/v1/data-resources').json()
+        bucket = next(r for r in resources if r['name'] == 'platform-backups')
+        kv = next(r for r in resources if r['kind'] == 'kv-namespace')
+
+        def result(resource, operation, body):
+            job = client.post('/api/v1/data-resources/' + resource['id'] + '/' + operation,
+                              json=body, headers={'Idempotency-Key': uuid4().hex})
+            assert job.status_code == 202, job.text
+            response = client.get('/api/v1/data-access-jobs/' + job.json()['id'] + '/result')
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        page = result(kv, 'keys/scan', {'regex': r'^session:[0-9]+$', 'includeValues': True, 'limit': 1})
+        assert page['rows'] == [['session:42', 'string', 'active']]
+        assert result(kv, 'keys/scan', {'regex': r'^session:[0-9]+$', 'cursor': page['cursor']})['rows'] == [['session:81']]
+        invalid = client.post('/api/v1/data-resources/' + kv['id'] + '/keys/scan',
+                              json={'regex': '(?=unsafe)'}, headers={'Idempotency-Key': 'invalid-regex'})
+        assert invalid.status_code == 422
+        root = result(bucket, 'objects/list', {})
+        assert ['reports/', None, None, None, 'prefix'] in root['rows']
+        assert all(row[0] != 'reports/november/summary.json' for row in root['rows'])
+        report = result(bucket, 'objects/preview', {'key': 'reports/november/summary.json'})
+        assert report['contentType'] == 'application/json' and not report['truncated']
 
 
 def test_data_browser_and_permissions():

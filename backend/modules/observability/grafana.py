@@ -82,6 +82,7 @@ class Grafana:
         settings = {
             "name": "Platform",
             "enabled": True,
+            "autoLogin": True,
             "allowSignUp": True,
             "clientId": CLIENT_ID,
             "clientSecret": self.oauth.client_secret,

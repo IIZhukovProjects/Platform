@@ -100,7 +100,20 @@ def install_backup_examples(app, runtime):
     source = cluster(
         "Demo KV with backups", "kv", "valkey", [local.id, remote.id, s3.id]
     )
-    resource(source, "sessions", "kv-namespace")
+    namespace = resource(source, "sessions", "kv-namespace")
+    fixture = runtime.data_worker.browser.native
+    for key, value in (("session:42", "active"), ("session:81", "expired"), ("health", "ok")):
+        fixture.keys[(source.id, namespace.name, key)] = {
+            "type": "string", "value": value, "ttlMs": -1,
+        }
+    for key, body in (
+        ("README.txt", b"Example objects for the S3 file browser.\n"),
+        ("reports/november/summary.json", b'{"objects": 2}\n'),
+    ):
+        fixture.objects[(storage.id, bucket.name, key)] = {
+            "body": body, "type": "application/json" if key.endswith(".json") else "text/plain",
+            "etag": '"' + uuid4().hex + '"',
+        }
     for item, targets in (
         (storage, [local.id]),
         (source, [local.id, remote.id, s3.id]),

@@ -126,6 +126,25 @@ def test_shared_cluster_is_not_shared_database_access(setup):
         )
 
 
+def test_platform_state_protection_applies_to_new_and_queued_reads(setup):
+    service, _, resource, *_ = setup
+    guest = Principal("guest", False, (("platform", None, (
+        "data.resource.read", "data.content.read", "data.sql.read", "data.resource.manage",
+    )),))
+    queued = service.submit(guest, resource.id, "query", query(), "before-protection")
+    with pytest.raises(DomainError, match="administrator"):
+        service.update(guest, "resources", resource.id, 1, {"platformInternal": True})
+    service.update(ADMIN, "resources", resource.id, 1, {"platformInternal": True})
+    assert service.get(guest, "resources", resource.id).allowedActions == [
+        "data.resource.read", "data.resource.manage",
+    ]
+    with pytest.raises(DomainError, match="restricted"):
+        service.submit(guest, resource.id, "query", query(), "protected")
+    with pytest.raises(DomainError, match="restricted"):
+        service.job(guest, queued.id)
+    assert service.submit(ADMIN, resource.id, "query", query(), "allowed").status == "queued"
+
+
 def test_binding_revision_and_cross_project_validation(setup):
     service, cluster, resource, a, b, *_ = setup
     with pytest.raises(DomainError, match="another project"):

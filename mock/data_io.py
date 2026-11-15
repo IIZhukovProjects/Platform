@@ -2,6 +2,7 @@
 
 import base64
 from datetime import datetime, timezone
+from fnmatch import fnmatchcase
 import hashlib
 import io
 import json
@@ -10,6 +11,7 @@ import tarfile
 from types import SimpleNamespace
 from agent.src.tasks.backup_storage import BackupStorage, Chunk, Manifest
 from platform_backend.common.errors import DomainError
+from platform_backend.modules.data.key_search import key_regex
 
 
 class NativeFixtures:
@@ -21,11 +23,27 @@ class NativeFixtures:
         scope = (resource.clusterId, resource.name)
         if action.startswith("keys."):
             if action == "keys.scan":
+                regex = key_regex(request["regex"]) if request.get("regex") else None
+                matches = sorted(
+                    (k[2], v) for k, v in self.keys.items()
+                    if k[:2] == scope and fnmatchcase(k[2], request["pattern"])
+                    and (regex is None or regex.search(k[2]))
+                )
+                cursor = request["cursor"]
+                next_cursor = cursor + request["limit"]
+                page = matches[cursor:next_cursor]
+                names = ["key"]
+                rows = [[k] for k, _ in page]
+                if request.get("includeValues"):
+                    names.extend(("type", "value"))
+                    for row, (_, entry) in zip(rows, page):
+                        value = entry["value"] if entry["type"] == "string" else None
+                        row.extend((entry["type"], value))
                 return {
-                    "columns": [{"name": "key"}],
-                    "rows": [[k[2]] for k in self.keys if k[:2] == scope],
-                    "cursor": "0",
-                    "truncated": False,
+                    "columns": [{"name": name} for name in names],
+                    "rows": rows,
+                    "cursor": str(next_cursor) if next_cursor < len(matches) else "0",
+                    "truncated": next_cursor < len(matches),
                 }
             key = (*scope, request["key"])
             value = self.keys.get(key)
@@ -58,23 +76,26 @@ class NativeFixtures:
                 }
             return {"affectedRows": 1}
         if action == "objects.list":
+            prefix = request["prefix"]
+            entries = {}
+            for (cluster, bucket, key), entry in self.objects.items():
+                if (cluster, bucket) != scope or not key.startswith(prefix):
+                    continue
+                folder, delimiter, _ = key[len(prefix):].partition("/")
+                if delimiter:
+                    name = prefix + folder + "/"
+                    entries[name] = [name, None, None, None, "prefix"]
+                elif key != prefix or entry["body"]:
+                    entries[key] = [key, str(len(entry["body"])), entry["etag"], "2026-11-05T00:00:00Z", "object"]
+            cursor = int(request.get("cursor") or 0)
+            end = cursor + request["limit"]
             return {
                 "columns": [
                     {"name": n} for n in ("key", "size", "etag", "modifiedAt", "kind")
                 ],
-                "rows": [
-                    [
-                        k[2],
-                        str(len(v["body"])),
-                        v["etag"],
-                        "2026-11-05T00:00:00Z",
-                        "object",
-                    ]
-                    for k, v in self.objects.items()
-                    if k[:2] == scope and k[2].startswith(request["prefix"])
-                ],
-                "truncated": False,
-                "cursor": None,
+                "rows": [entries[k] for k in sorted(entries)[cursor:end]],
+                "truncated": end < len(entries),
+                "cursor": str(end) if end < len(entries) else None,
             }
         key = (*scope, request["key"])
         value = self.objects.get(key)
@@ -87,6 +108,7 @@ class NativeFixtures:
                     value["body"][: request["limitBytes"]]
                 ).decode(),
                 "contentType": value["type"],
+                "size": len(value["body"]),
                 "etag": value["etag"],
                 "truncated": len(value["body"]) > request["limitBytes"],
             }

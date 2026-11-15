@@ -176,8 +176,9 @@ def create_router(service):
     @router.post(
         "/data-resources/{id}/introspections", response_model=AccessJob, status_code=202
     )
-    def introspect(id: str, request: Request, key: Key):
-        return service.submit(request.state.principal, id, "introspect", {}, key)
+    def introspect(id: str, request: Request, key: Key, body: inputs.Introspection | None = None):
+        payload = body.model_dump(exclude_defaults=True) if body else {}
+        return service.submit(request.state.principal, id, "introspect", payload, key)
 
     @router.get("/data-access-jobs/{id}", response_model=AccessJob)
     def job(id: str, request: Request):

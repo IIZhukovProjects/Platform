@@ -1,4 +1,5 @@
 from typing import Annotated, Literal
+from platform_backend.modules.data.key_search import key_regex
 from pydantic import Field, JsonValue, model_validator
 from platform_backend.common.models import Model, Id
 from platform_backend.modules.data.models import Scope
@@ -80,6 +81,11 @@ class CreateResource(Model):
 class EditResource(Model):
     readConnectionId: Id | None = None
     writeConnectionId: Id | None = None
+    platformInternal: Literal[True] | None = None
+
+
+class Introspection(Model):
+    tablesOnly: bool = False
 
 
 class Query(Model):
@@ -155,9 +161,17 @@ class ObjectTransfer(Model):
 
 
 class KeyScan(Model):
-    cursor: int = Field(default=0, ge=0)
+    cursor: int = Field(default=0, ge=0, le=2**64 - 1)
     pattern: str = Field(default="*", max_length=128)
+    regex: str | None = Field(default=None, max_length=128)
+    includeValues: bool = False
     limit: int = Field(default=100, ge=1, le=1000)
+
+    @model_validator(mode="after")
+    def validate_regex(self):
+        if self.regex:
+            key_regex(self.regex)
+        return self
 
 
 class KeyRead(Model):

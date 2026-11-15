@@ -7,6 +7,7 @@ from platform_backend.common.errors import DomainError
 from .passwords import password_hash, verify_password, token_hash
 from .access import principal_for, public_user, public_role, public_membership, stamp
 from .accounts import found, ident, record_audit
+from .permissions import PERMISSIONS
 
 
 @lru_cache(maxsize=1)
@@ -98,14 +99,7 @@ class Sessions:
         principal = self.authenticate(token)
         session = found(self.repository, "sessions", principal.session_id)
         user = found(self.repository, "users", principal.user_id)
-        platform_permissions = sorted(
-            {
-                p
-                for scope, _, permissions in principal.grants
-                if scope == "platform"
-                for p in permissions
-            }
-        )
+        platform_permissions = sorted(p for p in PERMISSIONS if principal.allows(p))
         memberships = self.repository.all(
             "memberships", user_id=user["id"], status="active"
         )

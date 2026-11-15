@@ -121,8 +121,9 @@ export function AccessPage({
   const memberships = useResource<Membership[]>(
     section === 'memberships' && can('identity.users.read') ? '/memberships' : null,
   )
+  const canReadInvitations = can('identity.invitations.read') || can('identity.invitations.manage')
   const invitations = useResource<Invitation[]>(
-    section === 'invitations' && can('identity.invitations.manage') ? '/invitations' : null,
+    section === 'invitations' && canReadInvitations ? '/invitations' : null,
   )
   const permissions = useResource<Permission[]>(
     section === 'roles' && can('identity.roles.read') ? '/permissions' : null,
@@ -162,7 +163,7 @@ export function AccessPage({
         ? can('identity.roles.read')
         : section === 'memberships'
           ? can('identity.users.read')
-          : manage
+          : canReadInvitations
   const close = () => {
     setShowForm(false)
     setEditing(null)

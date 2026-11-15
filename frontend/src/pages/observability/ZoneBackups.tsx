@@ -47,7 +47,15 @@ function SiteSelect({
     </Field>
   )
 }
-export function ZoneBackups({ zone, deployments }: { zone: Zone; deployments: Deployment[] }) {
+export function ZoneBackups({
+  zone,
+  deployments,
+  manage,
+}: {
+  zone: Zone
+  deployments: Deployment[]
+  manage: boolean
+}) {
   const path = zonePath(zone.id),
     schedule = useResource<BackupSchedule | null>(path + '/journal-backup-schedule', 3000),
     cmd = useCommand(),
@@ -75,33 +83,35 @@ export function ZoneBackups({ zone, deployments }: { zone: Zone; deployments: De
       <Panel
         title="Автоматические копии журнала"
         action={
-          <div className="row-actions desktop-control">
-            <button
-              className="btn"
-              disabled={schedule.loading && !schedule.data}
-              onClick={() => setEditing(!editing)}
-            >
-              Настроить
-            </button>
-            {schedule.data?.enabled && (
+          manage && (
+            <div className="row-actions desktop-control">
               <button
                 className="btn"
-                disabled={disableSchedule.busy}
-                onClick={() =>
-                  void disableSchedule.run(path + '/journal-backup-schedule', {
-                    method: 'PUT',
-                    body: {
-                      enabled: false,
-                      site: schedule.data!.site,
-                      target: schedule.data!.target,
-                    },
-                  })
-                }
+                disabled={schedule.loading && !schedule.data}
+                onClick={() => setEditing(!editing)}
               >
-                Отключить автоматические копии
+                Настроить
               </button>
-            )}
-          </div>
+              {schedule.data?.enabled && (
+                <button
+                  className="btn"
+                  disabled={disableSchedule.busy}
+                  onClick={() =>
+                    void disableSchedule.run(path + '/journal-backup-schedule', {
+                      method: 'PUT',
+                      body: {
+                        enabled: false,
+                        site: schedule.data!.site,
+                        target: schedule.data!.target,
+                      },
+                    })
+                  }
+                >
+                  Отключить автоматические копии
+                </button>
+              )}
+            </div>
+          )
         }
       >
         <ErrorNotice error={schedule.error} retry={schedule.reload} />
@@ -140,7 +150,7 @@ export function ZoneBackups({ zone, deployments }: { zone: Zone; deployments: De
           отражает возраст снимка. Полная история копируется вручную.
         </p>
       </Panel>
-      {editing && (
+      {manage && editing && (
         <ScheduleForm
           key={schedule.data ? JSON.stringify(schedule.data.target) + schedule.data.site : 'new'}
           zone={zone}
@@ -149,55 +159,57 @@ export function ZoneBackups({ zone, deployments }: { zone: Zone; deployments: De
           onSaved={() => setEditing(false)}
         />
       )}
-      <Panel title="Создать бэкап" className="desktop-control">
-        <form
-          className="form"
-          onSubmit={async (e) => {
-            e.preventDefault()
-            if (!independent) return
-            const result = await cmd.run(
-              path + '/journal-backups',
-              { method: 'POST', body: { site, target, includeHistory: scope === 'history' } },
-              true,
-            )
-            if (result?.operationId)
-              backupRemembered({ zoneId: zone.id, operationId: result.operationId })
-          }}
-        >
-          <SiteSelect deployments={deployments} value={site} onChange={setSite} />
-          <Field label="Состав копии">
-            <select value={scope} onChange={(e) => setScope(e.target.value)}>
-              <option value="journal">Снимок журнала</option>
-              <option value="history">Полная история и журнал</option>
-            </select>
-          </Field>
-          {scope === 'history' && (
-            <p className="notice">
-              Во время экспорта чтение с выбранной площадки временно недоступно. История ограничена
-              16 ГиБ, для архива требуется свободный диск.
-            </p>
-          )}
-          <PlacementFields
-            label="Независимая VPS для копии"
-            value={target}
-            onChange={setTarget}
-            excluded={placements.map((p) => p.vpsId)}
-          />
-          {target.failureDomain && !independent && (
-            <p role="alert" className="text-red">
-              Целевая VPS и домен должны отличаться от всех площадок зоны.
-            </p>
-          )}
-          <ErrorNotice error={cmd.error} />
-          <button
-            type="submit"
-            className="btn primary"
-            disabled={cmd.busy || !ready || !independent}
+      {manage && (
+        <Panel title="Создать бэкап" className="desktop-control">
+          <form
+            className="form"
+            onSubmit={async (e) => {
+              e.preventDefault()
+              if (!independent) return
+              const result = await cmd.run(
+                path + '/journal-backups',
+                { method: 'POST', body: { site, target, includeHistory: scope === 'history' } },
+                true,
+              )
+              if (result?.operationId)
+                backupRemembered({ zoneId: zone.id, operationId: result.operationId })
+            }}
           >
-            Создать снимок
-          </button>
-        </form>
-      </Panel>
+            <SiteSelect deployments={deployments} value={site} onChange={setSite} />
+            <Field label="Состав копии">
+              <select value={scope} onChange={(e) => setScope(e.target.value)}>
+                <option value="journal">Снимок журнала</option>
+                <option value="history">Полная история и журнал</option>
+              </select>
+            </Field>
+            {scope === 'history' && (
+              <p className="notice">
+                Во время экспорта чтение с выбранной площадки временно недоступно. История
+                ограничена 16 ГиБ, для архива требуется свободный диск.
+              </p>
+            )}
+            <PlacementFields
+              label="Независимая VPS для копии"
+              value={target}
+              onChange={setTarget}
+              excluded={placements.map((p) => p.vpsId)}
+            />
+            {target.failureDomain && !independent && (
+              <p role="alert" className="text-red">
+                Целевая VPS и домен должны отличаться от всех площадок зоны.
+              </p>
+            )}
+            <ErrorNotice error={cmd.error} />
+            <button
+              type="submit"
+              className="btn primary"
+              disabled={cmd.busy || !ready || !independent}
+            >
+              Создать снимок
+            </button>
+          </form>
+        </Panel>
+      )}
       <Panel title="Копии">
         <form
           className="form"
@@ -227,7 +239,7 @@ export function ZoneBackups({ zone, deployments }: { zone: Zone; deployments: De
           </Empty>
         )}
         {ids.map((id) => (
-          <BackupCard key={id} id={id} zone={zone} deployments={deployments} />
+          <BackupCard key={id} id={id} zone={zone} deployments={deployments} manage={manage} />
         ))}
       </Panel>
     </>
@@ -298,10 +310,12 @@ function BackupCard({
   id,
   zone,
   deployments,
+  manage,
 }: {
   id: string
   zone: Zone
   deployments: Deployment[]
+  manage: boolean
 }) {
   const [poll, setPoll] = useState(2000),
     query = useResource<BackupStatus>(
@@ -331,7 +345,7 @@ function BackupCard({
           </KV>
           <KV label="Размер">{bytes(b.sizeBytes)}</KV>
           <OperationState id={b.operationId} />
-          {b.status === 'succeeded' && b.availability === 'available' && (
+          {manage && b.status === 'succeeded' && b.availability === 'available' && (
             <button
               className="btn desktop-control"
               onClick={() => {
@@ -342,7 +356,7 @@ function BackupCard({
               Восстановить
             </button>
           )}
-          {restoring && (
+          {manage && restoring && (
             <form
               key={b.scope}
               className="form desktop-control"

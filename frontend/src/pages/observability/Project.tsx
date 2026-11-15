@@ -15,7 +15,7 @@ import {
   formData,
   useCommand,
 } from '../../shared/ui'
-import { useZoneRights } from './Shared'
+import { GrafanaLink, useZoneRights } from './Shared'
 import { MetricWidgets } from './Widgets'
 import { logsInterval, metricsInterval } from '../../features/observability/model'
 const localTime = (value: number) => {
@@ -27,9 +27,12 @@ export function ProjectObservability({ projectId }: { projectId: string }) {
     manage = useZoneRights(),
     canRead = allows(session, 'observability.read', [projectId]),
     root = '/projects/' + encodeURIComponent(projectId)
-  const assignment = useResource<{ projectId: string; zoneId: string | null }>(
-    canRead ? root + '/observability-zone' : null,
-  )
+  const assignment = useResource<{
+    projectId: string
+    zoneId: string | null
+    zoneName?: string
+    grafanaPublicUrl?: string | null
+  }>(canRead ? root + '/observability-zone' : null)
   const zones = useResource<Zone[]>(manage ? '/observability/zones' : null)
   const assign = useCommand(),
     [zoneId, setZoneId] = useState('')
@@ -41,7 +44,10 @@ export function ProjectObservability({ projectId }: { projectId: string }) {
     )
   return (
     <>
-      <Panel title="Зона observability">
+      <Panel
+        title="Зона наблюдаемости"
+        action={<GrafanaLink url={assignment.data?.grafanaPublicUrl} />}
+      >
         <div className="form">
           <ErrorNotice error={assignment.error} retry={assignment.reload} />
           {assignment.loading && !assignment.data ? (
@@ -49,8 +55,7 @@ export function ProjectObservability({ projectId }: { projectId: string }) {
           ) : (
             <p>
               {assignment.data?.zoneId
-                ? (zones.data?.find((z) => z.id === assignment.data?.zoneId)?.name ??
-                  assignment.data.zoneId)
+                ? (assignment.data.zoneName ?? 'Зона назначена')
                 : 'Зона не назначена'}
             </p>
           )}

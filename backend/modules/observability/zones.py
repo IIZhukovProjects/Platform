@@ -91,7 +91,7 @@ class ZoneService:
         return self.deployments(actor, zone_id)
 
     def deployments(self, actor, zone_id):
-        actor.require("observability.zone.manage")
+        actor.require("observability.zone.read")
         self.repository.one(zone_id)
         return [
             self._deployment(row) for row in self.repository.deployment_records(zone_id)
@@ -142,7 +142,7 @@ class ZoneService:
         raise DomainError("not_found", "Deployment site not found")
 
     def list(self, actor):
-        actor.require("observability.zone.manage")
+        actor.require("observability.zone.read")
         result = []
         for zone in self.repository.list():
             states = {

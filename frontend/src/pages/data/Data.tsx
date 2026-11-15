@@ -42,7 +42,8 @@ export function DataPage() {
         title="Данные"
         subtitle="Кластеры и резервные копии"
         actions={
-          allows(session, 'data.backup-target.manage', []) && (
+          (allows(session, 'data.backup-target.read', []) ||
+            allows(session, 'data.backup-target.manage', [])) && (
             <Link className="btn" to="/data/targets">
               Назначения бэкапов
             </Link>
@@ -84,7 +85,9 @@ function ClusterCard({ id, tab }: { id: string; tab: string }) {
   const session = useUnit($session),
     path = dataPath('data-clusters', id),
     resource = useResource<DataCluster>(path)
-  const canTargets = allows(session, 'data.backup-target.manage', [])
+  const canTargets =
+    allows(session, 'data.backup-target.read', []) ||
+    allows(session, 'data.backup-target.manage', [])
   const targets = useResource<BackupTarget[]>(canTargets ? '/backup-targets' : null)
   const cluster = resource.data
   const read =
@@ -192,6 +195,10 @@ function Resources({ clusterId }: { clusterId: string }) {
   const resource = useResource<DataResource[]>(dataPath('data-clusters', clusterId) + '/resources')
   const [selected, setSelected] = useState<string>()
   const current = resource.data?.find((row) => row.id === selected)
+  if (current)
+    return (
+      <DataBrowser key={current.id} resource={current} onClose={() => setSelected(undefined)} />
+    )
   return (
     <>
       <Panel title="Ресурсы кластера">
@@ -219,9 +226,6 @@ function Resources({ clusterId }: { clusterId: string }) {
           )
         )}
       </Panel>
-      {current && (
-        <DataBrowser key={current.id} resource={current} onClose={() => setSelected(undefined)} />
-      )}
     </>
   )
 }

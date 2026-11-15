@@ -48,7 +48,7 @@ class DataService:
             )
         else:
             rights = ["data.resource.read", "data.resource.manage", "data.bind"]
-            if model.kind in ("postgresql-database", "s3-bucket", "kv-namespace"):
+            if not model.platformInternal or principal.admin:
                 if model.readConnectionId:
                     rights += ["data.content.read"]
                     if model.kind == "postgresql-database":
@@ -72,7 +72,7 @@ class DataService:
 
     def listing(self, principal, kind, cluster_id=None):
         if kind == "connections":
-            principal.require("data.connection.manage")
+            principal.require("data.connection.read")
         with self.repository.transaction() as records:
             values = records.all(kind)
             if cluster_id:
@@ -90,7 +90,7 @@ class DataService:
         with self.repository.transaction() as records:
             entity = records.one(kind, id)
             if kind == "connections":
-                principal.require("data.connection.manage")
+                principal.require("data.connection.read")
                 return entity
             self._require(
                 principal,
@@ -209,6 +209,11 @@ class DataService:
             return self._public(principal, resource)
 
     def update(self, principal, kind, id, revision, changes):
+        if kind == "resources" and "platformInternal" in changes:
+            if not principal.admin:
+                raise DomainError("forbidden", "Only an administrator can protect internal data")
+            if changes["platformInternal"] is not True:
+                raise DomainError("invalid_input", "Platform state can only be marked as protected")
         if set(changes) != {"bindings"}:
             principal.require(
                 {
@@ -316,6 +321,8 @@ class DataService:
         ):
             raise DomainError("conflict", "Managed cluster is not ready")
         self._require(principal, "data.resource.read", resource)
+        if resource.platformInternal and not principal.admin:
+            raise DomainError("forbidden", "Platform state is restricted to administrators")
         if job.action == "query":
             self._require(
                 principal, "data.sql.write" if job.write else "data.sql.read", resource

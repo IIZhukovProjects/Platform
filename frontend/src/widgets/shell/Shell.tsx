@@ -32,7 +32,7 @@ const navigation = [
   { to: '/data', permission: 'data.cluster.read', label: 'Данные', Icon: Database },
   {
     to: '/observability',
-    permission: 'observability.zone.manage',
+    permission: 'observability.zone.read',
     label: 'Наблюдаемость',
     Icon: Activity,
   },
@@ -58,7 +58,7 @@ export function Shell() {
   const access = (
     [
       ['/users', 'identity.users.read'],
-      ['/invitations', 'identity.invitations.manage'],
+      ['/invitations', 'identity.invitations.read'],
       ['/roles', 'identity.roles.read'],
       ['/memberships', 'identity.memberships.manage'],
     ] as const

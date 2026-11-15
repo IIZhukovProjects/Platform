@@ -88,7 +88,7 @@ class BackupSchedules:
         return self.status(actor, zone_id)
 
     def status(self, actor, zone_id, *, now=None):
-        actor.require("observability.zone.manage")
+        actor.require("observability.zone.read")
         self.backups.repository.one(zone_id)
         with self.store.engine.connect() as connection:
             row = (

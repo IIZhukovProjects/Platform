@@ -10,6 +10,20 @@ export function useZoneRights() {
   const session = useUnit($session)
   return allows(session, 'observability.zone.manage', [])
 }
+export function useZoneRead() {
+  const session = useUnit($session)
+  return (
+    allows(session, 'observability.zone.read', []) ||
+    allows(session, 'observability.zone.manage', [])
+  )
+}
+export function GrafanaLink({ url }: { url?: string | null }) {
+  return url ? (
+    <a className="btn" href={url + '/login/generic_oauth'} target="_blank" rel="noreferrer">
+      Открыть Grafana
+    </a>
+  ) : null
+}
 export function useReadyHosts(enabled = true) {
   const query = useResource<Envelope<Vps>>(enabled ? '/vps' : null)
   return {

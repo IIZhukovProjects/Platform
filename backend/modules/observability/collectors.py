@@ -21,7 +21,7 @@ class CollectorService:
         return self.present(row)
 
     def list(self, actor, zone_id):
-        actor.require("observability.zone.manage")
+        actor.require("observability.zone.read")
         self.zones.one(zone_id)
         return [self.present(row) for row in self.repository.list(zone_id)]
 

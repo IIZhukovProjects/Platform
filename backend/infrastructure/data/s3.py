@@ -5,6 +5,7 @@ import json
 import socket
 import boto3
 from botocore.config import Config
+from botocore.exceptions import ClientError
 from botocore.awsrequest import AWSHTTPConnection, AWSHTTPSConnection
 from botocore.httpsession import URLLib3Session
 from botocore.awsrequest import AWSHTTPConnectionPool, AWSHTTPSConnectionPool
@@ -109,6 +110,7 @@ class S3Browser:
                         "object",
                     ]
                     for r in data.get("Contents", [])
+                    if r["Key"] != request["prefix"] or r["Size"] != 0
                 ] + [
                     [r["Prefix"], None, None, None, "prefix"]
                     for r in data.get("CommonPrefixes", [])
@@ -124,21 +126,7 @@ class S3Browser:
                 }
             key = request["key"]
             if action == "objects.preview":
-                data = client.get_object(
-                    Bucket=bucket, Key=key, Range=f"bytes=0-{request['limitBytes'] - 1}"
-                )
-                try:
-                    payload = data["Body"].read(request["limitBytes"])
-                finally:
-                    data["Body"].close()
-                return {
-                    "key": key,
-                    "contentBase64": base64.b64encode(payload).decode(),
-                    "contentType": data.get("ContentType", "application/octet-stream"),
-                    "etag": data.get("ETag"),
-                    "truncated": bool(data.get("ContentRange"))
-                    and len(payload) < int(data["ContentRange"].rsplit("/", 1)[1]),
-                }
+                return self._preview(client, bucket, key, request["limitBytes"])
             if action == "objects.transfer":
                 if request["method"] == "upload":
                     params = {
@@ -198,3 +186,25 @@ class S3Browser:
             return {"affectedRows": 1}
         finally:
             client.close()
+
+    def _preview(self, client, bucket, key, limit):
+        try:
+            data = client.get_object(Bucket=bucket, Key=key, Range=f"bytes=0-{limit - 1}")
+            with data["Body"] as stream:
+                payload = stream.read(limit)
+        except ClientError as exc:
+            if exc.response["ResponseMetadata"]["HTTPStatusCode"] != 416:
+                raise
+            data = client.head_object(Bucket=bucket, Key=key)
+            if data["ContentLength"]:
+                raise DomainError("conflict", "Object changed; reload the preview") from None
+            payload = b""
+        size = int(data["ContentRange"].rsplit("/", 1)[1]) if data.get("ContentRange") else data.get("ContentLength", len(payload))
+        return {
+            "key": key,
+            "contentBase64": base64.b64encode(payload).decode(),
+            "contentType": data.get("ContentType", "application/octet-stream"),
+            "etag": data.get("ETag"),
+            "size": size,
+            "truncated": len(payload) < size,
+        }

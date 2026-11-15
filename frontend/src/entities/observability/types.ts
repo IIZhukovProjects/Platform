@@ -10,6 +10,7 @@ export interface Zone {
   recovery: Placement | null
   status: string
   createdAt: string
+  grafanaPublicUrl?: string | null
 }
 export interface Deployment {
   site: Site

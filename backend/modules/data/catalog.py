@@ -101,6 +101,7 @@ class Resource(Entity):
     status: Literal["registered", "archived"] = "registered"
     readConnectionId: Id | None = None
     writeConnectionId: Id | None = None
+    platformInternal: bool = False
     bindings: list[Scope] = Field(default_factory=list)
     allowedActions: list[str] = Field(default_factory=list)
 

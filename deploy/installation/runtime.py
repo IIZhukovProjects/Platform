@@ -126,7 +126,7 @@ def register_reader(values):
         "resources",
         resource.id,
         resource.revision,
-        {"readConnectionId": connection.id},
+        {"readConnectionId": connection.id, "platformInternal": True},
     )
 
 

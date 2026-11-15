@@ -618,7 +618,7 @@ class InfrastructureService:
     def listing(self, principal, kind, cluster_id=None):
         with self.repository.transaction() as records:
             if kind == "targets":
-                principal.require("data.backup-target.manage")
+                principal.require("data.backup-target.read")
                 return records.all(kind)
             if kind == "grants":
                 principal.require("data.grants.manage")
@@ -782,7 +782,7 @@ class InfrastructureService:
         with self.repository.transaction() as records:
             model = records.one(kind, id)
             if kind == "targets":
-                principal.require("data.backup-target.manage")
+                principal.require("data.backup-target.read")
             else:
                 self._visible(
                     principal,

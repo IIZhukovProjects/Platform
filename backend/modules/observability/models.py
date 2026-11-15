@@ -17,6 +17,7 @@ class ObservabilityZone(Model):
     recovery: ZonePlacement | None = None
     status: Literal["pending", "deploying", "deployed", "needs_attention"]
     createdAt: AwareDatetime
+    grafanaPublicUrl: str | None = None
 
 
 class ZoneDeployment(Model):
@@ -59,6 +60,8 @@ class ObservabilityRuntime(Model):
 class ProjectObservabilityZone(Model):
     projectId: Id
     zoneId: Id | None
+    zoneName: str | None = None
+    grafanaPublicUrl: str | None = None
 
 
 class AlertTarget(Model):

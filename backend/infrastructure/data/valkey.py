@@ -6,6 +6,7 @@ import json
 import ssl
 import redis
 from platform_backend.common.errors import DomainError
+from platform_backend.modules.data.key_search import key_regex
 from .network import NetworkPolicy
 
 
@@ -176,26 +177,7 @@ class ValkeyBrowser:
             if cancelled.is_set():
                 raise DomainError("conflict", "Operation cancelled")
             if action == "keys.scan":
-                cursor, keys = client.scan(
-                    cursor=request["cursor"],
-                    match="".join(
-                        "\\" + c if c in "*?[]\\" else c for c in resource.name
-                    )
-                    + ":"
-                    + request["pattern"],
-                    count=request["limit"],
-                )
-                prefix = len(resource.name.encode()) + 1
-                return {
-                    "columns": [{"name": "key"}],
-                    "rows": [
-                        [text(k[prefix:])]
-                        for k in keys
-                        if k.startswith((resource.name + ":").encode())
-                    ],
-                    "cursor": str(cursor),
-                    "truncated": bool(cursor) or len(keys) > request["limit"],
-                }
+                return self._scan(client, resource.name, request, cancelled)
             key = self._key(resource, request["key"])
             if action == "keys.read":
                 return {
@@ -242,3 +224,48 @@ class ValkeyBrowser:
         finally:
             client.close()
             client.connection_pool.disconnect()
+
+    def _scan(self, client, namespace, request, cancelled):
+        prefix = (namespace + ":").encode()
+        glob_prefix = "".join("\\" + c if c in "*?[]\\" else c for c in namespace)
+        pattern = request.get("regex")
+        expression = key_regex(pattern) if pattern else None
+        cursor = request["cursor"]
+        matches = {}
+        for _ in range(12 if expression else 1):
+            if cancelled.is_set():
+                raise DomainError("conflict", "Operation cancelled")
+            cursor, keys = client.scan(
+                cursor=cursor, match=glob_prefix + ":" + request["pattern"],
+                count=request["limit"],
+            )
+            for key in keys:
+                if not key.startswith(prefix):
+                    continue
+                suffix = text(key[len(prefix):])
+                if not expression or (isinstance(suffix, str) and expression.search(suffix)):
+                    matches[key] = suffix
+            if matches or not cursor:
+                break
+        columns = [{"name": "key"}]
+        rows = [[suffix] for suffix in matches.values()]
+        if request.get("includeValues"):
+            columns.extend({"name": name} for name in ("type", "value"))
+            with client.pipeline(transaction=False) as pipeline:
+                for key in matches:
+                    pipeline.type(key)
+                kinds = [kind.decode() for kind in pipeline.execute()]
+                for key, kind in zip(matches, kinds):
+                    if kind == "string":
+                        pipeline.getrange(key, 0, 256)
+                previews = iter(pipeline.execute(raise_on_error=False))
+            for row, kind in zip(rows, kinds):
+                preview = next(previews) if kind == "string" else None
+                if isinstance(preview, bytes):
+                    snippet = text(preview[:256])
+                    if len(preview) > 256 and isinstance(snippet, str):
+                        snippet += "…"
+                else:
+                    snippet = None
+                row.extend((kind, snippet))
+        return {"columns": columns, "rows": rows, "cursor": str(cursor), "truncated": bool(cursor)}

@@ -28,11 +28,13 @@ PLATFORM_ACTIONS = {
     "application.delivery.configure",
     "traffic.read", "traffic.manage",
     "observability.zone.manage",
+    "observability.zone.read",
     "data.infra.cancel",
     "data.placement.approve", "data.backup.manage", "data.backup-target.manage",
     "data.restore", "data.grants.manage", "data.infra.reconcile",
     "data.cluster.create", "data.cluster.manage", "data.cluster.delete",
     "data.connection.manage", "data.resource.manage", "data.bind", "data.audit.read",
+    "data.connection.read", "data.backup-target.read",
     "secret.create", "secret.update", "secret.bind", "secret.delete", "secret.audit.read",
     "project.create",
     "vps.create",
@@ -58,6 +60,7 @@ PLATFORM_ACTIONS = {
     "identity.roles.manage",
     "identity.memberships.manage",
     "identity.invitations.manage",
+    "identity.invitations.read",
     "identity.audit.read",
     "settings.read",
     "settings.update",
@@ -65,6 +68,13 @@ PLATFORM_ACTIONS = {
 PERMISSIONS = {
     action: ["platform", "project"] for action in sorted(PROJECT_ACTIONS)
 } | {action: ["platform"] for action in sorted(PLATFORM_ACTIONS)}
+
+READ_MANAGERS = {
+    "observability.zone.read": "observability.zone.manage",
+    "data.connection.read": "data.connection.manage",
+    "data.backup-target.read": "data.backup-target.manage",
+    "identity.invitations.read": "identity.invitations.manage",
+}
 
 
 @dataclass(frozen=True)
@@ -79,7 +89,7 @@ class Principal:
         if self.admin:
             return True
         return any(
-            permission in permissions
+            (permission in permissions or READ_MANAGERS.get(permission) in permissions)
             and (scope == "platform" or project in project_ids)
             for scope, project, permissions in self.grants
         )

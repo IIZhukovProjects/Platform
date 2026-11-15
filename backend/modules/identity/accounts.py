@@ -358,7 +358,7 @@ class Accounts:
         )
 
     def invitations(self, actor):
-        actor.require("identity.invitations.manage")
+        actor.require("identity.invitations.read")
         return [
             {k: v for k, v in row.items() if k not in ("token_hash", "grants")}
             for row in self.repository.all("invitations")

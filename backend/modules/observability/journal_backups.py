@@ -104,7 +104,7 @@ class JournalBackups:
         return job
 
     def status(self, actor, zone_id, backup_id):
-        actor.require("observability.zone.manage")
+        actor.require("observability.zone.read")
         job = self.backup_job(zone_id, backup_id)
         from .backup_schedule import copies
 

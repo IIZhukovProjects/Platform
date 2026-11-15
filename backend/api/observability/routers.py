@@ -96,18 +96,34 @@ def create_router(service, *, query_client_factory=None):
 
     @router.get("/observability/zones", response_model=list[ObservabilityZone])
     def list_zones(request: Request):
-        return service.list(request.state.principal)
+        zones = service.list(request.state.principal)
+        grafana = getattr(request.app.state, "grafana", None)
+        return [
+            zone.model_copy(update={"grafanaPublicUrl": grafana.url})
+            if grafana and zone.name == grafana.zone_name else zone
+            for zone in zones
+        ]
 
     @router.get(
         "/projects/{project_id}/observability-zone",
         response_model=ProjectObservabilityZone,
+        response_model_exclude_unset=True,
     )
     def assignment(project_id: str, request: Request):
-        return service.assignment(request.state.principal, project_id)
+        result = service.assignment(request.state.principal, project_id)
+        if result.zoneId is None:
+            return result
+        zone = service.repository.one(result.zoneId)
+        grafana = getattr(request.app.state, "grafana", None)
+        return result.model_copy(update={
+            "zoneName": zone.name,
+            "grafanaPublicUrl": grafana.url if grafana and zone.name == grafana.zone_name else None,
+        })
 
     @router.put(
         "/projects/{project_id}/observability-zone",
         response_model=ProjectObservabilityZone,
+        response_model_exclude_unset=True,
     )
     def assign(project_id: str, body: AssignZone, request: Request):
         return service.assign(request.state.principal, project_id, body.zoneId)
