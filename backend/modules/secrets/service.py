@@ -97,11 +97,13 @@ class SecretService:
             self._authorize(principal, secret, "secret.read")
             return self._visible(principal, secret)
 
-    def create(self, principal, name, description, bindings, value):
+    def create(self, principal, name, description, bindings, value, *, connection=None):
         principal.require("secret.create")
         if bindings:
             principal.require("secret.bind")
-        with self.repository.transaction() as records:
+            if connection is not None:
+                raise ValueError("Shared transactions support unbound secrets only")
+        with self.repository.transaction(connection=connection) as records:
             self._validate(principal, bindings)
             timestamp = now()
             secret = ManagedSecret(

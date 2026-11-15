@@ -1,0 +1,47 @@
+.oidc-credential-dialog {
+  box-sizing: border-box;
+  width: min(460px, calc(100% - 32px));
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--text);
+  background: #fff;
+}
+
+.oidc-credential-dialog::backdrop {
+  background: #1d2d4860;
+}
+
+.oidc-credential-dialog h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.oidc-credential-dialog p {
+  margin: 12px 0 18px;
+  overflow-wrap: anywhere;
+}
+
+.oidc-credential-dialog a {
+  color: var(--blue);
+  text-decoration: underline;
+}
+
+.oidc-credential-dialog input {
+  font-family: 'IBM Plex Mono', monospace;
+}
+
+.oidc-credential-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+.oidc-credential-actions .btn {
+  min-height: 40px;
+  padding-inline: 14px;
+  font-size: 13px;
+  cursor: pointer;
+}

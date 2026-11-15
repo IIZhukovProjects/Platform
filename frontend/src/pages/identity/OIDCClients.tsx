@@ -1,7 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { Check, Copy, X } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { secretPath } from '../../entities/secret/types'
 import { useUnit } from 'effector-react'
 import { $session } from '../../entities/session/model'
-import { useResource } from '../../shared/api/model'
+import { request } from '../../shared/api/client'
+import { invalidate, useResource } from '../../shared/api/model'
 import {
   Busy,
   CommandFeedback,
@@ -17,6 +21,7 @@ import {
   useCommand,
 } from '../../shared/ui'
 import { accessTabs } from './Access'
+import './oidc-clients.css'
 
 interface OAuthClient {
   id: string
@@ -25,13 +30,77 @@ interface OAuthClient {
   enabled: boolean
 }
 
+interface ClientCredential {
+  clientId: string
+  secret: string
+  secretId: string
+}
+
+function ClientCredentialDialog({
+  credential,
+  onClose,
+}: {
+  credential: ClientCredential
+  onClose: () => void
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const input = useRef<HTMLInputElement>(null)
+  const [copy, setCopy] = useState<'idle' | 'done' | 'failed'>('idle')
+
+  useEffect(() => {
+    if (dialog.current && !dialog.current.open) dialog.current.showModal()
+  }, [])
+
+  async function copySecret() {
+    try {
+      await navigator.clipboard.writeText(credential.secret)
+      setCopy('done')
+    } catch {
+      input.current?.select()
+      setCopy('failed')
+    }
+  }
+
+  return (
+    <dialog
+      ref={dialog}
+      className="oidc-credential-dialog"
+      aria-labelledby="oidc-credential-title"
+      onClose={onClose}
+    >
+      <h2 id="oidc-credential-title">Приложение зарегистрировано</h2>
+      <p>
+        Секрет клиента <code>{credential.clientId}</code> сохранён в{' '}
+        <Link to={secretPath(credential.secretId)}>секретнице</Link>.
+      </p>
+      <Field label="Секрет OIDC-клиента">
+        <input ref={input} value={credential.secret} readOnly spellCheck={false} />
+      </Field>
+      {copy === 'failed' && (
+        <p role="alert">Не удалось скопировать автоматически. Скопируйте выделенный секрет.</p>
+      )}
+      <div className="oidc-credential-actions">
+        <button className="btn primary" type="button" onClick={copySecret}>
+          {copy === 'done' ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+          <span aria-live="polite">{copy === 'done' ? 'Скопировано' : 'Скопировать'}</span>
+        </button>
+        <button className="btn" type="button" onClick={() => dialog.current?.close()}>
+          <X aria-hidden="true" />
+          Закрыть
+        </button>
+      </div>
+    </dialog>
+  )
+}
+
 export function OIDCClientsPage() {
   const session = useUnit($session)
   const admin = session?.user.platformRole === 'administrator'
   const clients = useResource<OAuthClient[]>(admin ? '/oidc/clients' : null)
-  const create = useCommand()
+  const [creating, setCreating] = useState(false)
+  const [createError, setCreateError] = useState<unknown>()
   const disable = useCommand()
-  const [credential, setCredential] = useState<{ clientId: string; secret: string }>()
+  const [credential, setCredential] = useState<ClientCredential>()
   return (
     <>
       <Heading title="OIDC-клиенты" subtitle="Вход в приложения через аккаунт Platform" />
@@ -73,18 +142,32 @@ export function OIDCClientsPage() {
               className="form padded"
               onSubmit={async (event) => {
                 const values = formData(event)
-                const result = await create.run('/oidc/clients', {
-                  method: 'POST',
-                  body: {
-                    client_id: values.client_id,
-                    redirect_uri: values.redirect_uri,
-                    admins_only: values.access === 'admin',
-                  },
-                })
-                if (result) {
-                  setCredential({ clientId: result.id, secret: result.client_secret })
-                  create.reset()
-                  clients.reload()
+                if (creating) return
+                setCreating(true)
+                setCreateError(undefined)
+                try {
+                  const result = await request<{
+                    id: string
+                    client_secret: string
+                    secret_id: string
+                  }>('/oidc/clients', {
+                    method: 'POST',
+                    body: {
+                      client_id: values.client_id,
+                      redirect_uri: values.redirect_uri,
+                      admins_only: values.access === 'admin',
+                    },
+                  })
+                  setCredential({
+                    clientId: result.id,
+                    secret: result.client_secret,
+                    secretId: result.secret_id,
+                  })
+                  invalidate()
+                } catch (error) {
+                  setCreateError(error)
+                } finally {
+                  setCreating(false)
                 }
               }}
             >
@@ -112,27 +195,14 @@ export function OIDCClientsPage() {
                   <option value="admin">Только администраторы</option>
                 </select>
               </Field>
-              <Submit busy={create.busy}>Зарегистрировать</Submit>
-              <CommandFeedback command={create} />
+              <Submit busy={creating}>Зарегистрировать</Submit>
+              <ErrorNotice error={createError} />
             </form>
             {credential && (
-              <div className="padded" role="status">
-                <p>
-                  Секрет клиента {credential.clientId} показан один раз. Сохраните его на backend
-                  приложения.
-                </p>
-                <input aria-label="Секрет OIDC-клиента" value={credential.secret} readOnly />
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => void navigator.clipboard.writeText(credential.secret)}
-                >
-                  Скопировать
-                </button>
-                <button type="button" className="btn" onClick={() => setCredential(undefined)}>
-                  Закрыть
-                </button>
-              </div>
+              <ClientCredentialDialog
+                credential={credential}
+                onClose={() => setCredential(undefined)}
+              />
             )}
             <div className="padded">
               <a href="/api/v1/oidc/.well-known/openid-configuration">OIDC Discovery</a>

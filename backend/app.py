@@ -81,12 +81,6 @@ def create_app(
         host_key_inspector=host_key_inspector,
     )
     app.router.routes.extend(auth_router(identity, settings).routes)
-    from .api.auth.oidc import create_router as oidc_router
-    from .modules.identity.oidc import ApplicationOIDC
-
-    app.router.routes.extend(oidc_router(
-        ApplicationOIDC(database, identity, settings.public_url), settings.public_url,
-    ).routes)
     app.router.routes.extend(users_router(identity).routes)
     projects = ProjectService(
         ProjectRepository(database.engine),
@@ -129,6 +123,13 @@ def create_app(
     )
     app.state.secrets = secrets
     app.router.routes.extend(secrets_router(secrets).routes)
+    from .api.auth.oidc import create_router as oidc_router
+    from .modules.identity.oidc import ApplicationOIDC
+
+    app.router.routes.extend(oidc_router(
+        ApplicationOIDC(database, identity, secrets, settings.public_url),
+        settings.public_url,
+    ).routes)
     from .modules.data.repository import DataRepository
     from .modules.data.service import DataService
     from .api.data.routers import create_router as data_router

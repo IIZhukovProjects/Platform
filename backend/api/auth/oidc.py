@@ -135,9 +135,12 @@ def create_router(oidc, public_url):
         return oidc.list()
 
     @router.post(CLIENTS, status_code=201)
-    def register(body: ClientRegistration, request: Request):
+    def register(body: ClientRegistration, request: Request, response: Response):
         require_admin(request)
-        return oidc.register(body.client_id, body.redirect_uri, body.admins_only)
+        response.headers["Cache-Control"] = "no-store"
+        return oidc.register(
+            request.state.principal, body.client_id, body.redirect_uri, body.admins_only
+        )
 
     @router.delete(CLIENTS + "/{client_id}", status_code=204)
     def disable(client_id: str, request: Request):

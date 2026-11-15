@@ -133,10 +133,11 @@ def profile(actor, user):
 
 
 class ApplicationOIDC:
-    def __init__(self, store, identity, public_url):
+    def __init__(self, store, identity, secret_service, public_url):
         self.engine = store.engine
         self.store = store
         self.identity = identity
+        self.secret_service = secret_service
         self.issuer = public_url + FLOW
 
     def discovery(self):
@@ -201,7 +202,7 @@ class ApplicationOIDC:
         key = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(private.public_key()))
         return {"keys": [{**key, "kid": kid, "alg": "RS256", "use": "sig"}]}
 
-    def register(self, client_id, uri, admins_only):
+    def register(self, principal, client_id, uri, admins_only):
         validate_redirect(uri)
         shared_secret = secrets.token_urlsafe(32)
         row = {
@@ -210,14 +211,22 @@ class ApplicationOIDC:
             "admins_only": admins_only,
             "enabled": True,
         }
-        try:
-            with self.engine.begin() as conn:
+        with self.engine.begin() as conn:
+            try:
                 conn.execute(
                     insert(clients).values(**row, secret_hash=token_hash(shared_secret))
                 )
-        except IntegrityError:
-            raise DomainError("conflict", "OAuth client already exists") from None
-        return {**row, "client_secret": shared_secret}
+            except IntegrityError:
+                raise DomainError("conflict", "OAuth client already exists") from None
+            saved = self.secret_service.create(
+                principal,
+                f"OIDC · {client_id}",
+                "Секрет OIDC-клиента. Используйте его как client_secret приложения.",
+                [],
+                shared_secret,
+                connection=conn,
+            )
+        return {**row, "client_secret": shared_secret, "secret_id": saved.id}
 
     def list(self):
         with self.engine.connect() as conn:

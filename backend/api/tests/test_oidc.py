@@ -4,6 +4,10 @@ from dataclasses import replace
 from urllib.parse import parse_qs, urlsplit
 
 import jwt
+from sqlalchemy import select
+
+from platform_backend.common.errors import DomainError
+from platform_backend.modules.secrets.repository import versions
 from fastapi.testclient import TestClient
 
 from mock.runtime import PASSWORD, Runtime
@@ -55,6 +59,33 @@ def test_application_login_is_scoped_and_checks_live_platform_role():
                 created = admin.post(CLIENTS, json=body)
                 assert created.status_code == 201, created.text
                 users[identity] = created.json()
+                assert created.headers["Cache-Control"] == "no-store"
+                registered = users[identity]
+                secret = "/api/v1/secrets/" + registered["secret_id"]
+                metadata = admin.get(secret).json()
+                assert metadata["name"] == f"OIDC · {identity}"
+                assert metadata["bindings"] == []
+                assert registered["client_secret"] not in admin.get(secret).text
+                assert member.post(secret + "/reveal", json={}).status_code == 403
+                revealed = admin.post(secret + "/reveal", json={})
+                assert revealed.json() == {
+                    "value": registered["client_secret"],
+                    "version": 1,
+                }
+                assert {
+                    event["action"]
+                    for event in admin.get(secret + "/audit-events").json()
+                } == {"create", "reveal"}
+                with runtime.store.engine.connect() as connection:
+                    encrypted = connection.scalar(
+                        select(versions.c.ciphertext).where(
+                            versions.c.secret_id == registered["secret_id"]
+                        )
+                    )
+                assert encrypted and registered["client_secret"] not in encrypted
+                assert admin.post(CLIENTS, json=body).status_code == 409
+
+            assert len(admin.get("/api/v1/secrets").json()) == 2
 
             assert "client_secret" not in admin.get(CLIENTS).text
             assert member.get(CLIENTS).status_code == 403
@@ -156,5 +187,33 @@ def test_application_login_is_scoped_and_checks_live_platform_role():
             assert (
                 member.get(FLOW + "/userinfo", headers=authorization).status_code == 401
             )
+    finally:
+        runtime.close()
+
+
+def test_client_registration_rolls_back_when_secret_storage_fails(monkeypatch):
+    runtime = Runtime(delay=0)
+    settings = replace(runtime.settings, public_url="https://platform.test")
+    app = create_app(store=runtime.store, settings=settings)
+    body = {
+        "client_id": "test-atomic",
+        "redirect_uri": "https://portfolio.example.test/",
+    }
+
+    def fail_encryption(*_):
+        raise DomainError("unavailable", "Secret storage is unavailable")
+
+    try:
+        with TestClient(app, base_url=settings.public_url) as admin:
+            login = admin.post(
+                "/api/v1/auth/login", json={"login": "admin", "password": PASSWORD}
+            )
+            admin.headers["X-CSRF-Token"] = login.json()["session"]["csrfToken"]
+            with monkeypatch.context() as patch:
+                patch.setattr(app.state.secrets.storage, "encrypt", fail_encryption)
+                assert admin.post(CLIENTS, json=body).status_code == 503
+            assert admin.get(CLIENTS).json() == []
+            assert admin.get("/api/v1/secrets").json() == []
+            assert admin.post(CLIENTS, json=body).status_code == 201
     finally:
         runtime.close()

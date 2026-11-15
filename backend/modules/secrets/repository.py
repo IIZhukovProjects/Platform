@@ -120,7 +120,10 @@ class SecretRepository:
         self.engine = engine
 
     @contextmanager
-    def transaction(self):
+    def transaction(self, *, connection=None):
+        if connection is not None:
+            yield SecretRecords(connection)
+            return
         with self.engine.begin() as connection:
             if self.engine.dialect.name == "postgresql":
                 # Same lock as catalog writes: availability validation sees stable resources.
