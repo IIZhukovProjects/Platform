@@ -1,5 +1,6 @@
 import sqlite3
-from threading import Event
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event, Thread
 
 import pytest
 from platform_backend.modules.observability.otlp_journal import Journal
@@ -68,6 +69,23 @@ def test_full_journal_preserves_unexported_receipts(tmp_path):
         journal.append("tenant", "/v1/logs", b"b" * 131_072)
     with journal.connection() as db:
         assert db.execute("SELECT body FROM receipts").fetchall() == [(first,)]
+
+
+def test_concurrent_acknowledgments_are_committed_by_the_writer(tmp_path):
+    journal = Journal(tmp_path / "journal.sqlite")
+    stop = Event()
+    worker = Thread(target=journal.run_writer, args=(stop,))
+    worker.start()
+    try:
+        assert journal.writer_ready.wait(2)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(lambda body: journal.append("tenant", "/v1/metrics", body), [b"same", b"different"] * 12))
+        with journal.connection() as db:
+            assert db.execute("SELECT body FROM receipts ORDER BY body").fetchall() == [(b"different",), (b"same",)]
+    finally:
+        stop.set()
+        worker.join(timeout=2)
+    assert not worker.is_alive()
 
 
 def test_online_backup_replays_only_committed_receipts(tmp_path):

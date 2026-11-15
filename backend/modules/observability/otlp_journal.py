@@ -4,12 +4,22 @@ import hashlib
 import sqlite3
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass, field
+from queue import Empty, Full, Queue
 from threading import Event
 
 RETENTION = 24 * 60 * 60
 RECENT_SECONDS = 60
 RECENT_BURST = 4
 PERMANENT_FAILURES = {400, 413, 415, 422}
+
+
+@dataclass
+class Write:
+    statement: str
+    params: tuple
+    done: Event = field(default_factory=Event)
+    error: sqlite3.Error | None = None
 
 
 def receipt_id(tenant, route, data):
@@ -23,6 +33,8 @@ class Journal:
         self.path = path
         self.max_pages = size_limit // 4096
         self.wakeup = Event()
+        self.writes = Queue(maxsize=48)
+        self.writer_ready = Event()
         with self.connection() as db:
             db.execute("PRAGMA page_size=4096")
             db.execute("PRAGMA journal_mode=WAL")
@@ -65,13 +77,64 @@ class Journal:
 
     def append(self, tenant, route, data):
         ident = receipt_id(tenant, route, data)
-        with self.connection() as db:
-            db.execute(
-                """INSERT INTO receipts(id, tenant, route, body, due_at)
-                   VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING""",
-                (ident, tenant, route, data, time.time()),
-            )
+        self.write(
+            """INSERT INTO receipts(id, tenant, route, body, due_at)
+               VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING""",
+            (ident, tenant, route, data, time.time()),
+        )
         self.wakeup.set()
+
+    def write(self, statement, params):
+        if not self.writer_ready.is_set():
+            with self.connection() as db:
+                db.execute(statement, params)
+            return
+        item = Write(statement, params)
+        try:
+            self.writes.put(item, timeout=0.1)
+        except Full as exc:
+            raise sqlite3.OperationalError("Receipt writer queue full") from exc
+        if not item.done.wait(4):
+            raise sqlite3.OperationalError("Receipt transaction timed out")
+        if item.error is not None:
+            raise item.error
+
+    def run_writer(self, stop):
+        with self.connection() as db:
+            db.execute("PRAGMA wal_autocheckpoint=0")
+            self.writer_ready.set()
+            try:
+                while not stop.is_set():
+                    try:
+                        batch = [self.writes.get(timeout=0.2)]
+                    except Empty:
+                        continue
+                    deadline = time.monotonic() + 0.02
+                    while len(batch) < 12:
+                        try:
+                            batch.append(self.writes.get(timeout=max(0, deadline - time.monotonic())))
+                        except Empty:
+                            break
+                    try:
+                        with db:
+                            for item in batch:
+                                db.execute(item.statement, item.params)
+                    except sqlite3.Error as exc:
+                        for item in batch:
+                            item.error = exc
+                    finally:
+                        for item in batch:
+                            item.done.set()
+            finally:
+                self.writer_ready.clear()
+
+    def checkpoint(self, stop):
+        with self.connection() as db:
+            while not stop.wait(8):
+                try:
+                    db.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+                except sqlite3.Error:
+                    continue
 
     def run(self, route, forward, stop):
         cleanup_at = 0
@@ -83,13 +146,15 @@ class Journal:
         while not stop.is_set():
             try:
                 now = time.time()
+                if route == "/v1/metrics" and now >= cleanup_at:
+                    self.write(
+                        """DELETE FROM receipts WHERE id IN (
+                           SELECT id FROM receipts WHERE delivered_at < ? OR rejected_at < ? LIMIT 512
+                        )""",
+                        (now - RETENTION, now - RETENTION),
+                    )
+                    cleanup_at = now + 60
                 with self.connection() as db:
-                    if route == "/v1/metrics" and now >= cleanup_at:
-                        db.execute(
-                            "DELETE FROM receipts WHERE delivered_at < ? OR rejected_at < ?",
-                            (now - RETENTION, now - RETENTION),
-                        )
-                        cleanup_at = now + 60
                     entry = None
                     if burst < RECENT_BURST:
                         # Keep live traffic moving while sharing time with the backlog.
@@ -108,30 +173,18 @@ class Journal:
                     continue
                 ident, tenant, body, attempts = entry
                 status, payload = forward(route, tenant, body)
-                with self.connection() as db:
-                    # OTLP protobuf may encode a successful empty partial_success
-                    # submessage (field 1) explicitly, as Tempo does.
-                    success = 200 <= status < 300
-                    if success and payload in (b"", b"\x0a\x00"):
-                        db.execute(
-                            "UPDATE receipts SET delivered_at=? WHERE id=?",
-                            (time.time(), ident),
-                        )
-                    elif success or status in PERMANENT_FAILURES:
-                        # An OTLP partial success must not resend the accepted samples.
-                        db.execute(
-                            "UPDATE receipts SET rejected_at=? WHERE id=?",
-                            (time.time(), ident),
-                        )
-                    else:
-                        db.execute(
-                            "UPDATE receipts SET attempts=?, due_at=? WHERE id=?",
-                            (
-                                attempts + 1,
-                                time.time() + min(60, 2 ** min(attempts, 6)),
-                                ident,
-                            ),
-                        )
+                # Tempo may encode an empty partial_success submessage.
+                success = 200 <= status < 300
+                if success and payload in (b"", b"\x0a\x00"):
+                    self.write("UPDATE receipts SET delivered_at=? WHERE id=?", (time.time(), ident))
+                elif success or status in PERMANENT_FAILURES:
+                    # Do not resend samples accepted by a partial success.
+                    self.write("UPDATE receipts SET rejected_at=? WHERE id=?", (time.time(), ident))
+                else:
+                    self.write(
+                        "UPDATE receipts SET attempts=?, due_at=? WHERE id=?",
+                        (attempts + 1, time.time() + min(60, 2 ** min(attempts, 6)), ident),
+                    )
             except sqlite3.Error:
                 # Retain existing receipts and retry after a transient disk error.
                 stop.wait(1)

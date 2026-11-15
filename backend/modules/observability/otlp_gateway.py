@@ -3,6 +3,7 @@
 import gzip
 import hashlib
 import hmac
+import logging
 import os
 import re
 import sqlite3
@@ -189,6 +190,7 @@ class GatewayServer(ThreadingHTTPServer):
         )
         self.slots = BoundedSemaphore(32)
         self.read_slots = BoundedSemaphore(8)
+        self.next_journal_warning = 0
         super().__init__(address, GatewayHandler)
 
     def process_request(self, request, client_address):
@@ -318,7 +320,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return
         try:
             self.server.journal.append(tenant, route, data)
-        except sqlite3.Error:
+        except sqlite3.Error as exc:
+            now = time.monotonic()
+            if now >= self.server.next_journal_warning:
+                self.server.next_journal_warning = now + 30
+                logging.warning("OTLP receipt write failed: %s", getattr(exc, "sqlite_errorname", type(exc).__name__))
             self.reply(503)
             return
         if replication:
@@ -456,6 +462,10 @@ if __name__ == "__main__":
     with journal.connection(), GatewayServer(
         ("0.0.0.0", 4318), signing_key, journal=journal, peer=peer
     ) as server:
+        Thread(target=journal.run_writer, args=(stop,), daemon=True).start()
+        if not journal.writer_ready.wait(8):
+            raise RuntimeError("Could not start the receipt writer")
+        Thread(target=journal.checkpoint, args=(stop,), daemon=True).start()
         for route in ROUTES:
             Thread(target=journal.run, args=(route, forward, stop), daemon=True).start()
         try:
