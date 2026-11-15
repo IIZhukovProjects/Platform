@@ -71,6 +71,27 @@ def test_full_journal_preserves_unexported_receipts(tmp_path):
         assert db.execute("SELECT body FROM receipts").fetchall() == [(first,)]
 
 
+def test_pruning_removes_only_expired_completed_receipts(tmp_path):
+    journal = Journal(tmp_path / "journal.sqlite")
+    with journal.connection() as db:
+        db.executemany(
+            """INSERT INTO receipts(id, tenant, route, body, due_at, delivered_at, rejected_at)
+               VALUES (?, 'tenant', '/v1/logs', X'00', 0, ?, ?)""",
+            [
+                ("delivered", 10, None),
+                ("rejected", None, 10),
+                ("recent", 60, None),
+                ("pending", None, None),
+            ],
+        )
+    journal.prune(50)
+    with journal.connection() as db:
+        assert db.execute("SELECT id FROM receipts ORDER BY id").fetchall() == [
+            ("pending",),
+            ("recent",),
+        ]
+
+
 def test_concurrent_acknowledgments_are_committed_by_the_writer(tmp_path):
     journal = Journal(tmp_path / "journal.sqlite")
     stop = Event()

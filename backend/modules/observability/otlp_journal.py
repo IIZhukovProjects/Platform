@@ -60,6 +60,10 @@ class Journal:
             if "rejected_at" not in columns:
                 db.execute("ALTER TABLE receipts ADD COLUMN rejected_at REAL")
             db.execute(
+                "CREATE INDEX IF NOT EXISTS receipts_rejected ON receipts(rejected_at)"
+                " WHERE rejected_at IS NOT NULL"
+            )
+            db.execute(
                 "CREATE INDEX IF NOT EXISTS receipts_signal_due ON receipts(route, due_at)"
                 " WHERE delivered_at IS NULL AND rejected_at IS NULL"
             )
@@ -136,6 +140,18 @@ class Journal:
                 except sqlite3.Error:
                     continue
 
+    def prune(self, cutoff):
+        self.write(
+            """DELETE FROM receipts WHERE id IN (
+                   SELECT id FROM (
+                       SELECT id FROM receipts WHERE delivered_at < ? ORDER BY delivered_at LIMIT 256
+                   ) UNION ALL SELECT id FROM (
+                       SELECT id FROM receipts WHERE rejected_at < ? ORDER BY rejected_at LIMIT 256
+                   )
+               )""",
+            (cutoff, cutoff),
+        )
+
     def run(self, route, forward, stop):
         cleanup_at = 0
         burst = 0
@@ -147,13 +163,8 @@ class Journal:
             try:
                 now = time.time()
                 if route == "/v1/metrics" and now >= cleanup_at:
-                    self.write(
-                        """DELETE FROM receipts WHERE id IN (
-                           SELECT id FROM receipts WHERE delivered_at < ? OR rejected_at < ? LIMIT 512
-                        )""",
-                        (now - RETENTION, now - RETENTION),
-                    )
                     cleanup_at = now + 60
+                    self.prune(now - RETENTION)
                 with self.connection() as db:
                     entry = None
                     if burst < RECENT_BURST:
