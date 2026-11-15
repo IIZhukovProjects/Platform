@@ -45,6 +45,19 @@ done
 exec dockerd "$@"
 EOF_DOCKER
 chmod 0755 "$bin/start-dockerd"
+# Pin the containerd shim by path as well as the daemon. A host shim with
+# a newer protocol can otherwise be resolved for the default runtime.
+cat > "$bin/daemon.json" <<EOF_DAEMON
+{
+    "default-runtime": "platform-runc",
+    "runtimes": {
+        "platform-runc": {
+            "runtimeType": "$bin/containerd-shim-runc-v2",
+            "options": {"BinaryName": "$bin/runc"}
+        }
+    }
+}
+EOF_DAEMON
 cat > "$home/.config/systemd/user/platform-builder.service" <<EOF_SERVICE
 [Unit]
 Description=Rootless Platform build engine
@@ -53,7 +66,7 @@ Description=Rootless Platform build engine
 Type=notify
 NotifyAccess=all
 Environment=PATH=$bin:/usr/sbin:/usr/bin:/sbin:/bin
-ExecStart=/usr/bin/rootlesskit --net=slirp4netns --disable-host-loopback --copy-up=/etc --copy-up=/run --propagation=rslave --state-dir=%t/platform-builder-rootless $bin/start-dockerd --rootless --host=unix://$root/builder/docker.sock --data-root=$home/.local/share/docker-28 --storage-driver=overlay2
+ExecStart=/usr/bin/rootlesskit --net=slirp4netns --disable-host-loopback --copy-up=/etc --copy-up=/run --propagation=rslave --state-dir=%t/platform-builder-rootless $bin/start-dockerd --rootless --config-file=$bin/daemon.json --host=unix://$root/builder/docker.sock --data-root=$home/.local/share/docker-28 --storage-driver=overlay2
 Restart=on-failure
 TimeoutStartSec=120
 Delegate=yes
