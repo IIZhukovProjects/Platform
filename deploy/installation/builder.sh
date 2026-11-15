@@ -1,10 +1,20 @@
 #!/bin/sh
 set -eu
 root=$1
+registry=$2
 user=platform-builder
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y -qq uidmap rootlesskit slirp4netns dbus-user-session acl
+packages="uidmap rootlesskit slirp4netns dbus-user-session acl"
+missing=""
+for package in $packages; do
+    if ! dpkg-query -W -f='${db:Status-Abbrev}' "$package" 2>/dev/null | grep -q '^ii'; then
+        missing="$missing $package"
+    fi
+done
+if test -n "$missing"; then
+    apt-get update -qq
+    apt-get install -y -qq $missing
+fi
 if ! id "$user" >/dev/null 2>&1; then
     useradd -m -d /var/lib/platform-builder -s /usr/sbin/nologin "$user"
 fi
@@ -31,6 +41,10 @@ install -d -m 0700 -o "$user" -g "$user" "$root/builder"
 loginctl enable-linger "$user"
 systemctl start "user@$uid.service"
 install -d -m 0700 -o "$user" -g "$user" "$home/.config" "$home/.config/systemd" "$home/.config/systemd/user" "$home/.config/docker"
+# Rootless Docker loads registry trust from its own XDG config directory.
+trust="$home/.config/docker/certs.d"
+install -d -m 0755 -o "$user" -g "$user" "$trust" "$trust/$registry"
+install -m 0644 -o "$user" -g "$user" "$root/registry/tls.crt" "$trust/$registry/ca.crt"
 # RootlessKit copies /run into its own namespace. Unlink only the copied
 # symlinks before starting Docker so it can create private runtime directories.
 cat > "$bin/start-dockerd" <<'EOF_DOCKER'

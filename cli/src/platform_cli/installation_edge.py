@@ -148,7 +148,7 @@ def configure_builder(installation, registry, password, wheels):
         "registry:3",
     )
     builder = installation.release_dir + "/deploy/installation/builder.sh"
-    node.command("sh", builder, root)
+    node.command("sh", builder, root, registry)
 
 
 def edge_config(topology, upstreams, tls=False):
