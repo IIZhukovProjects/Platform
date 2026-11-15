@@ -82,7 +82,7 @@ def test_permanent_otlp_failure_does_not_block_other_batches(tmp_path):
         stop.set()
         return 200, b""
 
-    journal.run(forward, stop)
+    journal.run("/v1/metrics", forward, stop)
     with journal.connection() as connection:
         states = connection.execute(
             "SELECT body, delivered_at IS NOT NULL, rejected_at IS NOT NULL FROM receipts ORDER BY body"

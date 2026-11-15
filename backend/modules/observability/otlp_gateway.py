@@ -431,8 +431,8 @@ if __name__ == "__main__":
     peer = (peer_host, int(os.environ["REPLICA_PORT"])) if peer_host else None
     journal = Journal(os.environ["OTLP_JOURNAL_PATH"])
     stop = Event()
-    if journal:
-        Thread(target=journal.run, args=(forward, stop), daemon=True).start()
+    for route in ROUTES:
+        Thread(target=journal.run, args=(route, forward, stop), daemon=True).start()
     try:
         GatewayServer(
             ("0.0.0.0", 4318), signing_key, journal=journal, peer=peer

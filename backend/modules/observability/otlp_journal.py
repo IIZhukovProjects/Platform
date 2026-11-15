@@ -7,6 +7,8 @@ from contextlib import contextmanager
 from threading import Event
 
 RETENTION = 24 * 60 * 60
+RECENT_SECONDS = 60
+RECENT_BURST = 4
 PERMANENT_FAILURES = {400, 413, 415, 422}
 
 
@@ -46,7 +48,7 @@ class Journal:
             if "rejected_at" not in columns:
                 db.execute("ALTER TABLE receipts ADD COLUMN rejected_at REAL")
             db.execute(
-                "CREATE INDEX IF NOT EXISTS receipts_pending ON receipts(due_at)"
+                "CREATE INDEX IF NOT EXISTS receipts_signal_due ON receipts(route, due_at)"
                 " WHERE delivered_at IS NULL AND rejected_at IS NULL"
             )
 
@@ -71,39 +73,52 @@ class Journal:
             )
         self.wakeup.set()
 
-    def run(self, forward, stop):
+    def run(self, route, forward, stop):
         cleanup_at = 0
+        burst = 0
+        pending = """SELECT id, tenant, body, attempts FROM receipts
+                     WHERE route=? AND delivered_at IS NULL AND rejected_at IS NULL
+                       AND due_at <= ?"""
+        oldest = " ORDER BY due_at LIMIT 1"
         while not stop.is_set():
             try:
                 now = time.time()
                 with self.connection() as db:
-                    if now >= cleanup_at:
+                    if route == "/v1/metrics" and now >= cleanup_at:
                         db.execute(
                             "DELETE FROM receipts WHERE delivered_at < ? OR rejected_at < ?",
                             (now - RETENTION, now - RETENTION),
                         )
                         cleanup_at = now + 60
-                    entry = db.execute(
-                        """SELECT id, tenant, route, body, attempts FROM receipts
-                           WHERE delivered_at IS NULL AND rejected_at IS NULL AND due_at <= ?
-                           ORDER BY due_at LIMIT 1""",
-                        (now,),
-                    ).fetchone()
+                    entry = None
+                    if burst < RECENT_BURST:
+                        # Keep live traffic moving while sharing time with the backlog.
+                        entry = db.execute(
+                            pending + " AND attempts=0 AND due_at>=?" + oldest,
+                            (route, now, now - RECENT_SECONDS),
+                        ).fetchone()
+                    if entry is None:
+                        burst = 0
+                        entry = db.execute(pending + oldest, (route, now)).fetchone()
+                    else:
+                        burst += 1
                 if entry is None:
                     self.wakeup.wait(0.5)
                     self.wakeup.clear()
                     continue
-                ident, tenant, route, body, attempts = entry
+                ident, tenant, body, attempts = entry
                 status, payload = forward(route, tenant, body)
                 with self.connection() as db:
                     # OTLP protobuf may encode a successful empty partial_success
                     # submessage (field 1) explicitly, as Tempo does.
-                    if 200 <= status < 300 and payload in (b"", b"\x0a\x00"):
+                    success = 200 <= status < 300
+                    if success and payload in (b"", b"\x0a\x00"):
                         db.execute(
                             "UPDATE receipts SET delivered_at=? WHERE id=?",
                             (time.time(), ident),
                         )
-                    elif status in PERMANENT_FAILURES:
+                    elif success or status in PERMANENT_FAILURES:
+                        # An OTLP partial success must not resend the accepted samples.
                         db.execute(
                             "UPDATE receipts SET rejected_at=? WHERE id=?",
                             (time.time(), ident),

@@ -22,16 +22,42 @@ def test_reopen_deduplicate_and_replay_tenant_receipts(tmp_path, acknowledgment)
             stop.set()
         return (200, acknowledgment) if tenant == "tenant1" else (200, b"\x0a\x02\x08\x01")
 
-    reopened.run(forward, stop)
+    reopened.run("/v1/logs", forward, stop)
     assert calls == [
         ("/v1/logs", "tenant1", b"event"),
         ("/v1/logs", "tenant2", b"event"),
     ]
     with reopened.connection() as db:
         delivered = db.execute(
-            "SELECT tenant, delivered_at IS NOT NULL, attempts FROM receipts ORDER BY tenant"
+            "SELECT tenant, delivered_at IS NOT NULL, rejected_at IS NOT NULL FROM receipts ORDER BY tenant"
         ).fetchall()
     assert delivered == [("tenant1", 1, 0), ("tenant2", 0, 1)]
+
+
+def test_live_signals_and_backfill_share_replay(tmp_path):
+    journal = Journal(tmp_path / "journal.sqlite")
+    journal.append("tenant", "/v1/traces", b"trace")
+    journal.append("tenant", "/v1/logs", b"backfill")
+    with journal.connection() as db:
+        db.execute("UPDATE receipts SET due_at=0 WHERE route='/v1/logs'")
+    for sequence in range(6):
+        journal.append("tenant", "/v1/logs", bytes([sequence]))
+    calls = []
+    stop = Event()
+
+    def forward(route, _tenant, body):
+        assert route == "/v1/logs"
+        calls.append(body)
+        if len(calls) == 7:
+            stop.set()
+        return 200, b""
+
+    journal.run("/v1/logs", forward, stop)
+    assert calls == [b"\x00", b"\x01", b"\x02", b"\x03", b"backfill", b"\x04", b"\x05"]
+    with journal.connection() as db:
+        assert db.execute("SELECT body FROM receipts WHERE delivered_at IS NULL").fetchall() == [
+            (b"trace",),
+        ]
 
 
 def test_full_journal_preserves_unexported_receipts(tmp_path):
