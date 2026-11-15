@@ -66,9 +66,9 @@ class Installation:
     def stage_host(self, address, archive, prepare, digest, initial):
         node = self.nodes[address]
         print("Staging " + address, flush=True)
-        node.command(
-            "install", "-d", "-m", "0700", self.root, self.release_dir, self.data
-        )
+        # Preserve the traversal ACL granted to the rootless builder on existing installs.
+        node.command("mkdir", "-p", "-m", "0700", self.root)
+        node.command("install", "-d", "-m", "0700", self.release_dir, self.data)
         if initial:
             script = self.root + "/prepare.sh"
             node.put(prepare, script, 0o700)
