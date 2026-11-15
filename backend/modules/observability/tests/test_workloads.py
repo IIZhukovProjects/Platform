@@ -99,6 +99,14 @@ def test_removed_application_cannot_refresh_workload_credentials():
             + created["runtime"]["environment"]["PLATFORM_OBSERVABILITY_CREDENTIAL"]
         )
         current = admin.get(prefix).json()
+        for source in admin.get("/api/v1/documentation/sources").json():
+            if source["repositoryId"] == current["repositoryId"]:
+                removed = admin.request(
+                    "DELETE",
+                    "/api/v1/documentation/sources/" + source["id"],
+                    json={"revision": source["revision"]},
+                )
+                assert removed.status_code == 204, removed.text
         deleted = admin.delete(prefix, headers={"If-Match": str(current["revision"])})
         assert deleted.status_code == 204, deleted.text
         assert (
