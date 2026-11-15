@@ -230,14 +230,18 @@ export function RestoreForm({
                   <input name="disk" type="number" required min={1} defaultValue={10} />
                 </Field>
               </div>
-              <TargetChoices targets={targets} value={destinations} onChange={setDestinations} />
+              <TargetChoices
+                targets={targets}
+                value={destinations}
+                onChange={setDestinations}
+                optional
+              />
               <ErrorNotice error={cmd.error} />
               <button
                 className="btn primary"
                 type="submit"
                 disabled={
                   cmd.busy ||
-                  !destinations.length ||
                   nodes.loading ||
                   !!nodes.error ||
                   !!nodes.data?.length ||
