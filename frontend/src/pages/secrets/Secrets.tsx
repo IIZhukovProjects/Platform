@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useUnit } from 'effector-react'
 import { Eye, EyeOff, Plus } from 'lucide-react'
+import type { Project } from '../../entities/catalog/types'
 import { $session, allows } from '../../entities/session/model'
 import type {
   Binding,
@@ -15,6 +16,7 @@ import { useResource } from '../../shared/api/model'
 import {
   Heading,
   Panel,
+  Empty,
   Field,
   Submit,
   ErrorNotice,
@@ -75,13 +77,32 @@ function Rules({ bindings }: { bindings: Binding[] }) {
 export function SecretsPage() {
   const session = useUnit($session),
     resource = useResource<ManagedSecret[]>('/secrets')
+  const projects = useResource<Project[]>(allows(session, 'project.read') ? '/projects' : null)
   const [query, setQuery] = useState(''),
+    [projectId, setProjectId] = useState(''),
     [status, setStatus] = useState('active')
+  const names = new Map(projects.data?.map((project) => [project.id, project.name]))
+  const entries = (resource.data ?? []).map((secret) => ({
+    secret,
+    projectIds: [...new Set(secret.bindings.map((binding) => binding.projectId))],
+  }))
+  const label = (id: string) => names.get(id) ?? id
+  const options = [...new Set(entries.flatMap((entry) => entry.projectIds))].sort((a, b) =>
+    label(a).localeCompare(label(b), 'ru'),
+  )
+  const selectedProject = options.includes(projectId) ? projectId : ''
+  const search = query.trim().toLocaleLowerCase('ru')
+  const visible = entries.filter(
+    ({ secret, projectIds }) =>
+      (status === 'all' || secret.status === status) &&
+      (!selectedProject || projectIds.includes(selectedProject)) &&
+      (secret.name + ' ' + secret.description).toLocaleLowerCase('ru').includes(search),
+  )
+  const platformRead = allows(session, 'secret.read', [])
   return (
     <>
       <Heading
         title="Секреты"
-        subtitle="Значения скрыты. Раскрытие доступно по отдельному праву."
         actions={
           allows(session, 'secret.create', []) && (
             <Link className="btn primary desktop-control" to="/secrets/new">
@@ -101,6 +122,20 @@ export function SecretsPage() {
               placeholder="Название или описание"
             />
           </Field>
+          <Field label="Проект">
+            <select
+              aria-label="Проект"
+              value={selectedProject}
+              onChange={(e) => setProjectId(e.target.value)}
+            >
+              <option value="">Все проекты</option>
+              {options.map((id) => (
+                <option key={id} value={id}>
+                  {label(id)}
+                </option>
+              ))}
+            </select>
+          </Field>
           <Field label="Статус">
             <select value={status} onChange={(e) => setStatus(e.target.value)}>
               <option value="active">Активные</option>
@@ -113,27 +148,44 @@ export function SecretsPage() {
         {!resource.data && resource.loading ? (
           <Busy />
         ) : (
-          <Table
-            heads={['Секрет', 'Доступность', 'Версия', 'Статус', 'Обновлён']}
-            rows={(resource.data ?? [])
-              .filter(
-                (s) =>
-                  (status === 'all' || s.status === status) &&
-                  (s.name + ' ' + s.description).toLowerCase().includes(query.toLowerCase()),
-              )
-              .map((s) => [
-                <>
-                  <Link className="text-link" to={secretPath(s.id)}>
-                    {s.name}
-                  </Link>
-                  <span className="secondary">{s.description}</span>
-                </>,
-                <Rules bindings={s.bindings} />,
-                `v${s.currentVersion}`,
-                <State value={s.status} />,
-                date(s.updatedAt),
-              ])}
-          />
+          resource.data &&
+          (visible.length ? (
+            <Table
+              heads={['Секрет', 'Проекты', 'Версия', 'Статус', 'Обновлён']}
+              rows={visible.map(({ secret, projectIds }) => {
+                const names = (
+                  selectedProject
+                    ? [selectedProject, ...projectIds.filter((id) => id !== selectedProject)]
+                    : projectIds
+                ).map(label)
+                return [
+                  <>
+                    <Link className="text-link" to={secretPath(secret.id)}>
+                      {secret.name}
+                    </Link>
+                    {secret.description && <span className="secondary">{secret.description}</span>}
+                  </>,
+                  names.length ? (
+                    <span className="secret-binding" title={names.join(', ')}>
+                      {names.slice(0, 2).join(', ')}
+                      {names.length > 2 && (
+                        <span className="secondary secret-project-count"> +{names.length - 2}</span>
+                      )}
+                    </span>
+                  ) : (
+                    <span className="secondary">
+                      {platformRead ? 'Уровень платформы' : 'Нет видимых привязок'}
+                    </span>
+                  ),
+                  `v${secret.currentVersion}`,
+                  <State value={secret.status} />,
+                  date(secret.updatedAt),
+                ]
+              })}
+            />
+          ) : (
+            <Empty>Секреты не найдены.</Empty>
+          ))
         )}
       </Panel>
     </>
