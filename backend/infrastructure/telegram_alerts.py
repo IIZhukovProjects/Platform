@@ -1,9 +1,31 @@
 """Telegram Bot API adapter using a fixed HTTPS origin and bounded responses."""
 
+import base64
 import json
 from http.client import HTTPException, HTTPSConnection
+from urllib.parse import unquote, urlsplit
 
 MAX_RESPONSE = 1024 * 1024
+
+
+def proxy_endpoint(proxy_url):
+    url = urlsplit(proxy_url)
+    port = url.port
+    if (
+        not proxy_url.isascii()
+        or any(char.isspace() for char in proxy_url)
+        or url.scheme != "http"
+        or not url.hostname
+        or not port
+        or url.path not in ("", "/")
+        or url.query
+        or url.fragment
+        or (url.username is None) != (url.password is None)
+    ):
+        raise ValueError(
+            "Expected an HTTP CONNECT proxy with an explicit host and port"
+        )
+    return url, port
 
 
 class TelegramError(Exception):
@@ -13,9 +35,22 @@ class TelegramError(Exception):
 
 
 class TelegramBot:
-    def request(self, token, method, values):
+    def request(self, token, method, values, proxy_url=None):
         # Avoid logging the Bot API URL, which contains the credential.
-        connection = HTTPSConnection("api.telegram.org", timeout=6)
+        if proxy_url:
+            proxy, port = proxy_endpoint(proxy_url)
+            connection = HTTPSConnection(proxy.hostname, port, timeout=6)
+            headers = {}
+            if proxy.username is not None:
+                credentials = (
+                    f"{unquote(proxy.username)}:{unquote(proxy.password)}".encode()
+                )
+                headers["Proxy-Authorization"] = (
+                    "Basic " + base64.b64encode(credentials).decode()
+                )
+            connection.set_tunnel("api.telegram.org", 443, headers)
+        else:
+            connection = HTTPSConnection("api.telegram.org", timeout=6)
         try:
             connection.request(
                 "POST",
@@ -54,10 +89,10 @@ class TelegramBot:
             codes.get(status, "telegram-rejected"), retryable=status >= 500
         )
 
-    def identity(self, token):
-        return self.request(token, "getMe", {})
+    def identity(self, token, proxy_url=None):
+        return self.request(token, "getMe", {}, proxy_url)
 
-    def updates(self, token, offset):
+    def updates(self, token, offset, proxy_url=None):
         return self.request(
             token,
             "getUpdates",
@@ -67,9 +102,10 @@ class TelegramBot:
                 "timeout": 0,
                 "allowed_updates": ["message"],
             },
+            proxy_url,
         )
 
-    def send(self, token, chat, text):
+    def send(self, token, chat, text, proxy_url=None):
         self.request(
             token,
             "sendMessage",
@@ -78,4 +114,5 @@ class TelegramBot:
                 "text": text,
                 "link_preview_options": {"is_disabled": True},
             },
+            proxy_url,
         )

@@ -288,7 +288,12 @@ function RuleForm({
 }
 
 const telegramChannel = '/observability/alert-channels/telegram'
-type Channel = { enabled: boolean; botUsername: string | null; error: string | null }
+type Channel = {
+  enabled: boolean
+  botUsername: string | null
+  error: string | null
+  usesProxy: boolean
+}
 
 export function AlertTelegramChannel() {
   const config = useResource<Channel>(telegramChannel, 10000)
@@ -300,7 +305,10 @@ export function AlertTelegramChannel() {
       <ErrorNotice error={config.error} retry={config.reload} />
       {config.data?.enabled && (
         <div className="padded">
-          <p>Подключён @{config.data.botUsername}</p>
+          <p>
+            Подключён @{config.data.botUsername}
+            {config.data.usesProxy ? ' через прокси' : ''}
+          </p>
           {config.data.error && (
             <p role="status">
               {config.data.error === 'polling-conflict'
@@ -330,7 +338,7 @@ export function AlertTelegramChannel() {
           try {
             await request<Channel>(telegramChannel, {
               method: 'PUT',
-              body: { token: data.token.trim() },
+              body: { token: data.token.trim(), proxyUrl: data.proxyUrl.trim() || null },
             })
             form.reset()
             config.reload()
@@ -352,6 +360,18 @@ export function AlertTelegramChannel() {
             minLength={22}
             maxLength={141}
             autoComplete="off"
+          />
+        </Field>
+        <Field
+          label="Прокси Telegram"
+          hint="Укажите HTTP CONNECT-прокси, если VPS не может обратиться к api.telegram.org."
+        >
+          <input
+            name="proxyUrl"
+            type="password"
+            maxLength={1024}
+            autoComplete="off"
+            placeholder="http://proxy.example:3128"
           />
         </Field>
         <ErrorNotice error={error} />

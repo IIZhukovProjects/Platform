@@ -15,22 +15,23 @@ from mock.runtime import PASSWORD, Runtime
 
 API = "/api/v1"
 BOT = "123456:abcdefghijklmnopqrstuvwxyz_123456"
+PROXY = "http://bot:secret@proxy.platform.test:3128"
 
 
 class Bot:
     def __init__(self):
         self.inbox, self.sent = [], []
 
-    def identity(self, token):
-        assert token == BOT
+    def identity(self, token, proxy_url=None):
+        assert token == BOT and proxy_url == PROXY
         return {"id": 123456, "is_bot": True, "username": "platform_alerts_bot"}
 
-    def updates(self, token, offset):
-        assert token == BOT
+    def updates(self, token, offset, proxy_url=None):
+        assert token == BOT and proxy_url == PROXY
         return [update for update in self.inbox if update["update_id"] >= offset]
 
-    def send(self, token, chat, message):
-        assert token == BOT
+    def send(self, token, chat, message, proxy_url=None):
+        assert token == BOT and proxy_url == PROXY
         self.sent.append((chat, message))
 
 
@@ -125,7 +126,8 @@ def test_alerts_end_to_end_and_live_access_checks():
             tg = API + "/observability/alert-channels/telegram"
             chat = API + "/me/alert-telegram"
             assert guest.put(tg, json={"token": BOT}).status_code == 403
-            configured = admin.put(tg, json={"token": BOT})
+            configured = admin.put(tg, json={"token": BOT, "proxyUrl": PROXY})
+            assert configured.json()["usesProxy"] and PROXY not in configured.text
             assert configured.status_code == 200 and BOT not in configured.text
             role = admin.post(
                 API + "/roles",

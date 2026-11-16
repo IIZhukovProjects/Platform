@@ -141,10 +141,12 @@ class AlertWorker:
         if row is None:
             return
         try:
-            token = self.store.decrypt(row["credential"])["token"]
+            credential = self.store.decrypt(row["credential"])
             now = self.clock()
             offset = row["offset"] if now - row["last_update_at"] < 86400 else 0
-            updates = self.service.bot.updates(token, offset)
+            updates = self.service.bot.updates(
+                credential["token"], offset, credential.get("proxyUrl")
+            )
             offset, proofs = update_proofs(updates, offset)
             self.repository.record_updates(
                 row, offset, proofs, self.clock(), bool(updates)
@@ -190,8 +192,10 @@ class AlertWorker:
                 return
         attempts = row["attempts"] + 1
         try:
-            token = self.store.decrypt(configured["credential"])["token"]
-            self.service.bot.send(token, chat, row["message"])
+            credential = self.store.decrypt(configured["credential"])
+            self.service.bot.send(
+                credential["token"], chat, row["message"], credential.get("proxyUrl")
+            )
         except TelegramError as exc:
             if exc.retryable and attempts < 8:
                 delay = max(exc.retry_after, min(3600, 5 * 2**attempts))

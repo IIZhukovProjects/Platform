@@ -22,6 +22,7 @@ class Subscription(Model):
 
 class TelegramConfig(Model):
     token: Annotated[SecretStr, Field(min_length=22, max_length=141)]
+    proxyUrl: Annotated[SecretStr, Field(max_length=1024)] | None = None
 
 
 def create_router(service):
@@ -72,7 +73,9 @@ def create_router(service):
     @router.put(TELEGRAM)
     def configure_channel(body: TelegramConfig, request: Request):
         return service.configure_channel(
-            request.state.principal, body.token.get_secret_value()
+            request.state.principal,
+            body.token.get_secret_value(),
+            body.proxyUrl.get_secret_value() if body.proxyUrl else None,
         )
 
     @router.delete(TELEGRAM, status_code=204)

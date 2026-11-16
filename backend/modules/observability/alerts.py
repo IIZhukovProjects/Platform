@@ -6,7 +6,10 @@ import time
 from urllib.parse import quote
 
 from platform_backend.common.errors import DomainError
-from platform_backend.infrastructure.telegram_alerts import TelegramError
+from platform_backend.infrastructure.telegram_alerts import (
+    TelegramError,
+    proxy_endpoint,
+)
 from platform_backend.modules.identity.passwords import token_hash
 
 MANAGE = "observability.alerts.manage"
@@ -81,14 +84,25 @@ class AlertService:
             "enabled": bool(row and row["enabled"]),
             "botUsername": row["username"] if row else None,
             "error": row["error"] if row and row["enabled"] else None,
+            "usesProxy": bool(
+                row and self.store.decrypt(row["credential"]).get("proxyUrl")
+            ),
         }
 
-    def configure_channel(self, actor, token):
+    def configure_channel(self, actor, token, proxy_url=None):
         actor.require(CHANNELS)
         if not TOKEN.fullmatch(token):
             raise DomainError("invalid_input", "Invalid Telegram bot token format")
+        if proxy_url:
+            try:
+                proxy_endpoint(proxy_url)
+            except ValueError:
+                raise DomainError(
+                    "invalid_input",
+                    "Use an HTTP CONNECT proxy URL with an explicit port",
+                ) from None
         try:
-            info = self.bot.identity(token)
+            info = self.bot.identity(token, proxy_url)
         except TelegramError as exc:
             if exc.code == "invalid-token":
                 raise DomainError(
@@ -107,7 +121,9 @@ class AlertService:
                 "invalid_input", "Telegram did not return a valid bot identity"
             )
         self.repository.save_telegram(
-            str(info["id"]), info["username"], self.store.encrypt({"token": token})
+            str(info["id"]),
+            info["username"],
+            self.store.encrypt({"token": token, "proxyUrl": proxy_url}),
         )
         return self.channel(actor)
 
