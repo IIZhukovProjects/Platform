@@ -507,6 +507,7 @@
 
 .docs-article {
   min-width: 0;
+  overflow-anchor: none;
   padding-top: 14px;
   border: 1px solid var(--line);
   border-radius: 8px;

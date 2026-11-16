@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { ArrowLeft, ArrowRight, ChevronRight, FileText, ListTree, Search, X } from 'lucide-react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import type { DocumentationPage } from '../../entities/documentation/types'
@@ -209,10 +209,26 @@ export function ReadingPane({
   retry: () => void
 }) {
   const article = useRef<HTMLElement>(null)
-  const previousPage = useRef<string | undefined>(undefined)
   const { hash, pathname } = useLocation()
   const navigate = useNavigate()
   const [headings, setHeadings] = useState<{ id: string; title: string; nested: boolean }[]>([])
+  const [lastArticle, setLastArticle] = useState<{ html: string; page: DocumentationPage }>()
+  const visibleArticle =
+    html !== undefined && selected
+      ? { html, page: selected }
+      : loading && !error
+        ? lastArticle
+        : undefined
+  const visibleHtml = visibleArticle?.html
+  const visiblePageId = visibleArticle?.page.id
+  const articleMarkup = useMemo(
+    () => (visibleHtml === undefined ? undefined : { __html: visibleHtml }),
+    [visibleHtml],
+  )
+
+  useEffect(() => {
+    if (html !== undefined && selected) setLastArticle({ html, page: selected })
+  }, [html, selected])
   const index = pages.findIndex((page) => page.id === selected?.id)
   const before = pages[index - 1]
   const after = index >= 0 ? pages[index + 1] : undefined
@@ -228,23 +244,20 @@ export function ReadingPane({
       }))
       .filter((heading) => heading.title)
     setHeadings(outline)
-  }, [html, selected?.id])
+  }, [visibleHtml, visiblePageId])
 
   useEffect(() => {
-    if (!article.current || !selected) return
-    const changed = previousPage.current !== undefined && previousPage.current !== selected.id
-    previousPage.current = selected.id
+    if (!article.current || html === undefined || !hash) return
     let id = ''
     try {
       id = decodeURIComponent(hash.slice(1))
     } catch {
       return
     }
-    if (!id && !changed) return
     const frame = requestAnimationFrame(() => {
-      const target = id
-        ? Array.from(article.current?.querySelectorAll('[id]') ?? []).find((node) => node.id === id)
-        : article.current
+      const target = Array.from(article.current?.querySelectorAll('[id]') ?? []).find(
+        (node) => node.id === id,
+      )
       target?.scrollIntoView({ block: 'start' })
     })
     return () => cancelAnimationFrame(frame)
@@ -279,7 +292,7 @@ export function ReadingPane({
     }
   }
 
-  const withOutline = headings.length > 1 && html !== undefined
+  const withOutline = headings.length > 1 && visiblePageId !== undefined
   return (
     <>
       <div className={'docs-reading-layout' + (withOutline ? ' docs-with-outline' : '')}>
@@ -287,15 +300,15 @@ export function ReadingPane({
           <h2>Оглавление</h2>
           <Contents navigation={navigation} root={root} selected={selected?.id} />
         </aside>
-        <div className="docs-article">
+        <div className="docs-article" aria-busy={loading || undefined}>
           <ErrorNotice error={error} retry={retry} />
-          {loading && html === undefined ? (
-            <Busy />
-          ) : html !== undefined ? (
+          {visibleArticle ? (
             <article ref={article} className="documentation-content" onClick={followArticleLink}>
-              {selected && !/<h1(?:\s|>)/i.test(html) && <h1>{selected.name}</h1>}
-              <div dangerouslySetInnerHTML={{ __html: html }} />
+              {!/<h1(?:\s|>)/i.test(visibleArticle.html) && <h1>{visibleArticle.page.name}</h1>}
+              <div dangerouslySetInnerHTML={articleMarkup} />
             </article>
+          ) : loading ? (
+            <Busy />
           ) : (
             !error && <Empty>В источнике нет страниц.</Empty>
           )}
@@ -324,7 +337,7 @@ export function ReadingPane({
             </nav>
           )}
         </div>
-        {withOutline && selected && (
+        {withOutline && (
           <aside className="docs-outline">
             <nav aria-label="На этой странице">
               <h2>На этой странице</h2>
@@ -337,7 +350,7 @@ export function ReadingPane({
                       className={heading.nested ? 'docs-outline-child' : undefined}
                     >
                       <Link
-                        to={pageUrl(root, selected.id) + anchor}
+                        to={pageUrl(root, visiblePageId) + anchor}
                         aria-current={anchor === hash ? 'location' : undefined}
                       >
                         {heading.title}
