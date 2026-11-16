@@ -1,0 +1,419 @@
+.proxy-page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.proxy-page-header h1 {
+  margin: 0 0 3px;
+  overflow-wrap: anywhere;
+}
+
+.proxy-page-header > div:first-child {
+  min-width: 0;
+}
+
+.proxy-breadcrumb {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-bottom: 13px;
+  color: #536275;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.proxy-breadcrumb svg {
+  flex: none;
+}
+
+.proxy-breadcrumb a:hover {
+  color: var(--blue);
+  text-decoration: underline;
+}
+
+.proxy-breadcrumb [aria-current] {
+  color: var(--text);
+}
+
+.proxy-pool-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  gap: 12px;
+}
+
+.proxy-pool-card {
+  display: block;
+  min-width: 0;
+  padding: 15px;
+  margin: 0;
+}
+
+.proxy-pool-card:hover {
+  border-color: #a5bdf4;
+}
+
+.proxy-pool-title,
+.proxy-pool-counts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.proxy-pool-title h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.proxy-pool-title svg,
+.proxy-domain-heading > svg,
+.proxy-node-heading > svg {
+  flex: none;
+  color: #597399;
+}
+
+.proxy-pool-counts {
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-top: 10px;
+  font-size: 11px;
+  color: #536275;
+}
+
+.proxy-pool-counts span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.proxy-pool-card p {
+  overflow-wrap: anywhere;
+  color: #536275;
+  margin: 8px 0 0;
+}
+
+.proxy-menu {
+  position: relative;
+}
+
+.proxy-menu summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.proxy-menu summary::-webkit-details-marker,
+.proxy-route summary::-webkit-details-marker {
+  display: none;
+}
+
+.proxy-menu-items {
+  position: absolute;
+  inset: calc(100% + 6px) 0 auto auto;
+  z-index: 5;
+  width: max-content;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 8px 28px rgb(39 50 67 / 11%);
+}
+
+.proxy-menu-items a,
+.proxy-menu-items button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 9px;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.proxy-menu-items :is(a, button):hover {
+  background: var(--pale);
+  color: var(--blue);
+}
+
+.proxy-menu-items button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.proxy-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 350px);
+  gap: 16px;
+  align-items: start;
+}
+
+.proxy-overview-section {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.proxy-overview-section > .panel {
+  margin: 0;
+}
+
+.proxy-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-height: 34px;
+}
+
+.proxy-section-header h2 {
+  margin: 0;
+}
+
+.proxy-domain-heading,
+.proxy-node-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.proxy-domain-heading {
+  padding: 12px 14px;
+}
+
+.proxy-domain-heading h3,
+.proxy-node-heading h3 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.proxy-certificate {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 14px 10px;
+  margin: -3px 0 0;
+  color: #536275;
+  font-size: 11px;
+}
+
+.proxy-route {
+  border-top: 1px solid var(--line);
+}
+
+.proxy-route summary {
+  display: grid;
+  grid-template-columns: minmax(36px, 0.55fr) auto minmax(0, 1.1fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  min-height: 45px;
+  list-style: none;
+  cursor: pointer;
+}
+
+.proxy-route summary:hover {
+  background: #f7f9fd;
+}
+
+.proxy-route summary > svg {
+  color: #5b7092;
+  flex: none;
+}
+
+.proxy-route[open] .proxy-route-caret {
+  transform: rotate(90deg);
+}
+
+.proxy-route-target {
+  display: grid;
+  gap: 2px;
+}
+
+.proxy-route-target,
+.proxy-route code,
+.proxy-replicas li strong {
+  overflow-wrap: anywhere;
+}
+
+.proxy-route-target strong,
+.proxy-replicas li strong {
+  font-weight: 550;
+}
+
+.proxy-route-target small,
+.proxy-replica-count {
+  color: #536275;
+  font-size: 11px;
+}
+
+.proxy-replica-count {
+  white-space: nowrap;
+}
+
+.proxy-replicas {
+  list-style: none;
+  margin: 0;
+  padding: 0 14px 6px;
+}
+
+.proxy-replicas li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-top: 1px solid var(--line);
+  color: #536275;
+  font-size: 11px;
+}
+
+.proxy-node {
+  padding: 12px 14px;
+}
+
+.proxy-node dl {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0 0;
+}
+
+.proxy-node dl > div {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+}
+
+.proxy-node dt {
+  color: #536275;
+}
+
+.proxy-node dd {
+  margin: 0;
+}
+
+.proxy-node .text-link {
+  margin-top: 9px;
+}
+
+.proxy-page .proxy-inline-error {
+  color: #a43a36;
+  overflow-wrap: anywhere;
+}
+
+.proxy-cert-operation {
+  width: fit-content;
+}
+
+.proxy-yaml-form {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+}
+
+.proxy-editor-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: #536275;
+}
+
+.proxy-import-button {
+  position: relative;
+  cursor: pointer;
+}
+
+.proxy-import-button input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+
+.proxy-import-button:focus-within {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.proxy-yaml-field {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+
+.proxy-yaml-field textarea {
+  width: 100%;
+  min-height: min(55dvh, 560px);
+  resize: vertical;
+  padding: 12px 14px;
+  background: #f8fafd;
+  color: #20314a;
+  font:
+    12px/1.6 'IBM Plex Mono',
+    monospace;
+  tab-size: 2;
+  white-space: pre;
+  overflow: auto;
+}
+
+.proxy-yaml-compare {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.proxy-revision-conflict {
+  display: grid;
+  justify-items: start;
+  gap: 7px;
+  padding: 12px;
+  background: #fffbef;
+  border: 1px solid #ecd8a9;
+  border-radius: 6px;
+}
+
+.proxy-editor-footer {
+  justify-content: flex-end;
+}
+
+@media (max-width: 900px) {
+  .proxy-overview,
+  .proxy-yaml-compare {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 600px) {
+  .proxy-route summary {
+    gap: 6px;
+    padding-inline: 10px;
+  }
+
+  .proxy-route-target strong {
+    font-size: 12px;
+  }
+
+  .proxy-replicas {
+    padding-inline: 10px;
+  }
+
+  .proxy-yaml-field textarea {
+    font-size: 14px;
+  }
+}

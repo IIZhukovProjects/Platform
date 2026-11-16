@@ -20,19 +20,15 @@ const blank: PoolSpec = {
   routes: [],
 }
 export function PoolEditor({
-  initial,
   path,
-  revision,
   onSaved,
   onClose,
 }: {
-  initial?: PoolSpec
   path: string
-  revision?: number
   onSaved: (value: { id: string }) => void
   onClose: () => void
 }) {
-  const [spec, setSpec] = useState<PoolSpec>(() => structuredClone(initial ?? blank)),
+  const [spec, setSpec] = useState<PoolSpec>(() => structuredClone(blank)),
     cmd = useCommand()
   const query = useResource<ProxyHost[]>('/traffic/hosts', 15000),
     hosts = query.data ?? []
@@ -43,7 +39,7 @@ export function PoolEditor({
   const patch = (values: Partial<PoolSpec>) => setSpec((s) => ({ ...s, ...values }))
   return (
     <Panel
-      title={initial ? 'Конфигурация пула' : 'Новый публичный прокси'}
+      title="Новый публичный прокси"
       action={
         <button className="btn" onClick={onClose}>
           Закрыть
@@ -55,8 +51,8 @@ export function PoolEditor({
         onSubmit={async (e) => {
           e.preventDefault()
           const value = await cmd.run(path, {
-            method: initial ? 'PUT' : 'POST',
-            body: initial ? { revision, spec } : spec,
+            method: 'POST',
+            body: spec,
           })
           if (value) onSaved(value)
         }}

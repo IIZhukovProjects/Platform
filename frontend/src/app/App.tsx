@@ -4,8 +4,7 @@ import {
   DocumentationReaderPage,
 } from '../pages/documentation/Documentation'
 import { ConfigListPage, ConfigPage } from '../pages/configs/Configs'
-import { ProxyPoolsPage, ProxyPoolPage } from '../pages/traffic/Pools'
-import { Component, useEffect, type ReactNode } from 'react'
+import { Component, Suspense, lazy, useEffect, type ReactNode } from 'react'
 import { BrowserRouter, Routes, Route, Navigate, Outlet, useLocation, Link } from 'react-router-dom'
 import { useUnit } from 'effector-react'
 import { $session, $initialized, bootstrapFx } from '../entities/session/model'
@@ -27,6 +26,13 @@ import { OperationsPage, OperationPage } from '../pages/operations/Operations'
 import { Busy, Heading, Panel, ErrorNotice, FormValidation, Notifications } from '../shared/ui'
 import { createStore } from 'effector'
 import { ApiError } from '../shared/api/client'
+const ProxyPoolsPage = lazy(() =>
+  import('../pages/traffic/Pools').then((page) => ({ default: page.ProxyPoolsPage })),
+)
+const ProxyPoolPage = lazy(() =>
+  import('../pages/traffic/Pools').then((page) => ({ default: page.ProxyPoolPage })),
+)
+
 const $bootstrapError = createStore<Error | null>(null)
   .on(bootstrapFx.failData, (_, e) =>
     e.name === 'AbortError' || (e instanceof ApiError && e.status === 401) ? null : e,
@@ -118,8 +124,22 @@ export function App() {
                 ))}
                 <Route path="documentation" element={<DocumentationListPage />} />
                 <Route path="documentation/:sourceId/:section?" element={<DocumentationReaderPage />} />
-                <Route path="traffic" element={<ProxyPoolsPage />} />
-                <Route path="traffic/:poolId" element={<ProxyPoolPage />} />
+                <Route
+                  path="traffic"
+                  element={
+                    <Suspense fallback={<Busy />}>
+                      <ProxyPoolsPage />
+                    </Suspense>
+                  }
+                />
+                <Route
+                  path="traffic/:poolId/:section?"
+                  element={
+                    <Suspense fallback={<Busy />}>
+                      <ProxyPoolPage />
+                    </Suspense>
+                  }
+                />
                 <Route path="observability" element={<ZonesPage />} />
                 <Route path="observability/:zoneId" element={<ZonePage />} />
                 <Route path="observability/:zoneId/:tab" element={<ZonePage />} />
