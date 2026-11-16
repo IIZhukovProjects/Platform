@@ -1,284 +1,757 @@
-import { useEffect, useState } from 'react'
-import { ChevronRight, File, Folder } from 'lucide-react'
-import { dataPath, type DataResource } from '../../entities/data/types'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { ArrowLeft, Download, File, Folder, RefreshCw, Settings2, Upload, X } from 'lucide-react'
+import { useUnit } from 'effector-react'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { dataPath, type DataCluster, type DataResource } from '../../entities/data/types'
+import { $session } from '../../entities/session/model'
 import { request } from '../../shared/api/client'
-import { Empty, ErrorNotice, Field, Panel, Submit, Table, bytes, date } from '../../shared/ui'
+import { errorText } from '../../shared/api/model'
+import {
+  Busy,
+  Empty,
+  ErrorNotice,
+  Field,
+  Heading,
+  Panel,
+  Submit,
+  bytes,
+  date,
+  useCommand,
+} from '../../shared/ui'
 import { JobState, jobRoot, pending, useJob, type Job } from './BrowserShared'
+import { clusterUrl, DataBreadcrumb, resourceUrl } from './Navigation'
 
-export function ObjectBrowser({ resource }: { resource: DataResource }) {
-  const list = useJob(resource),
-    preview = useJob(resource),
-    write = useJob(resource)
-  const [prefix, setPrefix] = useState(''),
-    [selected, setSelected] = useState<{ key: string; etag?: string }>()
-  const [downloadError, setDownloadError] = useState<unknown>()
-  const [cursors, setCursors] = useState<string[]>([])
-  const load = list.run
-  const resetPreview = preview.reset
-  const resetWrite = write.reset
-  useEffect(() => {
-    void load('objects/list', { prefix: '', limit: 100 })
-  }, [load])
-  const refresh = write.status === 'succeeded' && !write.busy
-  useEffect(() => {
-    if (!refresh) return
-    setSelected(undefined)
-    setCursors([])
-    resetPreview()
-    resetWrite()
-    void load('objects/list', { prefix, limit: 100 })
-  }, [refresh, load, prefix, resetPreview, resetWrite])
-  const canWrite = resource.allowedActions.includes('data.content.write')
-  const canDelete = canWrite && resource.allowedActions.includes('data.content.delete')
-  const open = (nextPrefix: string, page: string[] = []) => {
-    setSelected(undefined)
-    setDownloadError(undefined)
-    preview.reset()
-    setPrefix(nextPrefix)
-    setCursors(page)
-    void load('objects/list', { prefix: nextPrefix, cursor: page.at(-1) ?? null, limit: 100 })
-  }
-  const segments = prefix ? prefix.slice(0, -1).split('/') : []
-  const entries = [...(list.data?.rows ?? [])].sort(
-    ([left, , , , leftKind], [right, , , , rightKind]) =>
-      leftKind === rightKind
-        ? String(left).localeCompare(String(right))
-        : leftKind === 'prefix'
-          ? -1
-          : 1,
+const fileSize = (size: number) =>
+  size < 1024
+    ? size + ' Б'
+    : size < 1048576
+      ? new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 }).format(size / 1024) + ' КБ'
+      : bytes(size)
+
+function folderUrl(root: string, prefix: string, key?: string) {
+  const params = new URLSearchParams()
+  if (prefix) params.set('prefix', prefix)
+  if (key) params.set('key', key)
+  return root + (params.size ? '?' + params : '')
+}
+
+export function ObjectBrowser({
+  cluster,
+  resource,
+  view,
+  reloadResource,
+}: {
+  cluster: DataCluster
+  resource: DataResource
+  view?: string
+  reloadResource: () => void
+}) {
+  const session = useUnit($session)
+  const [params] = useSearchParams()
+  const root = resourceUrl(cluster.id, resource.id)
+  const key = params.get('key') || undefined
+  const requestedPrefix = params.get('prefix')
+  const prefix =
+    requestedPrefix !== null && (!key || key.startsWith(requestedPrefix))
+      ? requestedPrefix
+      : (key?.slice(0, key.lastIndexOf('/') + 1) ?? '')
+  const settings = view === 'settings'
+  const canRead = resource.allowedActions.includes('data.content.read')
+  const canWrite = canRead && resource.allowedActions.includes('data.content.write')
+  const canManage =
+    session?.user.platformRole === 'administrator' && Boolean(resource.readConnectionId)
+  const paths = prefix ? prefix.replace(/\/$/, '').split('/') : []
+
+  return (
+    <div className="s3-page">
+      <DataBreadcrumb
+        items={[
+          { label: 'Данные', to: '/data' },
+          { label: cluster.name, to: clusterUrl(cluster.id) },
+          { label: resource.name, to: view || prefix ? root : undefined },
+          ...(settings
+            ? [{ label: 'Настройки' }]
+            : paths.map((path, i) => ({
+                label: path || '/',
+                to:
+                  i < paths.length - 1
+                    ? folderUrl(root, paths.slice(0, i + 1).join('/') + '/')
+                    : undefined,
+              }))),
+        ]}
+      />
+      {settings ? (
+        <>
+          <Heading
+            title="Настройки бакета"
+            actions={
+              <Link className="btn" to={root}>
+                К файлам
+              </Link>
+            }
+          />
+          {canManage ? (
+            <BucketSettings resource={resource} reload={reloadResource} />
+          ) : (
+            <Empty>Нет доступа к настройкам бакета.</Empty>
+          )}
+        </>
+      ) : view ? (
+        <Empty>
+          <Link to={root}>Перейти к бакету</Link>
+        </Empty>
+      ) : (
+        <BucketFolder
+          key={prefix}
+          resource={resource}
+          root={root}
+          prefix={prefix}
+          fileKey={key}
+          canManage={canManage}
+          canRead={canRead}
+          canWrite={canWrite}
+        />
+      )}
+    </div>
   )
-  async function download(key: string) {
-    setDownloadError(undefined)
+}
+
+function BucketSettings({ resource, reload }: { resource: DataResource; reload: () => void }) {
+  const publish = useCommand()
+  return (
+    <Panel title="Публичное чтение">
+      <div className="form">
+        <strong>{resource.publicRead ? 'Открыто для всего бакета' : 'Закрыто'}</strong>
+        <p className="form-hint">
+          При открытом доступе любой человек, знающий ссылку на объект, может его скачать.
+        </p>
+        <ErrorNotice error={publish.error} retry={reload} widget={false} />
+        <div className="row-actions">
+          <button
+            type="button"
+            className={resource.publicRead ? 'btn' : 'btn danger'}
+            disabled={publish.busy}
+            onClick={async () => {
+              if (
+                !resource.publicRead &&
+                !window.confirm(
+                  'Открыть публичное чтение всех объектов в бакете «' + resource.name + '»?',
+                )
+              )
+                return
+              if (
+                await publish.run(dataPath('data-resources', resource.id), {
+                  method: 'PATCH',
+                  revision: resource.revision,
+                  body: { publicRead: !resource.publicRead },
+                })
+              )
+                reload()
+            }}
+          >
+            {resource.publicRead ? 'Закрыть публичное чтение' : 'Открыть публичное чтение'}
+          </button>
+        </div>
+      </div>
+    </Panel>
+  )
+}
+
+function BucketFolder({
+  resource,
+  root,
+  prefix,
+  fileKey,
+  canManage,
+  canRead,
+  canWrite,
+}: {
+  resource: DataResource
+  root: string
+  prefix: string
+  fileKey?: string
+  canManage: boolean
+  canRead: boolean
+  canWrite: boolean
+}) {
+  const list = useJob(resource, 100)
+  const load = list.run
+  const navigate = useNavigate()
+  const location = useLocation()
+  const [uploading, setUploading] = useState(false)
+  const [cursors, setCursors] = useState<string[]>([])
+  const folder = folderUrl(root, prefix)
+  const parent = folderUrl(root, prefix.replace(/[^/]*\/?$/, ''))
+  useEffect(() => {
+    if (canRead) void load('objects/list', { prefix, limit: 100 })
+  }, [canRead, load, prefix])
+  const openPage = (page: string[]) => {
+    setCursors(page)
+    void load('objects/list', { prefix, cursor: page.at(-1) ?? null, limit: 100 })
+  }
+  const rows = [...(list.data?.rows ?? [])].sort(([a, , , , aKind], [b, , , , bKind]) =>
+    aKind === bKind ? String(a).localeCompare(String(b)) : aKind === 'prefix' ? -1 : 1,
+  )
+  const closeFile = () => {
+    if (location.state?.bucketFolder === folder) navigate(-1)
+    else navigate(folder, { replace: true })
+  }
+
+  return (
+    <>
+      <div className="s3-toolbar">
+        <div>
+          <h1>{prefix ? prefix.replace(/\/$/, '').split('/').at(-1) || '/' : resource.name}</h1>
+          {resource.publicRead && <small className="bucket-public">Публичное чтение открыто</small>}
+        </div>
+        <div className="row-actions">
+          {prefix && (
+            <Link className="btn" to={parent}>
+              <ArrowLeft size={15} aria-hidden="true" /> На уровень выше
+            </Link>
+          )}
+          {canManage && (
+            <Link className="btn" to={root + '/settings'}>
+              <Settings2 size={15} aria-hidden="true" /> Настройки
+            </Link>
+          )}
+          {canWrite && (
+            <button
+              type="button"
+              className="btn primary desktop-control"
+              onClick={() => setUploading(true)}
+            >
+              <Upload size={15} aria-hidden="true" /> Загрузить
+            </button>
+          )}
+        </div>
+      </div>
+      {canRead ? (
+        <Panel
+          title="Объекты"
+          className="s3-list"
+          action={
+            <button
+              className="btn postgres-icon-button"
+              type="button"
+              title="Обновить"
+              aria-label="Обновить объекты"
+              disabled={list.busy}
+              onClick={() => openPage(cursors)}
+            >
+              <RefreshCw size={15} />
+            </button>
+          }
+        >
+          <JobState job={list} />
+          {!list.busy &&
+            list.data &&
+            (rows.length ? (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th scope="col">Имя</th>
+                      <th scope="col">Размер</th>
+                      <th scope="col" className="s3-modified">
+                        Изменён
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map(([rawKey, size, , modified, kind]) => {
+                      const key = String(rawKey)
+                      const directory = kind === 'prefix'
+                      const name = directory
+                        ? key.slice(prefix.length, -1)
+                        : key.slice(prefix.length)
+                      const Icon = directory ? Folder : File
+                      return (
+                        <tr key={kind + ':' + key}>
+                          <td>
+                            <Link
+                              className={directory ? 's3-entry s3-folder' : 's3-entry'}
+                              to={directory ? folderUrl(root, key) : folderUrl(root, prefix, key)}
+                              state={directory ? undefined : { bucketFolder: folder }}
+                            >
+                              <Icon size={17} aria-hidden="true" /> <span>{name || '/'}</span>
+                            </Link>
+                          </td>
+                          <td>{size == null ? '—' : fileSize(Number(size))}</td>
+                          <td className="s3-modified">{modified ? date(String(modified)) : '—'}</td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <Empty>Папка пуста</Empty>
+            ))}
+          {!list.busy && list.data && (cursors.length > 0 || list.data.cursor) && (
+            <div className="postgres-row-footer">
+              <span>Страница {cursors.length + 1}</span>
+              <div className="row-actions">
+                <button
+                  className="btn"
+                  type="button"
+                  disabled={!cursors.length}
+                  onClick={() => openPage(cursors.slice(0, -1))}
+                >
+                  Назад
+                </button>
+                <button
+                  className="btn"
+                  type="button"
+                  disabled={!list.data.cursor}
+                  onClick={() => {
+                    if (list.data?.cursor) openPage([...cursors, list.data.cursor])
+                  }}
+                >
+                  Далее
+                </button>
+              </div>
+            </div>
+          )}
+        </Panel>
+      ) : (
+        <Empty>Нет доступа к содержимому бакета.</Empty>
+      )}
+      {canRead && fileKey && (
+        <ObjectDetails
+          key={fileKey}
+          resource={resource}
+          fileKey={fileKey}
+          onClose={closeFile}
+          canWrite={canWrite}
+          onChanged={() => openPage([])}
+        />
+      )}
+      {canWrite && uploading && (
+        <UploadObject
+          resource={resource}
+          prefix={prefix}
+          onClose={() => setUploading(false)}
+          onSaved={() => openPage([])}
+        />
+      )}
+    </>
+  )
+}
+
+function FileError({ error, retry }: { error: unknown; retry?: () => void }) {
+  if (!error) return null
+  return (
+    <div role="alert" className="s3-error">
+      <span>{typeof error === 'string' ? error : errorText(error)}</span>
+      {retry && (
+        <button className="text-link" type="button" onClick={retry}>
+          Повторить
+        </button>
+      )}
+    </div>
+  )
+}
+
+function FileJobState({
+  job,
+  retryPreview,
+}: {
+  job: ReturnType<typeof useJob>
+  retryPreview?: () => void
+}) {
+  return (
+    <>
+      <FileError error={job.error} retry={job.retry ?? retryPreview} />
+      {job.busy && <Busy />}
+    </>
+  )
+}
+
+function BucketDialog({
+  title,
+  subtitle,
+  busy,
+  onClose,
+  children,
+}: {
+  title: string
+  subtitle?: string
+  busy: boolean
+  onClose: () => void
+  children: ReactNode
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    if (!dialog.current?.open) dialog.current?.showModal()
+  }, [])
+  const close = () => {
+    dialog.current?.close()
+    onClose()
+  }
+  return (
+    <dialog
+      ref={dialog}
+      className="s3-file-panel"
+      aria-labelledby="s3-panel-title"
+      onCancel={(event) => {
+        event.preventDefault()
+        if (!busy) close()
+      }}
+    >
+      <div className="s3-panel-header">
+        <div>
+          <h2 id="s3-panel-title">{title}</h2>
+          {subtitle && <small>{subtitle}</small>}
+        </div>
+        <button
+          type="button"
+          className="btn postgres-icon-button"
+          aria-label="Закрыть панель"
+          disabled={busy}
+          onClick={close}
+        >
+          <X size={17} />
+        </button>
+      </div>
+      {children}
+    </dialog>
+  )
+}
+
+function ObjectDetails({
+  resource,
+  fileKey,
+  canWrite,
+  onClose,
+  onChanged,
+}: {
+  resource: DataResource
+  fileKey: string
+  canWrite: boolean
+  onClose: () => void
+  onChanged: () => void
+}) {
+  const preview = useJob(resource)
+  const write = useJob(resource)
+  const load = preview.run
+  const resetWrite = write.reset
+  const [replacing, setReplacing] = useState(false)
+  const [replaceBusy, setReplaceBusy] = useState(false)
+  const canDelete = canWrite && resource.allowedActions.includes('data.content.delete')
+  const info = preview.data?.key === fileKey ? preview.data : undefined
+  const name = fileKey.split('/').filter(Boolean).at(-1) ?? fileKey
+  useEffect(() => {
+    void load('objects/preview', { key: fileKey, limitBytes: 1048576 })
+  }, [fileKey, load])
+  const deleted = write.status === 'succeeded' && !write.busy
+  useEffect(() => {
+    if (!deleted) return
+    resetWrite()
+    onChanged()
+    onClose()
+  }, [deleted, resetWrite, onChanged, onClose])
+
+  const contentType = info?.contentType?.split(';', 1)[0].trim().toLowerCase() ?? ''
+  const content = info?.contentBase64
+  const text = content != null && /^(text\/|application\/(json|xml)$)/.test(contentType)
+  const image = content && !info?.truncated && /^image\/(png|jpeg|gif|webp|avif)$/.test(contentType)
+
+  return (
+    <BucketDialog
+      title={name}
+      subtitle={fileKey}
+      busy={write.busy || replaceBusy}
+      onClose={onClose}
+    >
+      <div className="s3-panel-body">
+        <div className="row-actions">
+          <DownloadObject resource={resource} fileKey={fileKey} />
+          {canWrite && info && (
+            <button
+              type="button"
+              className="btn desktop-control"
+              disabled={write.busy || replaceBusy}
+              onClick={() => {
+                resetWrite()
+                setReplacing(!replacing)
+              }}
+            >
+              {replacing ? 'Отменить замену' : 'Заменить'}
+            </button>
+          )}
+          {canDelete && info?.etag && !replacing && (
+            <button
+              type="button"
+              className="btn danger desktop-control"
+              disabled={write.busy}
+              onClick={() => {
+                if (window.confirm('Удалить объект «' + fileKey + '»?'))
+                  void write.run('objects/mutations', {
+                    operation: 'delete',
+                    key: fileKey,
+                    expectedETag: info.etag,
+                  })
+              }}
+            >
+              Удалить
+            </button>
+          )}
+        </div>
+        <FileJobState job={write} />
+        <FileJobState
+          job={preview}
+          retryPreview={() => void load('objects/preview', { key: fileKey, limitBytes: 1048576 })}
+        />
+        {info && (
+          <>
+            <dl className="s3-file-meta">
+              {info.size != null && (
+                <div>
+                  <dt>Размер</dt>
+                  <dd>{fileSize(info.size)}</dd>
+                </div>
+              )}
+              {info.contentType && (
+                <div>
+                  <dt>Тип</dt>
+                  <dd>{info.contentType}</dd>
+                </div>
+              )}
+            </dl>
+            {info.size === 0 ? (
+              <Empty>Пустой файл</Empty>
+            ) : text ? (
+              <pre className="s3-preview-text">
+                {new TextDecoder().decode(
+                  Uint8Array.from(atob(content), (char) => char.charCodeAt(0)),
+                )}
+              </pre>
+            ) : image ? (
+              <img
+                className="s3-preview-image"
+                alt={name}
+                src={`data:${contentType};base64,${content}`}
+              />
+            ) : (
+              <Empty>Для этого файла предпросмотр недоступен.</Empty>
+            )}
+            {info.truncated && <small>Предпросмотр ограничен 1 МиБ.</small>}
+          </>
+        )}
+      </div>
+      {replacing && canWrite && (
+        <UploadForm
+          resource={resource}
+          target={{ key: fileKey, etag: info?.etag }}
+          onBusy={setReplaceBusy}
+          onSaved={() => {
+            setReplacing(false)
+            onChanged()
+            void load('objects/preview', { key: fileKey, limitBytes: 1048576 })
+          }}
+        />
+      )}
+    </BucketDialog>
+  )
+}
+
+function DownloadObject({ resource, fileKey }: { resource: DataResource; fileKey: string }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<unknown>()
+  const active = useRef<AbortController>(null)
+  const intent = useRef<string | undefined>(undefined)
+  useEffect(() => () => active.current?.abort(), [])
+  async function download() {
+    if (active.current) return
+    const controller = new AbortController()
+    active.current = controller
+    setBusy(true)
+    setError(undefined)
     try {
-      const job = await request<Job>(
+      intent.current ??= crypto.randomUUID()
+      let state = await request<Job>(
         dataPath('data-resources', resource.id) + '/objects/transfers',
         {
           method: 'POST',
-          body: { key, method: 'download' },
-          idempotencyKey: crypto.randomUUID(),
+          body: { key: fileKey, method: 'download' },
+          idempotencyKey: intent.current,
+          signal: controller.signal,
         },
       )
-      let state = job
-      const path = jobRoot + encodeURIComponent(job.id)
-      for (let i = 0; pending(state.status) && i < 40; i++) {
+      intent.current = undefined
+      const path = jobRoot + encodeURIComponent(state.id)
+      for (let attempt = 0; pending(state.status) && attempt < 40; attempt++) {
         await new Promise((resolve) => setTimeout(resolve, 1000))
-        state = await request<Job>(path)
+        controller.signal.throwIfAborted()
+        state = await request<Job>(path, { signal: controller.signal })
       }
       if (state.status !== 'succeeded') throw new Error(state.error || 'Скачивание не готово.')
-      window.location.assign('/api/v1' + path + '/download')
-    } catch (error) {
-      setDownloadError(error)
+      controller.signal.throwIfAborted()
+      const response = await fetch('/api/v1' + path + '/download', {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        redirect: 'error',
+        signal: controller.signal,
+      })
+      const disposition = response.headers.get('Content-Disposition')
+      if (!response.ok || !disposition?.startsWith('attachment;'))
+        throw new Error('Не удалось скачать файл (' + response.status + ').')
+      const blob = await response.blob()
+      controller.signal.throwIfAborted()
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = disposition.match(/filename="([^"]+)"/)?.[1] ?? 'download'
+      document.body.append(link)
+      link.click()
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 30000)
+    } catch (failure) {
+      if (!controller.signal.aborted) setError(failure)
+    } finally {
+      active.current = null
+      if (!controller.signal.aborted) setBusy(false)
     }
   }
   return (
-    <Panel
-      title="Файлы"
-      action={
-        <button
-          type="button"
-          className="btn"
-          disabled={list.busy}
-          onClick={() => open(prefix, cursors)}
-        >
-          Обновить
-        </button>
-      }
+    <>
+      <button className="btn primary" type="button" disabled={busy} onClick={() => void download()}>
+        <Download size={15} aria-hidden="true" /> {busy ? 'Готовим скачивание…' : 'Скачать'}
+      </button>
+      <FileError error={error} />
+    </>
+  )
+}
+
+function UploadObject({
+  resource,
+  prefix,
+  onClose,
+  onSaved,
+}: {
+  resource: DataResource
+  prefix: string
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const [busy, setBusy] = useState(false)
+  return (
+    <BucketDialog
+      title="Загрузить файл"
+      subtitle={prefix || resource.name}
+      busy={busy}
+      onClose={onClose}
     >
-      <div className="padded">
-        <nav aria-label="Путь в бакете" className="object-breadcrumb">
-          <button
-            type="button"
-            className="text-link"
-            disabled={list.busy || !prefix}
-            aria-current={prefix ? undefined : 'location'}
-            onClick={() => open('')}
-          >
-            {resource.name}
-          </button>
-          {segments.map((segment, index) => (
-            <span key={index}>
-              <ChevronRight size={14} aria-hidden="true" />
-              <button
-                type="button"
-                className="text-link"
-                disabled={list.busy || index === segments.length - 1}
-                aria-current={index === segments.length - 1 ? 'location' : undefined}
-                onClick={() => open(segments.slice(0, index + 1).join('/') + '/')}
-              >
-                {segment || '/'}
-              </button>
-            </span>
-          ))}
-        </nav>
-        <JobState job={list} />
-      </div>
-      {!list.busy &&
-        list.data &&
-        (entries.length ? (
-          <Table
-            heads={['Имя', 'Размер', 'Изменён']}
-            rows={entries.map(([rawKey, size, etag, modified, kind]) => {
-              const key = String(rawKey)
-              const folder = kind === 'prefix'
-              const name = folder ? key.slice(prefix.length, -1) : key.slice(prefix.length)
-              return [
-                <button
-                  type="button"
-                  className="text-link object-entry"
-                  disabled={preview.busy}
-                  onClick={() => {
-                    if (folder) {
-                      open(key)
-                      return
-                    }
-                    setSelected({ key, etag: etag ? String(etag) : undefined })
-                    setDownloadError(undefined)
-                    void preview.run('objects/preview', { key, limitBytes: 1048576 })
-                  }}
-                >
-                  {folder ? (
-                    <Folder size={17} aria-hidden="true" />
-                  ) : (
-                    <File size={17} aria-hidden="true" />
-                  )}
-                  {name || '/'}
-                </button>,
-                size == null ? '—' : bytes(Number(size)),
-                modified ? date(String(modified)) : '—',
-              ]
-            })}
-          />
-        ) : (
-          <Empty>Папка пуста.</Empty>
-        ))}
-      {!list.busy && list.data && (cursors.length > 0 || list.data.cursor) && (
-        <div className="padded row-actions">
-          {cursors.length > 0 && (
-            <button
-              className="btn"
-              type="button"
-              onClick={() => open(prefix, cursors.slice(0, -1))}
-            >
-              Назад
-            </button>
-          )}
-          {list.data.cursor && (
-            <button
-              className="btn"
-              type="button"
-              onClick={() => open(prefix, [...cursors, list.data!.cursor!])}
-            >
-              Далее
-            </button>
-          )}
-        </div>
-      )}
-      {selected && (
-        <div className="form">
-          <JobState job={preview} />
-          {preview.data?.key === selected.key && (
-            <>
-              <strong>{selected.key.slice(prefix.length)}</strong>
-              <small>
-                {preview.data.contentType} · {bytes(preview.data.size)}
-              </small>
-              {preview.data.contentBase64 != null &&
-                /^(text\/|application\/(json|xml))/.test(preview.data.contentType ?? '') && (
-                  <pre className="log">
-                    {new TextDecoder().decode(
-                      Uint8Array.from(atob(preview.data.contentBase64), (char) =>
-                        char.charCodeAt(0),
-                      ),
-                    )}
-                  </pre>
-                )}
-              {preview.data.contentBase64 &&
-                /^image\/(png|jpeg|gif|webp|avif)$/.test(preview.data.contentType ?? '') &&
-                !preview.data.truncated && (
-                  <img
-                    style={{ maxWidth: '100%' }}
-                    alt={selected.key}
-                    src={`data:${preview.data.contentType};base64,${preview.data.contentBase64}`}
-                  />
-                )}
-              {preview.data.size === 0 && <small>Пустой файл.</small>}
-              {preview.data.truncated && <small>Предпросмотр ограничен 1 МиБ.</small>}
-              <button className="btn" type="button" onClick={() => void download(selected.key)}>
-                Скачать
-              </button>
-              <ErrorNotice error={downloadError} />
-              {canDelete && (preview.data.etag || selected.etag) && (
-                <button
-                  className="btn danger"
-                  type="button"
-                  disabled={write.busy}
-                  onClick={() => {
-                    if (window.confirm('Удалить объект «' + selected.key + '»?'))
-                      void write.run('objects/mutations', {
-                        operation: 'delete',
-                        key: selected.key,
-                        expectedETag: preview.data?.etag || selected.etag,
-                      })
-                  }}
-                >
-                  Удалить объект
-                </button>
-              )}
-            </>
-          )}
-        </div>
-      )}
-      {canWrite && (
-        <form
-          className="form"
-          key={selected?.key ?? prefix}
-          onSubmit={async (event) => {
-            const form = event.currentTarget
-            const data = new FormData(form)
-            event.preventDefault()
-            const file = data.get('file')
-            if (!(file instanceof globalThis.File) || file.size > 1048576) {
-              const control = form.elements.namedItem('file') as HTMLInputElement
-              control.setCustomValidity('Выберите файл до 1 МиБ.')
-              control.reportValidity()
-              return
-            }
-            const key = String(data.get('key'))
-            const expectedETag = selected?.key === key ? selected.etag : undefined
-            if (
-              !expectedETag &&
-              !window.confirm('Записать объект по этому ключу? Существующий объект будет заменён.')
-            )
-              return
-            const bytes = new Uint8Array(await file.arrayBuffer())
-            const contentBase64 = btoa(
-              Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''),
-            )
-            await write.run('objects/mutations', {
-              operation: 'put',
-              key,
-              contentBase64,
-              contentType: file.type || 'application/octet-stream',
-              expectedETag,
-              force: !expectedETag,
-            })
+      <UploadForm
+        resource={resource}
+        prefix={prefix}
+        onBusy={setBusy}
+        onSaved={() => {
+          onSaved()
+          onClose()
+        }}
+      />
+    </BucketDialog>
+  )
+}
+
+function UploadForm({
+  resource,
+  prefix = '',
+  target,
+  onBusy,
+  onSaved,
+}: {
+  resource: DataResource
+  prefix?: string
+  target?: { key: string; etag?: string | null }
+  onBusy: (busy: boolean) => void
+  onSaved: () => void
+}) {
+  const write = useJob(resource)
+  const reset = write.reset
+  const [reading, setReading] = useState(false)
+  const [readError, setReadError] = useState<unknown>()
+  const [key, setKey] = useState(target?.key ?? prefix)
+  const busy = reading || write.busy
+  const saved = write.status === 'succeeded' && !write.busy
+  useEffect(() => {
+    onBusy(busy)
+  }, [busy, onBusy])
+  useEffect(() => {
+    if (!saved) return
+    reset()
+    onSaved()
+  }, [saved, reset, onSaved])
+  return (
+    <form
+      className="form s3-upload"
+      onSubmit={async (event) => {
+        event.preventDefault()
+        if (busy) return
+        const form = event.currentTarget
+        const file = new FormData(form).get('file')
+        if (!(file instanceof globalThis.File) || file.size > 1048576) {
+          const input = form.elements.namedItem('file') as HTMLInputElement
+          input.setCustomValidity('Выберите файл до 1 МиБ.')
+          input.reportValidity()
+          return
+        }
+        const etag = target?.etag ?? undefined
+        if (
+          !etag &&
+          !window.confirm(
+            'Записать объект по ключу «' + key + '»? Существующий объект будет заменён.',
+          )
+        )
+          return
+        setReadError(undefined)
+        setReading(true)
+        try {
+          const raw = new Uint8Array(await file.arrayBuffer())
+          const contentBase64 = btoa(Array.from(raw, (byte) => String.fromCharCode(byte)).join(''))
+          await write.run('objects/mutations', {
+            operation: 'put',
+            key,
+            contentBase64,
+            contentType: file.type || 'application/octet-stream',
+            expectedETag: etag,
+            force: !etag,
+          })
+        } catch (error) {
+          setReadError(error)
+        } finally {
+          setReading(false)
+        }
+      }}
+    >
+      <Field label="Файл до 1 МиБ">
+        <input
+          type="file"
+          name="file"
+          required
+          onChange={(event) => {
+            event.target.setCustomValidity('')
+            const file = event.target.files?.[0]
+            if (file && !target)
+              setKey((current) => (current === prefix ? prefix + file.name : current))
           }}
-        >
-          <Field label="Ключ объекта">
-            <input name="key" required maxLength={1024} defaultValue={selected?.key ?? prefix} />
-          </Field>
-          <Field label="Файл до 1 МиБ">
-            <input
-              name="file"
-              type="file"
-              required
-              onInput={(event) => event.currentTarget.setCustomValidity('')}
-            />
-          </Field>
-          <Submit busy={write.busy}>Загрузить</Submit>
-        </form>
+        />
+      </Field>
+      {!target && (
+        <Field label="Ключ объекта">
+          <input
+            required
+            maxLength={1024}
+            value={key}
+            onChange={(event) => setKey(event.target.value)}
+          />
+        </Field>
       )}
-      <JobState job={write} />
-    </Panel>
+      <Submit busy={busy}>{target ? 'Заменить файл' : 'Загрузить файл'}</Submit>
+      <FileError error={readError} />
+      <FileJobState job={write} />
+    </form>
   )
 }

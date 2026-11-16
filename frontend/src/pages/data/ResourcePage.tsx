@@ -2,11 +2,12 @@ import { useParams } from 'react-router-dom'
 import { dataPath, type DataCluster, type DataResource } from '../../entities/data/types'
 import { useResource } from '../../shared/api/model'
 import { Busy, Empty, ErrorNotice } from '../../shared/ui'
+import { ObjectBrowser } from './ObjectBrowser'
 import { PostgreSQL } from './PostgreSQL'
 import { clusterUrl, DataBreadcrumb } from './Navigation'
 import './browser.css'
 
-export function PostgreSQLPage() {
+export function DataResourcePage() {
   const { id = '', resourceId = '', view } = useParams()
   const path = dataPath('data-clusters', id)
   const cluster = useResource<DataCluster>(path)
@@ -17,7 +18,11 @@ export function PostgreSQLPage() {
   if (!cluster.data || !resources.data) return <Busy />
 
   const resource = resources.data.find((row) => row.id === resourceId)
-  if (resource?.kind !== 'postgresql-database' || resource.status === 'archived')
+  if (
+    !resource ||
+    resource.status === 'archived' ||
+    !['postgresql-database', 's3-bucket'].includes(resource.kind)
+  )
     return (
       <>
         <DataBreadcrumb
@@ -26,8 +31,19 @@ export function PostgreSQLPage() {
             { label: cluster.data.name, to: clusterUrl(id) },
           ]}
         />
-        <Empty>База данных недоступна.</Empty>
+        <Empty>Ресурс недоступен.</Empty>
       </>
+    )
+
+  if (resource.kind === 's3-bucket')
+    return (
+      <ObjectBrowser
+        key={resourceId}
+        cluster={cluster.data}
+        resource={resource}
+        view={view}
+        reloadResource={resources.reload}
+      />
     )
 
   return <PostgreSQL key={resourceId} cluster={cluster.data} resource={resource} view={view} />

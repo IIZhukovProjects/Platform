@@ -1,7 +1,6 @@
 import type { DataResource } from '../../entities/data/types'
 import { Panel } from '../../shared/ui'
 import { KVBrowser } from './KVBrowser'
-import { ObjectBrowser } from './ObjectBrowser'
 import './browser.css'
 
 export function DataBrowser({
@@ -23,11 +22,7 @@ export function DataBrowser({
       >
         {null}
       </Panel>
-      {resource.kind === 's3-bucket' ? (
-        <ObjectBrowser resource={resource} />
-      ) : (
-        <KVBrowser resource={resource} />
-      )}
+      <KVBrowser resource={resource} />
     </>
   )
 }

@@ -1,4 +1,11 @@
-import { ArrowRight, ChartNoAxesCombined, Database, History, Settings2 } from 'lucide-react'
+import {
+  ArrowRight,
+  ChartNoAxesCombined,
+  Database,
+  History,
+  HardDrive,
+  Settings2,
+} from 'lucide-react'
 import { ResourceMetrics } from '../../shared/ui/Metrics'
 import { useState } from 'react'
 import { useNavigate, useParams, Link } from 'react-router-dom'
@@ -103,10 +110,12 @@ function ClusterCard({ id, tab }: { id: string; tab: string }) {
     )
   const policies = useResource<BackupPolicy[]>(read ? path + '/backup-policy' : null, 10000)
   const policy = policies.data?.[0]
-  const postgres = cluster?.engine === 'postgresql'
+  const postgres = cluster?.kind === 'postgresql'
+  const objectStorage = cluster?.kind === 's3'
+  const overviewKind = postgres ? 'postgresql-database' : objectStorage ? 's3-bucket' : undefined
   const root = clusterUrl(id)
-  const overview = postgres && (!tab || tab === 'resources')
-  const backups = tab === 'backups' || (!tab && !postgres)
+  const overview = overviewKind && (!tab || tab === 'resources')
+  const backups = tab === 'backups' || (!tab && !overviewKind)
   if (!cluster)
     return (
       <>
@@ -141,7 +150,7 @@ function ClusterCard({ id, tab }: { id: string; tab: string }) {
         actions={<Status value={cluster.phase} />}
       />
       <ErrorNotice error={resource.error} retry={resource.reload} />
-      {!postgres && (
+      {!overviewKind && (
         <Tabs
           items={[
             [root, 'Бэкапы'],
@@ -153,7 +162,7 @@ function ClusterCard({ id, tab }: { id: string; tab: string }) {
       )}
       {overview && (
         <div className="data-cluster-overview">
-          <Resources clusterId={id} postgres />
+          <Resources clusterId={id} kind={overviewKind} />
           <ClusterLinks cluster={cluster} canReadBackups={read} />
         </div>
       )}
@@ -214,7 +223,7 @@ function ClusterCard({ id, tab }: { id: string; tab: string }) {
           <ErrorNotice error={targets.error} retry={targets.reload} />
         </>
       )}
-      {tab === 'resources' && !postgres && <Resources clusterId={id} />}
+      {tab === 'resources' && !overviewKind && <Resources clusterId={id} />}
       {tab === 'metrics' && <ResourceMetrics path={path + '/prometheus-metrics'} />}
       {tab && !['resources', 'settings', 'metrics', 'backups'].includes(tab) && (
         <Panel>
@@ -280,39 +289,59 @@ const canBrowse = (row: DataResource) =>
     ['data.content.read', 'data.sql.read', 'data.sql.write'].includes(right),
   )
 
-function Resources({ clusterId, postgres = false }: { clusterId: string; postgres?: boolean }) {
+const canOpenBucket = (row: DataResource, administrator: boolean) =>
+  row.status !== 'archived' &&
+  (row.allowedActions.includes('data.content.read') ||
+    (administrator && Boolean(row.readConnectionId)))
+
+function Resources({
+  clusterId,
+  kind,
+}: {
+  clusterId: string
+  kind?: 'postgresql-database' | 's3-bucket'
+}) {
   const resource = useResource<DataResource[]>(dataPath('data-clusters', clusterId) + '/resources')
   const [selected, setSelected] = useState<string>()
   const session = useUnit($session)
-  const publish = useCommand()
+  const administrator = session?.user.platformRole === 'administrator'
   const current = resource.data?.find((row) => row.id === selected)
-  if (postgres)
+  if (kind) {
+    const bucket = kind === 's3-bucket'
+    const rows = resource.data?.filter((row) => row.kind === kind) ?? []
+    const Icon = bucket ? HardDrive : Database
     return (
-      <Panel title="Базы данных">
+      <Panel title={bucket ? 'Бакеты' : 'Базы данных'}>
         <ErrorNotice error={resource.error} retry={resource.reload} />
         {resource.loading && !resource.data && <Busy />}
-        {resource.data && (
+        {resource.data && rows.length > 0 && (
           <ul className="data-database-list">
-            {resource.data
-              .filter((row) => row.kind === 'postgresql-database')
-              .map((row) => (
-                <li key={row.id}>
-                  <Database size={17} aria-hidden="true" />
-                  {canBrowse(row) ? (
+            {rows.map((row) => (
+              <li key={row.id}>
+                <Icon size={17} aria-hidden="true" />
+                <div className="data-resource-name">
+                  {(bucket ? canOpenBucket(row, administrator) : canBrowse(row)) ? (
                     <Link to={resourceUrl(clusterId, row.id)}>{row.name}</Link>
                   ) : (
                     <span>{row.name}</span>
                   )}
-                  <Status value={row.status} />
-                </li>
-              ))}
+                  {bucket && row.status !== 'archived' && (
+                    <small className={row.publicRead ? 'bucket-public' : 'secondary'}>
+                      {row.publicRead ? 'Публичное чтение открыто' : 'Публичное чтение закрыто'}
+                    </small>
+                  )}
+                </div>
+                <Status value={row.status} />
+              </li>
+            ))}
           </ul>
         )}
-        {resource.data && !resource.data.some((row) => row.kind === 'postgresql-database') && (
-          <Empty>Нет баз данных</Empty>
+        {resource.data && !rows.length && (
+          <Empty>{bucket ? 'Нет бакетов' : 'Нет баз данных'}</Empty>
         )}
       </Panel>
     )
+  }
   if (current)
     return (
       <DataBrowser key={current.id} resource={current} onClose={() => setSelected(undefined)} />
@@ -321,46 +350,18 @@ function Resources({ clusterId, postgres = false }: { clusterId: string; postgre
     <>
       <Panel title="Ресурсы кластера">
         <ErrorNotice error={resource.error} retry={resource.reload} />
-        <ErrorNotice error={publish.error} />
         {!resource.data && resource.loading ? (
           <Busy />
         ) : (
           !resource.error && (
             <Table
-              heads={['Название', 'Тип', 'Статус', 'Публичное чтение', '']}
+              heads={['Название', 'Тип', 'Статус', '']}
               rows={(resource.data ?? []).map((row) => [
                 row.name,
                 row.kind,
                 row.status,
-                row.kind === 's3-bucket' && row.status !== 'archived' ? (
-                  session?.user.platformRole === 'administrator' && row.readConnectionId ? (
-                    <button
-                      type="button"
-                      className="btn"
-                      disabled={publish.busy}
-                      onClick={async () => {
-                        if (
-                          await publish.run(dataPath('data-resources', row.id), {
-                            method: 'PATCH',
-                            revision: row.revision,
-                            body: { publicRead: !row.publicRead },
-                          })
-                        )
-                          resource.reload()
-                      }}
-                    >
-                      {row.publicRead ? 'Закрыть публичное чтение' : 'Открыть чтение всего бакета'}
-                    </button>
-                  ) : row.publicRead ? (
-                    'Открыто'
-                  ) : (
-                    'Закрыто'
-                  )
-                ) : (
-                  '—'
-                ),
-                canBrowse(row) &&
-                  (row.kind === 'postgresql-database' ? (
+                (row.kind === 's3-bucket' ? canOpenBucket(row, administrator) : canBrowse(row)) &&
+                  (['postgresql-database', 's3-bucket'].includes(row.kind) ? (
                     <Link className="btn" to={resourceUrl(clusterId, row.id)}>
                       Открыть данные
                     </Link>

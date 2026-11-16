@@ -14,7 +14,7 @@
 }
 .sql-editor {
   min-height: 160px;
-  font-family: "IBM Plex Mono", monospace;
+  font-family: 'IBM Plex Mono', monospace;
   tab-size: 2;
 }
 .sql-options summary {
@@ -23,27 +23,9 @@
 .sql-options .field {
   margin-top: 12px;
 }
-.object-breadcrumb,
-.object-breadcrumb span,
-.object-entry {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.object-breadcrumb {
-  flex-wrap: wrap;
-}
-.object-breadcrumb [aria-current="location"] {
-  color: inherit;
-  cursor: default;
-}
-.object-entry,
 .key-snippet {
   overflow-wrap: anywhere;
   text-align: left;
-}
-.object-entry svg {
-  flex: 0 0 auto;
 }
 
 .data-breadcrumb ol {
@@ -260,12 +242,12 @@
 }
 
 .postgres-schema a:hover,
-.postgres-schema a[aria-current="page"] {
+.postgres-schema a[aria-current='page'] {
   color: var(--blue);
   background: var(--pale);
 }
 
-.postgres-schema a[aria-current="page"] svg {
+.postgres-schema a[aria-current='page'] svg {
   color: currentColor;
 }
 
@@ -335,7 +317,8 @@
   font-size: 11px;
 }
 
-.postgres-record {
+.postgres-record,
+.s3-file-panel {
   position: fixed;
   inset: 0 0 0 auto;
   margin: 0;
@@ -352,11 +335,13 @@
   overscroll-behavior: contain;
 }
 
-.postgres-record::backdrop {
+.postgres-record::backdrop,
+.s3-file-panel::backdrop {
   background: rgb(25 40 64 / 20%);
 }
 
-.postgres-record-header {
+.postgres-record-header,
+.s3-panel-header {
   position: sticky;
   top: 0;
   display: flex;
@@ -368,7 +353,8 @@
   background: var(--surface);
 }
 
-.postgres-record-header h2 {
+.postgres-record-header h2,
+.s3-panel-header h2 {
   margin: 0 0 4px;
 }
 
@@ -401,7 +387,7 @@
 }
 
 .postgres-record-fields pre {
-  font-family: "IBM Plex Mono", monospace;
+  font-family: 'IBM Plex Mono', monospace;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-size: 12px;
@@ -440,7 +426,202 @@
     max-width: 155px;
   }
 
-  .postgres-record {
+  .postgres-record,
+  .s3-file-panel {
     border-left: 0;
   }
+}
+
+.data-resource-name {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  min-width: 0;
+  padding-block: 2px;
+}
+
+.data-resource-name a {
+  padding: 0;
+}
+
+.bucket-public {
+  color: #92620e;
+}
+
+.s3-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.s3-toolbar h1 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.s3-toolbar > div:first-child {
+  min-width: 0;
+}
+
+.s3-toolbar small {
+  display: inline-block;
+  margin-top: 4px;
+}
+
+.s3-list table {
+  table-layout: fixed;
+  white-space: normal;
+}
+
+.s3-list th,
+.s3-list td {
+  padding: 0 14px;
+}
+
+.s3-list th:nth-child(2) {
+  width: 104px;
+}
+
+.s3-list th:nth-child(3) {
+  width: 176px;
+}
+
+.s3-list td {
+  height: 42px;
+}
+
+.s3-list td:first-child {
+  padding: 0;
+}
+
+.s3-entry {
+  display: flex;
+  align-items: center;
+  min-height: 41px;
+  gap: 9px;
+  padding: 8px 14px;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
+.s3-entry svg {
+  flex: none;
+  color: #5b7092;
+}
+
+.s3-folder {
+  font-weight: 550;
+}
+
+.s3-entry:hover {
+  color: var(--blue);
+  background: var(--pale);
+}
+
+.s3-panel-header {
+  z-index: 1;
+}
+
+.s3-panel-header > div,
+.s3-panel-header small {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.s3-panel-header small {
+  color: #536275;
+}
+
+.s3-panel-body {
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px;
+}
+
+.s3-file-meta {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+
+.s3-file-meta > div {
+  display: grid;
+  grid-template-columns: 65px minmax(0, 1fr);
+  gap: 8px;
+}
+
+.s3-file-meta dt {
+  color: #536275;
+}
+
+.s3-file-meta dd {
+  margin: 0;
+}
+
+.s3-preview-text {
+  max-height: 58vh;
+  overflow: auto;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #f7f9fd;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font:
+    12px/1.5 'IBM Plex Mono',
+    monospace;
+}
+
+.s3-preview-image {
+  display: block;
+  max-width: 100%;
+  max-height: 58vh;
+  object-fit: contain;
+}
+
+.s3-upload {
+  border-top: 1px solid var(--line);
+}
+
+@media (max-width: 600px) {
+  .s3-list .s3-modified {
+    display: none;
+  }
+
+  .s3-list th:nth-child(2) {
+    width: 88px;
+  }
+
+  .s3-file-panel {
+    width: 100%;
+    border-left: 0;
+  }
+
+  .s3-toolbar .desktop-control,
+  .s3-file-panel .desktop-control {
+    display: none;
+  }
+}
+
+.s3-error {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  padding: 9px 12px;
+  border: 1px solid #f2d5d3;
+  border-radius: 6px;
+  background: #fff7f6;
+  color: #982f2a;
+}
+
+.s3-panel-body > .row-actions .s3-error {
+  flex-basis: 100%;
 }
