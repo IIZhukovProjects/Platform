@@ -186,23 +186,20 @@ export function DeliveryBoard({
             <div className="delivery-board-environments">
               {(['prod', 'test'] as const).map((kind) => {
                 const matching = rows.filter((row) => row.environment.kind === kind)
+                if (!matching.length) return null
                 return (
                   <Panel
                     key={kind}
                     title={kind}
                     className={'delivery-board-kind delivery-board-' + kind}
                   >
-                    {matching.length ? (
-                      matching.map((row) => (
-                        <ApplicationDelivery
-                          key={row.environment.id}
-                          row={row}
-                          projectView={projectView}
-                        />
-                      ))
-                    ) : (
-                      <Empty>Нет окружений {kind}</Empty>
-                    )}
+                    {matching.map((row) => (
+                      <ApplicationDelivery
+                        key={row.environment.id}
+                        row={row}
+                        projectView={projectView}
+                      />
+                    ))}
                   </Panel>
                 )
               })}

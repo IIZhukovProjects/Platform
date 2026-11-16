@@ -169,9 +169,8 @@
 
 .delivery-board-environments {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
-  align-items: start;
 }
 
 .delivery-board-kind {
@@ -447,10 +446,6 @@
 }
 
 @media (max-width: 730px) {
-  .delivery-board-environments {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   .delivery-pipeline-rail {
     flex-direction: column;
   }
