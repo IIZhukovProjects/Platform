@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useUnit } from 'effector-react'
-import { Server, Plus, Cpu, HardDrive, Activity } from 'lucide-react'
+import { Server, Plus } from 'lucide-react'
 import { $session, allows } from '../../entities/session/model'
 import { useResource } from '../../shared/api/model'
 import { useHostMetrics } from '../../entities/observability/host'
@@ -83,7 +83,7 @@ function VpsTable({ hosts }: { hosts: Vps[] }) {
     </div>
   )
 }
-export function VpsListPage({ overview = false }: { overview?: boolean }) {
+export function VpsListPage() {
   const session = useUnit($session),
     [q, setQ] = useState(''),
     [status, setStatus] = useState(''),
@@ -101,8 +101,8 @@ export function VpsListPage({ overview = false }: { overview?: boolean }) {
   return (
     <>
       <Heading
-        title={overview ? 'Обзор' : 'Серверы'}
-        subtitle={overview ? 'Состояние инфраструктуры' : 'VPS и состояние окружения'}
+        title="Серверы"
+        subtitle="VPS и состояние окружения"
         actions={
           <>
             <Refresh onClick={query.reload} />
@@ -115,85 +115,34 @@ export function VpsListPage({ overview = false }: { overview?: boolean }) {
           </>
         }
       />
-      {overview && (
-        <div className="stats">
-          {[
-            [Server, 'Серверы', String(hosts.length)],
-            [
-              Activity,
-              'Готовы',
-              String(hosts.filter((v) => v.preparationState === 'ready').length),
-            ],
-            [
-              Cpu,
-              'Требуют внимания',
-              String(
-                hosts.filter(
-                  (v) => v.preparationState === 'failed' || v.availability !== 'reachable',
-                ).length,
-              ),
-            ],
-            [
-              HardDrive,
-              'Контейнеры',
-              hosts.length && hosts.every((v) => v.runningInstanceCount != null)
-                ? String(hosts.reduce((n, v) => n + v.runningInstanceCount!, 0))
-                : '—',
-            ],
-          ].map(([Icon, label, value]) => {
-            const I = Icon as typeof Server
-            return (
-              <div className="stat" key={String(label)}>
-                <div className="stat-top">
-                  {String(label)}
-                  <I />
-                </div>
-                <div className="stat-value">{query.data ? String(value) : '—'}</div>
-                <div className="stat-bottom">В текущей выборке</div>
-              </div>
-            )
-          })}
-        </div>
-      )}
-      {!overview && (
-        <form
-          className="filters"
-          onSubmit={(e) => {
-            e.preventDefault()
-            const d = new FormData(e.currentTarget)
-            setQ(String(d.get('q') ?? ''))
-            setStatus(String(d.get('status') ?? ''))
-            setCursor('')
-            setHistory([])
-          }}
-        >
-          <input name="q" aria-label="Поиск серверов" placeholder="Название или адрес" />
-          <select name="status" aria-label="Состояние подготовки">
-            <option value="">Все состояния</option>
-            <option value="ready">Готов</option>
-            <option value="preparing">Подготовка</option>
-            <option value="failed">Ошибка</option>
-            <option value="unprepared">Не подготовлен</option>
-          </select>
-          <button className="btn">Найти</button>
-        </form>
-      )}
+      <form
+        className="filters"
+        onSubmit={(e) => {
+          e.preventDefault()
+          const d = new FormData(e.currentTarget)
+          setQ(String(d.get('q') ?? ''))
+          setStatus(String(d.get('status') ?? ''))
+          setCursor('')
+          setHistory([])
+        }}
+      >
+        <input name="q" aria-label="Поиск серверов" placeholder="Название или адрес" />
+        <select name="status" aria-label="Состояние подготовки">
+          <option value="">Все состояния</option>
+          <option value="ready">Готов</option>
+          <option value="preparing">Подготовка</option>
+          <option value="failed">Ошибка</option>
+          <option value="unprepared">Не подготовлен</option>
+        </select>
+        <button className="btn">Найти</button>
+      </form>
       <ErrorNotice error={query.error} retry={query.reload} />
       {!allows(session, 'vps.read') ? (
         <Panel>
           <div className="empty">Нет доступа к VPS. Назначения доступны в профиле.</div>
         </Panel>
       ) : (
-        <Panel
-          title={overview ? 'Серверы' : 'Все серверы'}
-          action={
-            overview && (
-              <Link className="text-link" to="/vps">
-                Все серверы →
-              </Link>
-            )
-          }
-        >
+        <Panel title="Все серверы">
           {!query.error && (query.loading && !query.data ? <Busy /> : <VpsTable hosts={hosts} />)}
           <div className="panel-footer">
             <span>

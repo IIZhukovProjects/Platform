@@ -3,7 +3,8 @@ import { Link } from 'react-router-dom'
 import { useResource, invalidate } from '../../shared/api/model'
 import { single, type Envelope, type Operation } from '../../shared/api/types'
 import { Panel, Status, KV, ErrorNotice, date } from '../../shared/ui'
-export const isActive = (status: string) => ['queued', 'running'].includes(status)
+export const isActive = (status: string) =>
+  ['queued', 'running', 'cancel_requested'].includes(status)
 export function useOperation(id?: string) {
   const [poll, setPoll] = useState(1000),
     finished = useRef('')

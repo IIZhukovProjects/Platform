@@ -29,6 +29,7 @@ import { ProfilePage } from '../pages/identity/Profile'
 import { AccessPage } from '../pages/identity/Access'
 import { OIDCClientsPage } from '../pages/identity/OIDCClients'
 import { VpsListPage, AddVpsPage } from '../pages/vps/List'
+import { OverviewPage } from '../pages/overview/Overview'
 import { VpsDetailPage } from '../pages/vps/Detail'
 import { OperationsPage, OperationPage } from '../pages/operations/Operations'
 import { Busy, Heading, Panel, ErrorNotice, FormValidation, Notifications } from '../shared/ui'
@@ -110,7 +111,7 @@ export function App() {
             <Route path="/invite" element={<AuthPage invite />} />
             <Route element={<Protected />}>
               <Route element={<Shell />}>
-                <Route index element={<VpsListPage overview />} />
+                <Route index element={<OverviewPage />} />
                 <Route path="projects" element={<ProjectsPage />} />
                 <Route path="projects/:projectId" element={<ProjectPage />} />
                 <Route path="projects/:projectId/:tab" element={<ProjectPage />} />
@@ -160,7 +161,7 @@ export function App() {
                 <Route path="data/:id/:tab" element={<DataClusterPage />} />
                 <Route path="data/:id/resources/:resourceId/:view?" element={<DataResourcePage />} />
                 <Route path="configurations" element={<ConfigListPage />} />
-                <Route path="configurations/:id" element={<ConfigPage />} />
+                <Route path="configurations/:id/:view?" element={<ConfigPage />} />
                 <Route path="secrets" element={<SecretsPage />} />
                 <Route path="secrets/new" element={<NewSecretPage />} />
                 <Route path="secrets/:id" element={<SecretPage />} />

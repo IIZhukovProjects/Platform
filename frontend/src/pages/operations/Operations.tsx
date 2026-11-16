@@ -1,23 +1,26 @@
 import { useEffect, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { useUnit } from 'effector-react'
 import { $session, allows } from '../../entities/session/model'
 import { useResource, discardResponse } from '../../shared/api/model'
-import { type Logs } from '../../shared/api/types'
+import { single, type Envelope, type Logs, type Vps } from '../../shared/api/types'
+import { operationTitle } from '../../entities/operation/labels'
+import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
 import { isActive, useOperation } from '../../entities/operation/ui'
 import {
   Heading,
+  Empty,
   Panel,
   Status,
   ErrorNotice,
   Busy,
-  KV,
   date,
   JsonView,
   useCommand,
   CommandFeedback,
 } from '../../shared/ui'
 
+import './operations.css'
 import { OperationsList } from '../../widgets/operations/OperationsList'
 export function OperationsPage() {
   return <OperationsList />
@@ -29,78 +32,151 @@ export function OperationPage() {
   const query = useOperation(canRead ? id : undefined),
     op = query.op,
     cmd = useCommand()
-  const [step, setStep] = useState('')
+  const [params, setParams] = useSearchParams()
+  const selected = op?.steps.find((item) => item.id === params.get('step'))
+  const hostQuery = useResource<Envelope<Vps>>(
+    op?.target.type === 'vps' && op.target.id && allows(session, 'vps.read', [])
+      ? '/vps/' + encodeURIComponent(op.target.id)
+      : null,
+  )
+  const host = single(hostQuery.data, 'vps')
+  const cancel =
+    !!op &&
+    isActive(op.status) &&
+    op.status !== 'cancel_requested' &&
+    allows(session, 'vps.operations.cancel', []) &&
+    op.allowedActions.includes('operation.cancel')
+  function selectStep(stepId: string) {
+    setParams(
+      (previous) => {
+        const next = new URLSearchParams(previous)
+        if (stepId) next.set('step', stepId)
+        else next.delete('step')
+        return next
+      },
+      { preventScrollReset: true },
+    )
+  }
   return (
     <>
-      <Heading title="Операция" subtitle={op?.kind} />
+      <PageBreadcrumb items={[{ label: 'Операции', to: '/operations' }]} />
+      <Heading
+        title={op ? operationTitle(op.kind) : 'Операция'}
+        actions={op && <Status value={op.status} />}
+      />
       <ErrorNotice error={query.error} retry={query.reload} />
       {!canRead ? (
-        <div className="empty">Нет доступа к операциям.</div>
+        <Panel>
+          <Empty>Нет доступа к операциям.</Empty>
+        </Panel>
       ) : !op ? (
         query.loading && <Busy />
       ) : (
         <>
-          <Panel title={op.kind} action={<Status value={op.status} />}>
-            <KV label="VPS">
-              <Link className="text-link" to={'/vps/' + op.target.id}>
-                {op.target.id}
-              </Link>
-            </KV>
-            <KV label="Создана">{date(op.queuedAt)}</KV>
-            <KV label="Завершена">{date(op.finishedAt)}</KV>
-            <KV label="Шаги">
-              {op.progress.completedSteps} / {op.progress.totalSteps}
-            </KV>
-            {op.error && <ErrorNotice error={new Error(op.error.code + ': ' + op.error.message)} />}
-            <div className="steps">
-              {op.steps.map((s) => (
-                <div className="step" key={s.id}>
-                  <Status value={s.status} />
-                  <span>{s.title ?? s.key}</span>
-                  {s.error && <span className="text-red">{s.error.message}</span>}
+          <Panel>
+            <dl className="operation-facts">
+              <div>
+                <dt>Цель</dt>
+                <dd>
+                  {host ? (
+                    <Link className="text-link" to={'/vps/' + encodeURIComponent(host.id)}>
+                      {host.name}
+                    </Link>
+                  ) : (
+                    op.target.id || '—'
+                  )}
+                </dd>
+              </div>
+              <div>
+                <dt>Создана</dt>
+                <dd>{date(op.queuedAt)}</dd>
+              </div>
+              {op.finishedAt && !isActive(op.status) && (
+                <div>
+                  <dt>Завершена</dt>
+                  <dd>{date(op.finishedAt)}</dd>
                 </div>
-              ))}
-            </div>
-            {allows(session, 'vps.operations.cancel', []) &&
-              op.allowedActions.includes('operation.cancel') && (
-                <div className="form desktop-control">
+              )}
+              <div>
+                <dt>Шаги</dt>
+                <dd>
+                  {op.progress.completedSteps} из {op.progress.totalSteps}
+                </dd>
+              </div>
+              {cancel && (
+                <div className="desktop-control">
                   <button
                     className="btn danger"
                     disabled={cmd.busy}
                     onClick={() =>
-                      void cmd.run('/operations/' + op.id + '/cancel', { method: 'POST', body: {} })
+                      void cmd.run('/operations/' + encodeURIComponent(op.id) + '/cancel', {
+                        method: 'POST',
+                        body: {},
+                      })
                     }
                   >
                     Отменить операцию
                   </button>
-                  <CommandFeedback command={cmd} />
                 </div>
               )}
+            </dl>
+            {op.error && (
+              <p className="operation-error text-red" role="status">
+                {op.error.message}
+              </p>
+            )}
+            <CommandFeedback command={cmd} />
           </Panel>
-          <Panel
-            title="Логи"
-            action={
-              op.steps.length > 0 && (
-                <select
-                  aria-label="Шаг операции"
-                  value={step}
-                  onChange={(e) => setStep(e.target.value)}
+          <div className={op.steps.length ? 'operation-workspace' : undefined}>
+            {op.steps.length > 0 && (
+              <Panel title="Этапы">
+                <button
+                  type="button"
+                  className="operation-step"
+                  aria-pressed={!selected}
+                  onClick={() => selectStep('')}
                 >
-                  <option value="">Все шаги</option>
-                  {op.steps.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.title ?? s.key}
-                    </option>
+                  Логи всей операции
+                </button>
+                <ol className="section-rows">
+                  {op.steps.map((item, index) => (
+                    <li key={item.id}>
+                      <button
+                        type="button"
+                        className="operation-step"
+                        aria-pressed={selected?.id === item.id}
+                        onClick={() => selectStep(item.id)}
+                      >
+                        <span className="operation-step-name">
+                          <small>{index + 1}.</small>
+                          <span>{item.title ?? operationTitle(item.key)}</span>
+                        </span>
+                        <Status value={item.status} />
+                        {item.error && <small className="text-red">{item.error.message}</small>}
+                      </button>
+                    </li>
                   ))}
-                </select>
-              )
-            }
-          >
-            <OperationLogs key={op.id + step} id={op.id} step={step} active={isActive(op.status)} />
-          </Panel>
+                </ol>
+              </Panel>
+            )}
+            <Panel
+              title="Логи"
+              action={selected && <small>{selected.title ?? operationTitle(selected.key)}</small>}
+            >
+              <OperationLogs
+                key={JSON.stringify([op.id, selected?.id])}
+                id={op.id}
+                step={selected?.id ?? ''}
+                active={isActive(op.status)}
+              />
+            </Panel>
+          </div>
           {Object.keys(op.result ?? {}).length > 0 && (
-            <Panel title="Результат">
-              <JsonView value={op.result} />
+            <Panel>
+              <details className="section-result">
+                <summary>Результат операции</summary>
+                <JsonView value={op.result} />
+              </details>
             </Panel>
           )}
         </>
@@ -114,7 +190,7 @@ function OperationLogs({ id, step, active }: { id: string; step: string; active:
     [clipped, setClipped] = useState(false)
   const params = new URLSearchParams({ cursor: String(cursor), limit: '65536' })
   if (step) params.set('stepId', step)
-  const path = '/operations/' + id + '/logs?' + params
+  const path = '/operations/' + encodeURIComponent(id) + '/logs?' + params
   const query = useResource<Logs>(path, active ? 1000 : 0)
   useEffect(
     () => () => {
@@ -139,7 +215,9 @@ function OperationLogs({ id, step, active }: { id: string; step: string; active:
       <ErrorNotice error={query.error} retry={query.reload} />
       {clipped && <div className="notice">Показан последний 1 МБ лога.</div>}
       <pre className="log" aria-label="Вывод операции">
-        {output || query.data?.data || 'Вывод отсутствует'}
+        {output ||
+          query.data?.data ||
+          (query.loading ? 'Загрузка…' : query.error ? 'Логи недоступны' : 'Вывод отсутствует')}
       </pre>
       {query.data && (
         <div className="panel-footer">

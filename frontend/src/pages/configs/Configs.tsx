@@ -1,11 +1,14 @@
 import { useState, type FormEvent } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import { ChevronRight, History, SlidersHorizontal } from 'lucide-react'
 import { useUnit } from 'effector-react'
 import { $session, allows } from '../../entities/session/model'
-import { useResource } from '../../shared/api/model'
+import { isRevisionError, useResource } from '../../shared/api/model'
 import {
   Busy,
   ErrorNotice,
+  Empty,
+  KV,
   Field,
   Heading,
   Panel,
@@ -14,6 +17,9 @@ import {
   date,
   useCommand,
 } from '../../shared/ui'
+
+import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
+import './configs.css'
 
 type Values = Record<string, unknown>
 type Schema = {
@@ -58,37 +64,83 @@ export function ConfigListPage() {
   const session = useUnit($session)
   const permitted = allows(session, 'config.read')
   const configs = useResource<Summary[]>(permitted ? '/configurations' : null)
+  const [query, setQuery] = useState('')
+  const [environment, setEnvironment] = useState('')
+  const all = configs.data ?? []
+  const environments = [...new Set(all.map((item) => item.environmentName))].sort()
+  const search = query.trim().toLocaleLowerCase('ru')
+  const filtered = all.filter(
+    (item) =>
+      (!environment || item.environmentName === environment) &&
+      [item.serviceName, item.applicationName].some((name) =>
+        name.toLocaleLowerCase('ru').includes(search),
+      ),
+  )
   return (
     <>
-      <Heading title="Динамические конфигурации" />
+      <Heading title="Конфигурации" />
       {!permitted ? (
-        <Panel>У вас нет доступа к конфигурациям.</Panel>
+        <Panel>
+          <Empty>У вас нет доступа к конфигурациям.</Empty>
+        </Panel>
       ) : (
         <Panel>
+          <div className="section-filters config-filters">
+            <Field label="Поиск">
+              <input
+                type="search"
+                aria-label="Поиск конфигураций"
+                placeholder="Сервис или приложение"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            </Field>
+            <Field label="Окружение">
+              <select
+                aria-label="Окружение"
+                value={environment}
+                onChange={(event) => setEnvironment(event.target.value)}
+              >
+                <option value="">Все окружения</option>
+                {environments.map((name) => (
+                  <option key={name}>{name}</option>
+                ))}
+              </select>
+            </Field>
+          </div>
           <ErrorNotice error={configs.error} retry={configs.reload} />
           {!configs.data && configs.loading ? (
             <Busy />
           ) : (
-            !configs.error && (
+            configs.data &&
+            (filtered.length ? (
               <Table
-                heads={['Сервис', 'Приложение', 'Окружение', 'Схема', 'Ревизия']}
-                rows={(configs.data ?? []).map((item) => [
-                  <Link className="text-link" to={'/configurations/' + encodeURIComponent(item.id)}>
-                    {item.serviceName}
-                  </Link>,
-                  item.applicationName,
+                heads={['Сервис', 'Окружение', 'Ревизия']}
+                rows={filtered.map((item) => [
+                  <div className="config-list-name">
+                    <SlidersHorizontal size={16} aria-hidden="true" />
+                    <div>
+                      <Link className="text-link" to={configUrl(item.id)}>
+                        {item.serviceName}
+                      </Link>
+                      <span className="secondary">{item.applicationName}</span>
+                    </div>
+                  </div>,
                   item.environmentName,
-                  <code title={item.schemaVersion}>{item.schemaVersion.slice(0, 12)}</code>,
-                  item.revision || 'Не опубликовано',
+                  item.revision ? `v${item.revision}` : 'Не опубликована',
                 ])}
               />
-            )
+            ) : (
+              <Empty>Конфигурации не найдены.</Empty>
+            ))
           )}
         </Panel>
       )}
     </>
   )
 }
+
+const configUrl = (id: string) => '/configurations/' + encodeURIComponent(id)
 
 function inputValue(value: unknown, field: Schema) {
   if (value === undefined) return ''
@@ -254,12 +306,13 @@ function replaceValue(values: Values, [name, ...tail]: string[], value: unknown)
 function ConfigEditor({
   detail,
   path,
-  canPublish,
+  reload,
 }: {
   detail: Detail
   path: string
-  canPublish: boolean
+  reload: () => void
 }) {
+  const navigate = useNavigate()
   const fields = formFields(detail.schema)
   const baseline = detail.published?.values ?? asValues(schemaDefaults(detail.schema))
   const [edits, setEdits] = useState<Record<string, string | null>>({})
@@ -298,14 +351,20 @@ function ConfigEditor({
     setPreview(values)
   }
 
+  const changes = preview
+    ? fields.flatMap(({ path }) => {
+        const before = JSON.stringify(valueAt(detail.published?.values ?? {}, path))
+        const after = JSON.stringify(valueAt(preview, path))
+        return before === after
+          ? []
+          : [[path.join('.'), <code>{before ?? '—'}</code>, <code>{after ?? '—'}</code>]]
+      })
+    : []
+  const conflict = isRevisionError(command.error)
   return (
-    <Panel
-      title={expectedRevision ? `Опубликована ревизия ${expectedRevision}` : 'Первая публикация'}
-    >
-      {!canPublish ? (
-        <pre>{JSON.stringify(baseline, null, 2)}</pre>
-      ) : (
-        <form className="form" onSubmit={prepare}>
+    <form className="section-columns config-editor" onSubmit={prepare}>
+      <Panel title="Параметры">
+        <div className="form">
           {fields.map(({ path, field, required }) => {
             const key = JSON.stringify(path)
             const value = Object.hasOwn(edits, key)
@@ -338,36 +397,72 @@ function ConfigEditor({
               </div>
             )
           })}
-          <ErrorNotice error={validationError ?? command.error} />
-          <Submit busy={command.busy}>Предпросмотр</Submit>
-          {preview && (
-            <div>
-              <Table
-                heads={['Поле', 'Опубликовано', 'Будет опубликовано']}
-                rows={fields.flatMap(({ path }) => {
-                  const before = JSON.stringify(valueAt(detail.published?.values ?? {}, path))
-                  const after = JSON.stringify(valueAt(preview, path))
-                  return before === after ? [] : [[path.join('.'), before ?? '—', after ?? '—']]
-                })}
-              />
-              <button
-                className="btn primary"
-                type="button"
-                disabled={command.busy}
-                onClick={() => {
-                  void command.run(path + '/revisions', {
-                    method: 'POST',
-                    body: { values: preview, expectedRevision },
-                  })
-                }}
-              >
-                Опубликовать
-              </button>
+          <ErrorNotice error={validationError} />
+          <div className="row-actions">
+            <Submit busy={command.busy} disabled={conflict}>
+              Предпросмотр
+            </Submit>
+            <Link className="btn" to={path}>
+              Отмена
+            </Link>
+          </div>
+        </div>
+      </Panel>
+      <Panel title="Публикация">
+        <KV label="Текущая ревизия">{expectedRevision ? `v${expectedRevision}` : 'Ещё нет'}</KV>
+        {preview ? (
+          <>
+            {changes.length ? (
+              <Table heads={['Поле', 'Сейчас', 'После публикации']} rows={changes} />
+            ) : (
+              <Empty>
+                {expectedRevision ? 'Изменений нет.' : 'Будут опубликованы значения по умолчанию.'}
+              </Empty>
+            )}
+            <div className="config-publish">
+              <ErrorNotice error={command.error} />
+              {command.error && (
+                <p className="text-red" role="alert">
+                  {command.error.message}
+                </p>
+              )}
+              {conflict ? (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    command.reset()
+                    setPreview(undefined)
+                    reload()
+                  }}
+                >
+                  Загрузить текущую ревизию
+                </button>
+              ) : (
+                <button
+                  className="btn primary"
+                  type="button"
+                  disabled={command.busy || (expectedRevision > 0 && changes.length === 0)}
+                  onClick={async () => {
+                    if (
+                      await command.run(path + '/revisions', {
+                        method: 'POST',
+                        body: { values: preview, expectedRevision },
+                      })
+                    )
+                      navigate(path)
+                  }}
+                >
+                  Опубликовать
+                </button>
+              )}
             </div>
-          )}
-        </form>
-      )}
-    </Panel>
+          </>
+        ) : (
+          <Empty>Рассчитайте предпросмотр, чтобы сравнить значения.</Empty>
+        )}
+      </Panel>
+    </form>
   )
 }
 
@@ -375,90 +470,169 @@ function ConfigHistory({
   detail,
   path,
   canPublish,
+  reload,
 }: {
   detail: Detail
   path: string
   canPublish: boolean
+  reload: () => void
 }) {
   const history = useResource<Revision[]>(path + '/revisions')
   const rollback = useCommand()
   return (
-    <Panel title="История">
-      <ErrorNotice error={history.error ?? rollback.error} retry={history.reload} />
-      <Table
-        heads={['Ревизия', 'Дата', 'Изменил', 'Значения', '']}
-        rows={(history.data ?? []).map((row) => [
-          row.restoredFrom ? `${row.revision} · откат к ${row.restoredFrom}` : row.revision,
-          date(row.createdAt),
-          row.createdBy,
-          <details>
-            <summary>Посмотреть</summary>
-            <pre>{JSON.stringify(row.values, null, 2)}</pre>
-          </details>,
-          canPublish && row.revision !== detail.published?.revision && (
-            <button
-              type="button"
-              className="btn"
-              disabled={rollback.busy}
-              onClick={() => {
-                if (window.confirm(`Восстановить значения из ревизии ${row.revision}?`)) {
-                  void rollback.run(path + '/rollback', {
-                    method: 'POST',
-                    body: {
-                      revision: row.revision,
-                      expectedRevision: detail.published?.revision ?? 0,
-                    },
-                  })
-                }
-              }}
-            >
-              Восстановить
-            </button>
-          ),
-        ])}
+    <Panel>
+      <ErrorNotice error={history.error} retry={history.reload} />
+      <ErrorNotice
+        error={rollback.error}
+        widget={false}
+        retry={() => {
+          rollback.reset()
+          reload()
+          void history.reload()
+        }}
       />
+      {history.loading && !history.data && <Busy />}
+      {history.data && (
+        <Table
+          heads={['Ревизия', 'Дата', 'Изменил', 'Значения', '']}
+          rows={(history.data ?? []).map((row) => [
+            <span>
+              v{row.revision}
+              {row.revision === detail.published?.revision && (
+                <small className="secondary">Текущая</small>
+              )}
+              {row.restoredFrom && <small className="secondary">Из v{row.restoredFrom}</small>}
+            </span>,
+            date(row.createdAt),
+            row.createdBy,
+            <details>
+              <summary>Посмотреть</summary>
+              <pre className="config-values">{JSON.stringify(row.values, null, 2)}</pre>
+            </details>,
+            canPublish && row.revision !== detail.published?.revision && (
+              <button
+                type="button"
+                className="btn"
+                disabled={rollback.busy}
+                onClick={() => {
+                  if (window.confirm(`Восстановить значения из ревизии ${row.revision}?`)) {
+                    void rollback.run(path + '/rollback', {
+                      method: 'POST',
+                      body: {
+                        revision: row.revision,
+                        expectedRevision: detail.published?.revision ?? 0,
+                      },
+                    })
+                  }
+                }}
+              >
+                Восстановить
+              </button>
+            ),
+          ])}
+        />
+      )}
     </Panel>
   )
 }
 
 export function ConfigPage() {
-  const { id } = useParams()
+  const { id = '', view } = useParams()
   const session = useUnit($session)
   const permitted = allows(session, 'config.read')
-  const path = '/configurations/' + encodeURIComponent(id ?? '')
+  const path = configUrl(id)
   const resource = useResource<Detail>(permitted ? path : null)
   const summaries = useResource<Summary[]>(permitted ? '/configurations' : null)
   const summary = summaries.data?.find((item) => item.id === id)
   const detail = resource.data
   const canPublish = !!detail && allows(session, 'config.publish', [detail.projectId])
+  const title = summary?.serviceName ?? 'Конфигурация'
   return (
     <>
+      <PageBreadcrumb
+        items={[
+          { label: 'Конфигурации', to: '/configurations' },
+          ...(view ? [{ label: title, to: path }] : []),
+        ]}
+      />
       <Heading
-        title={summary?.serviceName ?? 'Конфигурация'}
+        title={view === 'history' ? 'История ревизий' : view === 'edit' ? 'Редактирование' : title}
         subtitle={
-          summary &&
-          `${summary.applicationName} · ${summary.environmentName} · схема ${summary.schemaVersion.slice(0, 12)}`
+          summary && !view ? summary.applicationName + ' · ' + summary.environmentName : undefined
         }
         actions={
-          <Link className="btn" to="/configurations">
-            Все конфигурации
-          </Link>
+          !view &&
+          canPublish && (
+            <Link className="btn primary" to={path + '/edit'}>
+              Редактировать
+            </Link>
+          )
         }
       />
-      {!permitted && <Panel>У вас нет доступа к конфигурациям.</Panel>}
+      {!permitted && (
+        <Panel>
+          <Empty>У вас нет доступа к конфигурациям.</Empty>
+        </Panel>
+      )}
       <ErrorNotice error={resource.error} retry={resource.reload} />
       {!detail && resource.loading && <Busy />}
-      {permitted && detail && allows(session, 'config.read', [detail.projectId]) && (
-        <>
-          <ConfigEditor
-            key={`${detail.id}:${detail.published?.revision ?? 0}`}
+      {permitted &&
+        detail &&
+        allows(session, 'config.read', [detail.projectId]) &&
+        (view === 'history' ? (
+          <ConfigHistory
+            key={detail.id}
             detail={detail}
             path={path}
             canPublish={canPublish}
+            reload={resource.reload}
           />
-          <ConfigHistory key={detail.id} detail={detail} path={path} canPublish={canPublish} />
-        </>
-      )}
+        ) : view === 'edit' ? (
+          canPublish ? (
+            <ConfigEditor
+              key={`${detail.id}:${detail.published?.revision ?? 0}`}
+              detail={detail}
+              path={path}
+              reload={resource.reload}
+            />
+          ) : (
+            <Panel>
+              <Empty>Нет права на публикацию конфигурации.</Empty>
+            </Panel>
+          )
+        ) : !view ? (
+          <div className="section-columns">
+            <Panel title="Опубликованные значения">
+              {detail.published ? (
+                <pre className="config-values">
+                  {JSON.stringify(detail.published.values, null, 2)}
+                </pre>
+              ) : (
+                <Empty>Конфигурация ещё не опубликована.</Empty>
+              )}
+            </Panel>
+            <div>
+              <Panel title="Ревизия">
+                <KV label="Версия">{detail.published ? `v${detail.published.revision}` : '—'}</KV>
+                <KV label="Опубликована">{date(detail.published?.createdAt)}</KV>
+                <KV label="Схема">
+                  <code title={detail.schemaVersion}>{detail.schemaVersion.slice(0, 12)}</code>
+                </KV>
+              </Panel>
+              <Panel>
+                <Link className="config-section-link" to={path + '/history'}>
+                  <History size={16} aria-hidden="true" />
+                  <strong>История ревизий</strong>
+                  <ChevronRight size={14} aria-hidden="true" />
+                </Link>
+              </Panel>
+            </div>
+          </div>
+        ) : (
+          <Panel>
+            <Empty>Раздел не найден.</Empty>
+          </Panel>
+        ))}
     </>
   )
 }

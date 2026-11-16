@@ -3,7 +3,8 @@ import { Link } from 'react-router-dom'
 import { useUnit } from 'effector-react'
 import { $session, allows } from '../../entities/session/model'
 import { useResource } from '../../shared/api/model'
-import { values, type Envelope, type Operation } from '../../shared/api/types'
+import { values, type Envelope, type Operation, type Vps } from '../../shared/api/types'
+import { operationStatuses, operationTitle } from '../../entities/operation/labels'
 import { OperationReceipt } from '../../entities/operation/ui'
 import {
   Heading,
@@ -16,10 +17,13 @@ import {
   useCommand,
   CommandFeedback,
   Field,
+  Empty,
   Submit,
   formData,
   validateJson,
 } from '../../shared/ui'
+
+import '../../shared/ui/section.css'
 
 export function OperationsList({
   vpsId,
@@ -32,83 +36,143 @@ export function OperationsList({
     [status, setStatus] = useState(''),
     [cursor, setCursor] = useState(''),
     [previous, setPrevious] = useState<string[]>([])
+  const [serverId, setServerId] = useState('')
+  const read = allows(session, 'vps.operations.read', [])
+  const hosts = useResource<Envelope<Vps>>(
+    !vpsId && allows(session, 'vps.read') ? '/vps?limit=100' : null,
+  )
+  const servers = values(hosts.data, 'vps')
   const p = new URLSearchParams({ limit: '25' })
-  if (vpsId) p.set('vpsId', vpsId)
+  if (vpsId || serverId) p.set('vpsId', vpsId ?? serverId)
   if (status) p.set('status', status)
   if (cursor) p.set('cursor', cursor)
-  const query = useResource<Envelope<Operation>>(
-    allows(session, 'vps.operations.read', []) ? '/operations?' + p : null,
-    3000,
-  )
+  const query = useResource<Envelope<Operation>>(read ? '/operations?' + p : null, 3000)
+  const operations = values(query.data, 'operations')
+  const resetPage = () => {
+    setCursor('')
+    setPrevious([])
+  }
   return (
     <>
-      {!vpsId && <Heading title="Операции" subtitle="Действия платформы и результаты выполнения" />}
-      <div className="filters">
-        <select
-          aria-label="Статус операций"
-          value={status}
-          onChange={(e) => {
-            setStatus(e.target.value)
-            setCursor('')
-            setPrevious([])
-          }}
-        >
-          <option value="">Все статусы</option>
-          {['queued', 'running', 'succeeded', 'failed', 'cancelled', 'needs_attention'].map((s) => (
-            <option key={s} value={s}>
-              {s}
-            </option>
-          ))}
-        </select>
-      </div>
-      <ErrorNotice error={query.error} retry={query.reload} />
-      {!allows(session, 'vps.operations.read', []) ? (
-        <div className="empty">Недостаточно прав для просмотра операций.</div>
+      {!vpsId && <Heading title="Операции" />}
+      {!read ? (
+        <Panel>
+          <Empty>Недостаточно прав для просмотра операций.</Empty>
+        </Panel>
       ) : (
-        <Panel title="История операций">
+        <Panel>
+          <div className="section-filters">
+            <Field label="Статус">
+              <select
+                aria-label="Статус операций"
+                value={status}
+                onChange={(e) => {
+                  setStatus(e.target.value)
+                  resetPage()
+                }}
+              >
+                <option value="">Все статусы</option>
+                {Object.entries(operationStatuses).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            {servers.length > 0 && (
+              <Field label="Сервер">
+                <select
+                  aria-label="Сервер операций"
+                  value={serverId}
+                  onChange={(e) => {
+                    setServerId(e.target.value)
+                    resetPage()
+                  }}
+                >
+                  <option value="">Все серверы</option>
+                  {servers.map((server) => (
+                    <option key={server.id} value={server.id}>
+                      {server.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            )}
+          </div>
+          <ErrorNotice error={query.error} retry={query.reload} />
           {query.loading && !query.data ? (
             <Busy />
           ) : (
-            <Table
-              heads={['Операция', 'VPS', 'Статус', 'Создана']}
-              rows={values(query.data, 'operations').map((o) => [
-                <Link className="name" to={'/operations/' + o.id}>
-                  {o.kind}
-                  <span className="secondary mono">{o.id}</span>
-                </Link>,
-                <Link className="text-link" to={'/vps/' + o.target.id}>
-                  {o.target.id}
-                </Link>,
-                <Status value={o.status} />,
-                date(o.queuedAt),
-              ])}
-            />
+            query.data &&
+            (operations.length ? (
+              <Table
+                heads={['Операция', ...(!vpsId ? ['Сервер'] : []), 'Статус', 'Создана']}
+                rows={operations.map((operation) => {
+                  const server = servers.find((item) => item.id === operation.target.id)
+                  return [
+                    <Link
+                      className="text-link"
+                      to={'/operations/' + encodeURIComponent(operation.id)}
+                    >
+                      {operationTitle(operation.kind)}
+                      <span className="secondary mono">{operation.id}</span>
+                    </Link>,
+                    ...(!vpsId
+                      ? [
+                          server ? (
+                            <Link
+                              className="text-link"
+                              to={'/vps/' + encodeURIComponent(server.id)}
+                            >
+                              {server.name}
+                            </Link>
+                          ) : (
+                            operation.target.id || '—'
+                          ),
+                        ]
+                      : []),
+                    <Status value={operation.status} />,
+                    date(operation.queuedAt),
+                  ]
+                })}
+              />
+            ) : (
+              <Empty>Операций не найдено.</Empty>
+            ))
           )}
-          <div className="panel-footer">
-            <span>Действия VPS</span>
-            <span className="row-actions">
-              <button
-                className="btn"
-                disabled={!previous.length}
-                onClick={() => {
-                  setCursor(previous.at(-1) ?? '')
-                  setPrevious(previous.slice(0, -1))
-                }}
-              >
-                Назад
-              </button>
-              <button
-                className="btn"
-                disabled={!query.data?.page?.hasMore}
-                onClick={() => {
-                  setPrevious([...previous, cursor])
-                  setCursor(query.data?.page?.nextCursor ?? '')
-                }}
-              >
-                Далее
-              </button>
-            </span>
-          </div>
+          {(previous.length > 0 || query.data?.page?.hasMore) && (
+            <div className="panel-footer">
+              <span>
+                {query.data?.page?.total != null
+                  ? `Всего: ${query.data.page.total}`
+                  : `Страница ${previous.length + 1}`}
+              </span>
+              <div className="row-actions">
+                <button
+                  className="btn"
+                  disabled={!previous.length}
+                  onClick={() => {
+                    setCursor(previous.at(-1) ?? '')
+                    setPrevious(previous.slice(0, -1))
+                  }}
+                >
+                  Назад
+                </button>
+                <button
+                  className="btn"
+                  disabled={!query.data?.page?.nextCursor}
+                  onClick={() => {
+                    const next = query.data?.page?.nextCursor
+                    if (!next) return
+                    setPrevious([...previous, cursor])
+                    setCursor(next)
+                  }}
+                >
+                  Далее
+                </button>
+              </div>
+            </div>
+          )}
         </Panel>
       )}
       {vpsId && commandsEnabled && allows(session, 'vps.command', []) && (

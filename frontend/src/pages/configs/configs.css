@@ -1,0 +1,51 @@
+.config-filters .field:first-child {
+  flex: 1 1 200px;
+}
+
+.config-list-name,
+.config-section-link {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  overflow-wrap: anywhere;
+}
+
+.config-list-name > svg,
+.config-section-link > svg {
+  flex: none;
+  color: #58739c;
+}
+
+.config-section-link {
+  min-height: 43px;
+  padding: 8px 14px;
+}
+
+.config-section-link:hover {
+  background: var(--pale);
+}
+
+.config-section-link svg:last-child {
+  margin-left: auto;
+}
+
+.config-values {
+  margin: 0;
+  padding: 12px 14px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.config-editor .form {
+  max-width: none;
+  gap: 12px;
+  padding: 12px 14px;
+}
+
+.config-publish {
+  padding: 10px 14px;
+}
+
+.config-publish .text-red {
+  margin-bottom: 8px;
+}
