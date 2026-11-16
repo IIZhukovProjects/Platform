@@ -4,7 +4,6 @@ import re
 
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi.responses import Response, StreamingResponse
-
 from platform_backend.common.errors import DomainError
 
 from .s3 import S3Browser
@@ -16,7 +15,7 @@ INLINE_IMAGES = frozenset(
 )
 
 
-def public_object_headers(result):
+def public_object_headers(result, *, status, has_range):
     content_type = result.get("ContentType", "").split(";", 1)[0].lower()
     headers = {
         "Cache-Control": "no-store",
@@ -26,6 +25,8 @@ def public_object_headers(result):
     if content_type not in INLINE_IMAGES:
         content_type = "application/octet-stream"
         headers["Content-Disposition"] = "attachment"
+    elif status == 200 and not has_range and "ContentRange" not in result:
+        headers["Cache-Control"] = "private, max-age=300"
     for source, target in (
         ("ContentLength", "Content-Length"),
         ("ContentRange", "Content-Range"),
@@ -47,7 +48,7 @@ class PublicObjects:
         if len(key.encode()) > 1024:
             raise DomainError("not_found", "Public object not found")
         connection = self.repository.public_s3_connection(connection_id, bucket)
-        if byte_range and not RANGE.fullmatch(byte_range):
+        if byte_range is not None and not RANGE.fullmatch(byte_range):
             return Response(status_code=416, headers={"Cache-Control": "no-store"})
         client = None
         try:
@@ -78,8 +79,12 @@ class PublicObjects:
             raise DomainError(
                 "upstream_unavailable", "Object storage is unavailable"
             ) from None
-        content_type, headers = public_object_headers(result)
         status = result.get("ResponseMetadata", {}).get("HTTPStatusCode", 200)
+        content_type, headers = public_object_headers(
+            result,
+            status=status,
+            has_range=byte_range is not None,
+        )
         if method == "HEAD":
             client.close()
             return Response(

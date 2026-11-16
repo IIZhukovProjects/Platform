@@ -1,12 +1,12 @@
 from dataclasses import replace
 
-from fastapi.testclient import TestClient
 import pytest
-from platform_backend.modules.data import service
-
-
+from botocore.exceptions import ClientError
+from fastapi.testclient import TestClient
 from platform_backend.app import create_app
-from platform_backend.modules.vps.tests.support import TOKEN, store as store
+from platform_backend.modules.data import service
+from platform_backend.modules.vps.tests.support import TOKEN
+from platform_backend.modules.vps.tests.support import store as store
 
 
 @pytest.mark.parametrize("managed_prefix", ("dconn", "dbc"))
@@ -14,7 +14,11 @@ def test_public_s3_is_opt_in_read_only_and_isolated_from_the_platform_origin(
     store, monkeypatch, managed_prefix
 ):
     ident = service.ident
-    monkeypatch.setattr(service, "ident", lambda prefix: ident(managed_prefix if prefix == "dconn" else prefix))
+    monkeypatch.setattr(
+        service,
+        "ident",
+        lambda prefix: ident(managed_prefix if prefix == "dconn" else prefix),
+    )
     app = create_app(
         store,
         TOKEN,
@@ -32,7 +36,20 @@ def test_public_s3_is_opt_in_read_only_and_isolated_from_the_platform_origin(
     class Bucket:
         def get_object(self, **options):
             receives.append(options)
-            return {"ContentLength": 6, "ContentType": "image/png", "Body": Body()}
+            if options["Key"] == "missing.png":
+                raise ClientError(
+                    {"ResponseMetadata": {"HTTPStatusCode": 404}}, "GetObject"
+                )
+            content_type = (
+                "application/pdf" if options["Key"].endswith(".pdf") else "image/png"
+            )
+            result = {"ContentLength": 6, "ContentType": content_type, "Body": Body()}
+            if options.get("Range") == "bytes=0-5":
+                result.update(
+                    ContentRange="bytes 0-5/10",
+                    ResponseMetadata={"HTTPStatusCode": 206},
+                )
+            return result
 
         def head_object(self, **options):
             receives.append(options)
@@ -101,11 +118,48 @@ def test_public_s3_is_opt_in_read_only_and_isolated_from_the_platform_origin(
         assert (
             image.content == b"sample" and image.headers["content-type"] == "image/png"
         )
-        assert image.headers["cache-control"] == "no-store"
-        assert api.head(path, headers=origin).headers["content-length"] == "6"
+        assert image.headers["cache-control"] == "private, max-age=300"
+        head = api.head(path, headers=origin)
+        assert head.headers["content-length"] == "6" and head.content == b""
+        assert head.headers["cache-control"] == "private, max-age=300"
         assert receives[0] == {"Bucket": "assets", "Key": "images/cover.png"}
+        partial = api.get(path, headers={**origin, "Range": "bytes=0-5"})
+        assert (
+            partial.status_code == 206
+            and partial.headers["cache-control"] == "no-store"
+        )
+        assert partial.headers["content-range"] == "bytes 0-5/10"
+        for method in ("GET", "HEAD"):
+            # Some S3-compatible services ignore a Range and return 200.
+            ranged = api.request(method, path, headers={**origin, "Range": "bytes=0-9"})
+            assert (
+                ranged.status_code == 200
+                and ranged.headers["cache-control"] == "no-store"
+            )
+        invalid = api.get(path, headers={**origin, "Range": ""})
+        assert (
+            invalid.status_code == 416
+            and invalid.headers["cache-control"] == "no-store"
+        )
+        prefix = "/" + connection["id"] + "/assets/"
+        attachment = api.get(prefix + "document.pdf", headers=origin)
+        assert (
+            attachment.status_code == 200
+            and attachment.headers["cache-control"] == "no-store"
+        )
+        assert attachment.headers["content-disposition"] == "attachment"
+        for url in (prefix + "missing.png", "/"):
+            missing = api.get(url, headers=origin)
+            assert (
+                missing.status_code == 404
+                and missing.headers["cache-control"] == "no-store"
+            )
         unpublished = api.patch(
             update, headers={**admin, "If-Match": '"2"'}, json={"publicRead": False}
         )
         assert unpublished.status_code == 200
-        assert api.get(path, headers=origin).status_code == 404
+        private = api.get(path, headers=origin)
+        assert (
+            private.status_code == 404
+            and private.headers["cache-control"] == "no-store"
+        )
