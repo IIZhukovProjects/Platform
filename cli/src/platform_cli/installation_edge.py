@@ -50,6 +50,7 @@ WantedBy=multi-user.target
 def configure_builder(installation, registry, password, wheels):
     topology, root = installation.topology, installation.root
     node = installation.nodes[installation.builder]
+    builder_node = installation.nodes[installation.build_worker]
     address, port = registry.split(":")
     print("Configuring the private build engine and registry", flush=True)
     certs, client, socket = (
@@ -87,14 +88,17 @@ def configure_builder(installation, registry, password, wheels):
         docker_certs = "/etc/docker/certs.d/" + registry
         remote.command("install", "-d", "-m", "0755", docker_certs)
         remote.put(public, docker_certs + "/ca.crt", 0o644)
-    for host in topology.replicas:
+    for host in topology.worker_targets:
         remote = installation.nodes[host]
         remote.command("install", "-d", "-m", "0700", client)
         remote.put(
             json.dumps({"username": credential, "password": password}).encode(),
             client + "/pull.json",
         )
-    node.put(
+    builder_node.command("install", "-d", "-m", "0700", certs, root + "/wheels")
+    if builder_node is not node:
+        builder_node.put(public, certs + "/tls.crt", 0o644)
+    builder_node.put(
         json.dumps(
             {
                 "auths": {
@@ -114,7 +118,7 @@ def configure_builder(installation, registry, password, wheels):
         ):
             raise ClientError("Provide release wheels and their SHA256SUMS")
         for path in [wheels / "SHA256SUMS", *wheels.glob("platform_codegen-*.whl")]:
-            node.put(path, root + "/wheels/" + path.name, 0o644)
+            builder_node.put(path, root + "/wheels/" + path.name, 0o644)
     node.command(
         "docker",
         "run",
@@ -148,7 +152,7 @@ def configure_builder(installation, registry, password, wheels):
         "registry:3",
     )
     builder = installation.release_dir + "/deploy/installation/builder.sh"
-    node.command("sh", builder, root, registry)
+    builder_node.command("sh", builder, root, registry)
 
 
 def edge_config(topology, upstreams, tls=False):

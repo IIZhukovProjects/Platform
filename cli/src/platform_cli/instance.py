@@ -58,6 +58,7 @@ class Topology:
     private: bool = False
     grafana_domain: str = ""
     s3_domain: str = ""
+    worker_hosts: list[str] | None = None
 
     def __post_init__(self):
         if not NAME.fullmatch(self.name):
@@ -70,7 +71,9 @@ class Topology:
             validated_ip(host)
         if len(self.database) not in (1, 3):
             raise ClientError("PostgreSQL requires one VPS or three VPS for HA")
-        for selection in (self.database, self.replicas, self.backups):
+        if self.worker_hosts is not None and not self.worker_hosts:
+            raise ClientError("Select at least one platform worker VPS")
+        for selection in (self.database, self.replicas, self.backups, self.worker_targets):
             if len(set(selection)) != len(selection) or set(selection) - set(
                 self.hosts
             ):
@@ -118,6 +121,14 @@ class Topology:
             r"[^\s@]+@[^\s@]+\.[^\s@]+", self.acme_email
         ):
             raise ClientError("Enter an email address for ACME")
+
+    @property
+    def worker_targets(self):
+        return self.replicas if self.worker_hosts is None else self.worker_hosts
+
+    @property
+    def service_hosts(self):
+        return list(dict.fromkeys([*self.worker_targets, *self.replicas]))
 
     def validate_dns(self, *, include_s3=True):
         if not self.domain:

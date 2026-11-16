@@ -46,3 +46,30 @@ def test_wizard_uses_selected_vps_for_both_ingress_domains(monkeypatch):
     addresses.pop()
     with pytest.raises(ClientError, match="every selected ingress VPS"):
         topology.validate_dns()
+
+
+def test_worker_hosts_keep_the_api_and_vpn_on_the_replica():
+    from platform_cli.installation import Installation
+    from platform_cli.instance import Topology, WORKERS
+
+    replica, worker = "198.51.100.1", "198.51.100.2"
+    topology = Topology(
+        "production", [replica, worker], [replica], [replica], [], replica, replica
+    )
+    hosts = {replica: {"mesh": "10.77.0.1"}, worker: {"mesh": "10.77.0.2"}}
+    connections = {replica: object(), worker: object()}
+    default = Installation(topology, connections, "test")
+    assert set(default.bundle(replica, hosts, {})["services"]) == {
+        "api", "ui", "vpn", *WORKERS
+    }
+
+    topology.worker_hosts = [worker]
+    topology.__post_init__()
+    separate = Installation(topology, connections, "test")
+    assert topology.service_hosts == [worker, replica]
+    assert set(separate.bundle(replica, hosts, {})["services"]) == {"api", "ui", "vpn"}
+    workers = separate.bundle(worker, hosts, {})["services"]
+    assert set(workers) == set(WORKERS)
+    assert workers["delivery"]["environment"]["PLATFORM_DELIVERY_DOCKER_HOST"] == (
+        "unix:///builder/docker.sock"
+    )

@@ -42,12 +42,13 @@ class Installation:
         self.config = self.root + "/config.env"
         self.data = self.root + "/state"
         self.builder = topology.replicas[0]
+        self.build_worker = topology.worker_targets[0]
         self.id = "ctl-" + hashlib.sha256(topology.name.encode()).hexdigest()[:16]
 
     def stage(self, archive, prepare, *, initial):
         targets = dict.fromkeys(
             [
-                *self.topology.replicas,
+                *self.topology.service_hosts,
                 self.topology.hub,
                 *([self.topology.edge, *self.topology.hosts] if initial else []),
             ]
@@ -73,7 +74,7 @@ class Installation:
             script = self.root + "/prepare.sh"
             node.put(prepare, script, 0o700)
             node.command("sh", script)
-        if address not in (self.topology.hub, *self.topology.replicas):
+        if address not in (self.topology.hub, *self.topology.service_hosts):
             return
         path = self.release_dir + "/source.tgz"
         node.put(archive, path)
@@ -303,10 +304,11 @@ class Installation:
             self.setup_edge(hosts)
         self.configure_mesh_api(hosts)
         fence = time.time_ns() // 10**9
-        for address in self.topology.replicas:
+        for address in self.topology.service_hosts:
             self.apply(address, hosts, values, fence)
-            with self.control(address, token):
-                pass
+            if address in self.topology.replicas:
+                with self.control(address, token):
+                    pass
         with self.control(self.topology.replicas[0], token) as api:
             grafana = self.register_platform(api, hosts, project, cluster)
             if self.topology.domain:
@@ -437,59 +439,63 @@ class Installation:
             "volumes": [self.data + ":/state"],
             "security_opt": ["no-new-privileges:true"],
         }
-        services = {
-            role: {**common, "command": ["python", "-m", module]}
-            for role, module in WORKERS.items()
-        }
-        client_config = self.root + "/registry-client:/registry-client:ro"
-        services["delivery"]["volumes"] = [*common["volumes"], client_config]
-        services["delivery"]["environment"] = {
-            **values,
-            "PLATFORM_DELIVERY_PULL_CREDENTIAL_FILE": "/registry-client/pull.json",
-        }
-        if address != self.builder:
-            services["delivery"]["environment"]["PLATFORM_DELIVERY_WORKER_ROLE"] = (
-                "rollout"
-            )
-        else:
-            services["delivery"]["environment"] = {
-                **services["delivery"]["environment"],
-                "PLATFORM_DELIVERY_DOCKER_HOST": "unix:///builder/docker.sock",
-                "PLATFORM_DELIVERY_PUSH_CONFIG": "/registry-client",
-                "PLATFORM_DELIVERY_PULL_CREDENTIAL_FILE": "/registry-client/pull.json",
-            }
-            services["delivery"]["volumes"] = [
-                *services["delivery"]["volumes"],
-                self.root + "/builder:/builder",
-            ]
-            if "PLATFORM_CODEGEN_WHEELS" in values:
-                services["delivery"]["volumes"].append(self.root + "/wheels:/wheels:ro")
+        services = {}
+        if address in self.topology.worker_targets:
+            services.update(self.worker_services(address, values, common))
+        if address == self.builder:
             services["vpn"] = {
                 **common,
                 "cap_add": ["NET_ADMIN"],
                 "devices": ["/dev/net/tun:/dev/net/tun"],
                 "command": ["python", "-m", "platform_vpn_gateway.main"],
             }
-        services["api"] = {
-            **common,
-            "command": [
-                "uvicorn",
-                "platform_backend.app:create_app",
-                "--factory",
-                "--host",
-                "0.0.0.0",
-                "--port",
-                str(CONTROL_PORT),
-            ],
-        }
-        services["ui"] = {
-            "image": self.frontend,
-            "restart": "unless-stopped",
-            "init": True,
-            "ports": [f"{mesh}:{UI_PORT}:80"],
-            "environment": {"PLATFORM_API_UPSTREAM": f"{mesh}:{CONTROL_PORT}"},
-        }
+        if address in self.topology.replicas:
+            services["api"] = {
+                **common,
+                "command": [
+                    "uvicorn",
+                    "platform_backend.app:create_app",
+                    "--factory",
+                    "--host",
+                    "0.0.0.0",
+                    "--port",
+                    str(CONTROL_PORT),
+                ],
+            }
+            services["ui"] = {
+                "image": self.frontend,
+                "restart": "unless-stopped",
+                "init": True,
+                "ports": [f"{mesh}:{UI_PORT}:80"],
+                "environment": {"PLATFORM_API_UPSTREAM": f"{mesh}:{CONTROL_PORT}"},
+            }
         return {"services": services}
+
+    def worker_services(self, address, values, common):
+        services = {
+            role: {**common, "command": ["python", "-m", module]}
+            for role, module in WORKERS.items()
+        }
+        delivery = services["delivery"]
+        delivery["volumes"] = [
+            *common["volumes"],
+            self.root + "/registry-client:/registry-client:ro",
+        ]
+        delivery["environment"] = {
+            **values,
+            "PLATFORM_DELIVERY_PULL_CREDENTIAL_FILE": "/registry-client/pull.json",
+        }
+        if address != self.build_worker:
+            delivery["environment"]["PLATFORM_DELIVERY_WORKER_ROLE"] = "rollout"
+        else:
+            delivery["environment"].update(
+                PLATFORM_DELIVERY_DOCKER_HOST="unix:///builder/docker.sock",
+                PLATFORM_DELIVERY_PUSH_CONFIG="/registry-client",
+            )
+            delivery["volumes"].append(self.root + "/builder:/builder")
+            if "PLATFORM_CODEGEN_WHEELS" in values:
+                delivery["volumes"].append(self.root + "/wheels:/wheels:ro")
+        return services
 
     def apply(self, address, hosts, values, fence):
         from .installation_edge import firewall
@@ -532,6 +538,8 @@ class Installation:
                 retain_platform_replicas(api, [hosts[address]["id"] for address in self.topology.replicas])
         fence = time.time_ns() // 10**9
         for address in removed:
+            if address in self.topology.worker_targets:
+                continue
             self.runtime("stop", {"host": hosts[address]["id"], "instance": self.id, "fence": fence})
         if self.topology.hub in removed:
             self.configure_mesh_api(hosts)
@@ -559,16 +567,18 @@ class Installation:
         fence = time.time_ns() // 10**9
         attempted = []
         try:
-            for address in self.topology.replicas:
+            for address in self.topology.service_hosts:
                 attempted.append(address)
                 self.apply(address, hosts, values, fence)
-                with self.control(address, token):
-                    pass
-                if not self.topology.private:
-                    self.public_ready()
+                if address in self.topology.replicas:
+                    with self.control(address, token):
+                        pass
+                    if not self.topology.private:
+                        self.public_ready()
         except (ClientError, httpx.HTTPError):
             for address in reversed(attempted):
                 previous.apply(address, hosts, values, fence + 1)
-                with previous.control(address, token):
-                    pass
+                if address in self.topology.replicas:
+                    with previous.control(address, token):
+                        pass
             raise
