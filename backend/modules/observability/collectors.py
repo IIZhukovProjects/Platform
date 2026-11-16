@@ -3,6 +3,22 @@
 from platform_backend.modules.vps.service import active_host
 
 from .models import HostCollector
+from .repository import INGEST_BUNDLE_VERSION, CollectorRepository, ZoneRepository
+
+
+def ensure_default_collector(store, host_id):
+    zones = ZoneRepository(store)
+    zone = next(
+        (zone for zone in zones.list() if zone.name == store.config.grafana_zone_name),
+        None,
+    )
+    if zone is None:
+        return
+    for site in zones.deployment_records(zone.id):
+        operation = store.get_job(site["job_id"])
+        if zones.applied_version(site, operation) >= INGEST_BUNDLE_VERSION:
+            CollectorRepository(store).ensure_enabled(zone.id, host_id)
+            return
 
 
 class CollectorService:

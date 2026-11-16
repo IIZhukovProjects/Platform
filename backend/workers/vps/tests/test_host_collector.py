@@ -6,6 +6,7 @@ from platform_backend.api.tests.support import store as store  # noqa: PLC0414 -
 from platform_backend.common.errors import DomainError
 from platform_backend.infrastructure.vps.client import agent_connection_scope
 from platform_backend.modules.identity.permissions import Principal
+from platform_backend.modules.observability.collectors import ensure_default_collector
 from platform_backend.modules.observability.models import (
     ObservabilityZone,
     ZonePlacement,
@@ -42,12 +43,15 @@ def test_standalone_collector_uses_target_host_and_skips_superseded_install(stor
     zones = ZoneRepository(store)
     zone = ObservabilityZone(
         id="obs_host_test",
-        name="Host test",
+        name=store.config.grafana_zone_name,
         primary=ZonePlacement(vpsId="vps_one", failureDomain="dc-a"),
         status="pending",
         createdAt=datetime.now(UTC),
     )
     zones.create(zone, {"primary": source})
+    repository = CollectorRepository(store)
+    ensure_default_collector(store, "vps_two")
+    assert repository.get("vps_two") is None
     assert store.finish(
         store.claim("setup"), "succeeded", {"bundleVersion": BUNDLE_VERSION}
     )
@@ -57,10 +61,19 @@ def test_standalone_collector_uses_target_host_and_skips_superseded_install(stor
         service.configure(Principal("viewer", False), zone.id, "vps_two", True, 0)
     with pytest.raises(DomainError, match="zone site"):
         service.configure(actor, zone.id, "vps_one", True, 0)
-    service.configure(actor, zone.id, "vps_two", True, 0)
+    ensure_default_collector(store, "vps_one")
+    assert repository.get("vps_one") is None
+    ensure_default_collector(store, "vps_two")
+    automatic = repository.get("vps_two")
+    assert automatic["enabled"]
+    assert automatic["zone_id"] == zone.id
+    ensure_default_collector(store, "vps_two")
+    assert repository.get("vps_two") == automatic
     with pytest.raises(DomainError, match="configuration changed"):
         service.configure(actor, zone.id, "vps_two", True, 0)
     service.configure(actor, zone.id, "vps_two", False, 1)
+    ensure_default_collector(store, "vps_two")
+    assert not repository.get("vps_two")["enabled"]
     calls = []
 
     class Client:

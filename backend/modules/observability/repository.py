@@ -283,6 +283,9 @@ class CollectorRepository:
                 ).mappings()
             ]
 
+    def ensure_enabled(self, zone_id, host_id):
+        return self.configure(zone_id, host_id, True, None, "service:control")
+
     def configure(self, zone_id, host_id, enabled, revision, actor_id):
         with self.store.engine.begin() as connection:
             if self.store.engine.dialect.name == "postgresql":
@@ -293,7 +296,10 @@ class CollectorRepository:
                 select(collectors).where(collectors.c.host_id == host_id)
             ).mappings().one_or_none()
             current = row["generation"] if row else 0
-            if revision != current:
+            automatic = revision is None
+            if automatic and row:
+                return None
+            if not automatic and revision != current:
                 raise DomainError("revision_mismatch", "Collector configuration changed")
             if row and row["zone_id"] != zone_id:
                 previous = self.store.get_job(row["job_id"])
@@ -304,6 +310,8 @@ class CollectorRepository:
                 select(deployments.c.id).where(deployments.c.host_id == host_id).limit(1)
             ).first()
             if built_in:
+                if automatic:
+                    return None
                 raise DomainError("conflict", "VPS already has a zone site collector")
             generation = current + 1
             request = {

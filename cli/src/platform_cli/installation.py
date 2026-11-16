@@ -393,7 +393,7 @@ class Installation:
             "POST", f"/observability/zones/{zone['id']}/deployments"
         ):
             api.wait({"data": {"id": deployment["operationId"]}}, "operations")
-        for address in self.topology.replicas:
+        for address in self.topology.hosts:
             if address == self.topology.observability:
                 continue
             host = hosts[address]["id"]

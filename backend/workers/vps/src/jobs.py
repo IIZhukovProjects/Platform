@@ -1,6 +1,7 @@
 """VPS operation implementations, independent of queue leasing and retry policy."""
 
 import json
+import logging
 import time
 
 import httpx
@@ -13,6 +14,11 @@ from platform_backend.modules.vps import repository, service as state
 from .readiness import await_identity
 from .dns import update_project_dns
 from platform_backend.infrastructure.execution import checkpoint, ReceiptWaitExpired
+from platform_backend.modules.observability.collectors import ensure_default_collector
+from sqlalchemy.exc import SQLAlchemyError
+
+
+logger = logging.getLogger(__name__)
 
 
 class AgentConnection(Protocol):
@@ -140,6 +146,10 @@ def onboard(store, job, client_factory=AgentClient):
     finally:
         connection.close()
     store.save_host(host["id"], status="ready")
+    try:
+        ensure_default_collector(store, host["id"])
+    except SQLAlchemyError:
+        logger.warning("Could not enqueue the host collector for %s", host["id"])
     return (
         result
         if not result.get("network")
