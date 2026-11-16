@@ -1,5 +1,13 @@
 import { lazy, Suspense } from 'react'
-import { useParams } from 'react-router-dom'
+import { Link, useParams } from 'react-router-dom'
+import {
+  Activity,
+  ChevronRight,
+  ListChecks,
+  Settings2,
+  Terminal,
+  type LucideIcon,
+} from 'lucide-react'
 import { useUnit } from 'effector-react'
 import { $session, allows } from '../../entities/session/model'
 import { useResource } from '../../shared/api/model'
@@ -7,7 +15,7 @@ import { useHostMetrics } from '../../entities/observability/host'
 import { single, type Envelope, type Vps } from '../../shared/api/types'
 import {
   Heading,
-  Tabs,
+  Empty,
   ErrorNotice,
   Busy,
   Status,
@@ -32,6 +40,8 @@ import {
   DetachPage,
   MetricsPage,
 } from './Sections'
+import { HostComposeProjects, HostReleaseReplicas } from './Workloads'
+import './vps.css'
 import { OperationsList } from '../../widgets/operations/OperationsList'
 const TerminalPanel = lazy(() =>
   import('../../features/terminal/ui').then((m) => ({
@@ -46,26 +56,53 @@ export function VpsDetailPage() {
   const query = useResource<Envelope<Vps>>(id ? root : null, 15000),
     host = single(query.data, 'vps')
   const can = (permission: string) => allows(session, permission, [])
-  const tabs: [string, string][] = [[root, 'Обзор']]
-  if (can('vps.connection.update')) tabs.push([root + '/ssh', 'SSH'])
-  if (can('vps.agent.manage'))
-    tabs.push([root + '/configuration', 'Конфигурация'], [root + '/agent', 'Агент'])
-  if (allows(session, 'vps.metrics.read')) tabs.push([root + '/metrics', 'Метрики'])
-  if (can('vps.operations.read')) tabs.push([root + '/operations', 'Операции'])
-  tabs.push([root + '/projects', 'Проекты'])
-  if (host?.allowedActions.includes('terminal.create') && can('terminal.create'))
-    tabs.push([root + '/terminal', 'Терминал'])
-  if (can('vps.detach')) tabs.push([root + '/detach', 'Отсоединение'])
+  const metrics = allows(session, 'vps.metrics.read')
+  const operations = can('vps.operations.read')
+  const terminal = can('terminal.create') && !!host?.allowedActions.includes('terminal.create')
+  const settings =
+    can('vps.connection.update') ||
+    can('vps.agent.manage') ||
+    can('vps.detach') ||
+    !!host?.allowedActions.some((action) => ['vps.update', 'vps.prepare'].includes(action))
+  const sectionName = {
+    ssh: 'SSH',
+    configuration: 'Конфигурация агента',
+    agent: 'Агент',
+    metrics: 'Метрики',
+    operations: 'Операции',
+    projects: 'Доступ проектов',
+    compose: 'Compose-проекты',
+    terminal: 'Терминал',
+    settings: 'Настройки сервера',
+    detach: 'Отсоединение',
+  }[tab ?? '']
+  const underSettings = ['ssh', 'configuration', 'agent', 'detach'].includes(tab ?? '')
   return (
-    <>
+    <div className="vps-detail">
+      <nav className="vps-crumbs" aria-label="Путь к серверу">
+        <Link to="/vps">Серверы</Link>
+        {tab && host && (
+          <>
+            <ChevronRight aria-hidden="true" size={13} />
+            <Link to={root}>{host.name}</Link>
+          </>
+        )}
+        {underSettings && (
+          <>
+            <ChevronRight aria-hidden="true" size={13} />
+            <Link to={root + '/settings'}>Настройки сервера</Link>
+          </>
+        )}
+      </nav>
       <Heading
-        title={host?.name ?? 'Сервер'}
+        title={tab ? (sectionName ?? 'Раздел сервера') : (host?.name ?? 'Сервер')}
         subtitle={
-          host
+          !tab && host
             ? `${host.ssh.host} · ${host.os?.name ?? 'VPS'} ${host.os?.version ?? ''}`
             : undefined
         }
         actions={
+          !tab &&
           host && (
             <Status
               value={host.preparationState === 'ready' ? host.availability : host.preparationState}
@@ -76,50 +113,124 @@ export function VpsDetailPage() {
       <ErrorNotice error={query.error} retry={query.reload} />
       {host ? (
         <>
-          <Tabs items={tabs} />
           {!tab ? (
-            <Overview host={host} />
+            <>
+              <Overview host={host} />
+              <nav className="vps-links" aria-label="Разделы сервера">
+                {metrics && (
+                  <SectionLink to={root + '/metrics'} icon={Activity}>
+                    Метрики
+                  </SectionLink>
+                )}
+                {operations && (
+                  <SectionLink to={root + '/operations'} icon={ListChecks}>
+                    Операции
+                  </SectionLink>
+                )}
+                {terminal && (
+                  <SectionLink to={root + '/terminal'} icon={Terminal} desktop>
+                    Терминал
+                  </SectionLink>
+                )}
+                {settings && (
+                  <SectionLink to={root + '/settings'} icon={Settings2} desktop>
+                    Настройки сервера
+                  </SectionLink>
+                )}
+              </nav>
+              <HostReleaseReplicas hostId={host.id} />
+              {operations && <HostComposeProjects host={host} root={root} />}
+              <HostConnection host={host} root={root} />
+            </>
           ) : tab === 'ssh' && can('vps.connection.update') ? (
             <SshPage host={host} />
           ) : tab === 'configuration' && can('vps.agent.manage') ? (
             <ConfigurationPage host={host} />
           ) : tab === 'agent' && can('vps.agent.manage') ? (
             <AgentPage host={host} />
-          ) : tab === 'metrics' && allows(session, 'vps.metrics.read') ? (
+          ) : tab === 'metrics' && metrics ? (
             <MetricsPage host={host} />
-          ) : tab === 'operations' && can('vps.operations.read') ? (
+          ) : tab === 'operations' && operations ? (
             <OperationsList
               vpsId={host.id}
               commandsEnabled={host.allowedActions.includes('vps.command')}
             />
           ) : tab === 'projects' ? (
             <ProjectsPage host={host} />
-          ) : tab === 'terminal' && can('terminal.create') ? (
+          ) : tab === 'compose' && operations ? (
+            <HostComposeProjects host={host} root={root} manage />
+          ) : tab === 'settings' && settings ? (
+            <ServerSettings host={host} root={root} />
+          ) : tab === 'terminal' && terminal ? (
             <Suspense fallback={<Busy />}>
               <TerminalPanel host={host} />
             </Suspense>
           ) : tab === 'detach' && can('vps.detach') ? (
             <DetachPage host={host} />
           ) : (
-            <ErrorNotice error={new Error('Раздел недоступен или недостаточно прав.')} />
+            <Empty>Раздел недоступен или недостаточно прав.</Empty>
           )}
         </>
       ) : (
         query.loading && <Busy />
       )}
-    </>
+    </div>
   )
 }
+function SectionLink({
+  to,
+  icon: Icon,
+  children,
+  desktop = false,
+}: {
+  to: string
+  icon: LucideIcon
+  children: string
+  desktop?: boolean
+}) {
+  return (
+    <Link className={'vps-section-link' + (desktop ? ' desktop-control' : '')} to={to}>
+      <Icon size={16} aria-hidden="true" />
+      <strong>{children}</strong>
+      <ChevronRight size={14} aria-hidden="true" />
+    </Link>
+  )
+}
+
 function Overview({ host }: { host: Vps }) {
-  const cmd = useCommand(),
-    metadata = useCommand(),
-    session = useUnit($session)
-  const metrics = useHostMetrics(allows(session, 'vps.metrics.read') ? host.id : undefined)
+  const cmd = useCommand()
+  const session = useUnit($session)
+  const canReadMetrics = allows(session, 'vps.metrics.read')
+  const metrics = useHostMetrics(canReadMetrics ? host.id : undefined)
   const { latest } = metrics
   return (
     <>
-      <ErrorNotice error={metrics.error} retry={metrics.reload} />
-      <div className="stats">
+      <div className="vps-health">
+        <span>
+          <strong>Последний контакт</strong> {date(host.lastSeenAt)}
+        </span>
+        {host.observation.freshness !== 'fresh' && (
+          <span>
+            Наблюдения <Status value={host.observation.freshness} />
+          </span>
+        )}
+        {host.maintenance && <span>Режим обслуживания</span>}
+        {!!metrics.error && <span role="status">Метрики недоступны</span>}
+        {canReadMetrics && host.preparationState === 'ready' && (
+          <button
+            className="text-link desktop-control"
+            disabled={cmd.busy}
+            onClick={() =>
+              void cmd.run('/vps/' + host.id + '/observations', { method: 'POST', body: {} }, true)
+            }
+          >
+            Обновить наблюдения
+          </button>
+        )}
+      </div>
+      <CommandFeedback command={cmd} />
+      <OperationReceipt response={cmd.result} />
+      <div className="stats vps-stats">
         {[
           [
             'CPU',
@@ -128,7 +239,7 @@ function Overview({ host }: { host: Vps }) {
           ],
           ['RAM', bytes(latest.get('memory_used_bytes')), bytes(host.capacity?.memoryBytes)],
           ['Диск', bytes(latest.get('disk_used_bytes')), bytes(host.capacity?.diskBytes)],
-          ['Контейнеры', host.runningInstanceCount ?? '—', host.os?.architecture ?? ''],
+          ['Запущенные контейнеры', host.runningInstanceCount ?? '—', 'Docker'],
         ].map(([label, value, sub]) => (
           <div className="stat" key={label}>
             <div className="stat-top">{label}</div>
@@ -137,46 +248,64 @@ function Overview({ host }: { host: Vps }) {
           </div>
         ))}
       </div>
-      <div className="detail-grid">
-        <Panel title="Состояние">
-          <KV label="Подготовка">
-            <Status value={host.preparationState} />
-          </KV>
-          <KV label="Доступность">
-            <Status value={host.availability} />
-          </KV>
-          <KV label="Наблюдения">
-            <Status value={host.observation.freshness} />
-          </KV>
-          <KV label="Последний контакт">{date(host.lastSeenAt)}</KV>
-          <KV label="Docker / Compose">
-            {host.runtime
-              ? `${host.runtime.dockerVersion ?? '—'} / ${host.runtime.composeVersion ?? '—'}`
-              : '—'}
-          </KV>
-          <KV label="Режим обслуживания">{host.maintenance ? 'Включён' : 'Выключен'}</KV>
-        </Panel>
-        <Panel title="Подключение">
-          <KV label="Публичный IP">
-            {host.addresses.publicIpv4 ?? host.addresses.publicIpv6 ?? '—'}
-          </KV>
-          <KV label="Приватный IP">{host.addresses.privateIpv4}</KV>
-          <KV label="SSH">
-            {host.ssh.username}@{host.ssh.host}:{host.ssh.port}
-          </KV>
-          <KV label="Метки">
-            {Object.entries(host.labels)
-              .map(([k, v]) => k + '=' + v)
-              .join(', ') || '—'}
-          </KV>
-          <KV label="Revision">{host.revision}</KV>
-        </Panel>
+    </>
+  )
+}
+
+function HostConnection({ host, root }: { host: Vps; root: string }) {
+  return (
+    <Panel
+      title="Подключение"
+      action={
+        <Link className="text-link" to={root + '/projects'}>
+          Доступ проектов
+        </Link>
+      }
+    >
+      <div className="vps-connection">
+        <KV label="Публичный IP">{host.addresses.publicIpv4 ?? host.addresses.publicIpv6}</KV>
+        <KV label="Приватный IP">{host.addresses.privateIpv4}</KV>
+        <KV label="SSH">
+          {host.ssh.username}@{host.ssh.host}:{host.ssh.port}
+        </KV>
+        <KV label="Docker / Compose">
+          {host.runtime
+            ? `${host.runtime.dockerVersion ?? '—'} / ${host.runtime.composeVersion ?? '—'}`
+            : '—'}
+        </KV>
       </div>
-      {host.observation.freshness !== 'fresh' && (
-        <div className="notice">
-          Наблюдения устарели или отсутствуют. Метрики показывают время последнего измерения.
-        </div>
-      )}
+    </Panel>
+  )
+}
+
+function ServerSettings({ host, root }: { host: Vps; root: string }) {
+  const metadata = useCommand()
+  const cmd = useCommand()
+  const session = useUnit($session)
+  return (
+    <>
+      <nav className="vps-links" aria-label="Настройки сервера">
+        {allows(session, 'vps.connection.update', []) && (
+          <SectionLink to={root + '/ssh'} icon={Terminal}>
+            SSH
+          </SectionLink>
+        )}
+        {allows(session, 'vps.agent.manage', []) && (
+          <>
+            <SectionLink to={root + '/agent'} icon={Activity}>
+              Агент
+            </SectionLink>
+            <SectionLink to={root + '/configuration'} icon={Settings2}>
+              Конфигурация агента
+            </SectionLink>
+          </>
+        )}
+        {allows(session, 'vps.detach', []) && (
+          <SectionLink to={root + '/detach'} icon={Settings2}>
+            Отсоединение
+          </SectionLink>
+        )}
+      </nav>
       <div className="desktop-control row-actions">
         {host.allowedActions.includes('vps.prepare') && (
           <button
@@ -187,17 +316,6 @@ function Overview({ host }: { host: Vps }) {
             }
           >
             Подготовить заново
-          </button>
-        )}
-        {allows(session, 'vps.metrics.read') && host.preparationState === 'ready' && (
-          <button
-            className="btn"
-            disabled={cmd.busy}
-            onClick={() =>
-              void cmd.run('/vps/' + host.id + '/observations', { method: 'POST', body: {} }, true)
-            }
-          >
-            Обновить наблюдения
           </button>
         )}
       </div>

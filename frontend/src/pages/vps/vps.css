@@ -1,0 +1,149 @@
+.vps-crumbs,
+.vps-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.vps-crumbs {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.vps-crumbs a:hover {
+  color: var(--blue);
+}
+
+.vps-section-link {
+  flex: 1 1 165px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 42px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+}
+
+.vps-section-link:hover {
+  background: var(--pale);
+}
+
+.vps-section-link svg,
+.vps-workload-list li > svg {
+  flex: none;
+  color: #58739c;
+}
+
+.vps-section-link svg:last-child {
+  margin-left: auto;
+}
+
+.vps-workload + .vps-workload {
+  border-top: 1px solid var(--line);
+}
+
+.vps-workload-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 9px;
+  padding: 10px 14px 6px;
+  overflow-wrap: anywhere;
+}
+
+.vps-workload-title h3 {
+  margin: 0;
+  flex: 1;
+  font-size: inherit;
+}
+
+.vps-workload-title small,
+.vps-workload-list small,
+.vps-inventory-time {
+  color: var(--muted);
+}
+
+.vps-workload-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 14px 8px;
+}
+
+.vps-workload-list li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 5px 9px;
+  padding: 6px 0;
+  overflow-wrap: anywhere;
+}
+
+.vps-workload-list small {
+  display: block;
+  margin-top: 2px;
+}
+
+.vps-inventory-time {
+  display: block;
+  padding: 0 14px 10px;
+}
+
+@media (max-width: 480px) {
+  .vps-section-link {
+    flex-basis: 125px;
+  }
+  .vps-workload-list li > code {
+    grid-column: 2;
+  }
+}
+
+.vps-health {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.vps-health strong {
+  margin-right: 4px;
+  color: var(--text);
+}
+
+.vps-health button {
+  margin-left: auto;
+}
+
+.vps-stats {
+  margin-bottom: 12px;
+}
+
+.vps-detail .vps-stats .stat {
+  padding: 10px 12px;
+}
+
+.vps-detail .vps-stats .stat-value {
+  font-size: clamp(18px, 2vw, 25px);
+  margin-top: 4px;
+}
+
+.vps-connection {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(235px, 100%), 1fr));
+}
+
+.vps-connection .kv {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 700px) {
+  .vps-detail .desktop-control {
+    display: none;
+  }
+}

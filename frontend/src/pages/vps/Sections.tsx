@@ -412,20 +412,12 @@ export function MetricsPage({ host }: { host: Vps }) {
 export function ProjectsPage({ host }: { host: Vps }) {
   const session = useUnit($session),
     cmd = useCommand(),
-    stop = useCommand(),
     bindings = useResource<{ projectIds: string[] }>('/vps/' + host.id + '/project-bindings')
   const canAssign = allows(session, 'vps.assign', [])
   const catalog = useResource<Project[]>(canAssign ? '/projects' : null)
   const boundIds = bindings.data?.projectIds ?? []
   const choices = new Map(boundIds.map((id) => [id, id]))
   for (const project of catalog.data ?? []) choices.set(project.id, project.name)
-  const projects = useResource<{
-    projects: {
-      projectId: string
-      containers: { Name: string; Service: string; State: string }[]
-    }[]
-    observedAt: number
-  }>(allows(session, 'vps.operations.read', []) ? '/vps/' + host.id + '/projects' : null)
   const routes = useResource<{
     routes: {
       projectId: string
@@ -483,40 +475,6 @@ export function ProjectsPage({ host }: { host: Vps }) {
           </form>
         )}
       </Panel>
-      {allows(session, 'vps.operations.read', []) && (
-        <Panel title="Compose-проекты на сервере">
-          <ErrorNotice error={projects.error} retry={projects.reload} />
-          <Table
-            heads={['Проект', 'Контейнеры', '']}
-            rows={(projects.data?.projects ?? []).map((p) => [
-              p.projectId,
-              p.containers.map((c) => c.Service + ': ' + c.State).join(', '),
-              allows(session, 'vps.command', []) && host.allowedActions.includes('vps.command') && (
-                <button
-                  className="btn danger desktop-control"
-                  disabled={stop.busy}
-                  onClick={() => {
-                    if (window.confirm('Остановить существующий проект ' + p.projectId + '?'))
-                      void stop.run(
-                        '/vps/' +
-                          host.id +
-                          '/projects/' +
-                          encodeURIComponent(p.projectId) +
-                          '/down',
-                        { method: 'POST', body: {} },
-                        true,
-                      )
-                  }}
-                >
-                  Остановить проект
-                </button>
-              ),
-            ])}
-          />
-          <CommandFeedback command={stop} />
-        </Panel>
-      )}
-      <OperationReceipt response={stop.result} />
       {allows(session, 'vps.agent.manage', []) && (
         <Panel title="Приватные маршруты">
           <ErrorNotice error={routes.error} retry={routes.reload} />
