@@ -99,18 +99,41 @@ def apply_proxy(store, job):
             "meshAddress": host["mesh_ip"],
             "challengeLeader": host["mesh_ip"],
         }
-    result = agents.call(
-        node,
-        "public-proxy",
-        payload,
-        context(job, pool.revision),
-        "apply-public-proxy",
-        feature=(
-            "public-proxy-page-v1"
-            if request["enabled"] and pool.spec.unavailablePage
-            else "public-proxy-v1"
-        ),
+    feature = (
+        "public-proxy-page-v1"
+        if request["enabled"] and pool.spec.unavailablePage
+        else "public-proxy-v1"
     )
+    old_node = None
+    if request.get("oldPoolId"):
+        old_node = SimpleNamespace(
+            instanceId="proxy-" + request["oldPoolId"], vpsId=job["host_id"]
+        )
+        old_context = context(job, request["oldRevision"])
+        agents.call(
+            old_node, "public-proxy", {
+                "poolId": request["oldPoolId"], "revision": request["oldRevision"],
+                "enabled": False, "bindAddress": "192.0.2.1",
+                "meshAddress": payload["meshAddress"],
+                "challengeLeader": payload["meshAddress"],
+            },
+            old_context, "release-old-public-listener", feature="public-proxy-v1",
+        )
+    try:
+        result = agents.call(
+            node, "public-proxy", payload, context(job, pool.revision),
+            "apply-public-proxy", feature=feature,
+        )
+    except Exception:
+        if old_node is not None and request["enabled"]:
+            agents.call(
+                old_node, "public-proxy", {
+                    **payload, "poolId": request["oldPoolId"],
+                    "revision": request["oldRevision"],
+                },
+                old_context, "restore-old-public-listener", feature=feature,
+            )
+        raise
     repository.acknowledge(job["host_id"], job["id"], pool.revision)
     if not request["enabled"]:
         repository.release(job["host_id"], job["id"])

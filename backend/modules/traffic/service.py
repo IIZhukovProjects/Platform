@@ -87,6 +87,13 @@ class TrafficService:
             spec, actor, identity, revision, validate=self.validate
         )
 
+    def split(self, actor, identity, revision, source_name, name, vps_ids, hostnames):
+        actor.require("traffic.manage")
+        return self.repository.split(
+            identity, revision, source_name, name, vps_ids, hostnames, actor,
+            validate=self.validate,
+        )
+
     def list(self, actor):
         actor.require("traffic.read")
         return self.repository.all()

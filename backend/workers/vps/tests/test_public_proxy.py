@@ -135,3 +135,48 @@ def test_runtime_observation_is_separate_from_deployment(setup, monkeypatch):
     )
     service.repository.schedule_observations()
     assert not worker.once(store, "test", lane="control")
+
+
+def test_split_transfers_nodes_routes_and_existing_tls(setup, monkeypatch):
+    from platform_backend.modules.traffic.models import ProxyNode
+    from platform_backend.modules.vps.repository import hosts
+    from sqlalchemy import insert
+
+    service, spec = setup
+    repo = service.repository
+    store = repo.store
+    with store.engine.begin() as connection:
+        copy = {**store.host("vps_one"), "id": "vps_two", "name": "two", "mesh_ip": "10.77.0.2"}
+        connection.execute(insert(hosts).values(copy))
+    spec.nodes.append(ProxyNode(vpsId="vps_two", bindAddress="192.0.2.2"))
+    spec.routes.append(spec.routes[0].model_copy(update={
+        "id": "app", "hostname": "app.example.com", "tls": "disabled"
+    }))
+    original = service.create(ADMIN, spec)
+    tls, _ = certificate()
+    repo.save_certificate(original.id, "api.example.com", tls, time.time() + 86400)
+    calls = []
+
+    def call(self, node, action, payload, context, step, **kw):
+        calls.append((node.vpsId, payload["poolId"], payload["enabled"], payload.get("certificates")))
+        return {"revision": payload["revision"], "ready": True}
+
+    monkeypatch.setattr(AgentTasks, "call", call)
+    for _ in range(2):
+        assert worker.once(store, "test", lane="control")
+    result = service.split(
+        ADMIN, original.id, original.revision, "Apps", "Platform",
+        ["vps_two"], ["api.example.com"],
+    )
+    source, target = result["source"], result["target"]
+    assert source.id == original.id
+    assert [route.hostname for route in source.spec.routes] == ["app.example.com"]
+    assert [route.hostname for route in target.spec.routes] == ["api.example.com"]
+    assert repo.assignment("vps_two")["pool_id"] == target.id
+    for _ in range(2):
+        assert worker.once(store, "test", lane="control")
+    assert [action for action in calls[2:] if action[0] == "vps_two"] == [
+        ("vps_two", source.id, False, None),
+        ("vps_two", target.id, True, {"api.example.com": tls}),
+    ]
+    assert all(service.deployments(ADMIN, pool.id)[0].status == "succeeded" for pool in (source, target))

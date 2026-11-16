@@ -6,7 +6,7 @@ from platform_backend.modules.traffic.models import (
     ProxyPool,
 )
 
-from .requests import DeletePool, ImportPool, UpdatePool
+from .requests import DeletePool, ImportPool, SplitPool, UpdatePool
 
 
 def create_router(service):
@@ -32,6 +32,15 @@ def create_router(service):
     def update(identity: str, body: UpdatePool, request: Request):
         return service.update(
             request.state.principal, identity, body.spec, body.revision
+        )
+
+    @router.post(
+        "/pools/{identity}/split", response_model=dict[str, ProxyPool], status_code=201
+    )
+    def split(identity: str, body: SplitPool, request: Request):
+        return service.split(
+            request.state.principal, identity, body.revision, body.sourceName,
+            body.name, body.vpsIds, body.hostnames,
         )
 
     @router.get("/pools/{identity}/config", response_model=PoolSpec)

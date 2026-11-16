@@ -184,62 +184,125 @@ class TrafficRepository:
                     .mappings()
                     .first()
                 )
-                task_generation = (
-                    previous_node["generation"] + 1 if previous_node else 1
+                self._assign(
+                    c, host_id, identity, generation, host_id in desired, actor,
+                    previous_node, f"{identity}:{generation}",
                 )
-                job = self.store.enqueue(
-                    host_id,
-                    "traffic.apply",
-                    {
-                        "poolId": identity,
-                        "revision": generation,
-                        "generation": task_generation,
-                        "enabled": host_id in desired,
-                        "requestedBy": actor.user_id,
-                    },
-                    f"{identity}:{generation}",
-                    connection=c,
-                )
-                record = {
-                    "pool_id": identity,
-                    "revision": generation,
-                    "generation": task_generation,
-                    "enabled": int(host_id in desired),
-                    "job_id": job["id"],
-                }
-                if host_id in previous_hosts:
-                    c.execute(
-                        update(nodes).where(nodes.c.host_id == host_id).values(**record)
-                    )
-                else:
-                    c.execute(insert(nodes).values(host_id=host_id, **record))
             return ProxyPool(id=identity, revision=generation, spec=spec)
+
+    def _handoff(self, c, previous):
+        if not previous or previous["applied_revision"] == previous["revision"]:
+            return {}
+        from platform_backend.modules.vps.repository import jobs
+
+        source = c.execute(
+            select(jobs.c.input).where(jobs.c.id == previous["job_id"])
+        ).scalar_one_or_none()
+        if source is None:
+            return {}
+        payload = json.loads(source)
+        return {key: payload[key] for key in ("oldPoolId", "oldRevision") if key in payload}
+
+    def _assign(self, c, host_id, pool_id, revision, enabled, actor, previous, key, handoff=None):
+        generation = previous["generation"] + 1 if previous else 1
+        job = self.store.enqueue(
+            host_id,
+            "traffic.apply",
+            {
+                "poolId": pool_id, "revision": revision, "generation": generation,
+                "enabled": enabled, "requestedBy": actor.user_id,
+                **(self._handoff(c, previous) if handoff is None else handoff),
+            },
+            key,
+            connection=c,
+        )
+        record = {
+            "pool_id": pool_id, "revision": revision, "generation": generation,
+            "enabled": int(enabled), "job_id": job["id"],
+        }
+        if previous:
+            c.execute(update(nodes).where(nodes.c.host_id == host_id).values(**record))
+        else:
+            c.execute(insert(nodes).values(host_id=host_id, **record))
+
+    @staticmethod
+    def _partition(spec, name, host_ids, hostnames):
+        selected = [route for route in spec.routes if route.hostname in hostnames]
+        backend_ids = {route.backendPoolId for route in selected}
+        return PoolSpec.model_validate({
+            **spec.model_dump(),
+            "name": name,
+            "nodes": [node for node in spec.nodes if node.vpsId in host_ids],
+            "backends": [backend for backend in spec.backends if backend.id in backend_ids],
+            "routes": selected,
+        })
+
+    def split(self, identity, revision, source_name, name, vps_ids, hostnames, actor, validate):
+        with self.transaction() as c:
+            original = self._one(c, identity)
+            if original.revision != revision:
+                raise DomainError("revision_mismatch", "Proxy configuration has changed")
+            moved_hosts, moved_names = set(vps_ids), set(hostnames)
+            original_hosts = {node.vpsId for node in original.spec.nodes}
+            original_names = {route.hostname for route in original.spec.routes}
+            if not (
+                moved_hosts and len(moved_hosts) == len(vps_ids) and moved_hosts < original_hosts
+                and moved_names and len(moved_names) == len(hostnames) and moved_names < original_names
+            ):
+                raise DomainError("invalid_input", "Select distinct nodes and domains from the source")
+            assignments = {
+                row["host_id"]: row
+                for row in c.execute(select(nodes).where(nodes.c.pool_id == identity)).mappings()
+            }
+            if set(assignments) != original_hosts or any(
+                not row["enabled"] or row["applied_revision"] != revision
+                for row in assignments.values()
+            ):
+                raise DomainError("conflict", "Wait for the current ingress revision before splitting")
+            source = self._partition(
+                original.spec, source_name, original_hosts - moved_hosts,
+                original_names - moved_names,
+            )
+            target = self._partition(original.spec, name, moved_hosts, moved_names)
+            validate(source)
+            validate(target)
+            certs = list(c.execute(select(certificates).where(
+                certificates.c.pool_id == identity,
+                certificates.c.hostname.in_(moved_names),
+                certificates.c.expires_at > time.time(),
+            )).mappings())
+            required_certs = {route.hostname for route in target.routes if route.tls == "automatic"}
+            if required_certs - {row["hostname"] for row in certs}:
+                raise DomainError("conflict", "Wait for active TLS certificates before splitting")
+            next_revision = revision + 1
+            new_id = "edge_" + uuid4().hex
+            c.execute(update(pools).where(pools.c.id == identity).values(
+                revision=next_revision, payload=source.model_dump_json(),
+            ))
+            c.execute(insert(pools).values(id=new_id, revision=1, payload=target.model_dump_json()))
+            self._add_references(c, new_id, target)
+            for row in certs:
+                c.execute(insert(certificates).values(**{**row, "pool_id": new_id}))
+            for host_id, previous in assignments.items():
+                moved = host_id in moved_hosts
+                pool_id, node_revision = (new_id, 1) if moved else (identity, next_revision)
+                handoff = {"oldPoolId": identity, "oldRevision": next_revision} if moved else {}
+                self._assign(
+                    c, host_id, pool_id, node_revision, True, actor, previous,
+                    f"{pool_id}:{node_revision}", handoff,
+                )
+            return {
+                "source": ProxyPool(id=identity, revision=next_revision, spec=source),
+                "target": ProxyPool(id=new_id, revision=1, spec=target),
+            }
 
     def retry(self, identity, actor):
         with self.transaction() as c:
             self._one(c, identity)
-            for row in (
-                c.execute(select(nodes).where(nodes.c.pool_id == identity))
-                .mappings()
-                .all()
-            ):
-                job = self.store.enqueue(
-                    row["host_id"],
-                    "traffic.apply",
-                    {
-                        "poolId": identity,
-                        "revision": row["revision"],
-                        "generation": row["generation"] + 1,
-                        "enabled": bool(row["enabled"]),
-                        "requestedBy": actor.user_id,
-                    },
-                    uuid4().hex,
-                    connection=c,
-                )
-                c.execute(
-                    update(nodes)
-                    .where(nodes.c.host_id == row["host_id"])
-                    .values(job_id=job["id"], generation=row["generation"] + 1)
+            for row in c.execute(select(nodes).where(nodes.c.pool_id == identity)).mappings():
+                self._assign(
+                    c, row["host_id"], identity, row["revision"], bool(row["enabled"]),
+                    actor, row, uuid4().hex,
                 )
 
     def assignment(self, host_id):

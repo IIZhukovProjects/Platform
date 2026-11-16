@@ -15,3 +15,11 @@ class ImportPool(Model):
 
 class DeletePool(Model):
     revision: int = Field(ge=1)
+
+
+class SplitPool(Model):
+    revision: int = Field(ge=1)
+    sourceName: str = Field(min_length=1, max_length=120)
+    name: str = Field(min_length=1, max_length=120)
+    vpsIds: list[str] = Field(min_length=1, max_length=31)
+    hostnames: list[str] = Field(min_length=1, max_length=511)
