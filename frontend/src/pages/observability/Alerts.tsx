@@ -1,5 +1,6 @@
-import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import type { AlertRule } from '../../entities/observability/types'
+import { useEffect, useState } from 'react'
+import { Link, useLocation } from 'react-router-dom'
 import { request } from '../../shared/api/client'
 import { useResource } from '../../shared/api/model'
 import {
@@ -15,21 +16,6 @@ import {
   useCommand,
 } from '../../shared/ui'
 
-type AlertRule = {
-  id: string
-  revision: number
-  name: string
-  query: string
-  comparison: string
-  threshold: number
-  forSeconds: number
-  intervalSeconds: number
-  enabled: boolean
-  state: 'normal' | 'pending' | 'firing'
-  evaluation: 'waiting' | 'ok' | 'error' | 'no-data'
-  evaluatedAt: number | null
-  value: number | null
-}
 type TelegramChat = { available: boolean; connected: boolean; botUsername: string | null }
 type AlertSubscription = TelegramChat & { subscribed: boolean }
 const symbols: Record<string, string> = { gt: '>', gte: '≥', lt: '<', lte: '≤' }
@@ -56,6 +42,15 @@ export function ProjectAlerts({
   const [editing, setEditing] = useState<AlertRule | 'new' | null>(null)
   const [removing, setRemoving] = useState<AlertRule | null>(null)
   const remove = useCommand()
+  const { hash } = useLocation()
+  const highlighted = rules.data?.find((rule) => hash === '#alert-' + rule.id)?.id
+  useEffect(() => {
+    if (!highlighted) return
+    const frame = requestAnimationFrame(() =>
+      document.getElementById('alert-' + highlighted)?.scrollIntoView({ block: 'nearest' }),
+    )
+    return () => cancelAnimationFrame(frame)
+  }, [highlighted])
   return (
     <Panel
       title="Алерты по метрикам"
@@ -111,7 +106,14 @@ export function ProjectAlerts({
         <Table
           heads={['Правило', 'Условие', 'Состояние', 'Последнее значение', '']}
           rows={rules.data.map((rule) => [
-            rule.name,
+            <span
+              className={
+                'obs-alert-anchor' + (rule.id === highlighted ? ' obs-alert-selected' : '')
+              }
+              id={'alert-' + rule.id}
+            >
+              {rule.name}
+            </span>,
             `${symbols[rule.comparison]} ${rule.threshold} · ${rule.forSeconds} с`,
             rule.enabled ? (
               <>

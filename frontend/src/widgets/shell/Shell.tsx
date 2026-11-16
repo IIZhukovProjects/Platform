@@ -32,7 +32,14 @@ const navigation = [
   { to: '/data', permission: 'data.cluster.read', label: 'Данные', Icon: Database },
   {
     to: '/observability',
-    permission: 'observability.zone.read',
+    permission: [
+      'observability.read',
+      'observability.zone.read',
+      'observability.zone.manage',
+      'observability.alerts.manage',
+      'observability.alerts.receive',
+      'observability.alerts.channels.manage',
+    ],
     label: 'Наблюдаемость',
     Icon: Activity,
   },
@@ -69,7 +76,11 @@ export function Shell() {
   const nav = (
     <nav aria-label="Основная навигация">
       {entries
-        .filter(({ permission }) => !permission || allows(session, permission))
+        .filter(({ permission }) =>
+          Array.isArray(permission)
+            ? permission.some((item) => allows(session, item))
+            : !permission || allows(session, permission),
+        )
         .map(({ to, label, Icon }) => (
           <NavLink
             end={to === '/'}

@@ -60,3 +60,36 @@ export interface BackupSchedule {
 }
 export const zonePath = (id: string) => '/observability/zones/' + encodeURIComponent(id)
 export const siteLabel = (site: Site) => (site === 'primary' ? 'Основная' : 'Резервная')
+
+export interface ProjectZoneAssignment {
+  projectId: string
+  zoneId: string | null
+  zoneName?: string
+  grafanaPublicUrl?: string | null
+}
+
+export interface AlertRule {
+  id: string
+  revision: number
+  name: string
+  query: string
+  comparison: string
+  threshold: number
+  forSeconds: number
+  intervalSeconds: number
+  enabled: boolean
+  state: 'normal' | 'pending' | 'firing'
+  evaluation: 'waiting' | 'ok' | 'error' | 'no-data'
+  evaluatedAt: number | null
+  value: number | null
+}
+
+export const projectObservabilityPath = (projectId: string) =>
+  '/projects/' + encodeURIComponent(projectId) + '/observability'
+
+export const projectZonePath = (projectId: string) =>
+  '/projects/' + encodeURIComponent(projectId) + '/observability-zone'
+
+export const isFiring = (rule: AlertRule) => rule.enabled && rule.state === 'firing'
+export const hasEvaluationIssue = (rule: AlertRule) =>
+  rule.enabled && (rule.evaluation === 'error' || rule.evaluation === 'no-data')

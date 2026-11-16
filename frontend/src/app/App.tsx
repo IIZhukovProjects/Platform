@@ -20,6 +20,8 @@ import { DataPage, DataClusterPage } from '../pages/data/Data'
 import { DataResourcePage } from '../pages/data/ResourcePage'
 import { TargetsPage } from '../pages/data/Targets'
 import { ZonesPage, ZonePage } from '../pages/observability/Zones'
+import { ObservabilityOverview } from '../pages/observability/Overview'
+import { ProjectMonitorPage } from '../pages/observability/Project'
 import { ApplicationPage } from '../pages/catalog/Application'
 import { AuthPage } from '../pages/identity/Auth'
 import { ProfilePage } from '../pages/identity/Profile'
@@ -145,7 +147,9 @@ export function App() {
                     </Suspense>
                   }
                 />
-                <Route path="observability" element={<ZonesPage />} />
+                <Route path="observability" element={<ObservabilityOverview />} />
+                <Route path="observability/zones" element={<ZonesPage />} />
+                <Route path="projects/:projectId/observability/:section?" element={<ProjectMonitorPage />} />
                 <Route path="observability/:zoneId" element={<ZonePage />} />
                 <Route path="observability/:zoneId/:tab" element={<ZonePage />} />
                 <Route path="data" element={<DataPage />} />

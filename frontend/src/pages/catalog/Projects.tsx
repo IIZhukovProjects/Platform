@@ -1,5 +1,5 @@
 import { projectDeploymentLink } from '../../entities/delivery/types'
-import { ProjectObservability } from '../observability/Project'
+import { projectMonitorRights } from '../../entities/observability/access'
 import { useState } from 'react'
 import { useUnit } from 'effector-react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
@@ -208,7 +208,7 @@ function ProjectDetails({ projectId }: { projectId: string }) {
                 [root, 'Приложения'],
                 [root + '/repositories', 'Репозитории'],
                 [root + '/settings', 'Настройки'],
-                [root + '/observability', 'Observability'],
+                ...(projectMonitorRights(session, projectId).readAlerts ? [[root + '/observability', 'Наблюдаемость'] as [string, string]] : []),
               ]}
             />
             {adding && can('project.update') && (
@@ -276,8 +276,6 @@ function ProjectDetails({ projectId }: { projectId: string }) {
                   )}
                 </Panel>
               </>
-            ) : tab === 'observability' ? (
-              <ProjectObservability key={projectId} projectId={projectId} />
             ) : tab === 'settings' ? (
               <>
                 <Panel

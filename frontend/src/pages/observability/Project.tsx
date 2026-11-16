@@ -1,295 +1,289 @@
+import { projectMonitorRights } from '../../entities/observability/access'
 import { useState } from 'react'
+import { Activity, ArrowRight, Bell, ChevronRight, FileText, Layers, Route } from 'lucide-react'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { useUnit } from 'effector-react'
-import { $session, allows } from '../../entities/session/model'
-import type { Zone } from '../../entities/observability/types'
-import { useResource } from '../../shared/api/model'
+import { catalogPath, type Project } from '../../entities/catalog/types'
 import {
-  Field,
-  Panel,
-  ErrorNotice,
-  Submit,
-  Busy,
-  Empty,
-  JsonView,
-  Table,
-  formData,
-  useCommand,
-} from '../../shared/ui'
-import { GrafanaLink, useZoneRights } from './Shared'
-import { MetricWidgets } from './Widgets'
+  hasEvaluationIssue,
+  isFiring,
+  projectObservabilityPath,
+  projectZonePath,
+  type AlertRule,
+  type ProjectZoneAssignment,
+  type Zone,
+} from '../../entities/observability/types'
+import { $session, allows } from '../../entities/session/model'
+import { useResource } from '../../shared/api/model'
+import { Busy, Empty, ErrorNotice, Field, Panel, Submit, useCommand } from '../../shared/ui'
 import { ProjectAlerts } from './Alerts'
-import { logsInterval, metricsInterval } from '../../features/observability/model'
-const localTime = (value: number) => {
-  const d = new Date(value)
-  return new Date(value - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+import { AlertHighlights } from './Overview'
+import { GrafanaLink, useZoneRead, useZoneRights } from './Shared'
+import { Telemetry } from './Telemetry'
+import { MetricWidgets } from './Widgets'
+import './monitor.css'
+
+const sections = [
+  { id: 'metrics', label: 'Метрики', hint: 'Графики и PromQL', Icon: Activity },
+  { id: 'logs', label: 'Логи', hint: 'Запросы LogQL', Icon: FileText },
+  { id: 'traces', label: 'Трассировки', hint: 'Поиск по Trace ID', Icon: Route },
+  { id: 'alerts', label: 'Алерты', hint: 'Правила и подписка', Icon: Bell },
+] as const
+
+export function ProjectMonitorPage() {
+  const { projectId = '', section } = useParams()
+  return <ProjectMonitor key={projectId} projectId={projectId} section={section} />
 }
-export function ProjectObservability({ projectId }: { projectId: string }) {
-  const session = useUnit($session),
-    manage = useZoneRights(),
-    canRead = allows(session, 'observability.read', [projectId]),
-    canManageAlerts = allows(session, 'observability.alerts.manage', [projectId]),
-    canReceiveAlerts = allows(session, 'observability.alerts.receive', [projectId]),
-    root = '/projects/' + encodeURIComponent(projectId)
-  const assignment = useResource<{
-    projectId: string
-    zoneId: string | null
-    zoneName?: string
-    grafanaPublicUrl?: string | null
-  }>(canRead ? root + '/observability-zone' : null)
-  const zones = useResource<Zone[]>(manage ? '/observability/zones' : null)
-  const assign = useCommand(),
-    [zoneId, setZoneId] = useState('')
-  if (!canRead && (canManageAlerts || canReceiveAlerts))
-    return (
-      <ProjectAlerts
-        key={projectId}
-        root={root + '/observability/alerts'}
-        manage={canManageAlerts}
-        receive={canReceiveAlerts}
-      />
-    )
-  if (!canRead)
+
+function ProjectMonitor({ projectId, section }: { projectId: string; section?: string }) {
+  const session = useUnit($session)
+  const access = projectMonitorRights(session, projectId)
+  const zoneRead = useZoneRead()
+  const root = projectObservabilityPath(projectId)
+  const [search] = useSearchParams()
+  const traceId = search.get('traceId')?.trim().toLowerCase()
+  const project = useResource<Project>(
+    allows(session, 'project.read', [projectId]) ? catalogPath('projects', projectId) : null,
+  )
+  const assignment = useResource<ProjectZoneAssignment>(
+    access.read ? projectZonePath(projectId) : null,
+  )
+  const rules = useResource<AlertRule[]>(
+    !section && access.readAlerts ? root + '/alerts' : null,
+    10000,
+  )
+  const title = project.data?.name ?? projectId
+  const selected = sections.find((entry) => entry.id === section)
+  const canWidgets = allows(session, 'observability.widgets.manage', [projectId])
+  const unassigned = access.read && assignment.data?.zoneId === null
+  const hasZone = Boolean(assignment.data?.zoneId)
+  const showAlerts = section === 'alerts' && access.readAlerts && !unassigned
+  const showTelemetry =
+    access.read && hasZone && (section === 'metrics' || section === 'logs' || section === 'traces')
+  const unavailable = section && !selected && section !== 'zone'
+  const projectLabel = { id: projectId, name: title }
+
+  if (!access.readAlerts)
     return (
       <Panel>
-        <Empty>Нет права observability.read в проекте.</Empty>
+        <Empty>Нет доступа к наблюдаемости проекта.</Empty>
       </Panel>
     )
+
   return (
-    <>
-      <Panel
-        title="Зона наблюдаемости"
-        action={<GrafanaLink url={assignment.data?.grafanaPublicUrl} />}
-      >
-        <div className="form">
-          <ErrorNotice error={assignment.error} retry={assignment.reload} />
-          {assignment.loading && !assignment.data ? (
-            <Busy />
-          ) : (
-            <p>
-              {assignment.data?.zoneId
-                ? (assignment.data.zoneName ?? 'Зона назначена')
-                : 'Зона не назначена'}
-            </p>
-          )}
-          {manage && assignment.data && !assignment.data.zoneId && (
-            <form
-              className="form obs-inline-form"
-              onSubmit={async (e) => {
-                e.preventDefault()
-                await assign.run(root + '/observability-zone', { method: 'PUT', body: { zoneId } })
-              }}
-            >
-              <Field label="Зона">
-                <select required value={zoneId} onChange={(e) => setZoneId(e.target.value)}>
-                  <option value="">Выберите зону</option>
-                  {zones.data?.map((z) => (
-                    <option key={z.id} value={z.id}>
-                      {z.name}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <p className="form-hint">
-                Проект закрепляется за одной зоной. API запрещает смену зоны после назначения.
-              </p>
-              <label className="check-field">
-                <input required type="checkbox" />
-                Подтверждаю назначение зоны проекту
-              </label>
-              <ErrorNotice error={zones.error} retry={zones.reload} />
-              <ErrorNotice error={assign.error} />
-              <Submit busy={assign.busy}>Назначить зону</Submit>
-            </form>
+    <div className="obs-monitor">
+      <nav className="obs-monitor-crumbs" aria-label="Путь к наблюдаемости проекта">
+        <Link to="/observability">Наблюдаемость</Link>
+        <ChevronRight size={13} aria-hidden="true" />
+        {section ? (
+          <>
+            <Link to={root}>{title}</Link>
+            <ChevronRight size={13} aria-hidden="true" />
+            <span aria-current="page">
+              {selected?.label ?? (section === 'zone' ? 'Зона' : 'Раздел')}
+            </span>
+          </>
+        ) : (
+          <span aria-current="page">{title}</span>
+        )}
+      </nav>
+      <div className="obs-monitor-heading">
+        <div>
+          <h1>
+            {section
+              ? (selected?.label ?? (section === 'zone' ? 'Зона наблюдаемости' : 'Наблюдаемость'))
+              : title}
+          </h1>
+          {!section && assignment.data && (
+            <Link className="text-link obs-zone-label" to={root + '/zone'}>
+              <Layers size={14} aria-hidden="true" />
+              {assignment.data.zoneName ?? (hasZone ? 'Зона назначена' : 'Зона не назначена')}
+            </Link>
           )}
         </div>
-      </Panel>
-      {assignment.data?.zoneId && (
+        <div className="row-actions">
+          <GrafanaLink url={assignment.data?.grafanaPublicUrl} />
+          {allows(session, 'project.read', [projectId]) && (
+            <Link className="btn" to={catalogPath('projects', projectId)}>
+              К проекту
+            </Link>
+          )}
+        </div>
+      </div>
+      <ErrorNotice error={project.error} retry={project.reload} />
+      <ErrorNotice error={assignment.error} retry={assignment.reload} />
+      {!section && (
         <>
-          <ProjectAlerts
-            key={'alerts-' + projectId}
-            root={root + '/observability/alerts'}
-            manage={canManageAlerts}
-            receive={canReceiveAlerts}
+          <ErrorNotice error={rules.error} retry={rules.reload} />
+          <AlertHighlights
+            alerts={(rules.data ?? []).filter(isFiring).map((rule) => ({
+              rule,
+              project: projectLabel,
+              href: root + '/alerts#alert-' + rule.id,
+            }))}
+            issues={
+              (rules.data ?? []).some(hasEvaluationIssue)
+                ? [
+                    {
+                      project: projectLabel,
+                      count: rules.data!.filter(hasEvaluationIssue).length,
+                      href: root + '/alerts',
+                    },
+                  ]
+                : []
+            }
+            loading={rules.loading && !rules.data}
+            unavailable={Boolean(rules.error)}
           />
-          <MetricWidgets
-            key={projectId}
-            root={root + '/observability/widgets'}
-            manage={allows(session, 'observability.widgets.manage', [projectId])}
-          />
-          <Telemetry key={projectId} root={root + '/observability'} />
+          <nav className="obs-monitor-links" aria-label="Разделы наблюдаемости проекта">
+            {sections
+              .filter((entry) => (entry.id === 'alerts' ? access.readAlerts : access.read))
+              .map(({ id, label, hint, Icon }) => (
+                <Link key={id} to={root + '/' + id}>
+                  <Icon size={19} aria-hidden="true" />
+                  <span>
+                    <strong>{label}</strong>
+                    <small>{hint}</small>
+                  </span>
+                  <ArrowRight size={15} aria-hidden="true" />
+                </Link>
+              ))}
+          </nav>
+          {hasZone && <MetricWidgets root={root + '/widgets'} manage={false} />}
+          {unassigned && (
+            <Panel>
+              <Empty>Назначьте зону, чтобы открыть телеметрию проекта.</Empty>
+            </Panel>
+          )}
         </>
       )}
-    </>
+      {showAlerts && (
+        <ProjectAlerts
+          key={projectId}
+          root={root + '/alerts'}
+          manage={access.manageAlerts}
+          receive={access.receiveAlerts}
+        />
+      )}
+      {showTelemetry && (
+        <>
+          {section === 'metrics' && (
+            <MetricWidgets key={projectId} root={root + '/widgets'} manage={canWidgets} />
+          )}
+          <Telemetry
+            key={section + ':' + (traceId ?? '')}
+            root={root}
+            kind={section}
+            traceId={traceId}
+          />
+        </>
+      )}
+      {section === 'zone' && access.read && (
+        <ZoneAssignment
+          projectId={projectId}
+          assignment={assignment.data}
+          loading={assignment.loading && !assignment.error}
+          zoneRead={zoneRead}
+        />
+      )}
+      {(unavailable || (section && section !== 'alerts' && !access.read)) && (
+        <Panel>
+          <Empty>Раздел недоступен.</Empty>
+        </Panel>
+      )}
+      {selected && access.read && unassigned && (
+        <Panel>
+          <Empty>
+            <Link className="text-link" to={root + '/zone'}>
+              Назначить зону
+            </Link>
+            , чтобы открыть этот раздел.
+          </Empty>
+        </Panel>
+      )}
+      {selected &&
+        access.read &&
+        assignment.loading &&
+        !assignment.data &&
+        section !== 'alerts' && <Busy />}
+    </div>
   )
 }
-function Telemetry({ root }: { root: string }) {
-  const [kind, setKind] = useState('metrics'),
-    [range, setRange] = useState(false),
-    [validation, setValidation] = useState<Error | null>(null),
-    cmd = useCommand()
+
+function ZoneAssignment({
+  projectId,
+  assignment,
+  loading,
+  zoneRead,
+}: {
+  projectId: string
+  assignment?: ProjectZoneAssignment
+  loading: boolean
+  zoneRead: boolean
+}) {
+  const manage = useZoneRights()
+  const zones = useResource<Zone[]>(
+    manage && assignment?.zoneId === null ? '/observability/zones' : null,
+  )
+  const command = useCommand()
+  const [zoneId, setZoneId] = useState('')
   return (
-    <Panel title="Телеметрия проекта">
-      <div className="form">
-        <Field label="Сигнал">
-          <select
-            value={kind}
-            onChange={(e) => {
-              setKind(e.target.value)
-              cmd.reset()
-              setValidation(null)
-            }}
-          >
-            <option value="metrics">Метрики · PromQL</option>
-            <option value="logs">Логи · LogQL</option>
-            <option value="traces">Трассировка</option>
-          </select>
-        </Field>
-      </div>
-      <form
-        key={kind}
-        className="form"
-        onSubmit={async (e) => {
-          const d = formData(e)
-          setValidation(null)
-          cmd.reset()
-          try {
-            if (kind === 'traces') {
-              await cmd.run(root + '/traces/' + encodeURIComponent(d.traceId.trim().toLowerCase()))
-              return
-            }
-            let body: Record<string, unknown> = { query: d.query }
-            let endpoint = kind
-            if (kind === 'logs')
-              body = { ...body, ...logsInterval(d.start, d.end), limit: Number(d.limit) }
-            if (kind === 'metrics' && range) {
-              body = { ...body, ...metricsInterval(d.start, d.end, Number(d.step)) }
-              endpoint = 'metrics/range'
-            }
-            await cmd.run(root + '/' + endpoint, { method: 'POST', body })
-          } catch (error) {
-            setValidation(error as Error)
-          }
-        }}
-      >
-        {kind === 'traces' ? (
-          <Field label="Trace ID">
-            <input
-              required
-              name="traceId"
-              pattern="[a-fA-F0-9]{32}"
-              maxLength={32}
-              placeholder="32 шестнадцатеричных символа"
-            />
-          </Field>
-        ) : (
-          <>
-            <Field label={kind === 'metrics' ? 'PromQL' : 'LogQL'}>
-              <textarea required maxLength={4096} name="query" rows={3} spellCheck={false} />
-            </Field>
-            {kind === 'metrics' && (
-              <label className="check-field">
-                <input
-                  type="checkbox"
-                  checked={range}
-                  onChange={(e) => {
-                    setRange(e.target.checked)
-                    cmd.reset()
-                  }}
-                />
-                Запрос за период
-              </label>
+    <Panel title="Зона проекта">
+      {loading && !assignment ? (
+        <Busy />
+      ) : (
+        assignment && (
+          <div className="form">
+            {assignment.zoneId ? (
+              zoneRead ? (
+                <Link
+                  className="text-link"
+                  to={'/observability/' + encodeURIComponent(assignment.zoneId)}
+                >
+                  {assignment.zoneName ?? 'Открыть зону'} <ArrowRight size={14} />
+                </Link>
+              ) : (
+                <p>{assignment.zoneName ?? 'Зона назначена'}</p>
+              )
+            ) : (
+              <p>Зона не назначена</p>
             )}
-            {(kind === 'logs' || range) && (
-              <>
-                <div className="obs-columns">
-                  <Field label="Начало">
-                    <input
-                      required
-                      type="datetime-local"
-                      name="start"
-                      defaultValue={localTime(Date.now() - 1800000)}
-                    />
-                  </Field>
-                  <Field label="Конец">
-                    <input
-                      required
-                      type="datetime-local"
-                      name="end"
-                      defaultValue={localTime(Date.now())}
-                    />
-                  </Field>
-                </div>
-                {kind === 'logs' ? (
-                  <Field label="Лимит записей">
-                    <input
-                      name="limit"
-                      type="number"
-                      required
-                      min={1}
-                      max={100}
-                      defaultValue={50}
-                    />
-                  </Field>
-                ) : (
-                  <Field label="Шаг, секунд">
-                    <input
-                      name="step"
-                      type="number"
-                      required
-                      min={1}
-                      max={86400}
-                      defaultValue={60}
-                    />
-                  </Field>
-                )}
-              </>
+            {manage && !assignment.zoneId && (
+              <form
+                className="form obs-inline-form"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  void command.run(projectZonePath(projectId), { method: 'PUT', body: { zoneId } })
+                }}
+              >
+                <Field label="Зона">
+                  <select
+                    required
+                    value={zoneId}
+                    onChange={(event) => setZoneId(event.target.value)}
+                  >
+                    <option value="">Выберите зону</option>
+                    {zones.data?.map((zone) => (
+                      <option key={zone.id} value={zone.id}>
+                        {zone.name}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <p className="form-hint">
+                  Проект закрепляется за одной зоной. Сменить назначенную зону нельзя.
+                </p>
+                <label className="check-field">
+                  <input required type="checkbox" /> Подтверждаю назначение зоны проекту
+                </label>
+                <ErrorNotice error={zones.error} retry={zones.reload} />
+                <ErrorNotice error={command.error} />
+                <Submit busy={command.busy}>Назначить зону</Submit>
+              </form>
             )}
-          </>
-        )}
-        <ErrorNotice error={validation ?? cmd.error} />
-        <Submit busy={cmd.busy}>Выполнить запрос</Submit>
-      </form>
-      {cmd.result && <QueryResult result={cmd.result} />}
+          </div>
+        )
+      )}
     </Panel>
   )
-}
-function QueryResult({ result }: { result: any }) {
-  const data = result.data,
-    rows = data?.result
-  if (Array.isArray(rows) && !rows.length) return <Empty>Нет данных за выбранный период.</Empty>
-  if (Array.isArray(rows) && ['vector', 'matrix'].includes(data.resultType))
-    return (
-      <>
-        <Table
-          heads={['Ряд', 'Время', 'Значение']}
-          rows={rows.flatMap((row: any) =>
-            (row.values ?? [row.value])
-              .filter(Boolean)
-              .map((point: any) => [
-                JSON.stringify(row.metric ?? {}),
-                new Date(Number(point[0]) * 1000).toLocaleString('ru-RU'),
-                String(point[1]),
-              ]),
-          )}
-        />
-        <details className="padded">
-          <summary>Ответ API</summary>
-          <JsonView value={result} />
-        </details>
-      </>
-    )
-  if (Array.isArray(rows) && data.resultType === 'streams')
-    return (
-      <Table
-        heads={['Поток', 'Время', 'Сообщение']}
-        rows={rows.flatMap((row: any) =>
-          (row.values ?? []).map((point: any) => [
-            JSON.stringify(row.stream ?? {}),
-            new Date(Number(BigInt(point[0]) / 1000000n)).toLocaleString('ru-RU'),
-            <pre className="obs-log">{point[1]}</pre>,
-          ]),
-        )}
-      />
-    )
-  return <JsonView value={result} />
 }

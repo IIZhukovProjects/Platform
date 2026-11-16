@@ -1,0 +1,241 @@
+.obs-monitor-heading,
+.obs-monitor-crumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.obs-monitor-heading {
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.obs-monitor-heading h1 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.obs-monitor-crumbs {
+  margin-bottom: 11px;
+  color: #52647c;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.obs-monitor-crumbs a:hover {
+  color: var(--blue);
+}
+
+.obs-monitor-crumbs svg,
+.obs-attention-list a > svg,
+.obs-project-list a > svg,
+.obs-monitor-links a > svg {
+  flex: none;
+}
+
+.obs-monitor-crumbs [aria-current='page'] {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.obs-zone-label {
+  margin-top: 4px;
+}
+
+.obs-attention-list,
+.obs-project-list,
+.obs-log-results,
+.obs-alert-issues ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.obs-attention-list a,
+.obs-project-list li > a {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 47px;
+  padding: 9px 14px;
+}
+
+.obs-project-list li > a {
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+}
+
+.obs-project-list li > a > svg:last-child,
+.obs-attention-list li > a > svg:last-child {
+  grid-column: -2 / -1;
+}
+
+.obs-attention-list a:hover,
+.obs-project-list li > a:hover,
+.obs-monitor-links a:hover {
+  background: var(--pale);
+}
+
+.obs-project-list li + li,
+.obs-attention-list li + li,
+.obs-alert-issues {
+  border-top: 1px solid var(--line);
+}
+
+.obs-attention-list strong,
+.obs-project-list strong,
+.obs-monitor-links strong {
+  display: block;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.obs-attention-list small,
+.obs-project-list small,
+.obs-monitor-links small {
+  display: block;
+  margin-top: 3px;
+  font-size: 11px;
+  color: #52647c;
+  overflow-wrap: anywhere;
+}
+
+.obs-firing,
+.obs-alert-unavailable {
+  width: fit-content;
+  border-radius: 5px;
+  padding: 4px 6px;
+  font-size: 11px;
+}
+
+.obs-firing {
+  color: #993b35;
+  background: #fff0ef;
+}
+
+.obs-alert-unavailable {
+  color: #805b20;
+  background: #fff5e4;
+}
+
+.obs-alert-issues {
+  padding: 10px 14px;
+}
+
+.obs-alert-issues ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  margin-top: 5px;
+}
+
+.obs-alert-issues a {
+  color: #805b20;
+}
+
+.obs-alert-anchor {
+  scroll-margin-top: 80px;
+}
+
+.obs-alert-selected {
+  color: var(--blue);
+  background: var(--pale);
+  border-radius: 4px;
+  padding: 2px 4px;
+}
+
+.obs-monitor-links {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+  margin-bottom: 14px;
+}
+
+.obs-monitor-links a {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  padding: 11px 13px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+}
+
+.obs-project-list svg,
+.obs-attention-list svg,
+.obs-monitor-links svg {
+  color: #58739c;
+}
+
+.obs-monitor .chart-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  gap: 10px;
+  padding: 10px 12px 12px;
+}
+
+.obs-monitor .chart-grid > .panel {
+  min-width: 0;
+  margin: 0;
+}
+
+.obs-log-results {
+  border-top: 1px solid var(--line);
+}
+
+.obs-log-results li {
+  padding: 9px 14px;
+}
+
+.obs-log-results li + li {
+  border-top: 1px solid var(--line);
+}
+
+.obs-log-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 10px;
+  margin-bottom: 5px;
+  color: #52647c;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.obs-log-results .obs-log {
+  margin: 0 0 6px;
+  padding: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.obs-log-results summary {
+  cursor: pointer;
+  font-size: 11px;
+  color: #52647c;
+}
+
+@media (max-width: 600px) {
+  .obs-monitor .chart-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .obs-monitor-links,
+  .obs-attention-list a,
+  .obs-project-list li > a {
+    gap: 6px;
+  }
+
+  .obs-monitor-links small {
+    display: none;
+  }
+
+  .obs-attention-list code {
+    display: none;
+  }
+
+  .obs-alert-unavailable {
+    max-width: 92px;
+  }
+}

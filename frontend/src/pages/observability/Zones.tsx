@@ -40,19 +40,24 @@ export function ZonesPage() {
   const [creating, setCreating] = useState(false)
   if (!read)
     return manageAlerts ? (
-      <AlertTelegramChannel />
+      <>
+        <Link className="text-link" to="/observability">
+          К обзору
+        </Link>
+        <AlertTelegramChannel />
+      </>
     ) : (
       <Empty>Наблюдаемость доступна во вкладке проекта.</Empty>
     )
   return (
     <>
       <Heading
-        title="Наблюдаемость"
+        title="Зоны наблюдаемости"
         actions={
           <>
-            <GrafanaLink
-              url={zones.data?.find((zone) => zone.grafanaPublicUrl)?.grafanaPublicUrl}
-            />
+            <Link className="btn" to="/observability">
+              К обзору
+            </Link>
             {manage && (
               <button className="btn primary desktop-control" onClick={() => setCreating(true)}>
                 Создать зону
@@ -188,7 +193,7 @@ function ZoneCard({ id, tab }: { id: string; tab: string }) {
   const root = '/observability/' + encodeURIComponent(id)
   return (
     <>
-      <Link className="text-link" to="/observability">
+      <Link className="text-link" to="/observability/zones">
         ← Все зоны
       </Link>
       <Heading
