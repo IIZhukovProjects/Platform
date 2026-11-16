@@ -152,7 +152,7 @@ def render(spec, digest):
                             f"location = {fallback} {{",
                             "internal;",
                             "root /etc/nginx;",
-                            "default_type 'text/html; charset=utf-8';",
+                            "default_type text/html; charset utf-8;",
                             "add_header Cache-Control 'no-store' always;",
                             "add_header Content-Security-Policy \"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'\" always;",
                             "}",
