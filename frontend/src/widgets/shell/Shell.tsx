@@ -4,7 +4,6 @@ import { useUnit } from 'effector-react'
 import {
   BookOpen,
   LayoutDashboard,
-  Layers,
   FolderKanban,
   Server,
   Rocket,
@@ -25,7 +24,6 @@ const navigation = [
   { to: '/', label: 'Обзор', Icon: LayoutDashboard },
   { to: '/documentation', permission: 'documentation.read', label: 'Документация', Icon: BookOpen },
   { to: '/projects', permission: 'project.read', label: 'Проекты', Icon: FolderKanban },
-  { to: '/applications', permission: 'application.read', label: 'Приложения', Icon: Layers },
   { to: '/vps', permission: 'vps.read', label: 'Серверы', Icon: Server },
   { to: '/deployments', permission: 'application.read', label: 'Деплои', Icon: Rocket },
   { to: '/traffic', permission: 'traffic.read', label: 'Публичный прокси', Icon: Network },
@@ -86,7 +84,12 @@ export function Shell() {
             end={to === '/'}
             to={to}
             key={to}
-            className={({ isActive }) => 'nav-link ' + (isActive ? 'active' : '')}
+            className={({ isActive }) =>
+              'nav-link ' +
+              (isActive || (to === '/projects' && location.pathname.startsWith('/applications/'))
+                ? 'active'
+                : '')
+            }
           >
             <Icon />
             {label}

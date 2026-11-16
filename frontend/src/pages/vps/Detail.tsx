@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom'
 import {
   Activity,
   ChevronRight,
+  Database,
   ListChecks,
   Settings2,
   Terminal,
@@ -41,6 +42,7 @@ import {
   MetricsPage,
 } from './Sections'
 import { HostComposeProjects, HostReleaseReplicas } from './Workloads'
+import { HostDatabases } from './Databases'
 import './vps.css'
 import { OperationsList } from '../../widgets/operations/OperationsList'
 const TerminalPanel = lazy(() =>
@@ -58,6 +60,7 @@ export function VpsDetailPage() {
   const can = (permission: string) => allows(session, permission, [])
   const metrics = allows(session, 'vps.metrics.read')
   const operations = can('vps.operations.read')
+  const databases = allows(session, 'data.cluster.read')
   const terminal = can('terminal.create') && !!host?.allowedActions.includes('terminal.create')
   const settings =
     can('vps.connection.update') ||
@@ -72,6 +75,7 @@ export function VpsDetailPage() {
     operations: 'Операции',
     projects: 'Доступ проектов',
     compose: 'Compose-проекты',
+    databases: 'Базы данных и хранилища',
     terminal: 'Терминал',
     settings: 'Настройки сервера',
     detach: 'Отсоединение',
@@ -127,6 +131,11 @@ export function VpsDetailPage() {
                     Операции
                   </SectionLink>
                 )}
+                {databases && (
+                  <SectionLink to={root + '/databases'} icon={Database}>
+                    Базы данных
+                  </SectionLink>
+                )}
                 {terminal && (
                   <SectionLink to={root + '/terminal'} icon={Terminal} desktop>
                     Терминал
@@ -159,6 +168,8 @@ export function VpsDetailPage() {
             <ProjectsPage host={host} />
           ) : tab === 'compose' && operations ? (
             <HostComposeProjects host={host} root={root} manage />
+          ) : tab === 'databases' && databases ? (
+            <HostDatabases hostId={host.id} />
           ) : tab === 'settings' && settings ? (
             <ServerSettings host={host} root={root} />
           ) : tab === 'terminal' && terminal ? (

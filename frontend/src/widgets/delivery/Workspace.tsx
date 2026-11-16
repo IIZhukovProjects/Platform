@@ -179,7 +179,7 @@ function EnvironmentContent({
                   <KV label="SHA">
                     <code className="delivery-digest">{active?.commitSha ?? '—'}</code>
                   </KV>
-                  <KV label="Реплики активного релиза">{state.active.instances.length}</KV>
+                  <KV label="Реплики">{state.active.instances.length}</KV>
                   <KV label="Ревизия окружения">{state.revision}</KV>
                   <KV label="Выкладка">
                     <Link
@@ -428,7 +428,7 @@ function EnvironmentOverview({
         )}
       </Panel>
       <Panel
-        title={component ? 'Реплики · ' + component : 'Реплики активного релиза по VPS'}
+        title={component ? 'Реплики · ' + component : 'Реплики по VPS'}
         action={
           component ? (
             <Link
@@ -465,7 +465,11 @@ function EnvironmentOverview({
             </div>
           ))
         ) : (
-          <Empty>Нет реплик активного релиза</Empty>
+          <Empty>
+            {component && activeState
+              ? 'У компонента нет реплик'
+              : 'Текущая версия ещё не развёрнута'}
+          </Empty>
         )}
       </Panel>
     </>

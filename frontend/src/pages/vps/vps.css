@@ -147,3 +147,14 @@
     display: none;
   }
 }
+
+.vps-data-resources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin: 0;
+  padding: 9px 14px;
+  border-top: 1px solid var(--line);
+  list-style: none;
+  overflow-wrap: anywhere;
+}

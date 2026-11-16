@@ -2,7 +2,7 @@ import { projectDeploymentLink } from '../../entities/delivery/types'
 import { projectMonitorRights } from '../../entities/observability/access'
 import { useState } from 'react'
 import { useUnit } from 'effector-react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { FolderKanban, Plus } from 'lucide-react'
 import { $session, allows } from '../../entities/session/model'
 import type { Project, Application, Repository } from '../../entities/catalog/types'
@@ -350,76 +350,8 @@ function ProjectDetails({ projectId }: { projectId: string }) {
     </>
   )
 }
-export function ApplicationsPage() {
-  const session = useUnit($session),
-    projects = useResource<Project[]>('/projects'),
-    [params, setParams] = useSearchParams(),
-    navigate = useNavigate(),
-    [adding, setAdding] = useState(false)
-  const selected = params.get('projectId'),
-    project =
-      projects.data?.find((p) => p.id === selected) ?? (!selected ? projects.data?.[0] : undefined)
-  const root = project ? catalogPath('projects', project.id) : null,
-    apps = useResource<Application[]>(root ? root + '/applications' : null),
-    repos = useResource<Repository[]>(root ? root + '/repositories' : null, 10000)
-  return (
-    <>
-      <Heading
-        title="Приложения"
-        subtitle="Репозитории, окружения и определения сервисов"
-        actions={
-          project &&
-          allows(session, 'project.update', [project.id]) && (
-            <button className="btn primary desktop-control" onClick={() => setAdding(true)}>
-              <Plus />
-              Добавить приложение
-            </button>
-          )
-        }
-      />
-      <ErrorNotice error={projects.error} retry={projects.reload} />
-      <div className="filters">
-        <select
-          aria-label="Проект"
-          value={project?.id ?? ''}
-          onChange={(e) => {
-            setParams({ projectId: e.target.value })
-            setAdding(false)
-          }}
-        >
-          {!project && <option value="">Выберите проект</option>}
-          {(projects.data ?? []).map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
-        {project && (
-          <Link className="text-link" to={catalogPath('projects', project.id)}>
-            Открыть проект →
-          </Link>
-        )}
-      </div>
-      {adding && project && allows(session, 'project.update', [project.id]) && (
-        <ApplicationForm
-          key={project.id}
-          projectId={project.id}
-          onSaved={(app) => navigate(catalogPath('applications', app.id))}
-          onClose={() => setAdding(false)}
-          onReload={() => void apps.reload()}
-        />
-      )}
-      <ErrorNotice error={apps.error} retry={apps.reload} />
-      <ErrorNotice error={repos.error} retry={repos.reload} />
-      <Panel title={project?.name ?? 'Приложения'}>
-        {(projects.loading && !projects.data) || (apps.loading && !apps.data) ? (
-          <Busy />
-        ) : project ? (
-          <ApplicationsTable apps={apps.data ?? []} repositories={repos.data ?? []} />
-        ) : (
-          <Empty>{selected ? 'Проект не найден или недоступен.' : 'Нет доступных проектов.'}</Empty>
-        )}
-      </Panel>
-    </>
-  )
+export function ApplicationsRedirect() {
+  const [params] = useSearchParams()
+  const projectId = params.get('projectId')
+  return <Navigate to={projectId ? catalogPath('projects', projectId) : '/projects'} replace />
 }

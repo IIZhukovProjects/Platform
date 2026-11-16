@@ -14,7 +14,7 @@ import { BrowserRouter, Routes, Route, Navigate, Outlet, useLocation, Link } fro
 import { useUnit } from 'effector-react'
 import { $session, $initialized, bootstrapFx } from '../entities/session/model'
 import { Shell } from '../widgets/shell/Shell'
-import { ProjectsPage, ProjectPage, ApplicationsPage } from '../pages/catalog/Projects'
+import { ProjectsPage, ProjectPage, ApplicationsRedirect } from '../pages/catalog/Projects'
 import { SecretsPage, SecretPage, NewSecretPage } from '../pages/secrets/Secrets'
 import { DataPage, DataClusterPage } from '../pages/data/Data'
 import { NewClusterPage } from '../pages/data/ClusterSetup'
@@ -114,7 +114,7 @@ export function App() {
                 <Route path="projects" element={<ProjectsPage />} />
                 <Route path="projects/:projectId" element={<ProjectPage />} />
                 <Route path="projects/:projectId/:tab" element={<ProjectPage />} />
-                <Route path="applications" element={<ApplicationsPage />} />
+                <Route path="applications" element={<ApplicationsRedirect />} />
                 <Route path="applications/:applicationId" element={<ApplicationPage />} />
                 <Route path="applications/:applicationId/:tab" element={<ApplicationPage />} />
                 <Route path="vps" element={<VpsListPage />} />

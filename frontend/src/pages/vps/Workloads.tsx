@@ -51,6 +51,7 @@ export function HostComposeProjects({
   const stop = useCommand()
   const canStop = allows(session, 'vps.command', []) && host.allowedActions.includes('vps.command')
   const visible = projects.data?.projects.filter((project) => manage || project.containers.length)
+  if (!manage && projects.data && !visible?.length && !projects.error) return null
   return (
     <Panel
       title="Контейнеры Compose"
@@ -182,7 +183,7 @@ export function HostReleaseReplicas({ hostId }: { hostId: string }) {
     })
   })
   return (
-    <Panel title="Реплики активных релизов">
+    <Panel title="Приложения на сервере">
       {visible.map((project) => (
         <LoadHostProject key={project.id} project={project} hostId={hostId} />
       ))}
@@ -215,7 +216,7 @@ export function HostReleaseReplicas({ hostId }: { hostId: string }) {
       {loading && <Busy />}
       {unavailable && !projects.error && <Empty>Часть деплоев недоступна.</Empty>}
       {!loading && !unavailable && !groups.length && (
-        <Empty>На сервере нет реплик доступных приложений.</Empty>
+        <Empty>На этом VPS нет развёрнутых экземпляров доступных приложений.</Empty>
       )}
     </Panel>
   )
