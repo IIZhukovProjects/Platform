@@ -32,6 +32,7 @@ export interface PoolSpec {
   nodes: ProxyNode[]
   backends: Backend[]
   routes: ProxyRoute[]
+  unavailablePage?: { title: string; message: string } | null
 }
 export interface ProxyPool {
   id: string

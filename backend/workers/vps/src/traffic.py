@@ -64,6 +64,11 @@ def configuration(repository, pool, node):
         "backends": upstreams,
         "routes": [route.model_dump(exclude={"id"}) for route in pool.spec.routes],
         "certificates": certs,
+        **(
+            {"unavailablePage": pool.spec.unavailablePage.model_dump()}
+            if pool.spec.unavailablePage
+            else {}
+        ),
     }
 
 
@@ -100,7 +105,11 @@ def apply_proxy(store, job):
         payload,
         context(job, pool.revision),
         "apply-public-proxy",
-        feature="public-proxy-v1",
+        feature=(
+            "public-proxy-page-v1"
+            if request["enabled"] and pool.spec.unavailablePage
+            else "public-proxy-v1"
+        ),
     )
     repository.acknowledge(job["host_id"], job["id"], pool.revision)
     if not request["enabled"]:

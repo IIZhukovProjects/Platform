@@ -5,7 +5,7 @@ from ipaddress import IPv4Address
 from typing import Annotated, Literal
 
 from platform_backend.common.models import Model
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, StringConstraints, field_validator, model_validator
 
 Key = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,100}$")]
 Port = Annotated[int, Field(ge=1, le=65535)]
@@ -99,12 +99,22 @@ class Route(Model):
         return value
 
 
+class UnavailablePage(Model):
+    title: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)
+    ]
+    message: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)
+    ]
+
+
 class PoolSpec(Model):
     name: str = Field(min_length=1, max_length=120)
     acmeEmail: str = Field(min_length=3, max_length=254)
     nodes: list[ProxyNode] = Field(default_factory=list, max_length=32)
     backends: list[BackendPool] = Field(default_factory=list, max_length=256)
     routes: list[Route] = Field(default_factory=list, max_length=512)
+    unavailablePage: UnavailablePage | None = None
 
     @field_validator("acmeEmail")
     @classmethod

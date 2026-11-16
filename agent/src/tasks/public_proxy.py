@@ -2,9 +2,16 @@
 
 import re
 from ipaddress import IPv4Address, ip_network
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 
 class Input(BaseModel):
@@ -71,6 +78,15 @@ class Certificate(Input):
     privateKey: str = Field(max_length=65536, repr=False)
 
 
+class UnavailablePage(Input):
+    title: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)
+    ] = "Приложение временно недоступно"
+    message: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)
+    ] = "Я уже работаю над этим. Попробуйте зайти чуть позже."
+
+
 class Configuration(Input):
     poolId: str = Field(pattern=r"^edge_[a-f0-9]{32}$")
     revision: int = Field(ge=1)
@@ -81,6 +97,7 @@ class Configuration(Input):
     challengeLeader: str
     backends: list[Backend] = Field(default_factory=list, max_length=256)
     routes: list[Route] = Field(default_factory=list, max_length=512)
+    unavailablePage: UnavailablePage = Field(default_factory=UnavailablePage)
     certificates: dict[str, Certificate] = Field(default_factory=dict, max_length=512)
 
     def validate_network(self, network):

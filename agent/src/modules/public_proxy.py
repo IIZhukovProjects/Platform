@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import time
+from html import escape
 from pathlib import Path
 
 from ..tasks.public_proxy import Configuration, Route
@@ -25,7 +26,45 @@ def certificate_name(hostname):
     return "edge-" + hashlib.sha256(hostname.encode()).hexdigest()[:32]
 
 
+def unavailable_page(spec):
+    title = escape(spec.unavailablePage.title)
+    message = escape(spec.unavailablePage.message)
+    return f"""<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{title}</title>
+<style>
+:root {{ color-scheme: light dark; font-family: system-ui, sans-serif; color: #172535; background: #f4f7fb; }}
+body {{ margin: 0; padding: 28px; min-height: 100dvh; box-sizing: border-box; display: grid; place-items: center; }}
+main {{ max-width: 40rem; }}
+h1 {{ font-size: clamp(2rem, 6vw, 3.6rem); line-height: 1.08; margin: .3em 0; }}
+p {{ line-height: 1.6; color: #47566b; white-space: pre-wrap; overflow-wrap: anywhere; }}
+strong {{ color: #345bbb; font-size: .9rem; }}
+a {{ display: inline-block; color: #244caa; margin-top: 1em; }}
+@media (prefers-color-scheme: dark) {{
+  :root {{ color: #eef4ff; background: #171e2a; }}
+  p {{ color: #b7c4d7; }}
+  strong, a {{ color: #a6baff; }}
+}}
+</style>
+<main>
+<strong>HTTP 502</strong>
+<h1>{title}</h1>
+<p>{message}</p>
+<a href="/">Попробовать снова</a>
+</main>
+</html>
+"""
+
+
+def page_filename(html):
+    return "platform-unavailable-" + hashlib.sha256(html.encode()).hexdigest() + ".html"
+
+
 def render(spec, digest):
+    fallback = "/" + page_filename(unavailable_page(spec))
     lines = [
         "user nginx;",
         "worker_processes auto;",
@@ -90,22 +129,36 @@ def render(spec, digest):
                 ]
             )
         for route in sorted(routes, key=lambda r: r.pathPrefix, reverse=True):
-            lines.append(f"location ^~ {route.pathPrefix} {{")
             if not backends[route.backendPoolId].endpoints:
-                lines.append("return 503;")
+                directives = ["return 503;"]
             else:
-                lines.extend(
-                    [
-                        f"proxy_pass http://u_{route.backendPoolId};",
-                        "proxy_http_version 1.1; proxy_set_header Host $host;",
-                        "proxy_set_header X-Forwarded-For $remote_addr; proxy_set_header X-Forwarded-Proto $scheme;",
-                        "proxy_set_header Forwarded ''; proxy_set_header X-Real-IP $remote_addr; proxy_set_header X-Forwarded-Host $host; proxy_set_header X-Forwarded-Port $server_port;",
-                        "proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection $connection_upgrade;",
-                        "proxy_connect_timeout 3s; proxy_read_timeout 60s; proxy_next_upstream error timeout http_502 http_503 http_504;",
-                        "proxy_next_upstream_tries 2;",
-                    ]
-                )
-            lines.append("}")
+                directives = [
+                    f"proxy_pass http://u_{route.backendPoolId};",
+                    "proxy_http_version 1.1; proxy_set_header Host $host;",
+                    "proxy_set_header X-Forwarded-For $remote_addr; proxy_set_header X-Forwarded-Proto $scheme;",
+                    "proxy_set_header Forwarded ''; proxy_set_header X-Real-IP $remote_addr; proxy_set_header X-Forwarded-Host $host; proxy_set_header X-Forwarded-Port $server_port;",
+                    "proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection $connection_upgrade;",
+                    "proxy_connect_timeout 3s; proxy_read_timeout 60s; proxy_next_upstream error timeout http_502 http_503 http_504;",
+                    "proxy_next_upstream_tries 2;",
+                ]
+                if route.pathPrefix == "/":
+                    lines.extend(
+                        [
+                            "location = / {",
+                            "proxy_intercept_errors on;",
+                            f"error_page 502 =502 {fallback};",
+                            *directives,
+                            "}",
+                            f"location = {fallback} {{",
+                            "internal;",
+                            "root /etc/nginx;",
+                            "default_type 'text/html; charset=utf-8';",
+                            "add_header Cache-Control 'no-store' always;",
+                            "add_header Content-Security-Policy \"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'\" always;",
+                            "}",
+                        ]
+                    )
+            lines.extend([f"location ^~ {route.pathPrefix} {{", *directives, "}"])
         lines.append("}")
     lines.append("}")
     return "\n".join(lines) + "\n"
@@ -178,8 +231,12 @@ class PublicProxy:
             )
             return {"revision": spec.revision, "disabled": True}
         digest = hashlib.sha256(
-            ("status-v1:" + json.dumps(spec.model_dump(), sort_keys=True)).encode()
+            ("status-v2:" + json.dumps(spec.model_dump(), sort_keys=True)).encode()
         ).hexdigest()
+        html = unavailable_page(spec)
+        page = self.config / page_filename(html)
+        self.runtime.write(page, html)
+        os.chmod(page, 0o644)
         candidate = render(spec, digest)
         previous = (
             (self.config / "nginx.conf").read_text()
@@ -355,13 +412,25 @@ class PublicProxy:
         raise RuntimeError("Nginx did not activate the requested configuration")
 
     def counters(self, pool_id):
-        sample = self.run(
-            "docker", "exec", self.name(pool_id), "wget", "-qO-",
-            "http://127.0.0.1:18081/status", timeout=3,
-        ).decode().splitlines()
+        sample = (
+            self.run(
+                "docker",
+                "exec",
+                self.name(pool_id),
+                "wget",
+                "-qO-",
+                "http://127.0.0.1:18081/status",
+                timeout=3,
+            )
+            .decode()
+            .splitlines()
+        )
         if len(sample) != 4 or not sample[0].startswith("Active connections:"):
             raise ValueError("Invalid proxy status counters")
-        return {"activeConnections": int(sample[0].split()[-1]), "requests": int(sample[2].split()[2])}
+        return {
+            "activeConnections": int(sample[0].split()[-1]),
+            "requests": int(sample[2].split()[2]),
+        }
 
     def certificate(self, payload):
         current = self.current()

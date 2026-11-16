@@ -7,6 +7,10 @@ import type { Project, Application, Environment, Service } from '../../entities/
 import { useResource } from '../../shared/api/model'
 import { Field, Panel, ErrorNotice, Submit, useCommand } from '../../shared/ui'
 
+const defaultPage = {
+  title: 'Приложение временно недоступно',
+  message: 'Я уже работаю над этим. Попробуйте зайти чуть позже.',
+}
 const key = () => crypto.randomUUID().replaceAll('-', '')
 const blank: PoolSpec = {
   name: '',
@@ -77,6 +81,44 @@ export function PoolEditor({
             onChange={(e) => patch({ acmeEmail: e.target.value })}
           />
         </Field>
+        <h3>Страница ошибки 502</h3>
+        <p className="subtitle">
+          Показывается при открытии главной страницы домена, если сервис вернул 502.
+        </p>
+        <label className="check-field">
+          <input
+            type="checkbox"
+            checked={Boolean(spec.unavailablePage)}
+            onChange={(e) => patch({ unavailablePage: e.target.checked ? defaultPage : null })}
+          />
+          Задать текст для этого пула
+        </label>
+        {spec.unavailablePage && (
+          <>
+            <Field label="Заголовок">
+              <input
+                data-field-path="spec.unavailablePage.title"
+                required
+                maxLength={120}
+                value={spec.unavailablePage.title}
+                onChange={(e) =>
+                  patch({ unavailablePage: { ...spec.unavailablePage!, title: e.target.value } })
+                }
+              />
+            </Field>
+            <Field label="Сообщение">
+              <textarea
+                data-field-path="spec.unavailablePage.message"
+                required
+                maxLength={1000}
+                value={spec.unavailablePage.message}
+                onChange={(e) =>
+                  patch({ unavailablePage: { ...spec.unavailablePage!, message: e.target.value } })
+                }
+              />
+            </Field>
+          </>
+        )}
         <h3>Публичные узлы</h3>
         <p className="subtitle">
           Укажите адрес внешнего интерфейса VPS. Он должен отличаться от адреса приватного ingress.

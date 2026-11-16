@@ -596,6 +596,7 @@ def install_data_routes(app, auth, settings):
             "version": 1,
             "features": [
                 "public-proxy-v1",
+                "public-proxy-page-v1",
                 "delivery-v1",
                 "delivery-rolling-v1",
                 "bundles",

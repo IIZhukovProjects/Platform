@@ -127,3 +127,24 @@ def test_public_status_requires_platform_auth_and_does_not_create_proxy(tmp_path
         response = client.get(url, headers={"Authorization": "Bearer " + token})
         assert response.status_code == 200 and response.json()["state"] == "absent"
         assert not (tmp_path / "data-runtime" / "instances" / ("edge-" + POOL)).exists()
+
+
+def test_pool_502_page_uses_exact_root_location_and_escapes_text():
+    from agent.src.modules.public_proxy import page_filename, unavailable_page
+
+    cfg = spec(
+        unavailablePage={"title": "Наш пул", "message": '<script>alert("x")</script>'}
+    )
+    page = unavailable_page(cfg)
+    assert "Наш пул" in page and "&lt;script&gt;" in page
+    assert "<script>" not in page
+    text = render(cfg, "digest")
+    fallback = "/" + page_filename(page)
+    assert (
+        f"location = / {{\nproxy_intercept_errors on;\nerror_page 502 =502 {fallback};"
+        in text
+    )
+    assert f"location = {fallback} {{\ninternal;" in text
+    prefix = text.split("location ^~ / {")[-1]
+    assert "error_page" not in prefix
+    assert page_filename(page) != page_filename(unavailable_page(spec()))
