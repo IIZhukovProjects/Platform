@@ -1,3 +1,5 @@
+import { $session, allows } from '../../entities/session/model'
+import { useUnit } from 'effector-react'
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import type { Zone, Placement, Deployment, Collector } from '../../entities/observability/types'
@@ -27,13 +29,21 @@ import {
   OperationState,
 } from './Shared'
 import { ZoneBackups } from './ZoneBackups'
+import { AlertTelegramChannel } from './Alerts'
 export function ZonesPage() {
+  const session = useUnit($session)
+  const manageAlerts = allows(session, 'observability.alerts.channels.manage', [])
   const manage = useZoneRights(),
     read = useZoneRead(),
     zones = useResource<Zone[]>(read ? '/observability/zones' : null, 3000),
     navigate = useNavigate()
   const [creating, setCreating] = useState(false)
-  if (!read) return <Empty>Наблюдаемость доступна во вкладке проекта.</Empty>
+  if (!read)
+    return manageAlerts ? (
+      <AlertTelegramChannel />
+    ) : (
+      <Empty>Наблюдаемость доступна во вкладке проекта.</Empty>
+    )
   return (
     <>
       <Heading
@@ -67,6 +77,7 @@ export function ZonesPage() {
           />
         )}
       </Panel>
+      {manageAlerts && <AlertTelegramChannel />}
       {manage && creating && (
         <CreateZone
           onClose={() => setCreating(false)}

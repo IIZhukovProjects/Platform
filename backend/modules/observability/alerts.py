@@ -1,0 +1,143 @@
+"""Project alert rules, self-subscription and private Telegram chat onboarding."""
+
+import re
+import secrets
+import time
+from urllib.parse import quote
+
+from platform_backend.common.errors import DomainError
+from platform_backend.infrastructure.telegram_alerts import TelegramError
+from platform_backend.modules.identity.passwords import token_hash
+
+MANAGE = "observability.alerts.manage"
+RECEIVE = "observability.alerts.receive"
+CHANNELS = "observability.alerts.channels.manage"
+TOKEN = re.compile(r"[1-9][0-9]{0,19}:[A-Za-z0-9_-]{20,120}")
+BOT_NAME = re.compile(r"[a-zA-Z0-9_]{5,32}")
+
+
+class AlertService:
+    def __init__(self, repository, zones, store, bot):
+        self.repository, self.zones, self.store, self.bot = (
+            repository,
+            zones,
+            store,
+            bot,
+        )
+
+    def project_zone(self, project):
+        with self.zones.projects.transaction() as records:
+            return records.observability_zone(project)
+
+    def listing(self, actor, project):
+        if not any(
+            actor.allows(action, [project])
+            for action in ("observability.read", MANAGE, RECEIVE)
+        ):
+            actor.require("observability.read", [project])
+        self.project_zone(project)
+        return self.repository.list_rules(project)
+
+    def save(self, actor, project, definition, **revision):
+        actor.require(MANAGE, [project])
+        if not self.project_zone(project):
+            raise DomainError(
+                "conflict", "Assign an observability zone before configuring alerts"
+            )
+        if len(definition.query.encode()) > 4096:
+            raise DomainError("invalid_input", "PromQL query exceeds 4096 bytes")
+        return self.repository.save_rule(project, definition, time.time(), **revision)
+
+    def delete(self, actor, project, identity, revision):
+        actor.require(MANAGE, [project])
+        self.repository.delete_rule(project, identity, revision)
+
+    @staticmethod
+    def account(actor):
+        if not actor.session_id:
+            raise DomainError("forbidden", "A signed-in user account is required")
+        return actor.user_id
+
+    def subscription(self, actor, project, enabled=None):
+        actor.require(RECEIVE, [project])
+        user = self.account(actor)
+        self.project_zone(project)
+        connection = self.chat(actor)
+        if enabled is True and not connection["connected"]:
+            raise DomainError(
+                "conflict", "Connect Telegram in your Platform profile first"
+            )
+        if enabled is not None:
+            self.repository.subscribe(project, user, enabled)
+        return {
+            **connection,
+            "subscribed": self.repository.has_subscription(project, user),
+        }
+
+    def channel(self, actor):
+        actor.require(CHANNELS)
+        row = self.repository.telegram()
+        return {
+            "enabled": bool(row and row["enabled"]),
+            "botUsername": row["username"] if row else None,
+            "error": row["error"] if row and row["enabled"] else None,
+        }
+
+    def configure_channel(self, actor, token):
+        actor.require(CHANNELS)
+        if not TOKEN.fullmatch(token):
+            raise DomainError("invalid_input", "Invalid Telegram bot token format")
+        try:
+            info = self.bot.identity(token)
+        except TelegramError as exc:
+            if exc.code == "invalid-token":
+                raise DomainError(
+                    "invalid_input", "Telegram rejected the bot token"
+                ) from None
+            raise DomainError(
+                "upstream_unavailable", "Could not verify the Telegram bot"
+            ) from None
+        if (
+            not isinstance(info, dict)
+            or info.get("is_bot") is not True
+            or str(info.get("id")) != token.partition(":")[0]
+            or not BOT_NAME.fullmatch(info.get("username") or "")
+        ):
+            raise DomainError(
+                "invalid_input", "Telegram did not return a valid bot identity"
+            )
+        self.repository.save_telegram(
+            str(info["id"]), info["username"], self.store.encrypt({"token": token})
+        )
+        return self.channel(actor)
+
+    def disable_channel(self, actor):
+        actor.require(CHANNELS)
+        self.repository.disable_telegram()
+
+    def chat(self, actor):
+        user = self.account(actor)
+        row = self.repository.telegram()
+        active = bool(row and row["enabled"])
+        return {
+            "available": active,
+            "botUsername": row["username"] if active else None,
+            "connected": active
+            and self.repository.telegram_chat(user, row["bot_id"]) is not None,
+        }
+
+    def link(self, actor):
+        user = self.account(actor)
+        row = self.repository.telegram()
+        if row is None or not row["enabled"]:
+            raise DomainError("unavailable", "Telegram alerts are not configured")
+        raw = secrets.token_urlsafe(24)
+        expires = time.time() + 600
+        self.repository.new_link(user, row["bot_id"], token_hash(raw), expires)
+        return {
+            "url": f"https://t.me/{quote(row['username'], safe='')}?start={raw}",
+            "expiresAt": expires,
+        }
+
+    def unlink(self, actor):
+        self.repository.unlink(self.account(actor))

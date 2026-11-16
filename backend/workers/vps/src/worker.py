@@ -189,11 +189,21 @@ def main():
     for name in (signal.SIGINT, signal.SIGTERM):
         signal.signal(name, lambda *_: stop.set())
 
+    from platform_backend.modules.observability.alert_worker import AlertWorker
     from platform_backend.modules.observability.backup_schedule import BackupSchedules
     from platform_backend.modules.observability.journal_backups import JournalBackups
     from platform_backend.modules.observability.repository import ZoneRepository
 
     schedules = BackupSchedules(JournalBackups(ZoneRepository(store)))
+    from platform_backend.modules.observability.zones import ZoneService
+    from platform_backend.modules.projects.repository import ProjectRepository
+
+    zones = ZoneService(
+        ZoneRepository(store), ProjectRepository(store.engine), store.host, store.get_job, store.decrypt,
+    )
+    alerts = AlertWorker(store, zones)
+    alert_thread = threading.Thread(target=alerts.run, args=(stop,), daemon=True)
+    alert_thread.start()
 
     def observations():
         next_dns_check = 0
@@ -240,6 +250,7 @@ def main():
         stop.set()
         observer.join(timeout=5)
         journal_worker.join(timeout=5)
+        alert_thread.join(timeout=8)
         resolver.close()
         stop_worker_tracing(tracing)
         store.engine.dispose()

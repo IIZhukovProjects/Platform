@@ -17,6 +17,7 @@ import {
 } from '../../shared/ui'
 import { GrafanaLink, useZoneRights } from './Shared'
 import { MetricWidgets } from './Widgets'
+import { ProjectAlerts } from './Alerts'
 import { logsInterval, metricsInterval } from '../../features/observability/model'
 const localTime = (value: number) => {
   const d = new Date(value)
@@ -26,6 +27,8 @@ export function ProjectObservability({ projectId }: { projectId: string }) {
   const session = useUnit($session),
     manage = useZoneRights(),
     canRead = allows(session, 'observability.read', [projectId]),
+    canManageAlerts = allows(session, 'observability.alerts.manage', [projectId]),
+    canReceiveAlerts = allows(session, 'observability.alerts.receive', [projectId]),
     root = '/projects/' + encodeURIComponent(projectId)
   const assignment = useResource<{
     projectId: string
@@ -36,6 +39,15 @@ export function ProjectObservability({ projectId }: { projectId: string }) {
   const zones = useResource<Zone[]>(manage ? '/observability/zones' : null)
   const assign = useCommand(),
     [zoneId, setZoneId] = useState('')
+  if (!canRead && (canManageAlerts || canReceiveAlerts))
+    return (
+      <ProjectAlerts
+        key={projectId}
+        root={root + '/observability/alerts'}
+        manage={canManageAlerts}
+        receive={canReceiveAlerts}
+      />
+    )
   if (!canRead)
     return (
       <Panel>
@@ -93,6 +105,12 @@ export function ProjectObservability({ projectId }: { projectId: string }) {
       </Panel>
       {assignment.data?.zoneId && (
         <>
+          <ProjectAlerts
+            key={'alerts-' + projectId}
+            root={root + '/observability/alerts'}
+            manage={canManageAlerts}
+            receive={canReceiveAlerts}
+          />
           <MetricWidgets
             key={projectId}
             root={root + '/observability/widgets'}

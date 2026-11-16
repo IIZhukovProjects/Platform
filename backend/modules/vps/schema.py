@@ -35,6 +35,7 @@ def initialize(engine):
         import_module("platform_backend.modules.observability.repository")
 
         import_module("platform_backend.modules.observability.backup_schedule")
+        import_module("platform_backend.modules.observability.alert_repository")
         import_module("platform_backend.modules.traffic.repository")
         import_module("platform_backend.modules.documentation.repository")
         import_module("platform_backend.modules.dynamic_config.repository")
@@ -45,8 +46,12 @@ def initialize(engine):
         existing = set(connection.execute(select(versions.c.version)).scalars())
         if not existing:
             metadata.create_all(connection)
-        for version in range(1, 26):
+        for version in range(1, 27):
             if version not in existing:
+                if version == 26:
+                    from platform_backend.modules.observability.alert_repository import TABLES as alert_tables
+
+                    metadata.create_all(connection, tables=alert_tables)
                 if version == 25:
                     from platform_backend.modules.identity.oidc import TABLES as oidc_tables
 

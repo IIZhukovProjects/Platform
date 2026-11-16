@@ -95,6 +95,7 @@ IDENTITY_PREFIXES = (
     "/invitations",
     "/identity/audit-events",
     "/observability/zones",
+    "/observability/alert-channels",
     # Catalog services perform project ownership checks; middleware still handles auth/CSRF.
     "/data-placement-plans",
     "/data-infra-jobs",

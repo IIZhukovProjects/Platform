@@ -1,0 +1,81 @@
+"""Telegram Bot API adapter using a fixed HTTPS origin and bounded responses."""
+
+import json
+from http.client import HTTPException, HTTPSConnection
+
+MAX_RESPONSE = 1024 * 1024
+
+
+class TelegramError(Exception):
+    def __init__(self, code, *, retry_after=0, retryable=False):
+        super().__init__(code)
+        self.code, self.retry_after, self.retryable = code, retry_after, retryable
+
+
+class TelegramBot:
+    def request(self, token, method, values):
+        # Avoid logging the Bot API URL, which contains the credential.
+        connection = HTTPSConnection("api.telegram.org", timeout=6)
+        try:
+            connection.request(
+                "POST",
+                f"/bot{token}/{method}",
+                json.dumps(values),
+                {
+                    "Content-Type": "application/json",
+                },
+            )
+            response = connection.getresponse()
+            status = response.status
+            raw = response.read(MAX_RESPONSE + 1)
+            if len(raw) > MAX_RESPONSE:
+                raise TelegramError("response-too-large", retryable=True)
+            value = json.loads(raw)
+        except (OSError, HTTPException, ValueError):
+            raise TelegramError("telegram-unavailable", retryable=True) from None
+        finally:
+            connection.close()
+        if isinstance(value, dict) and status == 200 and value.get("ok") is True:
+            return value.get("result")
+        if status == 429:
+            parameters = value.get("parameters", {}) if isinstance(value, dict) else {}
+            delay = (
+                parameters.get("retry_after", 30)
+                if isinstance(parameters, dict)
+                else 30
+            )
+            raise TelegramError(
+                "rate-limited",
+                retry_after=delay if type(delay) is int else 30,
+                retryable=True,
+            )
+        codes = {401: "invalid-token", 403: "chat-forbidden", 409: "polling-conflict"}
+        raise TelegramError(
+            codes.get(status, "telegram-rejected"), retryable=status >= 500
+        )
+
+    def identity(self, token):
+        return self.request(token, "getMe", {})
+
+    def updates(self, token, offset):
+        return self.request(
+            token,
+            "getUpdates",
+            {
+                "offset": offset,
+                "limit": 20,
+                "timeout": 0,
+                "allowed_updates": ["message"],
+            },
+        )
+
+    def send(self, token, chat, text):
+        self.request(
+            token,
+            "sendMessage",
+            {
+                "chat_id": chat,
+                "text": text,
+                "link_preview_options": {"is_disabled": True},
+            },
+        )

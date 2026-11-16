@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { $session, signedOut, bootstrapFx } from '../../entities/session/model'
 import { useResource } from '../../shared/api/model'
 import type { Session } from '../../shared/api/types'
+import { AlertTelegramProfile } from '../observability/Alerts'
 import {
   Heading,
   Panel,
@@ -155,6 +156,7 @@ export function ProfilePage() {
         )}
         <CommandFeedback command={cmd} />
       </Panel>
+      <AlertTelegramProfile />
       <Panel title="Telegram">
         <KV label="Профиль">{session.user.telegram?.username ?? 'Не привязан'}</KV>
         {!session.integrations?.telegramEnabled ? (

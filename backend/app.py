@@ -43,6 +43,7 @@ def create_app(
     observability_client_factory=None,
     documentation_provider=None, documentation_storage=None, documentation_oidc=None,
     tracing=None,
+    alert_telegram_bot=None,
 ):
     settings = settings or (store.config if store is not None else Settings.load())
     database = store or Store(config=settings)
@@ -97,6 +98,16 @@ def create_app(
         database.get_job, database.decrypt,
     )
     app.state.observability_workloads = WorkloadService(observability)
+    from .api.observability.alerts import create_router as alerts_router
+    from .infrastructure.telegram_alerts import TelegramBot
+    from .modules.observability.alert_repository import AlertRepository
+    from .modules.observability.alerts import AlertService
+
+    app.state.alerts = AlertService(
+        AlertRepository(database.engine), observability, database,
+        alert_telegram_bot or TelegramBot(),
+    )
+    app.router.routes.extend(alerts_router(app.state.alerts).routes)
     app.router.routes.extend(
         observability_router(
             observability, query_client_factory=observability_client_factory

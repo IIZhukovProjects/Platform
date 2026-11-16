@@ -23,10 +23,12 @@ PROJECT_ACTIONS = {
     "secret.read",
     "secret.reveal",
     "observability.read", "observability.widgets.manage",
+    "observability.alerts.manage", "observability.alerts.receive",
 }
 PLATFORM_ACTIONS = {
     "application.delivery.configure",
     "traffic.read", "traffic.manage",
+    "observability.alerts.channels.manage",
     "observability.zone.manage",
     "observability.zone.read",
     "data.infra.cancel",
