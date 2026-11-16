@@ -43,6 +43,7 @@ import { RestoreForm } from './Restore'
 import { DataBrowser } from './Browser'
 import { clusterUrl, DataBreadcrumb, resourceUrl } from './Navigation'
 import { ClusterJobs, Warnings } from './Shared'
+import { ClusterSetup } from './ClusterSetup'
 
 export function DataPage() {
   const session = useUnit($session),
@@ -53,12 +54,19 @@ export function DataPage() {
         title="Данные"
         subtitle="Кластеры и резервные копии"
         actions={
-          (allows(session, 'data.backup-target.read', []) ||
-            allows(session, 'data.backup-target.manage', [])) && (
-            <Link className="btn" to="/data/targets">
-              Назначения бэкапов
-            </Link>
-          )
+          <>
+            {(allows(session, 'data.backup-target.read', []) ||
+              allows(session, 'data.backup-target.manage', [])) && (
+              <Link className="btn" to="/data/targets">
+                Назначения бэкапов
+              </Link>
+            )}
+            {allows(session, 'data.cluster.create', []) && (
+              <Link className="btn primary desktop-control" to="/data/new">
+                Создать кластер
+              </Link>
+            )}
+          </>
         }
       />
       <ErrorNotice error={resource.error} retry={resource.reload} />
@@ -95,7 +103,7 @@ export function DataClusterPage() {
 function ClusterCard({ id, tab }: { id: string; tab: string }) {
   const session = useUnit($session),
     path = dataPath('data-clusters', id),
-    resource = useResource<DataCluster>(path)
+    resource = useResource<DataCluster>(path, 5000)
   const canTargets =
     allows(session, 'data.backup-target.read', []) ||
     allows(session, 'data.backup-target.manage', [])
@@ -150,6 +158,12 @@ function ClusterCard({ id, tab }: { id: string; tab: string }) {
         actions={<Status value={cluster.phase} />}
       />
       <ErrorNotice error={resource.error} retry={resource.reload} />
+      {!tab &&
+        cluster.management === 'managed' &&
+        ['draft', 'failed', 'stopped'].includes(cluster.phase) &&
+        allows(session, 'data.cluster.manage', []) && (
+          <ClusterSetup cluster={cluster} targets={targets.data ?? []} />
+        )}
       {!overviewKind && (
         <Tabs
           items={[

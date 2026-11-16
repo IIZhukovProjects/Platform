@@ -1,9 +1,18 @@
 import { $session, allows } from '../../entities/session/model'
 import { useUnit } from 'effector-react'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import type { Zone, Placement, Deployment, Collector } from '../../entities/observability/types'
+import { Archive, ChevronRight, Radio } from 'lucide-react'
+import type {
+  Zone,
+  Placement,
+  Deployment,
+  Collector,
+  BackupSchedule,
+  Site,
+} from '../../entities/observability/types'
 import { zonePath, siteLabel } from '../../entities/observability/types'
+import { type Vps, type Envelope, values } from '../../shared/api/types'
 import { useResource } from '../../shared/api/model'
 import {
   Heading,
@@ -15,19 +24,12 @@ import {
   ErrorNotice,
   Field,
   Submit,
-  Tabs,
+  date,
   KV,
   formData,
   useCommand,
 } from '../../shared/ui'
-import {
-  useReadyHosts,
-  useZoneRights,
-  useZoneRead,
-  GrafanaLink,
-  PlacementFields,
-  OperationState,
-} from './Shared'
+import { useZoneRights, useZoneRead, GrafanaLink, PlacementFields, OperationState } from './Shared'
 import { ZoneBackups } from './ZoneBackups'
 import { AlertTelegramChannel } from './Alerts'
 export function ZonesPage() {
@@ -169,14 +171,19 @@ export function ZonePage() {
   const { zoneId = '', tab = '' } = useParams()
   return <ZoneCard key={zoneId + '/' + tab} id={zoneId} tab={tab} />
 }
+const zoneSections: Record<string, string> = {
+  collectors: 'Сборщики',
+  backups: 'Бэкапы и восстановление',
+}
+const installationIssues = ['failed', 'needs_attention', 'cancelled', 'outcome-unknown']
+const retryableInstallation = ['failed', 'needs_attention', 'cancelled']
+
 function ZoneCard({ id, tab }: { id: string; tab: string }) {
-  const manage = useZoneRights(),
-    read = useZoneRead(),
-    zones = useResource<Zone[]>(read ? '/observability/zones' : null, 3000),
-    zone = zones.data?.find((z) => z.id === id)
-  const deployments = useResource<Deployment[]>(read ? zonePath(id) + '/deployments' : null, 2000),
-    cmd = useCommand(),
-    hosts = useReadyHosts(read)
+  const manage = useZoneRights()
+  const read = useZoneRead()
+  const zones = useResource<Zone[]>(read ? '/observability/zones' : null, 3000)
+  const zone = zones.data?.find((z) => z.id === id)
+  const deployments = useResource<Deployment[]>(zone ? zonePath(id) + '/deployments' : null, 2000)
   if (!read)
     return (
       <Panel>
@@ -187,120 +194,243 @@ function ZoneCard({ id, tab }: { id: string; tab: string }) {
     return (
       <>
         <ErrorNotice error={zones.error} retry={zones.reload} />
-        {zones.loading ? <Busy /> : <Empty>Зона не найдена.</Empty>}
+        {zones.loading ? <Busy /> : !zones.error && <Empty>Зона не найдена.</Empty>}
       </>
     )
   const root = '/observability/' + encodeURIComponent(id)
   return (
-    <>
-      <Link className="text-link" to="/observability/zones">
-        ← Все зоны
-      </Link>
-      <Heading
-        title={zone.name}
-        actions={
+    <div className="obs-zone">
+      <nav className="obs-monitor-crumbs" aria-label="Путь к зоне">
+        <Link to="/observability">Наблюдаемость</Link>
+        <ChevronRight size={13} aria-hidden="true" />
+        <Link to="/observability/zones">Зоны</Link>
+        {tab && (
           <>
-            <Status value={zone.status} />
-            <GrafanaLink url={zone.grafanaPublicUrl} />
+            <ChevronRight size={13} aria-hidden="true" />
+            <Link to={root}>{zone.name}</Link>
           </>
+        )}
+      </nav>
+      <Heading
+        title={tab ? (zoneSections[tab] ?? 'Раздел не найден') : zone.name}
+        actions={
+          !tab && (
+            <>
+              <Status value={zone.status} />
+              <GrafanaLink url={zone.grafanaPublicUrl} />
+            </>
+          )
         }
       />
-      <Tabs
-        items={[
-          [root, 'Площадки'],
-          [root + '/collectors', 'Сборщики'],
-          [root + '/backups', 'Бэкапы'],
-        ]}
-      />
       <ErrorNotice error={zones.error} retry={zones.reload} />
-      {!tab && (
-        <>
-          <ErrorNotice error={deployments.error} retry={deployments.reload} />
-          {deployments.loading && !deployments.data ? (
-            <Busy />
-          ) : deployments.data?.length ? (
-            deployments.data.map((d) => (
-              <DeploymentCard
-                key={d.site}
-                zone={zone}
-                deployment={d}
-                manage={manage}
-                hostName={hosts.hosts.find((host) => host.id === d.vpsId)?.name ?? d.vpsId}
-              />
-            ))
-          ) : (
-            <Panel>
-              <div className="form">
-                <Empty>Установка ещё не запущена.</Empty>
-                {manage && (
-                  <button
-                    className="btn desktop-control"
-                    disabled={cmd.busy}
-                    onClick={() =>
-                      void cmd.run(zonePath(id) + '/deployments', {
-                        method: 'POST',
-                      })
-                    }
-                  >
-                    Запустить установку
-                  </button>
-                )}
-                <ErrorNotice error={cmd.error} />
-              </div>
-            </Panel>
-          )}
-        </>
-      )}
+      <ErrorNotice error={deployments.error} retry={deployments.reload} />
+      {!tab && <ZoneOverview zone={zone} root={root} deployments={deployments} manage={manage} />}
       {tab === 'collectors' && (
         <Collectors zone={zone} deployments={deployments.data ?? []} manage={manage} />
       )}
       {tab === 'backups' && (
         <ZoneBackups zone={zone} deployments={deployments.data ?? []} manage={manage} />
       )}
-      {tab && !['collectors', 'backups'].includes(tab) && <Empty>Раздел не найден.</Empty>}
+    </div>
+  )
+}
+
+function useZoneHosts() {
+  const session = useUnit($session)
+  return useResource<Envelope<Vps>>(allows(session, 'vps.read') ? '/vps' : null)
+}
+
+function ZoneOverview({
+  zone,
+  root,
+  deployments,
+  manage,
+}: {
+  zone: Zone
+  root: string
+  deployments: ReturnType<typeof useResource<Deployment[]>>
+  manage: boolean
+}) {
+  const path = zonePath(zone.id)
+  const collectors = useResource<Collector[]>(path + '/collectors', 3000)
+  const schedule = useResource<BackupSchedule | null>(path + '/journal-backup-schedule', 3000)
+  const hosts = values(useZoneHosts().data, 'vps')
+  const install = useCommand()
+  const placements: { site: Site; placement: Placement }[] = [
+    { site: 'primary', placement: zone.primary },
+  ]
+  if (zone.recovery) placements.push({ site: 'recovery', placement: zone.recovery })
+  const failed = collectors.data?.filter((c) => installationIssues.includes(c.status)).length ?? 0
+  const backup = schedule.data
+  return (
+    <>
+      <Panel title="Площадки">
+        {!deployments.data ? (
+          deployments.loading && <Busy />
+        ) : (
+          <ul className="obs-zone-sites">
+            {placements.map(({ site, placement }) => (
+              <SiteRow
+                key={site}
+                site={site}
+                zoneId={zone.id}
+                placement={placement}
+                deployment={deployments.data?.find((d) => d.site === site)}
+                hostName={
+                  hosts.find((host) => host.id === placement.vpsId)?.name ?? placement.vpsId
+                }
+                manage={manage}
+              />
+            ))}
+          </ul>
+        )}
+        {manage && deployments.data?.length === 0 && (
+          <div className="obs-zone-install">
+            <button
+              className="btn desktop-control"
+              disabled={install.busy}
+              onClick={() => void install.run(path + '/deployments', { method: 'POST' })}
+            >
+              Запустить установку
+            </button>
+            <ErrorNotice error={install.error} />
+          </div>
+        )}
+      </Panel>
+      <Panel title="Обслуживание">
+        <ZoneSection
+          to={root + '/collectors'}
+          icon={<Radio size={17} />}
+          title={zoneSections.collectors}
+        >
+          {collectors.error
+            ? 'Статусы VPS-сборщиков недоступны'
+            : !collectors.data
+              ? 'Загрузка…'
+              : collectors.data.length === 0
+                ? 'Нет отдельных VPS-сборщиков'
+                : `VPS-сборщики: включено ${collectors.data.filter((c) => c.enabled).length} из ${collectors.data.length}`}
+          {!collectors.error && failed > 0 && (
+            <small className="obs-zone-warning">Требуют внимания: {failed}</small>
+          )}
+        </ZoneSection>
+        <ZoneSection
+          to={root + '/backups'}
+          icon={<Archive size={17} />}
+          title={zoneSections.backups}
+          status={
+            !schedule.error && backup?.lastSnapshotAt ? (
+              <Status value={backup.freshness} />
+            ) : undefined
+          }
+        >
+          {schedule.error
+            ? 'Расписание журнала недоступно'
+            : schedule.data === undefined
+              ? 'Загрузка…'
+              : backup?.lastSnapshotAt
+                ? `Последний автоматический снимок журнала · ${date(backup.lastSnapshotAt)}`
+                : 'Автоматических снимков журнала пока нет'}
+          {!schedule.error && backup && (
+            <small>
+              {backup.enabled
+                ? backup.nextAttemptAt && `Следующая попытка · ${date(backup.nextAttemptAt)}`
+                : 'Автоматические копии отключены'}
+            </small>
+          )}
+          {!schedule.error && backup?.lastSchedulingError && (
+            <small className="obs-zone-warning">{backup.lastSchedulingError}</small>
+          )}
+          {!schedule.error &&
+            !backup?.lastSchedulingError &&
+            installationIssues.includes(backup?.operationStatus ?? '') && (
+              <small className="obs-zone-warning">
+                Последняя задача копирования требует внимания
+              </small>
+            )}
+        </ZoneSection>
+      </Panel>
     </>
   )
 }
-function DeploymentCard({
-  zone,
-  deployment: d,
-  manage,
-  hostName,
+
+function ZoneSection({
+  to,
+  icon,
+  title,
+  status,
+  children,
 }: {
-  zone: Zone
-  deployment: Deployment
-  manage: boolean
+  to: string
+  icon: ReactNode
+  title: string
+  status?: ReactNode
+  children: ReactNode
+}) {
+  return (
+    <Link className="obs-zone-section" to={to}>
+      <span className="obs-zone-icon" aria-hidden="true">
+        {icon}
+      </span>
+      <span className="obs-zone-summary">
+        <strong>{title}</strong>
+        <span>{children}</span>
+      </span>
+      {status}
+      <ChevronRight size={15} aria-hidden="true" />
+    </Link>
+  )
+}
+
+function SiteRow({
+  site,
+  zoneId,
+  placement,
+  deployment,
+  hostName,
+  manage,
+}: {
+  site: Site
+  zoneId: string
+  placement: Placement
+  deployment?: Deployment
   hostName: string
+  manage: boolean
 }) {
   const cmd = useCommand()
+  const failed = deployment && installationIssues.includes(deployment.status)
   return (
-    <Panel title={siteLabel(d.site) + ' площадка'} action={<Status value={d.status} />}>
-      <KV label="VPS">{hostName}</KV>
-      <details className="padded">
-        <summary>Сведения о площадке</summary>
-        <KV label="Домен отказа">
-          {(d.site === 'primary' ? zone.primary : zone.recovery)?.failureDomain}
-        </KV>
-        {d.dnsName && <KV label="Внутренний DNS">{d.dnsName}</KV>}
-        <OperationState id={d.operationId} />
-      </details>
-      {manage && ['failed', 'needs_attention', 'cancelled'].includes(d.status) && (
-        <div className="padded">
+    <li className="obs-zone-site">
+      <div className="obs-zone-site-row">
+        <div className="obs-zone-summary">
+          <strong>{hostName}</strong>
+          <span>
+            {siteLabel(site)} площадка · {placement.failureDomain}
+          </span>
+        </div>
+        <Status value={deployment?.status ?? 'pending'} />
+        {manage && deployment && retryableInstallation.includes(deployment.status) && (
           <button
-            className="btn"
+            className="btn desktop-control"
             disabled={cmd.busy}
             onClick={() =>
-              void cmd.run(zonePath(zone.id) + '/deployments/' + d.site + '/retry', {
-                method: 'POST',
-              })
+              void cmd.run(zonePath(zoneId) + '/deployments/' + site + '/retry', { method: 'POST' })
             }
           >
             Повторить установку
           </button>
-          <ErrorNotice error={cmd.error} />
-        </div>
+        )}
+      </div>
+      {deployment && failed && <OperationState id={deployment.operationId} inlineError />}
+      {deployment && (
+        <details className="obs-zone-site-details">
+          <summary>Сведения о площадке</summary>
+          {deployment.dnsName && <KV label="Внутренний DNS">{deployment.dnsName}</KV>}
+          {!failed && <OperationState id={deployment.operationId} />}
+        </details>
       )}
-    </Panel>
+      <ErrorNotice error={cmd.error} />
+    </li>
   )
 }
 function Collectors({
@@ -313,7 +443,8 @@ function Collectors({
   manage: boolean
 }) {
   const query = useResource<Collector[]>(zonePath(zone.id) + '/collectors', 2000),
-    hosts = useReadyHosts(),
+    hostsQuery = useZoneHosts(),
+    hosts = values(hostsQuery.data, 'vps'),
     cmd = useCommand(),
     [vpsId, setVpsId] = useState('')
   const siteHosts = [zone.primary.vpsId, ...(zone.recovery ? [zone.recovery.vpsId] : [])]
@@ -324,13 +455,12 @@ function Collectors({
           heads={['Площадка', 'VPS', 'Состояние']}
           rows={deployments.map((d) => [
             siteLabel(d.site),
-            hosts.hosts.find((h) => h.id === d.vpsId)?.name ?? d.vpsId,
+            hosts.find((h) => h.id === d.vpsId)?.name ?? d.vpsId,
             <Status value={d.status} />,
           ])}
         />
         <p className="form-hint padded">
-          Устанавливаются вместе с площадкой. Обновление и повтор установки доступны на вкладке
-          площадок.
+          Устанавливаются вместе с площадкой. Повтор установки доступен в карточке зоны.
         </p>
       </Panel>
       <Panel title="Самостоятельные VPS-сборщики">
@@ -341,7 +471,7 @@ function Collectors({
           <Table
             heads={['VPS', 'Сбор', 'Статус', ...(manage ? [''] : [])]}
             rows={(query.data ?? []).map((c) => [
-              hosts.hosts.find((h) => h.id === c.vpsId)?.name ?? c.vpsId,
+              hosts.find((h) => h.id === c.vpsId)?.name ?? c.vpsId,
               c.enabled ? 'Включён' : 'Отключён',
               <>
                 <Status value={c.status} />
@@ -384,7 +514,8 @@ function Collectors({
             <Field label="Подключить VPS">
               <select required value={vpsId} onChange={(e) => setVpsId(e.target.value)}>
                 <option value="">Выберите VPS</option>
-                {hosts.hosts
+                {hosts
+                  .filter((v) => v.preparationState === 'ready' && !!v.addresses.privateIpv4)
                   .filter(
                     (v) => !siteHosts.includes(v.id) && !query.data?.some((c) => c.vpsId === v.id),
                   )
@@ -395,7 +526,7 @@ function Collectors({
                   ))}
               </select>
             </Field>
-            <ErrorNotice error={hosts.error} retry={hosts.reload} />
+            <ErrorNotice error={hostsQuery.error} retry={hostsQuery.reload} />
             <Submit busy={cmd.busy}>Включить сборщик</Submit>
           </form>
         )}

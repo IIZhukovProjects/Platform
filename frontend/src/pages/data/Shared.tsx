@@ -55,6 +55,7 @@ export function InfraReceipt({ initial }: { initial: InfrastructureJob }) {
         <strong>
           {(
             {
+              apply: 'Установка кластера',
               backup: 'Создание бэкапа',
               restore: 'Восстановление',
               'copy-backup': 'Копирование',

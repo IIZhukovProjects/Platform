@@ -14,7 +14,7 @@ import {
 import { $session, allows } from '../../entities/session/model'
 import { $responses, loadFx, useResource } from '../../shared/api/model'
 import { Busy, Empty, ErrorNotice, Panel } from '../../shared/ui'
-import { useZoneRead } from './Shared'
+import { useZoneRead, useZoneRights } from './Shared'
 import './monitor.css'
 
 type ProjectLabel = Pick<Project, 'id' | 'name'>
@@ -86,6 +86,7 @@ export function AlertHighlights({
 export function ObservabilityOverview() {
   const session = useUnit($session)
   const zoneRead = useZoneRead()
+  const manageZones = useZoneRights()
   const manageChannels = allows(session, 'observability.alerts.channels.manage', [])
   const projects = useResource<Project[]>(allows(session, 'project.read') ? '/projects' : null)
   const cache = useUnit($responses)
@@ -135,7 +136,8 @@ export function ObservabilityOverview() {
         <h1>Наблюдаемость</h1>
         {(zoneRead || manageChannels) && (
           <Link className="btn" to="/observability/zones">
-            <Layers size={16} aria-hidden="true" /> {zoneRead ? 'Зоны' : 'Настройки уведомлений'}
+            <Layers size={16} aria-hidden="true" />
+            {manageZones ? 'Настройка зон' : zoneRead ? 'Зоны' : 'Настройки уведомлений'}
           </Link>
         )}
       </div>

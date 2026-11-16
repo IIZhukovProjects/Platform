@@ -24,12 +24,14 @@ export function TargetChoices({
   onChange,
   exclude = [],
   optional = false,
+  optionalHint = 'Можно завершить восстановление без настройки будущих бэкапов.',
 }: {
   targets: BackupTarget[]
   value: string[]
   onChange: (ids: string[]) => void
   exclude?: string[]
   optional?: boolean
+  optionalHint?: string
 }) {
   return (
     <fieldset className="backup-choices">
@@ -67,11 +69,7 @@ export function TargetChoices({
           </label>
         ))}
       {!value.length && (
-        <p className="form-hint">
-          {optional
-            ? 'Можно завершить восстановление без настройки будущих бэкапов.'
-            : 'Выберите хотя бы одно назначение.'}
-        </p>
+        <p className="form-hint">{optional ? optionalHint : 'Выберите хотя бы одно назначение.'}</p>
       )}
     </fieldset>
   )

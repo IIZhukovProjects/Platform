@@ -83,7 +83,7 @@ export function PlacementFields({
     </fieldset>
   )
 }
-export function OperationState({ id }: { id: string }) {
+export function OperationState({ id, inlineError }: { id: string; inlineError?: boolean }) {
   const session = useUnit($session)
   if (!allows(session, 'vps.operations.read'))
     return (
@@ -92,9 +92,9 @@ export function OperationState({ id }: { id: string }) {
         <small className="secondary">Подробности требуют vps.operations.read.</small>
       </div>
     )
-  return <ReadableOperation id={id} />
+  return <ReadableOperation id={id} inlineError={inlineError} />
 }
-function ReadableOperation({ id }: { id: string }) {
+function ReadableOperation({ id, inlineError }: { id: string; inlineError?: boolean }) {
   const query = useOperation(id)
   return (
     <div className="obs-operation">
@@ -103,7 +103,14 @@ function ReadableOperation({ id }: { id: string }) {
       </Link>
       {query.op && <Status value={query.op.status} />}
       <ErrorNotice error={query.error} retry={query.reload} />
-      {query.op?.error && <ErrorNotice error={new Error(query.op.error.message)} />}
+      {query.op?.error &&
+        (inlineError ? (
+          <p className="text-red" role="status">
+            {query.op.error.message}
+          </p>
+        ) : (
+          <ErrorNotice error={new Error(query.op.error.message)} />
+        ))}
     </div>
   )
 }

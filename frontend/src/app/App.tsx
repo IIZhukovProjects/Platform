@@ -17,6 +17,7 @@ import { Shell } from '../widgets/shell/Shell'
 import { ProjectsPage, ProjectPage, ApplicationsPage } from '../pages/catalog/Projects'
 import { SecretsPage, SecretPage, NewSecretPage } from '../pages/secrets/Secrets'
 import { DataPage, DataClusterPage } from '../pages/data/Data'
+import { NewClusterPage } from '../pages/data/ClusterSetup'
 import { DataResourcePage } from '../pages/data/ResourcePage'
 import { TargetsPage } from '../pages/data/Targets'
 import { ZonesPage, ZonePage } from '../pages/observability/Zones'
@@ -153,6 +154,7 @@ export function App() {
                 <Route path="observability/:zoneId" element={<ZonePage />} />
                 <Route path="observability/:zoneId/:tab" element={<ZonePage />} />
                 <Route path="data" element={<DataPage />} />
+                <Route path="data/new" element={<NewClusterPage />} />
                 <Route path="data/targets" element={<TargetsPage />} />
                 <Route path="data/:id" element={<DataClusterPage />} />
                 <Route path="data/:id/:tab" element={<DataClusterPage />} />
