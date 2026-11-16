@@ -17,10 +17,11 @@ import type {
   BackupTarget,
   BackupPolicy,
   BackupArtifact,
+  InfrastructureJob,
 } from '../../entities/data/types'
 import { dataPath } from '../../entities/data/types'
-import { canRestore, deletingLastCopy } from '../../features/backups/model'
-import { useResource } from '../../shared/api/model'
+import { $backupJobs, canRestore, deletingLastCopy, jobActive } from '../../features/backups/model'
+import { $responses, useResource } from '../../shared/api/model'
 import {
   Heading,
   Empty,
@@ -42,12 +43,20 @@ import { TargetChoices, TargetForm } from './Targets'
 import { RestoreForm } from './Restore'
 import { DataBrowser } from './Browser'
 import { clusterUrl, DataBreadcrumb, resourceUrl } from './Navigation'
-import { ClusterJobs, Warnings } from './Shared'
+import { ClusterJobs, InfraReceipt, Warnings } from './Shared'
 import { ClusterSetup } from './ClusterSetup'
+import { DeactivateCluster } from './DeactivateCluster'
 
 export function DataPage() {
   const session = useUnit($session),
     resource = useResource<DataCluster[]>('/data-clusters')
+  const [selected, setSelected] = useState<DataCluster | null>(null)
+  const [jobs, responses] = useUnit([$backupJobs, $responses])
+  const canDeactivate = allows(session, 'data.cluster.delete', [])
+  const deactivations = canDeactivate ? jobs.filter((job) => job.action === 'decommission') : []
+  const clusters = (resource.data ?? []).filter((cluster) => cluster.phase !== 'archived')
+  const hasActions =
+    canDeactivate && clusters.some((c) => c.allowedActions.includes('data.cluster.delete'))
   return (
     <>
       <Heading
@@ -75,12 +84,24 @@ export function DataPage() {
           <Busy />
         ) : (
           <Table
-            heads={['Кластер', 'Тип', 'Профиль', 'Статус', 'Управление']}
-            rows={(resource.data ?? [])
-              .filter((c) => c.phase !== 'archived')
-              .map((c) => [
+            heads={[
+              'Кластер',
+              'Тип',
+              'Профиль',
+              'Статус',
+              'Управление',
+              ...(hasActions ? [''] : []),
+            ]}
+            rows={clusters.map((c) => {
+              const job = deactivations.find((j) => j.clusterId === c.id)
+              const latest =
+                job &&
+                (responses[dataPath('data-infra-jobs', job.id)]?.data as
+                  InfrastructureJob | undefined)
+              const status = latest?.status ?? job?.status
+              return [
                 <>
-                  <Link className="text-link" to={'/data/' + encodeURIComponent(c.id)}>
+                  <Link className="text-link" to={clusterUrl(c.id)}>
                     {c.name}
                   </Link>
                   <span className="secondary">{c.description}</span>
@@ -89,10 +110,44 @@ export function DataPage() {
                 c.profile,
                 <Status value={c.phase} />,
                 c.management === 'managed' ? 'Платформа' : 'Внешний',
-              ])}
+                ...(hasActions
+                  ? [
+                      c.allowedActions.includes('data.cluster.delete') && (
+                        <button
+                          type="button"
+                          className="btn desktop-control"
+                          disabled={Boolean(
+                            status && (jobActive(status) || status === 'outcome-unknown'),
+                          )}
+                          onClick={() => setSelected(c)}
+                        >
+                          {status && jobActive(status) ? 'Деактивация…' : 'Деактивировать'}
+                        </button>
+                      ),
+                    ]
+                  : []),
+              ]
+            })}
           />
         )}
       </Panel>
+      {deactivations.length > 0 && (
+        <Panel title="Задачи деактивации">
+          {deactivations.map((job) => (
+            <InfraReceipt key={job.id} initial={job} />
+          ))}
+        </Panel>
+      )}
+      {canDeactivate && selected && (
+        <DeactivateCluster
+          cluster={selected}
+          onClose={() => setSelected(null)}
+          onRefresh={() => {
+            setSelected(null)
+            void resource.reload()
+          }}
+        />
+      )}
     </>
   )
 }

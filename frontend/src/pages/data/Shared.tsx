@@ -56,6 +56,7 @@ export function InfraReceipt({ initial }: { initial: InfrastructureJob }) {
           {(
             {
               apply: 'Установка кластера',
+              decommission: 'Деактивация кластера',
               backup: 'Создание бэкапа',
               restore: 'Восстановление',
               'copy-backup': 'Копирование',
@@ -65,9 +66,19 @@ export function InfraReceipt({ initial }: { initial: InfrastructureJob }) {
         </strong>
         <Status value={job.status} />
       </div>
+      {job.action === 'decommission' && (
+        <KV label="Кластер">{cluster.data?.name ?? job.clusterId}</KV>
+      )}
       <KV label="ID">{job.id}</KV>
       <KV label="Запрошена">{date(job.requestedAt)}</KV>
-      {job.error && <ErrorNotice error={new Error(job.error)} />}
+      {job.error &&
+        (job.action === 'decommission' ? (
+          <p className="text-red" role="alert">
+            {job.error}
+          </p>
+        ) : (
+          <ErrorNotice error={new Error(job.error)} />
+        ))}
       <ErrorNotice error={resource.error} retry={resource.reload} />
       {job.status === 'outcome-unknown' && (
         <p className="form-hint">
