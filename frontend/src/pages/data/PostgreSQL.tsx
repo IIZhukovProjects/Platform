@@ -1,7 +1,20 @@
-import { useEffect, useState } from 'react'
-import type { DataResource } from '../../entities/data/types'
-import { Empty, Field, JsonView, Panel, Submit, formData } from '../../shared/ui'
-import { Grid, JobState, json, useJob, type Result } from './BrowserShared'
+import {
+  ArrowLeft,
+  List,
+  PanelRightOpen,
+  Plus,
+  RefreshCw,
+  Search,
+  Table2,
+  Terminal,
+  X,
+} from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Link, Navigate, useSearchParams } from 'react-router-dom'
+import type { DataCluster, DataResource } from '../../entities/data/types'
+import { Empty, Field, Panel, Submit, formData } from '../../shared/ui'
+import { Grid, JobState, json, render, useJob, type Result } from './BrowserShared'
+import { clusterUrl, DataBreadcrumb, resourceUrl } from './Navigation'
 
 type TableName = { schema: string; name: string }
 const delimited = (name: string) => '"' + name.replaceAll('"', '""') + '"'
@@ -10,145 +23,237 @@ const tableQuery = (table?: TableName) =>
     ? `SELECT * FROM ${delimited(table.schema)}.${delimited(table.name)}\nLIMIT 100;`
     : 'SELECT 1;'
 
-export function PostgreSQL({ resource }: { resource: DataResource }) {
-  const schema = useJob(resource, 1000)
-  const loadSchema = schema.run
-  const [table, setTable] = useState<TableName>()
-  const [filter, setFilter] = useState('')
-  const [tab, setTab] = useState<'rows' | 'sql'>('rows')
+const tableSearch = ({ schema, name }: TableName) =>
+  '?' + new URLSearchParams({ schema, table: name })
+
+export function PostgreSQL({
+  cluster,
+  resource,
+  view,
+}: {
+  cluster: DataCluster
+  resource: DataResource
+  view?: string
+}) {
+  const [params] = useSearchParams()
+  const schema = params.get('schema')
+  const name = params.get('table')
+  const table = schema && name ? { schema, name } : undefined
+  const root = resourceUrl(cluster.id, resource.id)
+  const tableUrl = table && root + '/table' + tableSearch(table)
   const canRead = resource.allowedActions.includes('data.content.read')
   const canQuery = resource.allowedActions.includes('data.sql.read')
   const canExecute = resource.allowedActions.includes('data.sql.write')
-  const showSql = !canRead || tab === 'sql'
-  useEffect(() => {
-    if (canRead) void loadSchema('introspections', { tablesOnly: true })
-  }, [canRead, loadSchema])
-  const tables = new Map<string, TableName>()
-  for (const [name, label] of schema.data?.rows ?? []) {
-    const entry = { schema: String(name), name: String(label) }
-    tables.set(JSON.stringify(entry), entry)
-  }
-  const visible = Array.from(tables.entries()).filter(([, entry]) =>
-    `${entry.schema}.${entry.name}`.toLocaleLowerCase().includes(filter.toLocaleLowerCase()),
-  )
+  const canSql = canQuery || canExecute
+  const sql = view === 'sql'
+  const detail = view === 'table'
+  const label = table && table.schema + '.' + table.name
+
+  if (!view && !canRead && canSql) return <Navigate to={root + '/sql'} replace />
+
   return (
-    <div className={canRead ? 'database-workspace' : undefined}>
-      {canRead && (
-        <Panel
-          title="Таблицы"
-          action={
-            <button
-              type="button"
-              className="btn"
-              disabled={schema.busy}
-              onClick={() => void loadSchema('introspections', { tablesOnly: true })}
-            >
-              Обновить
-            </button>
-          }
-        >
-          <div className="database-table-picker padded">
-            <input
-              aria-label="Фильтр таблиц"
-              placeholder="Поиск по таблицам"
-              value={filter}
-              onChange={(event) => setFilter(event.target.value)}
-            />
-            <JobState job={schema} />
-            {schema.data && !visible.length && (
-              <Empty>{filter ? 'Таблицы не найдены' : 'Нет доступных таблиц'}</Empty>
-            )}
-            {visible.length > 0 && (
-              <ul className="database-table-list" aria-label="Таблицы PostgreSQL">
-                {visible.map(([id, entry]) => (
-                  <li key={id}>
-                    <button
-                      type="button"
-                      aria-pressed={table?.schema === entry.schema && table?.name === entry.name}
-                      onClick={() => {
-                        setTable(entry)
-                        setTab('rows')
-                      }}
-                    >
-                      <span>{entry.name}</span>
-                      <small>{entry.schema}</small>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {schema.data?.truncated && <small>Показаны первые 1 000 таблиц.</small>}
-          </div>
-        </Panel>
-      )}
-      <div className="database-result">
-        {canRead && (canQuery || canExecute) && (
-          <div className="tabs" role="group" aria-label="Режим просмотра PostgreSQL">
-            <button
-              type="button"
-              aria-pressed={!showSql}
-              className={'tab' + (showSql ? '' : ' active')}
-              onClick={() => setTab('rows')}
-            >
-              Строки таблицы
-            </button>
-            <button
-              type="button"
-              aria-pressed={showSql}
-              className={'tab' + (showSql ? ' active' : '')}
-              onClick={() => setTab('sql')}
-            >
-              SQL
-            </button>
-          </div>
-        )}
-        <div hidden={showSql}>
-          {table ? (
-            <TableRows key={JSON.stringify(table)} resource={resource} table={table} />
-          ) : (
-            <Panel>
-              <Empty>Выберите таблицу для просмотра строк.</Empty>
-            </Panel>
-          )}
-        </div>
-        {(canQuery || canExecute) && (
-          <div hidden={!showSql}>
+    <div className="postgres-page">
+      <DataBreadcrumb
+        items={[
+          { label: 'Данные', to: '/data' },
+          { label: cluster.name, to: clusterUrl(cluster.id) },
+          { label: resource.name, to: view ? root : undefined },
+          ...(sql ? [{ label: 'SQL' }] : detail ? [{ label: label ?? 'Таблица' }] : []),
+        ]}
+      />
+      {sql ? (
+        canSql ? (
+          <>
+            <div className="postgres-titlebar">
+              <h1>SQL</h1>
+              {canRead && (
+                <Link className="btn" to={tableUrl || root} title={label}>
+                  <ArrowLeft size={15} /> {label ? 'К таблице' : 'Таблицы'}
+                </Link>
+              )}
+            </div>
             <SQLConsole
+              key={table && tableSearch(table)}
               resource={resource}
               table={table}
               canQuery={canQuery}
               canExecute={canExecute}
             />
+          </>
+        ) : (
+          <Empty>Нет доступа к SQL в этой базе.</Empty>
+        )
+      ) : !canRead ? (
+        <Empty>Нет доступа к просмотру таблиц.</Empty>
+      ) : view && (!detail || !table) ? (
+        <Panel>
+          <Empty>
+            <Link to={root}>Перейти к списку таблиц</Link>
+          </Empty>
+        </Panel>
+      ) : (
+        <>
+          <div className="postgres-titlebar">
+            <h1>{label ?? resource.name}</h1>
+            <div className="row-actions">
+              {table && (
+                <Link className="btn postgres-mobile-tables" to={root}>
+                  <List size={15} /> Таблицы
+                </Link>
+              )}
+              {canSql && (
+                <Link className="btn" to={root + '/sql' + (table ? tableSearch(table) : '')}>
+                  <Terminal size={15} /> SQL
+                </Link>
+              )}
+            </div>
           </div>
-        )}
-      </div>
+          <div className={table ? 'database-workspace' : undefined}>
+            <div className={table ? 'postgres-sidebar' : undefined}>
+              <TableList resource={resource} root={root} active={table} />
+            </div>
+            {table && (
+              <TableRows
+                key={tableSearch(table)}
+                resource={resource}
+                table={table}
+                canSql={canSql}
+              />
+            )}
+          </div>
+        </>
+      )}
     </div>
   )
 }
 
-function TableRows({ resource, table }: { resource: DataResource; table: TableName }) {
+function TableList({
+  resource,
+  root,
+  active,
+}: {
+  resource: DataResource
+  root: string
+  active?: TableName
+}) {
+  const schema = useJob(resource, 1000)
+  const load = schema.run
+  const [filter, setFilter] = useState('')
+  useEffect(() => {
+    void load('introspections', { tablesOnly: true })
+  }, [load])
+  const groups = new Map<string, Set<string>>()
+  for (const [value, label] of schema.data?.rows ?? []) {
+    const namespace = String(value)
+    const name = String(label)
+    if (!`${namespace}.${name}`.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()))
+      continue
+    if (!groups.has(namespace)) groups.set(namespace, new Set())
+    groups.get(namespace)?.add(name)
+  }
+  return (
+    <Panel
+      title="Таблицы"
+      className="postgres-catalog"
+      action={
+        <button
+          type="button"
+          className="btn postgres-icon-button"
+          aria-label="Обновить список таблиц"
+          title="Обновить список таблиц"
+          disabled={schema.busy}
+          onClick={() => void load('introspections', { tablesOnly: true })}
+        >
+          <RefreshCw size={15} />
+        </button>
+      }
+    >
+      <div className="postgres-search">
+        <Search size={15} aria-hidden="true" />
+        <input
+          type="search"
+          aria-label="Поиск по таблицам"
+          placeholder="Поиск по таблицам"
+          value={filter}
+          onChange={(event) => setFilter(event.target.value)}
+        />
+      </div>
+      <JobState job={schema} />
+      {schema.data && !groups.size && (
+        <Empty>{filter ? 'Таблицы не найдены' : 'Нет доступных таблиц'}</Empty>
+      )}
+      {groups.size > 0 && (
+        <div className="postgres-table-list" aria-label="Таблицы PostgreSQL">
+          {Array.from(groups, ([namespace, names]) => (
+            <div className="postgres-schema" key={namespace}>
+              <h3>{namespace}</h3>
+              <ul>
+                {Array.from(names, (name) => (
+                  <li key={name}>
+                    <Link
+                      to={root + '/table' + tableSearch({ schema: namespace, name })}
+                      aria-current={
+                        active?.schema === namespace && active.name === name ? 'page' : undefined
+                      }
+                    >
+                      <Table2 size={15} aria-hidden="true" /> <span>{name}</span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      )}
+      {schema.data?.truncated && (
+        <p className="postgres-list-note">Показаны первые 1 000 таблиц.</p>
+      )}
+    </Panel>
+  )
+}
+
+function TableRows({
+  resource,
+  table,
+  canSql,
+}: {
+  resource: DataResource
+  table: TableName
+  canSql: boolean
+}) {
   const rows = useJob(resource)
   const mutate = useJob(resource)
   const resetMutation = mutate.reset
   const load = rows.run
-  const [selected, setSelected] = useState<unknown[]>()
+  const [record, setRecord] = useState<{ values: unknown[]; index: number } | 'new'>()
+  const [editing, setEditing] = useState(false)
+  const [operation, setOperation] = useState('update')
   const [cursors, setCursors] = useState<NonNullable<Result['nextKey']>[]>([])
   const { schema: schemaName, name: tableName } = table
   const canWrite = resource.allowedActions.includes('data.content.write')
   const canDelete = canWrite && resource.allowedActions.includes('data.content.delete')
   const displayed = rows.busy ? undefined : rows.data
+  const dialog = useRef<HTMLDialogElement>(null)
   const limit = 100
   useEffect(() => {
     void load('rows', { schema: schemaName, table: tableName, limit })
   }, [load, schemaName, tableName])
+  useEffect(() => {
+    if (record && dialog.current && !dialog.current.open) dialog.current.showModal()
+  }, [record])
   const openPage = (page: typeof cursors) => {
-    setSelected(undefined)
     setCursors(page)
-    void load('rows', { schema: schemaName, table: tableName, limit, after: page.at(-1) ?? null })
+    void load('rows', {
+      schema: schemaName,
+      table: tableName,
+      limit,
+      after: page.at(-1) ?? null,
+    })
   }
   const refresh = mutate.status === 'succeeded' && !mutate.busy
   useEffect(() => {
     if (!refresh) return
+    dialog.current?.close()
     resetMutation()
     void load('rows', {
       schema: schemaName,
@@ -157,122 +262,225 @@ function TableRows({ resource, table }: { resource: DataResource; table: TableNa
       after: cursors.at(-1) ?? null,
     })
   }, [refresh, load, schemaName, tableName, cursors, resetMutation])
+  const isNew = record === 'new'
+  const values = record && record !== 'new' ? record.values : undefined
+  const canEditRecord = canWrite && (isNew || Boolean(displayed?.editable && values))
+  const hasPages = cursors.length > 0 || Boolean(displayed?.nextKey)
   return (
-    <Panel
-      title={schemaName + '.' + tableName}
-      action={
-        <button
-          className="btn"
-          type="button"
-          disabled={rows.busy}
-          onClick={() => openPage(cursors)}
-        >
-          Обновить строки
-        </button>
-      }
-    >
-      <div className="padded">
-        <JobState job={rows} />
-      </div>
-      {displayed && (
-        <Grid
-          data={displayed}
-          action={
-            canWrite && displayed.editable
-              ? (row) => (
-                  <button type="button" className="btn" onClick={() => setSelected(row)}>
-                    Изменить
-                  </button>
-                )
-              : undefined
-          }
-        />
-      )}
-      {displayed && (cursors.length > 0 || displayed.nextKey || displayed.truncated) && (
-        <div className="padded row-actions">
-          {cursors.length > 0 && (
-            <button type="button" className="btn" onClick={() => openPage(cursors.slice(0, -1))}>
-              Назад
-            </button>
-          )}
-          {displayed.nextKey ? (
+    <div className="postgres-result">
+      <Panel
+        title="Строки"
+        className="postgres-rows"
+        action={
+          <div className="row-actions">
+            {canWrite && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setOperation('insert')
+                  setEditing(true)
+                  setRecord('new')
+                }}
+              >
+                <Plus size={15} /> Добавить строку
+              </button>
+            )}
             <button
+              className="btn postgres-icon-button"
               type="button"
-              className="btn"
-              onClick={() => openPage([...cursors, displayed.nextKey!])}
+              aria-label="Обновить строки"
+              title="Обновить строки"
+              disabled={rows.busy}
+              onClick={() => openPage(cursors)}
             >
-              Далее
+              <RefreshCw size={15} />
             </button>
-          ) : (
-            displayed.truncated && (
-              <small>Показана часть строк. Для другой выборки используйте SQL.</small>
-            )
-          )}
-        </div>
-      )}
-      {canWrite && (
-        <form
-          key={JSON.stringify(selected)}
-          className="form"
-          onSubmit={async (event) => {
-            const form = event.currentTarget
-            const data = formData(event)
-            const meta =
-              displayed && selected
-                ? Object.fromEntries(displayed.columns.map(({ name }, i) => [name, selected[i]]))
-                : {}
-            const key =
-              displayed && selected
-                ? Object.fromEntries(displayed.primaryKey.map((name) => [name, meta[name]]))
-                : undefined
-            const operation = data.operation
-            if (operation === 'delete' && !window.confirm('Удалить выбранную строку?')) return
-            const values =
-              operation === 'delete'
-                ? {}
-                : json(form.elements.namedItem('values') as HTMLTextAreaElement, 'object')
-            if (values === undefined) return
-            if (
-              await mutate.run('row-mutations', {
-                schema: schemaName,
-                table: tableName,
-                changes: [{ operation, values, key, expected: selected ? meta : {} }],
-              })
-            )
-              setSelected(undefined)
+          </div>
+        }
+      >
+        <JobState job={rows} />
+        {displayed && (
+          <Grid
+            data={displayed}
+            compact
+            action={(values, index) => (
+              <button
+                type="button"
+                className="btn postgres-icon-button"
+                title="Открыть запись"
+                aria-label={`Открыть запись ${cursors.length * limit + index + 1}`}
+                onClick={() => {
+                  setOperation('update')
+                  setEditing(false)
+                  setRecord({ values, index })
+                }}
+              >
+                <PanelRightOpen size={15} />
+              </button>
+            )}
+          />
+        )}
+        {displayed && (
+          <div className="postgres-row-footer">
+            <span>Строк на странице: {displayed.rows.length}</span>
+            {hasPages && (
+              <div className="row-actions">
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!cursors.length}
+                  onClick={() => openPage(cursors.slice(0, -1))}
+                >
+                  Назад
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!displayed.nextKey}
+                  onClick={() => {
+                    if (displayed.nextKey) openPage([...cursors, displayed.nextKey])
+                  }}
+                >
+                  Далее
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+        {displayed?.truncated && !displayed.nextKey && (
+          <p className="postgres-list-note">
+            Показана часть строк.
+            {canSql && ' Для другой выборки используйте SQL.'}
+          </p>
+        )}
+      </Panel>
+      {record && (
+        <dialog
+          className="postgres-record"
+          ref={dialog}
+          aria-labelledby="postgres-record-title"
+          onCancel={(event) => {
+            if (mutate.busy) event.preventDefault()
+          }}
+          onClose={() => {
+            setRecord(undefined)
+            resetMutation()
           }}
         >
-          {selected && displayed && (
-            <JsonView
-              value={Object.fromEntries(
-                displayed!.columns.map(({ name }, i) => [name, selected[i]]),
-              )}
-            />
+          <div className="postgres-record-header">
+            <div>
+              <h2 id="postgres-record-title">
+                {isNew ? 'Новая строка' : `Запись ${cursors.length * limit + record.index + 1}`}
+              </h2>
+              <span>
+                {schemaName}.{tableName}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn postgres-icon-button"
+              aria-label="Закрыть запись"
+              disabled={mutate.busy}
+              onClick={() => dialog.current?.close()}
+            >
+              <X size={17} />
+            </button>
+          </div>
+          {values && displayed && (
+            <dl className="postgres-record-fields">
+              {displayed.columns.map(({ name }, index) => (
+                <div key={index}>
+                  <dt>{name}</dt>
+                  <dd>
+                    {values[index] == null ? (
+                      <span className="secondary">NULL</span>
+                    ) : (
+                      <pre>
+                        {typeof values[index] === 'object'
+                          ? JSON.stringify(values[index], null, 2)
+                          : render(values[index])}
+                      </pre>
+                    )}
+                  </dd>
+                </div>
+              ))}
+            </dl>
           )}
-          <Field label="Действие">
-            <select name="operation" defaultValue={selected ? 'update' : 'insert'}>
-              {selected ? (
-                <>
-                  <option value="update">Изменить строку</option>
-                  {canDelete && <option value="delete">Удалить строку</option>}
-                </>
-              ) : (
-                <option value="insert">Добавить строку</option>
-              )}
-            </select>
-          </Field>
-          <Field label="Значения (JSON)" hint="Укажите только изменяемые столбцы.">
-            <textarea
-              name="values"
-              defaultValue="{}"
-              onInput={(event) => event.currentTarget.setCustomValidity('')}
-            />
-          </Field>
-          <Submit busy={mutate.busy}>Применить к таблице</Submit>
-          <JobState job={mutate} />
-        </form>
+          {canEditRecord &&
+            (editing ? (
+              <form
+                className="form postgres-record-form"
+                onSubmit={(event) => {
+                  const form = event.currentTarget
+                  event.preventDefault()
+                  const meta =
+                    values && displayed
+                      ? Object.fromEntries(
+                          displayed.columns.map(({ name }, i) => [name, values[i]]),
+                        )
+                      : {}
+                  const key =
+                    values && displayed
+                      ? Object.fromEntries(displayed.primaryKey.map((name) => [name, meta[name]]))
+                      : undefined
+                  if (
+                    operation === 'delete' &&
+                    (!canDelete || !window.confirm('Удалить выбранную строку?'))
+                  )
+                    return
+                  const changes =
+                    operation === 'delete'
+                      ? {}
+                      : json(form.elements.namedItem('values') as HTMLTextAreaElement, 'object')
+                  if (changes === undefined) return
+                  void mutate.run('row-mutations', {
+                    schema: schemaName,
+                    table: tableName,
+                    changes: [{ operation, values: changes, key, expected: meta }],
+                  })
+                }}
+              >
+                {!isNew && canDelete && (
+                  <Field label="Действие">
+                    <select
+                      value={operation}
+                      disabled={mutate.busy}
+                      onChange={(event) => setOperation(event.target.value)}
+                    >
+                      <option value="update">Изменить строку</option>
+                      <option value="delete">Удалить строку</option>
+                    </select>
+                  </Field>
+                )}
+                {operation !== 'delete' && (
+                  <Field
+                    label="Значения (JSON)"
+                    hint={isNew ? undefined : 'Укажите изменяемые столбцы.'}
+                  >
+                    <textarea
+                      name="values"
+                      defaultValue="{}"
+                      disabled={mutate.busy}
+                      onInput={(event) => event.currentTarget.setCustomValidity('')}
+                    />
+                  </Field>
+                )}
+                <Submit busy={mutate.busy}>
+                  {operation === 'delete' ? 'Удалить строку' : 'Сохранить строку'}
+                </Submit>
+                <JobState job={mutate} />
+              </form>
+            ) : (
+              <div className="postgres-record-form">
+                <button type="button" className="btn" onClick={() => setEditing(true)}>
+                  Изменить строку
+                </button>
+              </div>
+            ))}
+        </dialog>
       )}
-    </Panel>
+    </div>
   )
 }
 
@@ -291,7 +499,8 @@ function SQLConsole({
   const [query, setQuery] = useState(() => tableQuery(table))
   return (
     <Panel
-      title="SQL"
+      title="Редактор запроса"
+      className="postgres-sql"
       action={
         table && (
           <button className="btn" type="button" onClick={() => setQuery(tableQuery(table))}>

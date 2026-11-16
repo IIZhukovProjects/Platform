@@ -13,6 +13,7 @@ import { Shell } from '../widgets/shell/Shell'
 import { ProjectsPage, ProjectPage, ApplicationsPage } from '../pages/catalog/Projects'
 import { SecretsPage, SecretPage, NewSecretPage } from '../pages/secrets/Secrets'
 import { DataPage, DataClusterPage } from '../pages/data/Data'
+import { PostgreSQLPage } from '../pages/data/ResourcePage'
 import { TargetsPage } from '../pages/data/Targets'
 import { ZonesPage, ZonePage } from '../pages/observability/Zones'
 import { ApplicationPage } from '../pages/catalog/Application'
@@ -126,6 +127,7 @@ export function App() {
                 <Route path="data/targets" element={<TargetsPage />} />
                 <Route path="data/:id" element={<DataClusterPage />} />
                 <Route path="data/:id/:tab" element={<DataClusterPage />} />
+                <Route path="data/:id/resources/:resourceId/:view?" element={<PostgreSQLPage />} />
                 <Route path="configurations" element={<ConfigListPage />} />
                 <Route path="configurations/:id" element={<ConfigPage />} />
                 <Route path="secrets" element={<SecretsPage />} />

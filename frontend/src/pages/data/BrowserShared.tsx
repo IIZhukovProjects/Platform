@@ -86,7 +86,15 @@ export function JobState({ job }: { job: BrowserJob }) {
   )
 }
 
-export function Grid({ data, action }: { data: Result; action?: (row: unknown[]) => ReactNode }) {
+export function Grid({
+  data,
+  action,
+  compact = false,
+}: {
+  data: Result
+  action?: (row: unknown[], index: number) => ReactNode
+  compact?: boolean
+}) {
   if (!data.columns.length)
     return (
       <Empty>
@@ -95,7 +103,11 @@ export function Grid({ data, action }: { data: Result; action?: (row: unknown[])
     )
   if (!data.rows.length) return <Empty>Нет строк</Empty>
   return (
-    <div className="table-wrap data-result-grid" tabIndex={0} aria-label="Результаты">
+    <div
+      className={'table-wrap data-result-grid' + (compact ? ' postgres-grid' : '')}
+      tabIndex={0}
+      aria-label="Результаты"
+    >
       <table>
         <thead>
           <tr>
@@ -104,7 +116,7 @@ export function Grid({ data, action }: { data: Result; action?: (row: unknown[])
                 {name}
               </th>
             ))}
-            {action && <th scope="col">Действие</th>}
+            {action && <th className="data-grid-action" scope="col" aria-label="Запись" />}
           </tr>
         </thead>
         <tbody>
@@ -112,10 +124,14 @@ export function Grid({ data, action }: { data: Result; action?: (row: unknown[])
             <tr key={index}>
               {row.map((value, column) => (
                 <td key={column}>
-                  {value == null ? <span className="secondary">NULL</span> : render(value)}
+                  {value == null ? (
+                    <span className="secondary">NULL</span>
+                  ) : (
+                    <span className="data-grid-value">{render(value)}</span>
+                  )}
                 </td>
               ))}
-              {action && <td>{action(row)}</td>}
+              {action && <td className="data-grid-action">{action(row, index)}</td>}
             </tr>
           ))}
         </tbody>

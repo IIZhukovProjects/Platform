@@ -2,7 +2,6 @@ import type { DataResource } from '../../entities/data/types'
 import { Panel } from '../../shared/ui'
 import { KVBrowser } from './KVBrowser'
 import { ObjectBrowser } from './ObjectBrowser'
-import { PostgreSQL } from './PostgreSQL'
 import './browser.css'
 
 export function DataBrowser({
@@ -24,9 +23,7 @@ export function DataBrowser({
       >
         {null}
       </Panel>
-      {resource.kind === 'postgresql-database' ? (
-        <PostgreSQL resource={resource} />
-      ) : resource.kind === 's3-bucket' ? (
+      {resource.kind === 's3-bucket' ? (
         <ObjectBrowser resource={resource} />
       ) : (
         <KVBrowser resource={resource} />

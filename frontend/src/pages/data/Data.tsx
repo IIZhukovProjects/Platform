@@ -1,3 +1,4 @@
+import { ArrowRight, ChartNoAxesCombined, Database, History, Settings2 } from 'lucide-react'
 import { ResourceMetrics } from '../../shared/ui/Metrics'
 import { useState } from 'react'
 import { useNavigate, useParams, Link } from 'react-router-dom'
@@ -15,6 +16,7 @@ import { canRestore, deletingLastCopy } from '../../features/backups/model'
 import { useResource } from '../../shared/api/model'
 import {
   Heading,
+  Empty,
   Panel,
   Table,
   Status,
@@ -32,6 +34,7 @@ import {
 import { TargetChoices, TargetForm } from './Targets'
 import { RestoreForm } from './Restore'
 import { DataBrowser } from './Browser'
+import { clusterUrl, DataBreadcrumb, resourceUrl } from './Navigation'
 import { ClusterJobs, Warnings } from './Shared'
 
 export function DataPage() {
@@ -100,6 +103,10 @@ function ClusterCard({ id, tab }: { id: string; tab: string }) {
     )
   const policies = useResource<BackupPolicy[]>(read ? path + '/backup-policy' : null, 10000)
   const policy = policies.data?.[0]
+  const postgres = cluster?.engine === 'postgresql'
+  const root = clusterUrl(id)
+  const overview = postgres && (!tab || tab === 'resources')
+  const backups = tab === 'backups' || (!tab && !postgres)
   if (!cluster)
     return (
       <>
@@ -109,24 +116,48 @@ function ClusterCard({ id, tab }: { id: string; tab: string }) {
     )
   return (
     <>
-      <Link className="text-link" to="/data">
-        ← Все кластеры
-      </Link>
+      <DataBreadcrumb
+        items={[
+          { label: 'Данные', to: '/data' },
+          { label: cluster.name, to: tab && !overview ? root : undefined },
+          ...(tab && !overview
+            ? [
+                {
+                  label:
+                    {
+                      backups: 'Бэкапы',
+                      resources: 'Ресурсы',
+                      settings: 'Расписание',
+                      metrics: 'Метрики',
+                    }[tab] ?? 'Раздел',
+                },
+              ]
+            : []),
+        ]}
+      />
       <Heading
         title={cluster.name}
-        subtitle={`${cluster.engine} · ${cluster.profile}`}
+        subtitle={`${postgres ? 'PostgreSQL' : cluster.engine} · ${cluster.profile}`}
         actions={<Status value={cluster.phase} />}
       />
       <ErrorNotice error={resource.error} retry={resource.reload} />
-      <Tabs
-        items={[
-          [`/data/${encodeURIComponent(id)}`, 'Бэкапы'],
-          [`/data/${encodeURIComponent(id)}/resources`, 'Ресурсы'],
-          [`/data/${encodeURIComponent(id)}/settings`, 'Настройки'],
-          [`/data/${encodeURIComponent(id)}/metrics`, 'Метрики'],
-        ]}
-      />
-      {!tab &&
+      {!postgres && (
+        <Tabs
+          items={[
+            [root, 'Бэкапы'],
+            [root + '/resources', 'Ресурсы'],
+            [root + '/settings', 'Настройки'],
+            [root + '/metrics', 'Метрики'],
+          ]}
+        />
+      )}
+      {overview && (
+        <div className="data-cluster-overview">
+          <Resources clusterId={id} postgres />
+          <ClusterLinks cluster={cluster} canReadBackups={read} />
+        </div>
+      )}
+      {backups &&
         (read ? (
           <>
             <ErrorNotice error={policies.error} retry={policies.reload} />
@@ -135,7 +166,7 @@ function ClusterCard({ id, tab }: { id: string; tab: string }) {
           </>
         ) : (
           <Panel>
-            <p className="empty">Нет права data.backup.read.</p>
+            <Empty>Нет доступа к бэкапам этого кластера.</Empty>
           </Panel>
         ))}
       {tab === 'settings' && (
@@ -183,9 +214,9 @@ function ClusterCard({ id, tab }: { id: string; tab: string }) {
           <ErrorNotice error={targets.error} retry={targets.reload} />
         </>
       )}
-      {tab === 'resources' && <Resources clusterId={id} />}
+      {tab === 'resources' && !postgres && <Resources clusterId={id} />}
       {tab === 'metrics' && <ResourceMetrics path={path + '/prometheus-metrics'} />}
-      {tab && !['resources', 'settings', 'metrics'].includes(tab) && (
+      {tab && !['resources', 'settings', 'metrics', 'backups'].includes(tab) && (
         <Panel>
           <p className="empty">Раздел не найден.</p>
         </Panel>
@@ -194,12 +225,94 @@ function ClusterCard({ id, tab }: { id: string; tab: string }) {
     </>
   )
 }
-function Resources({ clusterId }: { clusterId: string }) {
+function ClusterLinks({
+  cluster,
+  canReadBackups,
+}: {
+  cluster: DataCluster
+  canReadBackups: boolean
+}) {
+  const root = clusterUrl(cluster.id)
+  const backups = useResource<BackupArtifact[]>(
+    canReadBackups ? dataPath('data-clusters', cluster.id) + '/backups' : null,
+  )
+  const last = backups.data?.reduce<BackupArtifact | undefined>(
+    (latest, backup) =>
+      !latest || Date.parse(backup.createdAt) > Date.parse(latest.createdAt) ? backup : latest,
+    undefined,
+  )
+  return (
+    <div className="data-cluster-links">
+      {canReadBackups && (
+        <Panel title="Бэкапы">
+          <ErrorNotice error={backups.error} retry={backups.reload} />
+          {backups.loading && !backups.data ? (
+            <Busy />
+          ) : last ? (
+            <div className="data-latest-backup">
+              <span className="secondary">Последний бэкап</span>
+              <strong>{date(last.createdAt)}</strong>
+              <Status value={last.status} />
+            </div>
+          ) : (
+            backups.data && <Empty>Бэкапов пока нет</Empty>
+          )}
+          <Link to={root + '/backups'} className="data-section-link">
+            <History size={16} /> История бэкапов <ArrowRight size={15} />
+          </Link>
+          <Link to={root + '/settings'} className="data-section-link">
+            <Settings2 size={16} /> Расписание <ArrowRight size={15} />
+          </Link>
+        </Panel>
+      )}
+      <Panel>
+        <Link to={root + '/metrics'} className="data-section-link">
+          <ChartNoAxesCombined size={16} /> Метрики кластера <ArrowRight size={15} />
+        </Link>
+      </Panel>
+    </div>
+  )
+}
+
+const canBrowse = (row: DataResource) =>
+  row.status !== 'archived' &&
+  row.allowedActions.some((right) =>
+    ['data.content.read', 'data.sql.read', 'data.sql.write'].includes(right),
+  )
+
+function Resources({ clusterId, postgres = false }: { clusterId: string; postgres?: boolean }) {
   const resource = useResource<DataResource[]>(dataPath('data-clusters', clusterId) + '/resources')
   const [selected, setSelected] = useState<string>()
   const session = useUnit($session)
   const publish = useCommand()
   const current = resource.data?.find((row) => row.id === selected)
+  if (postgres)
+    return (
+      <Panel title="Базы данных">
+        <ErrorNotice error={resource.error} retry={resource.reload} />
+        {resource.loading && !resource.data && <Busy />}
+        {resource.data && (
+          <ul className="data-database-list">
+            {resource.data
+              .filter((row) => row.kind === 'postgresql-database')
+              .map((row) => (
+                <li key={row.id}>
+                  <Database size={17} aria-hidden="true" />
+                  {canBrowse(row) ? (
+                    <Link to={resourceUrl(clusterId, row.id)}>{row.name}</Link>
+                  ) : (
+                    <span>{row.name}</span>
+                  )}
+                  <Status value={row.status} />
+                </li>
+              ))}
+          </ul>
+        )}
+        {resource.data && !resource.data.some((row) => row.kind === 'postgresql-database') && (
+          <Empty>Нет баз данных</Empty>
+        )}
+      </Panel>
+    )
   if (current)
     return (
       <DataBrowser key={current.id} resource={current} onClose={() => setSelected(undefined)} />
@@ -246,14 +359,16 @@ function Resources({ clusterId }: { clusterId: string }) {
                 ) : (
                   '—'
                 ),
-                row.status !== 'archived' &&
-                  row.allowedActions.some((right) =>
-                    ['data.content.read', 'data.sql.read', 'data.sql.write'].includes(right),
-                  ) && (
+                canBrowse(row) &&
+                  (row.kind === 'postgresql-database' ? (
+                    <Link className="btn" to={resourceUrl(clusterId, row.id)}>
+                      Открыть данные
+                    </Link>
+                  ) : (
                     <button type="button" className="btn" onClick={() => setSelected(row.id)}>
                       Открыть данные
                     </button>
-                  ),
+                  )),
               ])}
             />
           )
