@@ -315,10 +315,6 @@
   overflow-wrap: anywhere;
 }
 
-.proxy-cert-operation {
-  width: fit-content;
-}
-
 .proxy-yaml-form {
   display: grid;
   gap: 12px;

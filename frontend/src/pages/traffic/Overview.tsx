@@ -120,14 +120,6 @@ export function ProxyOverview({
             {certificates.error}
           </p>
         )}
-        {certificates?.operationId && canReadOperations && (
-          <Link
-            className="text-link proxy-cert-operation"
-            to={'/operations/' + encodeURIComponent(certificates.operationId)}
-          >
-            Операция выпуска сертификатов
-          </Link>
-        )}
         {domains.size === 0 && (
           <Panel>
             <Empty>Маршруты не настроены.</Empty>
