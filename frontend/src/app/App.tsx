@@ -117,7 +117,7 @@ export function App() {
                   />
                 ))}
                 <Route path="documentation" element={<DocumentationListPage />} />
-                <Route path="documentation/:sourceId" element={<DocumentationReaderPage />} />
+                <Route path="documentation/:sourceId/:section?" element={<DocumentationReaderPage />} />
                 <Route path="traffic" element={<ProxyPoolsPage />} />
                 <Route path="traffic/:poolId" element={<ProxyPoolPage />} />
                 <Route path="observability" element={<ZonesPage />} />

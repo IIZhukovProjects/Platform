@@ -1,13 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import {
   BookOpen,
   Search,
   ArrowLeft,
-  ArrowRight,
-  GitBranch,
-  GitCommitHorizontal,
-  Folder,
-  FileText,
+  Ellipsis,
+  FileCode,
+  History,
+  Settings2,
   ChevronRight,
   Download,
   RefreshCw,
@@ -22,7 +21,6 @@ import {
   flattenPages,
   type DocumentationSource,
   type DocumentationBuild,
-  type DocumentationPage,
 } from '../../entities/documentation/types'
 import { useResource } from '../../shared/api/model'
 import {
@@ -38,14 +36,23 @@ import {
   CommandFeedback,
   date,
 } from '../../shared/ui'
+import { MobileContents, ReadingPane } from './ReadingPane'
 import './documentation.css'
 
-function SourceForm({ source, onClose }: { source?: DocumentationSource; onClose: () => void }) {
+function SourceForm({
+  source,
+  initialProject,
+  onClose,
+}: {
+  source?: DocumentationSource
+  initialProject?: string
+  onClose: () => void
+}) {
   const session = useUnit($session),
     projects = useResource<Project[]>('/projects'),
     cmd = useCommand()
   const [revision] = useState(source?.revision)
-  const [projectId, setProject] = useState(source?.projectId ?? ''),
+  const [projectId, setProject] = useState(source?.projectId ?? initialProject ?? ''),
     [repositoryId, setRepository] = useState(source?.repositoryId ?? ''),
     [path, setPath] = useState(source?.path ?? 'docs'),
     [manifest, setManifest] = useState(source?.manifest ?? 'docs.yaml')
@@ -133,284 +140,295 @@ function SourceForm({ source, onClose }: { source?: DocumentationSource; onClose
 }
 
 export function DocumentationListPage() {
-  const sources = useResource<DocumentationSource[]>('/documentation/sources', 5000),
-    session = useUnit($session),
-    [creating, setCreating] = useState(false),
-    [query, setQuery] = useState('')
-  const canManage = allows(session, 'documentation.manage')
-  const visible = (sources.data ?? []).filter((source) =>
-    (source.repositoryName + ' ' + source.path)
-      .toLocaleLowerCase()
-      .includes(query.trim().toLocaleLowerCase()),
+  const session = useUnit($session)
+  const sources = useResource<DocumentationSource[]>('/documentation/sources')
+  const projects = useResource<Project[]>(allows(session, 'project.read') ? '/projects' : null)
+  const [params] = useSearchParams()
+  const projectFilter = params.get('project')
+  const [creating, setCreating] = useState(false)
+  const [query, setQuery] = useState('')
+  const search = query.trim().toLocaleLowerCase()
+  const names = new Map(projects.data?.map((project) => [project.id, project.name]))
+  const groups = new Map<string, DocumentationSource[]>()
+  for (const source of sources.data ?? []) {
+    if (projectFilter && source.projectId !== projectFilter) continue
+    const name = names.get(source.projectId) ?? source.repositoryName
+    if (!(name + ' ' + source.repositoryName).toLocaleLowerCase().includes(search)) continue
+    const group = groups.get(source.projectId) ?? []
+    group.push(source)
+    groups.set(source.projectId, group)
+  }
+  const canManage = allows(
+    session,
+    'documentation.manage',
+    projectFilter ? [projectFilter] : undefined,
   )
+  const projectName = projectFilter
+    ? (names.get(projectFilter) ?? groups.get(projectFilter)?.[0]?.repositoryName)
+    : undefined
+
   return (
-    <>
-      <Heading
-        title="Документация"
-        subtitle="Руководства и справочники проектов"
-        actions={
-          canManage && (
-            <button className="btn primary desktop-control" onClick={() => setCreating(true)}>
-              <Plus />
-              Подключить репозиторий
-            </button>
-          )
-        }
-      />
-      {creating && canManage && <SourceForm onClose={() => setCreating(false)} />}
-      <ErrorNotice error={sources.error} retry={sources.reload} />
-      <Panel className="documentation-library">
-        <div className="documentation-library-head">
-          <h2>
-            Репозитории <span className="documentation-count">{sources.data?.length ?? '—'}</span>
-          </h2>
+    <div className="docs-catalog">
+      {projectFilter && (
+        <nav className="docs-crumbs" aria-label="Путь к документации">
+          <Link to="/documentation">Документация</Link>
+          <ChevronRight size={13} aria-hidden="true" />
+          <span aria-current="page">{projectName ?? 'Проект'}</span>
+        </nav>
+      )}
+      <div className="docs-catalog-header">
+        <h1>{projectName ?? 'Документация'}</h1>
+        <div className="row-actions">
           <label className="documentation-search">
-            <Search />
+            <Search aria-hidden="true" />
             <input
               aria-label="Поиск документации"
-              placeholder="Найти репозиторий"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Проект или репозиторий"
               type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
             />
           </label>
+          {canManage && (
+            <button className="btn primary docs-admin-action" onClick={() => setCreating(true)}>
+              <Plus /> Подключить репозиторий
+            </button>
+          )}
         </div>
-        {sources.loading && !sources.data ? (
-          <Busy />
-        ) : !visible.length ? (
-          <Empty>{query ? 'Ничего не найдено' : 'Нет доступной документации'}</Empty>
-        ) : (
-          <div className="documentation-sources">
-            {visible.map((source) => (
-              <Link
-                key={source.id}
-                className="documentation-source"
-                to={'/documentation/' + encodeURIComponent(source.id)}
+      </div>
+      {creating && canManage && (
+        <SourceForm
+          initialProject={projectFilter ?? undefined}
+          onClose={() => setCreating(false)}
+        />
+      )}
+      <ErrorNotice error={sources.error} retry={sources.reload} />
+      {sources.loading && !sources.data ? (
+        <Busy />
+      ) : (
+        !sources.error &&
+        (groups.size ? (
+          <div className="docs-projects">
+            {Array.from(groups, ([id, group]) => (
+              <Panel
+                key={id}
+                title={projectFilter ? 'Источники' : (names.get(id) ?? group[0].repositoryName)}
               >
-                <span className="documentation-book">
-                  <BookOpen />
-                </span>
-                <div className="documentation-source-name">
-                  <h3>{source.repositoryName}</h3>
-                  <span>
-                    <Folder />
-                    {source.path}
-                    <span className="documentation-separator">/</span>
-                    {source.manifest}
-                  </span>
-                </div>
-                <span className={'badge ' + (source.latestBuildId ? '' : 'gray')}>
-                  <i className="dot" />
-                  {source.latestBuildId ? 'Опубликована' : 'Нет публикации'}
-                </span>
-                <span className="documentation-branch">
-                  <GitBranch />
-                  {source.branch}
-                </span>
-                <ChevronRight className="documentation-source-arrow" />
-              </Link>
+                <ul className="docs-source-list">
+                  {group.map((source) => (
+                    <li key={source.id}>
+                      <Link to={sourceUrl(source.id)}>
+                        <BookOpen size={17} aria-hidden="true" />
+                        <strong>{source.repositoryName}</strong>
+                        {!source.latestBuildId && <small>Нет публикации</small>}
+                        <ChevronRight size={16} aria-hidden="true" />
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              </Panel>
             ))}
           </div>
-        )}
-      </Panel>
-    </>
+        ) : (
+          <Panel>
+            <Empty>{search ? 'Ничего не найдено' : 'Нет доступной документации'}</Empty>
+          </Panel>
+        ))
+      )}
+    </div>
   )
 }
 
-function Navigation({
-  pages,
-  selected,
-  query,
-}: {
-  pages: DocumentationPage[]
-  selected: string
-  query: string
-}) {
-  return (
-    <ul>
-      {pages
-        .filter(
-          (p) =>
-            !query ||
-            p.name.toLocaleLowerCase().includes(query) ||
-            flattenPages(p.children).some((c) => c.name.toLocaleLowerCase().includes(query)),
-        )
-        .map((p) => (
-          <li key={p.id}>
-            {p.path ? (
-              <Link
-                aria-current={p.id === selected ? 'page' : undefined}
-                to={'?page=' + encodeURIComponent(p.id)}
-              >
-                <FileText />
-                {p.name}
-              </Link>
-            ) : (
-              <strong>{p.name}</strong>
-            )}
-            {p.children.length > 0 && (
-              <Navigation pages={p.children} selected={selected} query={query} />
-            )}
-          </li>
-        ))}
-    </ul>
-  )
-}
+const sourceUrl = (id: string) => '/documentation/' + encodeURIComponent(id)
+const projectDocs = (id: string) => '/documentation?project=' + encodeURIComponent(id)
 
 export function DocumentationReaderPage() {
-  const { sourceId = '' } = useParams()
-  return <DocumentationReader key={sourceId} sourceId={sourceId} />
+  const { sourceId = '', section } = useParams()
+  return <DocumentationReader key={sourceId} sourceId={sourceId} section={section} />
 }
 
-function DocumentationReader({ sourceId }: { sourceId: string }) {
+function DocumentationReader({ sourceId, section }: { sourceId: string; section?: string }) {
   const navigate = useNavigate()
-  const article = useRef<HTMLElement>(null)
-  const previousPage = useRef<string | null>(null)
-  const base = documentationPath(sourceId),
-    source = useResource<DocumentationSource>(base, 5000),
-    session = useUnit($session),
-    cmd = useCommand()
-  const [search, setSearch] = useSearchParams(),
-    [query, setQuery] = useState('')
-  const canManage =
-    !!source.data && allows(session, 'documentation.manage', [source.data.projectId])
-  const view = search.get('view') ?? 'reader'
+  const session = useUnit($session)
+  const cmd = useCommand()
+  const menu = useRef<HTMLDetailsElement>(null)
+  const base = documentationPath(sourceId)
+  const root = sourceUrl(sourceId)
+  const source = useResource<DocumentationSource>(base, 5000)
+  const info = source.data
+  const project = useResource<Project>(
+    info && allows(session, 'project.read', [info.projectId])
+      ? '/projects/' + encodeURIComponent(info.projectId)
+      : null,
+  )
+  const [search] = useSearchParams()
+  const canManage = !!info && allows(session, 'documentation.manage', [info.projectId])
+  const view = section ?? search.get('view') ?? 'reader'
+  const reading = view === 'reader'
+  const historyVisible = view === 'history'
   const editing = view === 'settings' && canManage
   const workflowVisible = view === 'workflow' && canManage
-  const setView = (value: string) => {
-    const next = new URLSearchParams(search)
-    if (value === 'reader') next.delete('view')
-    else next.set('view', value)
-    setSearch(next)
-  }
+  const requestedPage = search.get('page')
+  const pageSearch = requestedPage ? '?page=' + encodeURIComponent(requestedPage) : ''
+  const articleUrl = root + pageSearch
   const nav = useResource<DocumentationBuild>(
-    source.data?.latestBuildId ? base + '/navigation' : null,
+    reading && info?.latestBuildId ? base + '/navigation' : null,
     5000,
   )
-  const pages = flattenPages(nav.data?.navigation ?? []),
-    selected = search.get('page') ?? pages[0]?.id ?? ''
+  const pages = flattenPages(nav.data?.navigation ?? [])
+  const selected = pages.find((page) => page.id === requestedPage) ?? pages[0]
   const page = useResource<{ html: string; commit: string; buildId: string }>(
-    nav.data && selected
+    reading && nav.data && selected
       ? base +
           '/pages/' +
-          encodeURIComponent(selected) +
+          encodeURIComponent(selected.id) +
           '?buildId=' +
           encodeURIComponent(nav.data.id)
       : null,
   )
-  const history = useResource<DocumentationBuild[]>(source.data ? base + '/builds' : null, 4000)
+  const history = useResource<DocumentationBuild[]>(
+    info && (reading || historyVisible) ? base + '/builds' : null,
+    4000,
+  )
   const latest = history.data?.[0]
   const building = latest?.status === 'queued' || latest?.status === 'running'
-  const index = pages.findIndex((p) => p.id === selected)
-  const reading = !editing && !workflowVisible && view !== 'history'
   const workflow = useResource<{ filename: string; content: string }>(
-    canManage && workflowVisible ? base + '/workflow' : null,
+    workflowVisible ? base + '/workflow' : null,
   )
-  useEffect(() => {
-    if (pages.length && !pages.some((p) => p.id === search.get('page')))
-      setSearch(
-        (current) => {
-          const next = new URLSearchParams(current)
-          next.set('page', pages[0].id)
-          return next
-        },
-        { replace: true },
-      )
-  }, [nav.data?.id])
-  useEffect(() => {
-    if (!page.data) return
-    const changed = previousPage.current !== null && previousPage.current !== selected
-    previousPage.current = selected
-    let anchor = ''
-    try {
-      anchor = decodeURIComponent(window.location.hash.slice(1))
-    } catch {
-      return
-    }
-    if (!anchor && !changed) return
-    const frame = requestAnimationFrame(() => {
-      const target = anchor
-        ? Array.from(article.current?.querySelectorAll('[id]') ?? []).find(
-            (node) => node.id === anchor,
-          )
-        : article.current
-      target?.scrollIntoView({ block: 'start' })
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [page.data, selected])
+  const projectName = project.data?.name ?? info?.repositoryName
+  const sectionName = historyVisible
+    ? 'История сборок'
+    : editing
+      ? 'Настройки источника'
+      : workflowVisible
+        ? 'GitHub Actions'
+        : 'Управление источником'
+
+  if (!info)
+    return (
+      <>
+        <ErrorNotice error={source.error} retry={source.reload} />
+        {source.loading && <Busy />}
+      </>
+    )
 
   return (
-    <>
-      <Link className="documentation-back" to="/documentation">
-        <ArrowLeft />
-        Документация
-      </Link>
-      <Heading
-        title={source.data?.repositoryName ?? 'Документация'}
-        subtitle={source.data ? source.data.path + ' · main' : undefined}
-        actions={
-          canManage && (
+    <div className="docs-source-view">
+      <div className="docs-source-header">
+        <nav className="docs-crumbs" aria-label="Путь к документации">
+          <Link to="/documentation">Документация</Link>
+          {projectName && (
             <>
-              <button
-                className="btn primary desktop-control"
-                disabled={cmd.busy || building}
-                onClick={() => void cmd.run(base + '/builds', { method: 'POST' })}
-              >
-                <RefreshCw className={building ? 'spin' : undefined} />
-                {building ? 'Идёт сборка' : 'Обновить из GitHub'}
-              </button>
+              <ChevronRight size={13} aria-hidden="true" />
+              <Link to={projectDocs(info.projectId)}>{projectName}</Link>
             </>
-          )
-        }
-      />
-      {source.loading && !source.data && <Busy />}
+          )}
+          {project.data && projectName !== info.repositoryName && (
+            <>
+              <ChevronRight size={13} aria-hidden="true" />
+              <Link to={root}>{info.repositoryName}</Link>
+            </>
+          )}
+          <ChevronRight size={13} aria-hidden="true" />
+          <span aria-current="page">
+            {reading ? (selected?.name ?? info.repositoryName) : sectionName}
+          </span>
+        </nav>
+        {reading ? (
+          <div className="docs-source-tools">
+            {nav.data && (
+              <MobileContents
+                root={root}
+                navigation={nav.data.navigation}
+                selected={selected?.id}
+              />
+            )}
+            <details className="docs-menu" ref={menu}>
+              <summary className="btn">
+                <Ellipsis size={17} aria-hidden="true" /> Источник
+              </summary>
+              <div className="docs-menu-items">
+                {canManage && (
+                  <button
+                    type="button"
+                    disabled={cmd.busy || building}
+                    onClick={() => {
+                      menu.current?.removeAttribute('open')
+                      void cmd.run(base + '/builds', { method: 'POST' })
+                    }}
+                  >
+                    <RefreshCw size={15} /> Обновить из GitHub
+                  </button>
+                )}
+                <Link to={root + '/history' + pageSearch}>
+                  <History size={15} /> История сборок
+                </Link>
+                {canManage && (
+                  <>
+                    <Link to={root + '/settings' + pageSearch}>
+                      <Settings2 size={15} /> Настройки источника
+                    </Link>
+                    <Link to={root + '/workflow' + pageSearch}>
+                      <FileCode size={15} /> GitHub Actions
+                    </Link>
+                  </>
+                )}
+              </div>
+            </details>
+          </div>
+        ) : (
+          <Link className="btn" to={articleUrl}>
+            <ArrowLeft size={15} /> К чтению
+          </Link>
+        )}
+      </div>
       <ErrorNotice error={source.error} retry={source.reload} />
       <CommandFeedback command={cmd} />
-      {source.data && (
-        <nav className="tabs documentation-tabs" aria-label="Разделы документации">
-          {[
-            ['reader', 'Страницы'],
-            ['history', 'История сборок'],
-            ...(canManage
-              ? [
-                  ['settings', 'Настройки'],
-                  ['workflow', 'GitHub Actions'],
-                ]
-              : []),
-          ].map(([value, label]) => (
-            <button
-              key={value}
-              className={
-                (['settings', 'workflow'].includes(value) ? 'tab desktop-control ' : 'tab ') +
-                (view === value || (value === 'reader' && reading) ? 'active' : '')
-              }
-              aria-current={view === value || (value === 'reader' && reading) ? 'page' : undefined}
-              onClick={() => setView(value)}
-            >
-              {label}
-            </button>
-          ))}
-        </nav>
-      )}
-      {reading && latest && (
-        <div className="documentation-publication">
+      {reading && latest && (building || latest.status === 'failed') && (
+        <div className="docs-publication" role="status">
           <span className={'documentation-build-status ' + latest.status}>
-            <i className="dot" />
-            {buildLabel(latest.status)}
+            <i className="dot" /> {buildLabel(latest.status)}
           </span>
-          <span>{date(latest.createdAt)}</span>
-          {nav.data?.commit && (
-            <span>
-              <GitCommitHorizontal />
-              <code>{nav.data.commit.slice(0, 8)}</code>
-            </span>
-          )}
           {latest.error && <span className="documentation-build-error">{latest.error}</span>}
+          <Link className="text-link" to={root + '/history' + pageSearch}>
+            История сборок
+          </Link>
         </div>
       )}
-      {editing && source.data && (
+      {reading && (
         <>
-          <SourceForm source={source.data} onClose={() => setView('reader')} />
+          <ErrorNotice error={nav.error} retry={nav.reload} />
+          {!info.latestBuildId ? (
+            <Panel>
+              <Empty>Документация ещё не опубликована.</Empty>
+            </Panel>
+          ) : nav.loading && !nav.data ? (
+            <Busy />
+          ) : (
+            nav.data && (
+              <ReadingPane
+                root={root}
+                navigation={nav.data.navigation}
+                pages={pages}
+                selected={selected}
+                html={page.data?.html}
+                loading={page.loading}
+                error={page.error}
+                retry={page.reload}
+              />
+            )
+          )}
+        </>
+      )}
+      {!reading && <Heading title={sectionName} subtitle={info.repositoryName} />}
+      {!reading && !editing && !workflowVisible && !historyVisible && (
+        <Panel>
+          <Empty>Раздел недоступен.</Empty>
+        </Panel>
+      )}
+      {editing && (
+        <>
+          <SourceForm key={info.revision} source={info} onClose={() => navigate(articleUrl)} />
           <Panel title="Отключить документацию" className="documentation-settings">
             <p className="subtitle">
               Документация и история станут недоступны в платформе. Файлы в репозитории сохранятся.
@@ -419,13 +437,12 @@ function DocumentationReader({ sourceId }: { sourceId: string }) {
               className="btn danger"
               disabled={cmd.busy}
               onClick={async () => {
-                if (window.confirm('Отключить документацию этого репозитория?')) {
-                  const result = await cmd.run(base, {
-                    method: 'DELETE',
-                    body: { revision: source.data!.revision },
-                  })
-                  if (result) navigate('/documentation')
-                }
+                if (!window.confirm('Отключить документацию этого репозитория?')) return
+                const result = await cmd.run(base, {
+                  method: 'DELETE',
+                  body: { revision: info.revision },
+                })
+                if (result) navigate(projectDocs(info.projectId))
               }}
             >
               Отключить
@@ -436,153 +453,57 @@ function DocumentationReader({ sourceId }: { sourceId: string }) {
       {workflowVisible && (
         <Panel title=".github/workflows/platform-docs.yml" className="documentation-settings">
           <p className="subtitle">
-            Сохраните этот файл в репозитории. Платформа должна быть доступна GitHub Actions по
-            HTTPS; права GitHub App: Contents read. Ключи S3 и платформы в GitHub не требуются.
+            Сохраните файл в репозитории. Для GitHub App нужны права Contents read, а для GitHub
+            Actions доступ к Platform по HTTPS.
           </p>
-          <ErrorNotice error={workflow.error} />
+          <ErrorNotice error={workflow.error} retry={workflow.reload} />
           {workflow.data ? (
             <>
               <button
                 className="btn"
                 onClick={() => {
                   const url = URL.createObjectURL(
-                      new Blob([workflow.data!.content], { type: 'text/yaml' }),
-                    ),
-                    link = document.createElement('a')
+                    new Blob([workflow.data!.content], { type: 'text/yaml' }),
+                  )
+                  const link = document.createElement('a')
                   link.href = url
                   link.download = 'platform-docs.yml'
                   link.click()
-                  URL.revokeObjectURL(url)
+                  window.setTimeout(() => URL.revokeObjectURL(url), 30000)
                 }}
               >
-                <Download />
-                Скачать workflow
+                <Download /> Скачать workflow
               </button>
               <pre className="documentation-workflow">{workflow.data.content}</pre>
             </>
-          ) : workflow.loading ? (
-            <Busy />
-          ) : null}
+          ) : (
+            workflow.loading && <Busy />
+          )}
         </Panel>
       )}
-      {reading && source.data && !source.data.latestBuildId && (
+      {historyVisible && (
         <Panel>
-          <Empty>
-            Документация ещё не опубликована. Добавьте docs.yaml и Markdown-файлы в репозиторий и
-            запустите сборку.
-          </Empty>
-          <pre>{'docs:\n  overview:\n    name: Начало работы\n    path: index.md\n'}</pre>
-        </Panel>
-      )}
-      <ErrorNotice
-        error={nav.error || page.error}
-        retry={() => {
-          nav.reload()
-          page.reload()
-        }}
-      />
-      {reading && nav.loading && !nav.data && <Busy />}
-      {reading && nav.data && (
-        <div className="documentation-layout">
-          <aside className="documentation-nav">
-            <div className="documentation-nav-title">
-              <BookOpen />
-              Оглавление <span>{pages.length}</span>
-            </div>
-            <label className="documentation-search">
-              <Search />
-              <input
-                aria-label="Поиск по оглавлению"
-                placeholder="Найти страницу"
-                value={query}
-                onChange={(e) => setQuery(e.target.value.toLocaleLowerCase())}
-              />
-            </label>
-            <div className="documentation-mobile-select">
-              <select
-                aria-label="Страница документации"
-                value={selected}
-                onChange={(e) => setSearch({ page: e.target.value })}
-              >
-                {pages.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <nav aria-label="Оглавление документации">
-              <Navigation pages={nav.data.navigation} selected={selected} query={query} />
-            </nav>
-            {query && !pages.some((p) => p.name.toLocaleLowerCase().includes(query)) && (
-              <Empty>Страницы не найдены</Empty>
-            )}
-          </aside>
-          <Panel className="documentation-reader">
-            <div className="documentation-meta">
-              <span>
-                <FileText />
-                {pages.find((p) => p.id === selected)?.name}
-              </span>
-              <span>
-                <GitBranch />
-                main
-              </span>
-            </div>
-            {page.loading && !page.data ? (
-              <Busy />
-            ) : page.data ? (
-              <article
-                ref={article}
-                className="documentation-content"
-                dangerouslySetInnerHTML={{ __html: page.data.html }}
-              />
-            ) : (
-              !page.error && <Empty>Выберите страницу</Empty>
-            )}
-            <div className="documentation-pagination">
-              {index > 0 ? (
-                <Link to={'?page=' + encodeURIComponent(pages[index - 1].id)}>
-                  <ArrowLeft />
-                  <span>
-                    <small>Предыдущая</small>
-                    {pages[index - 1].name}
-                  </span>
-                </Link>
-              ) : (
-                <span />
-              )}
-              {index >= 0 && index < pages.length - 1 && (
-                <Link to={'?page=' + encodeURIComponent(pages[index + 1].id)}>
-                  <span>
-                    <small>Следующая</small>
-                    {pages[index + 1].name}
-                  </span>
-                  <ArrowRight />
-                </Link>
-              )}
-            </div>
-          </Panel>
-        </div>
-      )}
-      {view === 'history' && (
-        <Panel title="История сборок">
           <ErrorNotice error={history.error} retry={history.reload} />
-          <Table
-            heads={['Начало', 'Коммит', 'Статус', 'Ошибка']}
-            rows={(history.data ?? []).map((b) => [
-              date(b.createdAt),
-              b.commit?.slice(0, 8) ?? '—',
-              <span className={'documentation-build-status ' + b.status}>
-                <i className="dot" />
-                {buildLabel(b.status)}
-              </span>,
-              b.error ?? '—',
-            ])}
-          />
+          {history.loading && !history.data ? (
+            <Busy />
+          ) : (
+            !history.error && (
+              <Table
+                heads={['Начало', 'Коммит', 'Статус', 'Ошибка']}
+                rows={(history.data ?? []).map((b) => [
+                  date(b.createdAt),
+                  b.commit?.slice(0, 8) ?? '—',
+                  <span className={'documentation-build-status ' + b.status}>
+                    <i className="dot" /> {buildLabel(b.status)}
+                  </span>,
+                  b.error ?? '—',
+                ])}
+              />
+            )
+          )}
         </Panel>
       )}
-    </>
+    </div>
   )
 }
 

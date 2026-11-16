@@ -174,6 +174,11 @@ function ProjectDetails({ projectId }: { projectId: string }) {
                 void repos.reload()
               }}
             />
+            {project.data && can('documentation.read') && (
+              <Link className="btn" to={'/documentation?project=' + encodeURIComponent(projectId)}>
+                Документация
+              </Link>
+            )}
             {can('project.update') && (
               <button className="btn primary desktop-control" onClick={() => setAdding(true)}>
                 <Plus />
