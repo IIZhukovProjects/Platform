@@ -3,20 +3,30 @@ import { ObservabilityIdentities } from '../observability/Identities'
 import { useState } from 'react'
 import { useUnit } from 'effector-react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { Plus, FileCode2, Pencil, Trash2 } from 'lucide-react'
+import {
+  Plus,
+  FileCode2,
+  Pencil,
+  Trash2,
+  ChevronRight,
+  GitBranch,
+  Rocket,
+  Settings2,
+  Activity,
+} from 'lucide-react'
 import { $session, allows } from '../../entities/session/model'
 import {
   catalogPath,
   type Application,
   type Environment,
   type Project,
+  type Repository,
   type Service,
 } from '../../entities/catalog/types'
 import { useResource } from '../../shared/api/model'
 import {
   Heading,
   Panel,
-  Tabs,
   Table,
   Busy,
   Empty,
@@ -24,11 +34,13 @@ import {
   Status,
   KV,
   JsonView,
-  date,
   useCommand,
   CommandFeedback,
 } from '../../shared/ui'
 import { ApplicationForm, ServiceForm } from './Forms'
+import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
+import { environmentDeploymentLink } from '../../entities/delivery/types'
+import './catalog-navigation.css'
 import { RepositoryPanel } from './RepositoryPanel'
 
 export function ApplicationPage() {
@@ -67,56 +79,64 @@ function ApplicationContent({
     environments = useResource<Environment[]>(root + '/environments')
   const [editing, setEditing] = useState<Application | null>(null)
   const canUpdate = allows(session, 'project.update', [app.projectId])
+  const overview = !tab || tab === 'services'
+  const section = (
+    {
+      repository: 'Репозиторий',
+      environments: 'Окружения',
+      delivery: 'Деплой',
+      settings: 'Настройки приложения',
+      observability: 'Сервисные аккаунты',
+    } as Record<string, string>
+  )[tab]
+  const breadcrumbs = [
+    { label: 'Проекты', to: '/projects' },
+    { label: project.data?.name ?? 'Проект', to: catalogPath('projects', app.projectId) },
+    ...(!overview ? [{ label: app.name, to: root }] : []),
+  ]
   return (
     <>
-      <Heading title={app.name} subtitle={app.description || app.slug} />
-      <div className="catalog-context">
-        <Link className="catalog-back" to={catalogPath('projects', app.projectId)}>
-          ← {project.data?.name ?? 'Проект'}
-        </Link>
-        <span className="catalog-environments">
-          {(environments.data ?? []).map((env) => (
-            <span key={env.id} className={'env ' + (env.kind === 'prod' ? 'prod' : '')}>
-              {env.kind}
-            </span>
-          ))}
-        </span>
-      </div>
-      <Tabs
-        items={[
-          [root, 'Сервисы'],
-          [root + '/repository', 'Репозиторий'],
-          [root + '/environments', 'Окружения'],
-          [root + '/delivery', 'Деплой'],
-          [root + '/settings', 'Настройки'],
-          [root + '/observability', 'Observability'],
-        ]}
+      <PageBreadcrumb items={breadcrumbs} />
+      <Heading
+        title={overview ? app.name : (section ?? 'Приложение')}
+        subtitle={overview ? app.description || undefined : undefined}
       />
       <ErrorNotice error={project.error} retry={project.reload} />
       <ErrorNotice error={environments.error} retry={environments.reload} />
-      {!tab || tab === 'services' ? (
-        <Services application={app} />
+      {overview ? (
+        <div className="section-columns">
+          <div>
+            <Services application={app} />
+          </div>
+          <div>
+            <ApplicationRepository application={app} />
+            <ApplicationEnvironments
+              application={app}
+              environments={environments.data}
+              loading={environments.loading}
+            />
+            <Panel>
+              <Link className="catalog-section-link" to={root + '/settings'}>
+                <Settings2 size={16} aria-hidden="true" /> Настройки приложения{' '}
+                <ChevronRight size={14} aria-hidden="true" />
+              </Link>
+              {allows(session, 'application.deploy', [app.projectId]) && (
+                <Link className="catalog-section-link" to={root + '/observability'}>
+                  <Activity size={16} aria-hidden="true" /> Сервисные аккаунты наблюдаемости{' '}
+                  <ChevronRight size={14} aria-hidden="true" />
+                </Link>
+              )}
+            </Panel>
+          </div>
+        </div>
       ) : tab === 'repository' ? (
         <RepositoryPanel application={app} />
       ) : tab === 'environments' ? (
-        <Panel title="Окружения">
-          <p className="catalog-note">
-            Окружения используют общий набор определений сервисов приложения.
-          </p>
-          {environments.loading && !environments.data ? (
-            <Busy />
-          ) : (
-            <Table
-              heads={['Окружение', 'Название', 'ID', 'Создано']}
-              rows={(environments.data ?? []).map((env) => [
-                <span className={'env ' + (env.kind === 'prod' ? 'prod' : '')}>{env.kind}</span>,
-                env.name,
-                <code className="mono">{env.id}</code>,
-                date(env.createdAt),
-              ])}
-            />
-          )}
-        </Panel>
+        <ApplicationEnvironments
+          application={app}
+          environments={environments.data}
+          loading={environments.loading}
+        />
       ) : tab === 'delivery' ? (
         <DeliveryWorkspace application={app} />
       ) : tab === 'observability' ? (
@@ -196,6 +216,79 @@ function ApplicationContent({
     </>
   )
 }
+function ApplicationRepository({ application }: { application: Application }) {
+  const repo = useResource<Repository>(catalogPath('repositories', application.repositoryId), 10000)
+  const path = catalogPath('applications', application.id) + '/repository'
+  return (
+    <Panel>
+      <Link className="catalog-section-link" to={path}>
+        <GitBranch size={16} aria-hidden="true" /> Репозиторий{' '}
+        <ChevronRight size={14} aria-hidden="true" />
+      </Link>
+      <ErrorNotice error={repo.error} retry={repo.reload} />
+      {repo.loading && !repo.data && <Busy />}
+      {repo.data && (
+        <div className="catalog-repo-summary">
+          <strong>{repo.data.url.replace('https://github.com/', '')}</strong>
+          <small className="secondary">
+            {' '}
+            {repo.data.ref ?? 'Основная ветка'}
+            {repo.data.lastCommit && ' · ' + repo.data.lastCommit.slice(0, 10)}
+          </small>
+          <Status value={repo.data.syncStatus} />
+          {repo.data.syncError && <p className="text-red">{repo.data.syncError}</p>}
+        </div>
+      )}
+    </Panel>
+  )
+}
+
+function ApplicationEnvironments({
+  application,
+  environments,
+  loading,
+}: {
+  application: Application
+  environments?: Environment[]
+  loading: boolean
+}) {
+  return (
+    <Panel title="Окружения">
+      {environments ? (
+        environments.length ? (
+          <ul className="section-rows">
+            {environments.map((environment) => (
+              <li key={environment.id}>
+                <Link
+                  className="catalog-section-link"
+                  to={environmentDeploymentLink(
+                    application.projectId,
+                    application.id,
+                    environment.id,
+                  )}
+                >
+                  <Rocket size={16} aria-hidden="true" />
+                  <span>
+                    {environment.name}{' '}
+                    <small className={'env ' + (environment.kind === 'prod' ? 'prod' : '')}>
+                      {environment.kind}
+                    </small>
+                  </span>
+                  <ChevronRight size={14} aria-hidden="true" />
+                </Link>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <Empty>Нет окружений.</Empty>
+        )
+      ) : (
+        loading && <Busy />
+      )}
+    </Panel>
+  )
+}
+
 function Services({ application }: { application: Application }) {
   const session = useUnit($session),
     query = useResource<Service[]>(

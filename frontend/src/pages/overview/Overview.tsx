@@ -86,7 +86,7 @@ export function OverviewPage() {
           {links.map(({ title, to, icon: Icon, value }) => (
             <Link key={to} to={to}>
               <Icon size={17} aria-hidden="true" />
-              <strong>{title}</strong>
+              <span className="overview-link-title">{title}</span>
               {value != null && <span>{value}</span>}
               <ChevronRight size={14} aria-hidden="true" />
             </Link>
@@ -118,7 +118,7 @@ export function OverviewPage() {
                               to={'/vps/' + encodeURIComponent(host.id)}
                             >
                               <span>
-                                <strong>{host.name}</strong>
+                                <span>{host.name}</span>
                                 <small>Последний контакт {date(host.lastSeenAt)}</small>
                               </span>
                               <Status
@@ -174,7 +174,7 @@ export function OverviewPage() {
                             to={'/data/' + encodeURIComponent(cluster.id)}
                           >
                             <span>
-                              <strong>{cluster.name}</strong>
+                              <span>{cluster.name}</span>
                               <small>{cluster.engine}</small>
                             </span>
                             <Status value={cluster.phase} />
@@ -211,7 +211,7 @@ export function OverviewPage() {
                         to={'/operations/' + encodeURIComponent(operation.id)}
                       >
                         <span>
-                          <strong>{operationTitle(operation.kind)}</strong>
+                          <span>{operationTitle(operation.kind)}</span>
                           <small>{date(operation.queuedAt)}</small>
                         </span>
                         <Status value={operation.status} />

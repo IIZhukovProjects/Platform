@@ -49,3 +49,46 @@
 .config-publish .text-red {
   margin-bottom: 8px;
 }
+
+.config-json-input {
+  width: 100%;
+  min-height: 240px;
+  resize: vertical;
+  tab-size: 2;
+  font:
+    13px/1.55 'IBM Plex Mono',
+    monospace;
+}
+
+.config-json-errors {
+  margin: 0;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
+}
+
+.config-schema {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+.config-schema > li {
+  padding: 9px 14px;
+  border-top: 1px solid var(--line);
+}
+
+.config-schema li > small {
+  margin-left: 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.config-schema li > p {
+  margin-top: 3px;
+}
+
+.config-schema .config-schema {
+  border-left: 1px solid var(--line);
+  margin-top: 5px;
+}

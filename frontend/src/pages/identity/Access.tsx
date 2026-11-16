@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { useNavigate, useLocation } from 'react-router-dom'
+import { Link, useNavigate, useLocation, useParams } from 'react-router-dom'
+import { ChevronRight, KeyRound, Mail, Shield, Users } from 'lucide-react'
 import { useUnit } from 'effector-react'
 import { $session, allows } from '../../entities/session/model'
 import { useResource } from '../../shared/api/model'
@@ -8,9 +9,9 @@ import type { User, Role, Membership, Invitation, Permission, Scope } from '../.
 import {
   Heading,
   Panel,
-  Tabs,
   Table,
   Status,
+  KV,
   date,
   Field,
   Submit,
@@ -22,13 +23,42 @@ import {
   Empty,
 } from '../../shared/ui'
 
-export const accessTabs: [string, string][] = [
-  ['/users', 'Пользователи'],
-  ['/invitations', 'Приглашения'],
-  ['/roles', 'Роли'],
-  ['/memberships', 'Назначения'],
-  ['/oidc-clients', 'OIDC-клиенты'],
+import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
+import './access.css'
+
+const accessPages = [
+  { path: '/users', label: 'Пользователи', icon: Users, permission: 'identity.users.read' },
+  {
+    path: '/invitations',
+    label: 'Приглашения',
+    icon: Mail,
+    permission: 'identity.invitations.read',
+  },
+  { path: '/roles', label: 'Роли', icon: Shield, permission: 'identity.roles.read' },
+  { path: '/memberships', label: 'Назначения', icon: KeyRound, permission: 'identity.users.read' },
+  { path: '/oidc-clients', label: 'OIDC-клиенты', icon: KeyRound, permission: null },
 ]
+
+export function AccessNavigation() {
+  const session = useUnit($session)
+  const location = useLocation()
+  return (
+    <nav className="access-navigation" aria-label="Разделы доступа">
+      {accessPages
+        .filter(({ path, permission }) =>
+          permission
+            ? allows(session, permission, []) ||
+              (path === '/invitations' && allows(session, 'identity.invitations.manage', []))
+            : session?.user.platformRole === 'administrator',
+        )
+        .map(({ path, label, icon: Icon }) => (
+          <Link key={path} to={path} aria-current={location.pathname === path ? 'page' : undefined}>
+            <Icon size={16} aria-hidden="true" /> {label}
+          </Link>
+        ))}
+    </nav>
+  )
+}
 function ScopeFields({
   roles,
   roleId,
@@ -117,10 +147,34 @@ export function AccessPage({
     cmd = useCommand(),
     mutate = useCommand()
   const can = (p: string) => allows(session, p, [])
-  const users = useResource<User[]>(can('identity.users.read') ? '/users' : null)
+  const { id } = useParams()
+  const selectedId = section === 'users' ? id : undefined
+  const filterUser = new URLSearchParams(location.search).get('userId') ?? ''
+  const users = useResource<User[]>(!selectedId && can('identity.users.read') ? '/users' : null)
+  const account = useResource<User>(
+    selectedId && can('identity.users.read') ? '/users/' + encodeURIComponent(selectedId) : null,
+  )
   const roles = useResource<Role[]>(can('identity.roles.read') ? '/roles' : null)
   const memberships = useResource<Membership[]>(
-    section === 'memberships' && can('identity.users.read') ? '/memberships' : null,
+    (section === 'memberships' || selectedId) && can('identity.users.read') ? '/memberships' : null,
+  )
+  const projects = useResource<Project[]>(
+    (section === 'memberships' || selectedId) && allows(session, 'project.read')
+      ? '/projects'
+      : null,
+  )
+  const projectName = (projectId: string | null | undefined) =>
+    projects.data?.find((project) => project.id === projectId)?.name ?? projectId
+  const filterAccount = users.data?.find((user) => user.id === filterUser)
+  const [search, setSearch] = useState('')
+  const [userStatus, setUserStatus] = useState('')
+  const needle = search.trim().toLocaleLowerCase('ru')
+  const filteredUsers = (users.data ?? []).filter(
+    (user) =>
+      (!userStatus || user.status === userStatus) &&
+      [user.name, user.email, user.login ?? ''].some((value) =>
+        value.toLocaleLowerCase('ru').includes(needle),
+      ),
   )
   const canReadInvitations = can('identity.invitations.read') || can('identity.invitations.manage')
   const invitations = useResource<Invitation[]>(
@@ -142,7 +196,9 @@ export function AccessPage({
     [inviteLink, setInviteLink] = useState('')
   const query =
     section === 'users'
-      ? users
+      ? selectedId
+        ? account
+        : users
       : section === 'roles'
         ? roles
         : section === 'memberships'
@@ -179,7 +235,7 @@ export function AccessPage({
     setShowForm(true)
     setSelected([])
     setRoleId('')
-    setUserId('')
+    setUserId(filterUser)
     setScope('platform')
     setRoleScope('platform')
     setProject('')
@@ -188,11 +244,32 @@ export function AccessPage({
   }
   return (
     <>
+      {(selectedId || section !== 'users') && (
+        <PageBreadcrumb items={[{ label: 'Пользователи', to: '/users' }]} />
+      )}
       <Heading
-        title={accessTabs.find((t) => t[0] === '/' + section)![1]}
-        subtitle="Аккаунты, приглашения и права"
+        title={
+          selectedId
+            ? account.data?.name || account.data?.email || 'Пользователь'
+            : accessPages.find((item) => item.path === '/' + section)!.label
+        }
+        subtitle={selectedId ? account.data?.email : filterAccount?.name || filterAccount?.email}
         actions={
-          manage && (
+          manage &&
+          (selectedId ? (
+            account.data && (
+              <button
+                className="btn"
+                onClick={() => {
+                  setEditUser(account.data!)
+                  setShowForm(true)
+                  cmd.reset()
+                }}
+              >
+                Редактировать
+              </button>
+            )
+          ) : (
             <button
               className={
                 'btn primary ' + (section === 'users' ? 'mobile-create' : 'desktop-control')
@@ -213,202 +290,10 @@ export function AccessPage({
                 'Пригласить'
               )}
             </button>
-          )
+          ))
         }
       />
-      <Tabs items={accessTabs.filter(([path]) =>
-        path !== '/oidc-clients' || session?.user.platformRole === 'administrator'
-      )} />
-      {!visible ? (
-        <Empty>Недостаточно прав для просмотра этого раздела.</Empty>
-      ) : (
-        <>
-          <ErrorNotice error={query.error} retry={query.reload} />
-          {query.loading && !query.data ? (
-            <Busy />
-          ) : (
-            <Panel title={accessTabs.find((t) => t[0] === '/' + section)![1]}>
-              {section === 'users' && (
-                <Table
-                  heads={['Пользователь', 'Логин', 'Статус', 'Последняя активность', '']}
-                  rows={(users.data ?? []).map((u) => [
-                    <span className="cell-title">
-                      <span className="avatar">
-                        {(u.name || u.email).slice(0, 2).toUpperCase()}
-                      </span>
-                      <span className="name">
-                        {u.name || u.email}
-                        <span className="secondary">{u.email}</span>
-                      </span>
-                    </span>,
-                    u.login ?? '—',
-                    <Status value={u.status} />,
-                    date(u.lastSeenAt),
-                    manage && (
-                      <span className="row-actions desktop-control">
-                        <button
-                          className="btn"
-                          onClick={() => {
-                            setEditUser(u)
-                            setShowForm(true)
-                            cmd.reset()
-                          }}
-                        >
-                          Изменить
-                        </button>
-                        {can('identity.invitations.manage') && (
-                          <button
-                            className="btn"
-                            onClick={() => {
-                              navigate('/invitations?userId=' + encodeURIComponent(u.id))
-                            }}
-                          >
-                            Приглашение
-                          </button>
-                        )}
-                      </span>
-                    ),
-                  ])}
-                />
-              )}
-              {section === 'invitations' && (
-                <Table
-                  heads={['Получатель', 'Способ', 'Действует до', 'Статус', '']}
-                  rows={(invitations.data ?? []).map((i) => [
-                    <span>
-                      {i.email ?? i.userId ?? 'По ссылке'}
-                      <span className="secondary">
-                        {i.purpose === 'reset' ? 'Сброс пароля' : 'Регистрация'}
-                      </span>
-                    </span>,
-                    i.delivery === 'link' ? 'Ссылка' : 'Email',
-                    date(i.expiresAt),
-                    <Status
-                      value={
-                        i.revoked
-                          ? 'revoked'
-                          : i.consumedAt
-                            ? 'succeeded'
-                            : Date.parse(i.expiresAt) < Date.now()
-                              ? 'closed'
-                              : 'invited'
-                      }
-                    />,
-                    !i.revoked && !i.consumedAt && (
-                      <button
-                        className="btn"
-                        disabled={mutate.busy}
-                        onClick={() =>
-                          void mutate.run('/invitations/' + i.id, {
-                            method: 'DELETE',
-                          })
-                        }
-                      >
-                        Отозвать
-                      </button>
-                    ),
-                  ])}
-                />
-              )}
-              {section === 'roles' && (
-                <Table
-                  heads={['Роль', 'Область', 'Разрешения', '']}
-                  rows={(roles.data ?? []).map((r) => [
-                    <span className="name">
-                      {r.name}
-                      <span className="secondary">
-                        {r.builtIn ? 'Встроенная · ' : ''}
-                        {r.key}
-                      </span>
-                    </span>,
-                    r.scopeTypes.map((s) => (s === 'platform' ? 'Платформа' : 'Проект')).join(', '),
-                    <details>
-                      <summary>{r.permissions.length} разрешений</summary>
-                      <ul>
-                        {r.permissions.map((p) => (
-                          <li key={p} className="mono">
-                            {p}
-                          </li>
-                        ))}
-                      </ul>
-                    </details>,
-                    manage && !r.builtIn && (
-                      <span className="row-actions desktop-control">
-                        <button
-                          className="btn"
-                          onClick={() => {
-                            setEditing(r)
-                            setShowForm(true)
-                            setRoleScope(r.scopeTypes.includes('project') ? 'project' : 'platform')
-                            setSelected(r.permissions)
-                            cmd.reset()
-                          }}
-                        >
-                          Изменить
-                        </button>
-                        <button
-                          className="btn"
-                          disabled={mutate.busy}
-                          onClick={() => {
-                            if (window.confirm('Удалить роль «' + r.name + '»?'))
-                              void mutate.run('/roles/' + r.id, {
-                                method: 'DELETE',
-                              })
-                          }}
-                        >
-                          Удалить
-                        </button>
-                      </span>
-                    ),
-                  ])}
-                />
-              )}
-              {section === 'memberships' && (
-                <Table
-                  heads={['Пользователь', 'Роль', 'Область', 'Статус', '']}
-                  rows={(memberships.data ?? []).map((m) => [
-                    users.data?.find((u) => u.id === m.userId)?.email ?? m.userId,
-                    roles.data?.find((r) => r.id === m.roleId)?.name ?? m.roleId,
-                    m.scope.type === 'platform' ? 'Платформа' : m.scope.projectId,
-                    <Status value={m.status} />,
-                    manage && (
-                      <span className="row-actions desktop-control">
-                        <button
-                          className="btn"
-                          onClick={() => {
-                            setEditGrant(m)
-                            setUserId(m.userId)
-                            setRoleId(m.roleId)
-                            setScope(m.scope.type)
-                            setProject(m.scope.projectId ?? '')
-                            setShowForm(true)
-                            cmd.reset()
-                          }}
-                        >
-                          Изменить
-                        </button>
-                        <button
-                          className="btn"
-                          disabled={mutate.busy}
-                          onClick={() => {
-                            if (window.confirm('Отозвать назначение?'))
-                              void mutate.run('/memberships/' + m.id, {
-                                method: 'DELETE',
-                              })
-                          }}
-                        >
-                          Отозвать
-                        </button>
-                      </span>
-                    ),
-                  ])}
-                />
-              )}
-              <CommandFeedback command={mutate} />
-            </Panel>
-          )}
-        </>
-      )}
+      {!selectedId && <AccessNavigation />}
       {(showForm ||
         (section === 'invitations' && new URLSearchParams(location.search).has('userId'))) &&
         manage && (
@@ -453,13 +338,17 @@ export function AccessPage({
                         status: d.status === 'invited' ? undefined : d.status,
                       }
                     : { name: d.name, email: d.email }
-                  if (
-                    await cmd.run('/users' + (editUser ? '/' + editUser.id : ''), {
+                  const saved = (await cmd.run(
+                    '/users' + (editUser ? '/' + encodeURIComponent(editUser.id) : ''),
+                    {
                       method: editUser ? 'PATCH' : 'POST',
                       body,
-                    })
-                  )
+                    },
+                  )) as User | undefined
+                  if (saved) {
                     close()
+                    if (!editUser && saved.id) navigate('/users/' + encodeURIComponent(saved.id))
+                  }
                 }
                 if (section === 'roles') {
                   if (
@@ -630,6 +519,9 @@ export function AccessPage({
                         onChange={(e) => setUserId(e.target.value)}
                       >
                         <option value="">Выберите пользователя</option>
+                        {userId && !users.data?.some((user) => user.id === userId) && (
+                          <option value={userId}>{userId}</option>
+                        )}
                         {(users.data ?? []).map((u) => (
                           <option key={u.id} value={u.id}>
                             {u.email}
@@ -648,6 +540,9 @@ export function AccessPage({
                           defaultValue={new URLSearchParams(location.search).get('userId') ?? ''}
                         >
                           <option value="">Новый получатель</option>
+                          {filterUser && !filterAccount && (
+                            <option value={filterUser}>{filterUser}</option>
+                          )}
                           {(users.data ?? []).map((u) => (
                             <option key={u.id} value={u.id}>
                               {u.email} · {u.status}
@@ -665,7 +560,14 @@ export function AccessPage({
                         </select>
                       </Field>
                       <Field label="Назначение">
-                        <select name="purpose">
+                        <select
+                          name="purpose"
+                          defaultValue={
+                            new URLSearchParams(location.search).get('purpose') === 'reset'
+                              ? 'reset'
+                              : 'enroll'
+                          }
+                        >
                           <option value="enroll">Регистрация</option>
                           <option value="reset">Сброс пароля</option>
                         </select>
@@ -721,6 +623,258 @@ export function AccessPage({
             </form>
           </Panel>
         )}
+      {!visible ? (
+        <Empty>Недостаточно прав для просмотра этого раздела.</Empty>
+      ) : (
+        <>
+          <ErrorNotice error={query.error} retry={query.reload} />
+          {query.loading && !query.data ? (
+            <Busy />
+          ) : (
+            <Panel>
+              {section === 'users' && selectedId && account.data && (
+                <>
+                  <KV label="Статус">
+                    <Status value={account.data.status} />
+                  </KV>
+                  <KV label="Логин">{account.data.login}</KV>
+                  <KV label="Роль на платформе">
+                    {account.data.platformRole === 'administrator' ? 'Администратор' : 'Участник'}
+                  </KV>
+                  <KV label="Последняя активность">{date(account.data.lastSeenAt)}</KV>
+                  {can('identity.invitations.manage') && (
+                    <Link
+                      className="access-user-link"
+                      to={
+                        '/invitations?userId=' +
+                        encodeURIComponent(selectedId) +
+                        (account.data.status === 'active' ? '&purpose=reset' : '')
+                      }
+                    >
+                      <Mail size={16} aria-hidden="true" /> Приглашение или сброс пароля{' '}
+                      <ChevronRight size={14} aria-hidden="true" />
+                    </Link>
+                  )}
+                </>
+              )}
+              {section === 'users' && !selectedId && (
+                <>
+                  <div className="section-filters access-filters">
+                    <Field label="Поиск">
+                      <input
+                        type="search"
+                        aria-label="Поиск пользователей"
+                        placeholder="Имя, логин или email"
+                        value={search}
+                        onChange={(event) => setSearch(event.target.value)}
+                      />
+                    </Field>
+                    <Field label="Статус">
+                      <select
+                        aria-label="Статус пользователя"
+                        value={userStatus}
+                        onChange={(event) => setUserStatus(event.target.value)}
+                      >
+                        <option value="">Все статусы</option>
+                        <option value="active">Активен</option>
+                        <option value="invited">Приглашён</option>
+                        <option value="disabled">Отключён</option>
+                      </select>
+                    </Field>
+                  </div>
+                  {users.data &&
+                    (filteredUsers.length ? (
+                      <Table
+                        heads={['Пользователь', 'Логин', 'Статус', 'Последняя активность']}
+                        rows={filteredUsers.map((user) => [
+                          <Link className="cell-title" to={'/users/' + encodeURIComponent(user.id)}>
+                            <span className="avatar">
+                              {(user.name || user.email).slice(0, 2).toUpperCase()}
+                            </span>
+                            <span className="name">
+                              {user.name || user.email}
+                              {user.name && <span className="secondary">{user.email}</span>}
+                            </span>
+                          </Link>,
+                          user.login ?? '—',
+                          <Status value={user.status} />,
+                          date(user.lastSeenAt),
+                        ])}
+                      />
+                    ) : (
+                      <Empty>Пользователи не найдены.</Empty>
+                    ))}
+                </>
+              )}
+              {section === 'invitations' && (
+                <Table
+                  heads={['Получатель', 'Способ', 'Действует до', 'Статус', '']}
+                  rows={(invitations.data ?? [])
+                    .filter((i) => !filterUser || i.userId === filterUser)
+                    .map((i) => [
+                      <span>
+                        {i.email ?? i.userId ?? 'По ссылке'}
+                        <span className="secondary">
+                          {i.purpose === 'reset' ? 'Сброс пароля' : 'Регистрация'}
+                        </span>
+                      </span>,
+                      i.delivery === 'link' ? 'Ссылка' : 'Email',
+                      date(i.expiresAt),
+                      <Status
+                        value={
+                          i.revoked
+                            ? 'revoked'
+                            : i.consumedAt
+                              ? 'succeeded'
+                              : Date.parse(i.expiresAt) < Date.now()
+                                ? 'closed'
+                                : 'invited'
+                        }
+                      />,
+                      !i.revoked && !i.consumedAt && (
+                        <button
+                          className="btn"
+                          disabled={mutate.busy}
+                          onClick={() =>
+                            void mutate.run('/invitations/' + i.id, {
+                              method: 'DELETE',
+                            })
+                          }
+                        >
+                          Отозвать
+                        </button>
+                      ),
+                    ])}
+                />
+              )}
+              {section === 'roles' && (
+                <Table
+                  heads={['Роль', 'Область', 'Разрешения', '']}
+                  rows={(roles.data ?? []).map((r) => [
+                    <span className="name">
+                      {r.name}
+                      <span className="secondary">
+                        {r.builtIn ? 'Встроенная · ' : ''}
+                        {r.key}
+                      </span>
+                    </span>,
+                    r.scopeTypes.map((s) => (s === 'platform' ? 'Платформа' : 'Проект')).join(', '),
+                    <details>
+                      <summary>{r.permissions.length} разрешений</summary>
+                      <ul>
+                        {r.permissions.map((p) => (
+                          <li key={p} className="mono">
+                            {p}
+                          </li>
+                        ))}
+                      </ul>
+                    </details>,
+                    manage && !r.builtIn && (
+                      <span className="row-actions desktop-control">
+                        <button
+                          className="btn"
+                          onClick={() => {
+                            setEditing(r)
+                            setShowForm(true)
+                            setRoleScope(r.scopeTypes.includes('project') ? 'project' : 'platform')
+                            setSelected(r.permissions)
+                            cmd.reset()
+                          }}
+                        >
+                          Изменить
+                        </button>
+                        <button
+                          className="btn"
+                          disabled={mutate.busy}
+                          onClick={() => {
+                            if (window.confirm('Удалить роль «' + r.name + '»?'))
+                              void mutate.run('/roles/' + r.id, {
+                                method: 'DELETE',
+                              })
+                          }}
+                        >
+                          Удалить
+                        </button>
+                      </span>
+                    ),
+                  ])}
+                />
+              )}
+              {section === 'memberships' && (
+                <Table
+                  heads={['Пользователь', 'Роль', 'Область', 'Статус', '']}
+                  rows={(memberships.data ?? [])
+                    .filter((m) => !filterUser || m.userId === filterUser)
+                    .map((m) => [
+                      users.data?.find((u) => u.id === m.userId)?.email ?? m.userId,
+                      roles.data?.find((r) => r.id === m.roleId)?.name ?? m.roleId,
+                      m.scope.type === 'platform' ? 'Платформа' : projectName(m.scope.projectId),
+                      <Status value={m.status} />,
+                      manage && (
+                        <span className="row-actions desktop-control">
+                          <button
+                            className="btn"
+                            onClick={() => {
+                              setEditGrant(m)
+                              setUserId(m.userId)
+                              setRoleId(m.roleId)
+                              setScope(m.scope.type)
+                              setProject(m.scope.projectId ?? '')
+                              setShowForm(true)
+                              cmd.reset()
+                            }}
+                          >
+                            Изменить
+                          </button>
+                          <button
+                            className="btn"
+                            disabled={mutate.busy}
+                            onClick={() => {
+                              if (window.confirm('Отозвать назначение?'))
+                                void mutate.run('/memberships/' + m.id, {
+                                  method: 'DELETE',
+                                })
+                            }}
+                          >
+                            Отозвать
+                          </button>
+                        </span>
+                      ),
+                    ])}
+                />
+              )}
+              <CommandFeedback command={mutate} />
+            </Panel>
+          )}
+        </>
+      )}
+      {visible && selectedId && account.data && (
+        <Panel
+          title="Назначенные роли"
+          action={
+            <Link className="btn" to={'/memberships?userId=' + encodeURIComponent(selectedId)}>
+              Назначения
+            </Link>
+          }
+        >
+          <ErrorNotice error={memberships.error} retry={memberships.reload} />
+          {memberships.loading && !memberships.data && <Busy />}
+          {memberships.data && (
+            <Table
+              heads={['Роль', 'Область', 'Статус']}
+              rows={memberships.data
+                .filter((grant) => grant.userId === selectedId)
+                .map((grant) => [
+                  roles.data?.find((role) => role.id === grant.roleId)?.name ?? grant.roleId,
+                  grant.scope.type === 'platform'
+                    ? 'Платформа'
+                    : projectName(grant.scope.projectId),
+                  <Status value={grant.status} />,
+                ])}
+            />
+          )}
+        </Panel>
+      )}
     </>
   )
 }

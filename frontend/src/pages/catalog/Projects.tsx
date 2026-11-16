@@ -3,7 +3,7 @@ import { projectMonitorRights } from '../../entities/observability/access'
 import { useState } from 'react'
 import { useUnit } from 'effector-react'
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { FolderKanban, Plus } from 'lucide-react'
+import { ChevronRight, FolderKanban, GitBranch, Plus, Settings2 } from 'lucide-react'
 import { $session, allows } from '../../entities/session/model'
 import type { Project, Application, Repository } from '../../entities/catalog/types'
 import { catalogPath } from '../../entities/catalog/types'
@@ -12,7 +12,6 @@ import {
   Heading,
   Panel,
   Table,
-  Tabs,
   Busy,
   Empty,
   ErrorNotice,
@@ -23,6 +22,8 @@ import {
   useCommand,
   CommandFeedback,
 } from '../../shared/ui'
+import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
+import './catalog-navigation.css'
 import { ProjectForm, ApplicationForm } from './Forms'
 
 export function ProjectsPage() {
@@ -163,9 +164,21 @@ function ProjectDetails({ projectId }: { projectId: string }) {
   }
   return (
     <>
+      <PageBreadcrumb
+        items={[
+          { label: 'Проекты', to: '/projects' },
+          ...(tab && project.data ? [{ label: project.data.name, to: root }] : []),
+        ]}
+      />
       <Heading
-        title={project.data?.name ?? 'Проект'}
-        subtitle={project.data?.description || project.data?.slug}
+        title={
+          tab === 'repositories'
+            ? 'Репозитории'
+            : tab === 'settings'
+              ? 'Настройки проекта'
+              : (project.data?.name ?? 'Проект')
+        }
+        subtitle={!tab ? project.data?.description || undefined : undefined}
         actions={
           <>
             <Refresh
@@ -180,12 +193,17 @@ function ProjectDetails({ projectId }: { projectId: string }) {
                 Деплои
               </Link>
             )}
+            {projectMonitorRights(session, projectId).readAlerts && (
+              <Link className="btn" to={root + '/observability'}>
+                Наблюдаемость
+              </Link>
+            )}
             {project.data && can('documentation.read') && (
               <Link className="btn" to={'/documentation?project=' + encodeURIComponent(projectId)}>
                 Документация
               </Link>
             )}
-            {can('project.update') && (
+            {!tab && can('project.update') && (
               <button className="btn primary desktop-control" onClick={() => setAdding(true)}>
                 <Plus />
                 Добавить приложение
@@ -194,23 +212,24 @@ function ProjectDetails({ projectId }: { projectId: string }) {
           </>
         }
       />
-      <Link className="catalog-back" to="/projects">
-        ← Все проекты
-      </Link>
       <ErrorNotice error={project.error} retry={project.reload} />
       {project.loading && !project.data ? (
         <Busy />
       ) : (
         project.data && (
           <>
-            <Tabs
-              items={[
-                [root, 'Приложения'],
-                [root + '/repositories', 'Репозитории'],
-                [root + '/settings', 'Настройки'],
-                ...(projectMonitorRights(session, projectId).readAlerts ? [[root + '/observability', 'Наблюдаемость'] as [string, string]] : []),
-              ]}
-            />
+            {!tab && (
+              <div className="catalog-project-links">
+                <Link className="catalog-section-link" to={root + '/repositories'}>
+                  <GitBranch size={16} aria-hidden="true" /> Репозитории{' '}
+                  <ChevronRight size={14} aria-hidden="true" />
+                </Link>
+                <Link className="catalog-section-link" to={root + '/settings'}>
+                  <Settings2 size={16} aria-hidden="true" /> Настройки проекта{' '}
+                  <ChevronRight size={14} aria-hidden="true" />
+                </Link>
+              </div>
+            )}
             {adding && can('project.update') && (
               <ApplicationForm
                 projectId={projectId}

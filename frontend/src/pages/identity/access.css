@@ -1,0 +1,49 @@
+.access-navigation {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.access-navigation a,
+.access-user-link {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 7px 12px;
+}
+
+.access-navigation a {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+}
+
+.access-navigation a > svg,
+.access-user-link > svg {
+  color: #58739c;
+}
+
+.access-navigation a:hover,
+.access-navigation a[aria-current='page'],
+.access-user-link:hover {
+  background: var(--pale);
+  color: var(--blue);
+}
+
+.access-navigation a[aria-current='page'] {
+  font-weight: 600;
+}
+
+.access-user-link {
+  border-top: 1px solid var(--line);
+}
+
+.access-user-link svg:last-child {
+  margin-left: auto;
+}
+
+.access-filters .field:first-child {
+  flex: 1 1 220px;
+}

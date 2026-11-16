@@ -21,21 +21,17 @@ import {
 import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
 import './configs.css'
 
-type Values = Record<string, unknown>
-type Schema = {
-  type?: string
-  title?: string
-  description?: string
-  default?: unknown
-  enum?: unknown[]
-  minimum?: number
-  maximum?: number
-  minLength?: number
-  maxLength?: number
-  properties?: Record<string, Schema | boolean>
-  required?: string[]
-  additionalProperties?: boolean | Schema
-}
+import {
+  isObject,
+  jsonEqual,
+  readConfig,
+  schemaHint,
+  validateConfig,
+  withDefaults,
+  type Schema,
+  type Values,
+} from './schema'
+
 type Summary = {
   id: string
   projectId: string
@@ -142,165 +138,33 @@ export function ConfigListPage() {
 
 const configUrl = (id: string) => '/configurations/' + encodeURIComponent(id)
 
-function inputValue(value: unknown, field: Schema) {
-  if (value === undefined) return ''
-  if (field.enum)
-    return String(
-      field.enum.findIndex((option) => JSON.stringify(option) === JSON.stringify(value)),
-    )
-  if (['string', 'number', 'integer', 'boolean'].includes(field.type ?? '')) return String(value)
-  return JSON.stringify(value, null, 2)
-}
-
-function ConfigField({
-  name,
-  field,
-  value,
-  set,
-  required,
-}: {
-  name: string
-  field: Schema
-  value: string
-  set: (value: string) => void
-  required: boolean
-}) {
+function SchemaFields({ schema, prefix = '' }: { schema: Schema; prefix?: string }) {
   return (
-    <Field label={(field.title || name) + (required ? ' *' : '')}>
-      {field.description && <small className="secondary">{field.description}</small>}
-      {field.enum ? (
-        <select
-          name={name}
-          data-field-path={'values.' + name}
-          value={value}
-          onChange={(e) => set(e.target.value)}
-          required={required}
-        >
-          <option value="">Не задано</option>
-          {field.enum.map((option, i) => (
-            <option key={i} value={i}>
-              {JSON.stringify(option)}
-            </option>
-          ))}
-        </select>
-      ) : field.type === 'boolean' ? (
-        <select
-          name={name}
-          data-field-path={'values.' + name}
-          value={value}
-          onChange={(e) => set(e.target.value)}
-          required={required}
-        >
-          <option value="">Не задано</option>
-          <option value="true">Да</option>
-          <option value="false">Нет</option>
-        </select>
-      ) : field.type === 'string' ? (
-        <input
-          name={name}
-          data-field-path={'values.' + name}
-          value={value}
-          onChange={(e) => set(e.target.value)}
-          required={required && (field.minLength ?? 0) > 0}
-          minLength={field.minLength}
-          maxLength={field.maxLength}
-        />
-      ) : field.type === 'integer' || field.type === 'number' ? (
-        <input
-          name={name}
-          data-field-path={'values.' + name}
-          type="number"
-          value={value}
-          onChange={(e) => set(e.target.value)}
-          required={required}
-          min={field.minimum}
-          max={field.maximum}
-          step={field.type === 'integer' ? 1 : 'any'}
-        />
-      ) : (
-        <textarea
-          name={name}
-          data-field-path={'values.' + name}
-          rows={3}
-          placeholder="JSON"
-          value={value}
-          onChange={(e) => {
-            const control = e.currentTarget
-            try {
-              if (control.value.trim()) {
-                const parsed = JSON.parse(control.value)
-                if (field.type === 'array' && !Array.isArray(parsed)) throw new Error()
-                if (
-                  field.type === 'object' &&
-                  (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
-                )
-                  throw new Error()
-              }
-              control.setCustomValidity('')
-            } catch {
-              control.setCustomValidity(
-                field.type === 'array'
-                  ? 'Введите JSON-массив.'
-                  : field.type === 'object'
-                    ? 'Введите JSON-объект.'
-                    : 'Введите корректный JSON.',
-              )
-            }
-            set(control.value)
-          }}
-          required={required}
-        />
-      )}
-    </Field>
+    <ul className="config-schema">
+      {Object.entries(schema.properties ?? {}).map(([name, field]) => {
+        const key = prefix + name
+        const details = typeof field === 'object' ? field : undefined
+        const items = typeof details?.items === 'object' ? details.items : undefined
+        return (
+          <li key={name}>
+            <code>{key}</code>
+            {schema.required?.includes(name) && <small>Обязательное</small>}
+            {details?.title && <p>{details.title}</p>}
+            <p className="secondary">{schemaHint(field)}</p>
+            {items && <p className="secondary">Элементы: {schemaHint(items)}</p>}
+            {details && Object.hasOwn(details, 'default') && (
+              <p>
+                По умолчанию <code>{JSON.stringify(details.default)}</code>
+              </p>
+            )}
+            {details?.description && <p className="secondary">{details.description}</p>}
+            {details?.properties && <SchemaFields schema={details} prefix={key + '.'} />}
+            {items?.properties && <SchemaFields schema={items} prefix={key + '[].'} />}
+          </li>
+        )
+      })}
+    </ul>
   )
-}
-
-function schemaDefaults(schema: Schema): unknown {
-  if (schema.default !== undefined) return schema.default
-  if (!schema.properties) return undefined
-  return Object.fromEntries(
-    Object.entries(schema.properties).flatMap(([name, field]) => {
-      const value = typeof field === 'object' ? schemaDefaults(field) : undefined
-      return value === undefined ? [] : [[name, value]]
-    }),
-  )
-}
-
-function formFields(
-  schema: Schema,
-  parent: string[] = [],
-): {
-  path: string[]
-  field: Schema
-  required: boolean
-}[] {
-  return Object.entries(schema.properties ?? {}).flatMap(([name, definition]) => {
-    const field = typeof definition === 'object' ? definition : {}
-    const path = [...parent, name]
-    if (field.type === 'object' && field.additionalProperties === false && field.properties)
-      return formFields(field, path)
-    return [{ path, field, required: schema.required?.includes(name) ?? false }]
-  })
-}
-
-function asValues(value: unknown): Values {
-  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Values) : {}
-}
-
-function valueAt(values: Values, path: string[]): unknown {
-  return path.reduce<unknown>((value, name) => {
-    const object = asValues(value)
-    return Object.hasOwn(object, name) ? object[name] : undefined
-  }, values)
-}
-
-function replaceValue(values: Values, [name, ...tail]: string[], value: unknown): Values {
-  if (!tail.length && value === undefined)
-    return Object.fromEntries(Object.entries(values).filter(([key]) => key !== name))
-  return {
-    ...values,
-    [name]: tail.length ? replaceValue(asValues(valueAt(values, [name])), tail, value) : value,
-  }
 }
 
 function ConfigEditor({
@@ -313,136 +177,132 @@ function ConfigEditor({
   reload: () => void
 }) {
   const navigate = useNavigate()
-  const fields = formFields(detail.schema)
-  const baseline = detail.published?.values ?? asValues(schemaDefaults(detail.schema))
-  const [edits, setEdits] = useState<Record<string, string | null>>({})
-  const [validationError, setValidationError] = useState<Error>()
+  const [text, setText] = useState(() =>
+    JSON.stringify(
+      detail.published?.values ??
+        withDefaults(isObject(detail.schema.default) ? detail.schema.default : {}, detail.schema),
+      null,
+      2,
+    ),
+  )
+  const [errors, setErrors] = useState<string[]>([])
+  const [preview, setPreview] = useState<Values>()
   const command = useCommand()
   const expectedRevision = detail.published?.revision ?? 0
+  const conflict = isRevisionError(command.error)
+  const unchanged = expectedRevision > 0 && jsonEqual(preview, detail.published?.values)
 
-  const [preview, setPreview] = useState<Values>()
-
-  function prepare(event: FormEvent) {
-    event.preventDefault()
-    let values = baseline
-    setValidationError(undefined)
-    for (const { path, field } of fields) {
-      const key = JSON.stringify(path)
-      if (!Object.hasOwn(edits, key)) continue
-      const value = edits[key]
-      if (value === null || (value === '' && (field.enum || field.type !== 'string'))) {
-        values = replaceValue(values, path, undefined)
-        continue
-      }
-      try {
-        const parsed = field.enum
-          ? field.enum[Number(value)]
-          : field.type === 'string'
-            ? value
-            : JSON.parse(value)
-        values = replaceValue(values, path, parsed)
-      } catch {
-        setValidationError(
-          new Error(`Поле «${field.title || path.join('.')}» содержит некорректное значение.`),
-        )
-        return
+  function prepare(mode: 'preview' | 'format' | 'defaults') {
+    setPreview(undefined)
+    setErrors([])
+    const parsed = readConfig(text)
+    if (!parsed.values) {
+      setErrors([parsed.error ?? 'Введите JSON-объект.'])
+      return
+    }
+    const values =
+      mode === 'format'
+        ? parsed.values
+        : (withDefaults(parsed.values, detail.schema, mode === 'preview') as Values)
+    if (mode !== 'preview' || !jsonEqual(parsed.values, values))
+      setText(JSON.stringify(values, null, 2))
+    if (mode === 'preview') {
+      const issues = validateConfig(values, detail.schema)
+      setErrors(issues)
+      if (!issues.length) {
+        command.reset()
+        setPreview(values)
       }
     }
-    setPreview(values)
   }
 
-  const changes = preview
-    ? fields.flatMap(({ path }) => {
-        const before = JSON.stringify(valueAt(detail.published?.values ?? {}, path))
-        const after = JSON.stringify(valueAt(preview, path))
-        return before === after
-          ? []
-          : [[path.join('.'), <code>{before ?? '—'}</code>, <code>{after ?? '—'}</code>]]
-      })
-    : []
-  const conflict = isRevisionError(command.error)
   return (
-    <form className="section-columns config-editor" onSubmit={prepare}>
-      <Panel title="Параметры">
-        <div className="form">
-          {fields.map(({ path, field, required }) => {
-            const key = JSON.stringify(path)
-            const value = Object.hasOwn(edits, key)
-              ? (edits[key] ?? '')
-              : inputValue(valueAt(baseline, path), field)
-            return (
-              <div key={key}>
-                <ConfigField
-                  name={path.join('.')}
-                  field={field}
-                  value={value}
-                  required={required}
-                  set={(next) => {
-                    setPreview(undefined)
-                    setEdits({ ...edits, [key]: next })
-                  }}
-                />
-                {!required && field.type === 'string' && !field.enum && (
-                  <button
-                    className="btn small"
-                    type="button"
-                    onClick={() => {
-                      setPreview(undefined)
-                      setEdits({ ...edits, [key]: null })
-                    }}
-                  >
-                    Снять значение
-                  </button>
-                )}
-              </div>
-            )
-          })}
-          <ErrorNotice error={validationError} />
-          <div className="row-actions">
-            <Submit busy={command.busy} disabled={conflict}>
-              Предпросмотр
-            </Submit>
-            <Link className="btn" to={path}>
-              Отмена
-            </Link>
-          </div>
-        </div>
-      </Panel>
-      <Panel title="Публикация">
-        <KV label="Текущая ревизия">{expectedRevision ? `v${expectedRevision}` : 'Ещё нет'}</KV>
-        {preview ? (
-          <>
-            {changes.length ? (
-              <Table heads={['Поле', 'Сейчас', 'После публикации']} rows={changes} />
-            ) : (
-              <Empty>
-                {expectedRevision ? 'Изменений нет.' : 'Будут опубликованы значения по умолчанию.'}
-              </Empty>
+    <form
+      className="section-columns config-editor"
+      onSubmit={(event: FormEvent) => {
+        event.preventDefault()
+        if (!command.busy && !conflict) prepare('preview')
+      }}
+    >
+      <div>
+        <Panel title="JSON">
+          <div className="form">
+            <textarea
+              className="config-json-input"
+              aria-label="Конфигурация JSON"
+              aria-invalid={errors.length > 0}
+              aria-describedby={errors.length ? 'config-json-errors' : undefined}
+              value={text}
+              disabled={command.busy}
+              spellCheck={false}
+              autoCapitalize="off"
+              autoCorrect="off"
+              onChange={(event) => {
+                setText(event.target.value)
+                setPreview(undefined)
+                setErrors([])
+              }}
+            />
+            {errors.length > 0 && (
+              <ul id="config-json-errors" role="alert" className="config-json-errors text-red">
+                {errors.slice(0, 10).map((error, index) => (
+                  <li key={index}>{error}</li>
+                ))}
+                {errors.length > 10 && <li>Других ошибок: {errors.length - 10}</li>}
+              </ul>
             )}
+            {conflict && (
+              <div className="row-actions">
+                <span className="text-red" role="alert">
+                  Ревизия конфигурации изменилась.
+                </span>
+                <button type="button" className="btn" onClick={reload}>
+                  Загрузить текущую ревизию
+                </button>
+              </div>
+            )}
+            <div className="row-actions">
+              <Submit busy={command.busy} disabled={conflict}>
+                Предпросмотр
+              </Submit>
+              <button
+                type="button"
+                className="btn"
+                disabled={command.busy}
+                onClick={() => prepare('format')}
+              >
+                Форматировать
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={command.busy}
+                onClick={() => prepare('defaults')}
+              >
+                Заполнить по умолчанию
+              </button>
+              <Link className="btn" to={path}>
+                Отмена
+              </Link>
+            </div>
+          </div>
+        </Panel>
+        {preview && (
+          <Panel title="JSON к публикации">
+            <pre className="config-values">{JSON.stringify(preview, null, 2)}</pre>
             <div className="config-publish">
-              <ErrorNotice error={command.error} />
-              {command.error && (
+              {command.error && !conflict && (
                 <p className="text-red" role="alert">
                   {command.error.message}
                 </p>
               )}
-              {conflict ? (
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => {
-                    command.reset()
-                    setPreview(undefined)
-                    reload()
-                  }}
-                >
-                  Загрузить текущую ревизию
-                </button>
+              {unchanged ? (
+                <p className="secondary">Изменений нет.</p>
               ) : (
                 <button
-                  className="btn primary"
                   type="button"
-                  disabled={command.busy || (expectedRevision > 0 && changes.length === 0)}
+                  className="btn primary"
+                  disabled={command.busy || conflict}
                   onClick={async () => {
                     if (
                       await command.run(path + '/revisions', {
@@ -457,10 +317,12 @@ function ConfigEditor({
                 </button>
               )}
             </div>
-          </>
-        ) : (
-          <Empty>Рассчитайте предпросмотр, чтобы сравнить значения.</Empty>
+          </Panel>
         )}
+      </div>
+      <Panel title="Подсказки по схеме">
+        <KV label="Текущая ревизия">{expectedRevision ? `v${expectedRevision}` : 'Ещё нет'}</KV>
+        <SchemaFields schema={detail.schema} />
       </Panel>
     </form>
   )

@@ -164,12 +164,15 @@ export function Shell() {
             <span>
               {location.pathname.startsWith('/profile')
                 ? 'Профиль'
-                : ['/roles', '/memberships', '/invitations', '/oidc-clients'].includes(
-                      location.pathname,
-                    )
-                  ? 'Пользователи'
-                  : (navigation.find((n) => n.to !== '/' && location.pathname.startsWith(n.to))
-                      ?.label ?? 'Обзор')}
+                : location.pathname.startsWith('/applications')
+                  ? 'Проекты'
+                  : ['/users', '/roles', '/memberships', '/invitations', '/oidc-clients'].some(
+                        (path) =>
+                          location.pathname === path || location.pathname.startsWith(path + '/'),
+                      )
+                    ? 'Пользователи'
+                    : (navigation.find((n) => n.to !== '/' && location.pathname.startsWith(n.to))
+                        ?.label ?? 'Обзор')}
             </span>
           </div>
           <div className="top-right">

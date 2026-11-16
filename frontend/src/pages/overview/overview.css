@@ -29,7 +29,7 @@
   margin-left: auto;
 }
 
-.overview-links a > span {
+.overview-links a > span:not(.overview-link-title) {
   color: var(--muted);
 }
 

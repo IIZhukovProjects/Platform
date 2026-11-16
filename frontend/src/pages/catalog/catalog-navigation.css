@@ -1,0 +1,46 @@
+.catalog-section-link {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 43px;
+  padding: 8px 14px;
+}
+
+.catalog-section-link > svg {
+  color: #58739c;
+}
+
+.catalog-section-link:hover {
+  background: var(--pale);
+}
+
+.catalog-section-link + .catalog-section-link,
+.catalog-repo-summary {
+  border-top: 1px solid var(--line);
+}
+
+.catalog-repo-summary {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  padding: 10px 14px;
+  overflow-wrap: anywhere;
+}
+
+.catalog-project-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.catalog-project-links > a {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+}
+
+.catalog-project-links > a:hover {
+  background: var(--pale);
+}

@@ -16,11 +16,10 @@ import {
   Panel,
   Submit,
   Table,
-  Tabs,
   formData,
   useCommand,
 } from '../../shared/ui'
-import { accessTabs } from './Access'
+import { AccessNavigation } from './Access'
 import './oidc-clients.css'
 
 interface OAuthClient {
@@ -104,7 +103,7 @@ export function OIDCClientsPage() {
   return (
     <>
       <Heading title="OIDC-клиенты" subtitle="Вход в приложения через аккаунт Platform" />
-      <Tabs items={accessTabs.filter(([path]) => path !== '/oidc-clients' || admin)} />
+      <AccessNavigation />
       {admin ? (
         <>
           <Panel title="Клиенты">
