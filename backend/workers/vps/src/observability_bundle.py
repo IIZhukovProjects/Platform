@@ -22,7 +22,7 @@ SERVICE_MEMORY = {
     "grafana": 384,
     "prometheus": 192,
     "loki": 512,
-    "tempo": 512,
+    "tempo": 2048,
     "mimir": 640,
 }
 
