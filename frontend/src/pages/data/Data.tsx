@@ -8,7 +8,7 @@ import {
 } from 'lucide-react'
 import { ResourceMetrics } from '../../shared/ui/Metrics'
 import { useState } from 'react'
-import { useNavigate, useParams, Link } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams, Link } from 'react-router-dom'
 import { useUnit } from 'effector-react'
 import { $session, allows } from '../../entities/session/model'
 import type {
@@ -32,7 +32,6 @@ import {
   Submit,
   ErrorNotice,
   Busy,
-  Tabs,
   KV,
   JsonView,
   date,
@@ -41,7 +40,7 @@ import {
 } from '../../shared/ui'
 import { TargetChoices, TargetForm } from './Targets'
 import { RestoreForm } from './Restore'
-import { DataBrowser } from './Browser'
+import './browser.css'
 import { clusterUrl, DataBreadcrumb, resourceUrl } from './Navigation'
 import { ClusterJobs, InfraReceipt, Warnings } from './Shared'
 import { ClusterSetup } from './ClusterSetup'
@@ -51,17 +50,24 @@ export function DataPage() {
   const session = useUnit($session),
     resource = useResource<DataCluster[]>('/data-clusters')
   const [selected, setSelected] = useState<DataCluster | null>(null)
+  const [search, setSearch] = useState('')
+  const [engine, setEngine] = useState('')
+  const term = search.trim().toLocaleLowerCase('ru')
   const [jobs, responses] = useUnit([$backupJobs, $responses])
   const canDeactivate = allows(session, 'data.cluster.delete', [])
   const deactivations = canDeactivate ? jobs.filter((job) => job.action === 'decommission') : []
   const clusters = (resource.data ?? []).filter((cluster) => cluster.phase !== 'archived')
+  const visible = clusters.filter(
+    (cluster) =>
+      (!engine || cluster.kind === engine) &&
+      (cluster.name + ' ' + cluster.description).toLocaleLowerCase('ru').includes(term),
+  )
   const hasActions =
     canDeactivate && clusters.some((c) => c.allowedActions.includes('data.cluster.delete'))
   return (
     <>
       <Heading
         title="Данные"
-        subtitle="Кластеры и резервные копии"
         actions={
           <>
             {(allows(session, 'data.backup-target.read', []) ||
@@ -79,7 +85,30 @@ export function DataPage() {
         }
       />
       <ErrorNotice error={resource.error} retry={resource.reload} />
-      <Panel title="Кластеры">
+      <Panel>
+        <div className="section-filters data-filters">
+          <Field label="Поиск">
+            <input
+              type="search"
+              aria-label="Поиск кластеров"
+              value={search}
+              placeholder="Название или описание"
+              onChange={(event) => setSearch(event.target.value)}
+            />
+          </Field>
+          <Field label="Тип">
+            <select
+              aria-label="Тип кластера"
+              value={engine}
+              onChange={(event) => setEngine(event.target.value)}
+            >
+              <option value="">Все типы</option>
+              <option value="postgresql">PostgreSQL</option>
+              <option value="s3">S3</option>
+              <option value="kv">KV</option>
+            </select>
+          </Field>
+        </div>
         {!resource.data && resource.loading ? (
           <Busy />
         ) : (
@@ -92,7 +121,7 @@ export function DataPage() {
               'Управление',
               ...(hasActions ? [''] : []),
             ]}
-            rows={clusters.map((c) => {
+            rows={visible.map((c) => {
               const job = deactivations.find((j) => j.clusterId === c.id)
               const latest =
                 job &&
@@ -100,12 +129,19 @@ export function DataPage() {
                   InfrastructureJob | undefined)
               const status = latest?.status ?? job?.status
               return [
-                <>
-                  <Link className="text-link" to={clusterUrl(c.id)}>
-                    {c.name}
-                  </Link>
-                  <span className="secondary">{c.description}</span>
-                </>,
+                <div className="data-catalog-name">
+                  {c.kind === 's3' ? (
+                    <HardDrive size={16} aria-hidden="true" />
+                  ) : (
+                    <Database size={16} aria-hidden="true" />
+                  )}
+                  <span>
+                    <Link className="text-link" to={clusterUrl(c.id)}>
+                      {c.name}
+                    </Link>
+                    {c.description && <span className="secondary">{c.description}</span>}
+                  </span>
+                </div>,
                 c.engine,
                 c.profile,
                 <Status value={c.phase} />,
@@ -174,11 +210,12 @@ function ClusterCard({ id, tab }: { id: string; tab: string }) {
   const policies = useResource<BackupPolicy[]>(read ? path + '/backup-policy' : null, 10000)
   const policy = policies.data?.[0]
   const postgres = cluster?.kind === 'postgresql'
-  const objectStorage = cluster?.kind === 's3'
-  const overviewKind = postgres ? 'postgresql-database' : objectStorage ? 's3-bucket' : undefined
+  const kinds = { postgresql: 'postgresql-database', s3: 's3-bucket', kv: 'kv-namespace' } as const
+  const overviewKind = cluster && kinds[cluster.kind]
   const root = clusterUrl(id)
-  const overview = overviewKind && (!tab || tab === 'resources')
-  const backups = tab === 'backups' || (!tab && !overviewKind)
+  const overview = !tab || tab === 'resources'
+  const backups = tab === 'backups'
+  const section = { backups: 'Бэкапы', settings: 'Расписание', metrics: 'Метрики' }[tab]
   if (!cluster)
     return (
       <>
@@ -208,8 +245,10 @@ function ClusterCard({ id, tab }: { id: string; tab: string }) {
         ]}
       />
       <Heading
-        title={cluster.name}
-        subtitle={`${postgres ? 'PostgreSQL' : cluster.engine} · ${cluster.profile}`}
+        title={section ?? cluster.name}
+        subtitle={
+          overview ? `${postgres ? 'PostgreSQL' : cluster.engine} · ${cluster.profile}` : undefined
+        }
         actions={<Status value={cluster.phase} />}
       />
       <ErrorNotice error={resource.error} retry={resource.reload} />
@@ -219,16 +258,6 @@ function ClusterCard({ id, tab }: { id: string; tab: string }) {
         allows(session, 'data.cluster.manage', []) && (
           <ClusterSetup cluster={cluster} targets={targets.data ?? []} />
         )}
-      {!overviewKind && (
-        <Tabs
-          items={[
-            [root, 'Бэкапы'],
-            [root + '/resources', 'Ресурсы'],
-            [root + '/settings', 'Настройки'],
-            [root + '/metrics', 'Метрики'],
-          ]}
-        />
-      )}
       {overview && (
         <div className="data-cluster-overview">
           <Resources clusterId={id} kind={overviewKind} />
@@ -254,7 +283,7 @@ function ClusterCard({ id, tab }: { id: string; tab: string }) {
             {policies.loading && !policies.data ? (
               <Busy />
             ) : (
-              <div className="form">
+              <div>
                 <KV label="Расписание">
                   {policy?.enabled
                     ? `Ежедневно в ${String(policy.hour).padStart(2, '0')}:00 · ${policy.timezone}`
@@ -264,14 +293,11 @@ function ClusterCard({ id, tab }: { id: string; tab: string }) {
                   {policy ? `Последние ${policy.keepLast} в каждом назначении` : 'Не настроено'}
                 </KV>
                 <KV label="Следующий запуск">{policy?.enabled ? date(policy.nextRunAt) : '—'}</KV>
-                <div>
-                  <strong>Назначения</strong>
-                  <ul>
-                    {policy?.targetIds.map((t) => (
-                      <li key={t}>{targets.data?.find((v) => v.id === t)?.name ?? t}</li>
-                    ))}
-                  </ul>
-                </div>
+                <KV label="Назначения">
+                  {policy?.targetIds
+                    .map((id) => targets.data?.find((target) => target.id === id)?.name ?? id)
+                    .join(', ') || '—'}
+                </KV>
                 <Warnings values={policy?.warnings} targets={targets.data ?? []} />
               </div>
             )}
@@ -292,7 +318,6 @@ function ClusterCard({ id, tab }: { id: string; tab: string }) {
           <ErrorNotice error={targets.error} retry={targets.reload} />
         </>
       )}
-      {tab === 'resources' && !overviewKind && <Resources clusterId={id} />}
       {tab === 'metrics' && <ResourceMetrics path={path + '/prometheus-metrics'} />}
       {tab && !['resources', 'settings', 'metrics', 'backups'].includes(tab) && (
         <Panel>
@@ -368,22 +393,22 @@ function Resources({
   kind,
 }: {
   clusterId: string
-  kind?: 'postgresql-database' | 's3-bucket'
+  kind?: 'postgresql-database' | 's3-bucket' | 'kv-namespace'
 }) {
   const resource = useResource<DataResource[]>(dataPath('data-clusters', clusterId) + '/resources')
-  const [selected, setSelected] = useState<string>()
   const session = useUnit($session)
   const administrator = session?.user.platformRole === 'administrator'
-  const current = resource.data?.find((row) => row.id === selected)
-  if (kind) {
-    const bucket = kind === 's3-bucket'
-    const rows = resource.data?.filter((row) => row.kind === kind) ?? []
-    const Icon = bucket ? HardDrive : Database
-    return (
-      <Panel title={bucket ? 'Бакеты' : 'Базы данных'}>
-        <ErrorNotice error={resource.error} retry={resource.reload} />
-        {resource.loading && !resource.data && <Busy />}
-        {resource.data && rows.length > 0 && (
+  const bucket = kind === 's3-bucket'
+  const kv = kind === 'kv-namespace'
+  const title = bucket ? 'Бакеты' : kv ? 'Пространства ключей' : 'Базы данных'
+  const rows = (resource.data ?? []).filter((row) => row.kind === kind && row.status !== 'archived')
+  const Icon = bucket ? HardDrive : Database
+  return (
+    <Panel title={title}>
+      <ErrorNotice error={resource.error} retry={resource.reload} />
+      {resource.loading && !resource.data && <Busy />}
+      {resource.data &&
+        (rows.length ? (
           <ul className="data-database-list">
             {rows.map((row) => (
               <li key={row.id}>
@@ -394,7 +419,7 @@ function Resources({
                   ) : (
                     <span>{row.name}</span>
                   )}
-                  {bucket && row.status !== 'archived' && (
+                  {bucket && (
                     <small className={row.publicRead ? 'bucket-public' : 'secondary'}>
                       {row.publicRead ? 'Публичное чтение открыто' : 'Публичное чтение закрыто'}
                     </small>
@@ -404,47 +429,10 @@ function Resources({
               </li>
             ))}
           </ul>
-        )}
-        {resource.data && !rows.length && (
-          <Empty>{bucket ? 'Нет бакетов' : 'Нет баз данных'}</Empty>
-        )}
-      </Panel>
-    )
-  }
-  if (current)
-    return (
-      <DataBrowser key={current.id} resource={current} onClose={() => setSelected(undefined)} />
-    )
-  return (
-    <>
-      <Panel title="Ресурсы кластера">
-        <ErrorNotice error={resource.error} retry={resource.reload} />
-        {!resource.data && resource.loading ? (
-          <Busy />
         ) : (
-          !resource.error && (
-            <Table
-              heads={['Название', 'Тип', 'Статус', '']}
-              rows={(resource.data ?? []).map((row) => [
-                row.name,
-                row.kind,
-                row.status,
-                (row.kind === 's3-bucket' ? canOpenBucket(row, administrator) : canBrowse(row)) &&
-                  (['postgresql-database', 's3-bucket'].includes(row.kind) ? (
-                    <Link className="btn" to={resourceUrl(clusterId, row.id)}>
-                      Открыть данные
-                    </Link>
-                  ) : (
-                    <button type="button" className="btn" onClick={() => setSelected(row.id)}>
-                      Открыть данные
-                    </button>
-                  )),
-              ])}
-            />
-          )
-        )}
-      </Panel>
-    </>
+          <Empty>Ресурсов пока нет.</Empty>
+        ))}
+    </Panel>
   )
 }
 function PolicyForm({
@@ -468,24 +456,18 @@ function PolicyForm({
     [creating, setCreating] = useState(false)
   return (
     <>
-      <Panel
-        title="Настроить расписание"
-        className="desktop-control"
-        action={
-          !editing && (
-            <button
-              className="btn"
-              onClick={() => {
-                setSelected(policy?.targetIds ?? [])
-                setEditing(true)
-              }}
-            >
-              Изменить
-            </button>
-          )
-        }
-      >
-        {editing ? (
+      {!editing ? (
+        <button
+          className="btn desktop-control data-schedule-edit"
+          onClick={() => {
+            setSelected(policy?.targetIds ?? [])
+            setEditing(true)
+          }}
+        >
+          Изменить расписание
+        </button>
+      ) : (
+        <Panel title="Расписание и назначения" className="desktop-control">
           <form
             className="form"
             onSubmit={async (e) => {
@@ -556,12 +538,8 @@ function PolicyForm({
               </button>
             </div>
           </form>
-        ) : (
-          <div className="form-hint padded">
-            Расписание и ротация применяются сервером для каждого выбранного назначения.
-          </div>
-        )}
-      </Panel>
+        </Panel>
+      )}
       {creating && <TargetForm onClose={() => setCreating(false)} />}
     </>
   )
@@ -580,8 +558,9 @@ function Backups({
     path = dataPath('data-clusters', cluster.id)
   const query = useResource<BackupArtifact[]>(path + '/backups', 5000),
     request = useCommand()
-  const [selected, setSelected] = useState<string | null>(null),
-    [restoring, setRestoring] = useState(false)
+  const [params, setParams] = useSearchParams()
+  const selected = params.get('backup')
+  const [restoringId, setRestoringId] = useState<string>()
   const current = query.data?.find((b) => b.id === selected)
   const canRequest = allows(
     session,
@@ -592,88 +571,90 @@ function Backups({
     canPlan = allows(session, 'data.restore', []) && allows(session, 'data.cluster.manage', [])
   return (
     <>
-      <Panel
-        title="Бэкапы"
-        action={
-          canRequest && (
-            <button
-              className="btn primary desktop-control"
-              disabled={
-                request.busy ||
-                !policy?.enabled ||
-                !['ready', 'degraded', 'registered'].includes(cluster.phase)
-              }
-              onClick={() => void request.run(path + '/backups', { method: 'POST' }, true)}
-            >
-              Создать бэкап
-            </button>
-          )
-        }
-      >
-        <ErrorNotice error={request.error} />
-        <ErrorNotice error={query.error} retry={query.reload} />
-        {!policy?.enabled && (
-          <p className="form-hint padded">
-            Для ручного запуска включите политику бэкапов в настройках.
-          </p>
-        )}
-        {!query.data && query.loading ? (
-          <Busy />
-        ) : (
-          <Table
-            heads={['Точка восстановления', 'Статус', 'Копии', 'Проверен', '']}
-            rows={(query.data ?? []).map((b) => [
-              <>
-                <button
-                  className="text-link"
-                  onClick={() => {
-                    setSelected(b.id)
-                    setRestoring(false)
-                  }}
-                >
-                  {date(b.createdAt)}
-                </button>
-                <span className="secondary">{b.id}</span>
-              </>,
-              <Status value={b.status} />,
-              <div className="backup-copy-list">
-                {Object.entries(b.copies).map(([target, status]) => (
-                  <div key={target}>
-                    <span>{targets.find((t) => t.id === target)?.name ?? target}</span>
-                    <Status value={status} />
-                  </div>
-                ))}
-              </div>,
-              date(b.verifiedAt),
-              <button
-                className="text-link"
-                onClick={() => {
-                  setSelected(b.id)
-                  setRestoring(false)
-                }}
-              >
-                Открыть
-              </button>,
-            ])}
-          />
-        )}
-      </Panel>
-      {current && (
+      {!selected && (
         <Panel
-          title="Точка восстановления"
+          title="Точки восстановления"
           action={
-            <button
-              className="btn"
-              onClick={() => {
-                setSelected(null)
-                setRestoring(false)
-              }}
-            >
-              Закрыть
-            </button>
+            canRequest && (
+              <button
+                className="btn primary desktop-control"
+                disabled={
+                  request.busy ||
+                  !policy?.enabled ||
+                  !['ready', 'degraded', 'registered'].includes(cluster.phase)
+                }
+                onClick={() => void request.run(path + '/backups', { method: 'POST' }, true)}
+              >
+                Создать бэкап
+              </button>
+            )
           }
         >
-          <div className="form">
+          <ErrorNotice error={request.error} />
+          <ErrorNotice error={query.error} retry={query.reload} />
+          {!policy?.enabled && (
+            <p className="form-hint padded">
+              Для ручного запуска включите{' '}
+              <Link className="text-link" to={clusterUrl(cluster.id) + '/settings'}>
+                расписание бэкапов
+              </Link>
+              .
+            </p>
+          )}
+          {!query.data && query.loading ? (
+            <Busy />
+          ) : (
+            <Table
+              heads={['Точка восстановления', 'Статус', 'Копии', 'Проверен']}
+              rows={(query.data ?? []).map((b) => [
+                <>
+                  <Link
+                    className="text-link"
+                    to={{ search: '?' + new URLSearchParams({ backup: b.id }) }}
+                  >
+                    {date(b.createdAt)}
+                  </Link>
+                  <span className="secondary">{b.id}</span>
+                </>,
+                <Status value={b.status} />,
+                <div className="backup-copy-list">
+                  {Object.entries(b.copies).map(([target, status]) => (
+                    <div key={target}>
+                      <span>{targets.find((t) => t.id === target)?.name ?? target}</span>
+                      <Status value={status} />
+                    </div>
+                  ))}
+                </div>,
+                date(b.verifiedAt),
+              ])}
+            />
+          )}
+        </Panel>
+      )}
+      {selected && (
+        <>
+          <ErrorNotice error={query.error} retry={query.reload} />
+          <button
+            type="button"
+            className="text-link backup-return"
+            onClick={() => {
+              setParams({})
+              setRestoringId(undefined)
+            }}
+          >
+            Все точки восстановления
+          </button>
+          {query.loading && !query.data && <Busy />}
+          {query.data && !current && (
+            <Panel>
+              <Empty>Точка восстановления недоступна.</Empty>
+            </Panel>
+          )}
+        </>
+      )}
+      {current && (
+        <Panel title={date(current.createdAt)} action={<Status value={current.status} />}>
+          <div>
             <KV label="ID">{current.id}</KV>
             <KV label="Согласованность">
               {current.consistency === 'consistent' ? 'Согласованный' : 'Best effort'}
@@ -681,12 +662,11 @@ function Backups({
             <KV label="Последнее восстановление">{date(current.lastRestoreAt)}</KV>
             <KV label="Проверен">{date(current.verifiedAt)}</KV>
             <KV label="Истекает">{date(current.expiresAt)}</KV>
-            <Status value={current.status} />
           </div>
           <Copies key={current.id} backup={current} targets={targets} canManage={canManage} />
           <div className="form">
             {canPlan && canRestore(current) && (
-              <button className="btn desktop-control" onClick={() => setRestoring(true)}>
+              <button className="btn desktop-control" onClick={() => setRestoringId(current.id)}>
                 Восстановить через план
               </button>
             )}
@@ -697,13 +677,13 @@ function Backups({
           </div>
         </Panel>
       )}
-      {current && restoring && (
+      {current && restoringId === current.id && (
         <RestoreForm
           key={current.id}
           backup={current}
           source={cluster}
           targets={targets}
-          onClose={() => setRestoring(false)}
+          onClose={() => setRestoringId(undefined)}
           onApplied={(id) => navigate('/data/' + encodeURIComponent(id))}
         />
       )}

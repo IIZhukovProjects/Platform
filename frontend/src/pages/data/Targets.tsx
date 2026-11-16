@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useUnit } from 'effector-react'
-import { Link } from 'react-router-dom'
+import { EditorDialog } from '../../shared/ui/EditorDialog'
+import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
 import { $session, allows } from '../../entities/session/model'
 import type { BackupTarget, DataResource, DataCluster } from '../../entities/data/types'
 import { dataPath } from '../../entities/data/types'
@@ -215,13 +216,11 @@ export function TargetsPage() {
     cmd = useCommand()
   return (
     <>
+      <PageBreadcrumb items={[{ label: 'Данные', to: '/data' }]} />
       <Heading
         title="Назначения бэкапов"
         actions={
           <>
-            <Link className="btn" to="/data">
-              Кластеры
-            </Link>
             {can && (
               <button
                 className="btn primary desktop-control"
@@ -239,6 +238,7 @@ export function TargetsPage() {
         </Panel>
       ) : (
         <>
+          {creating && <TargetForm onClose={() => setCreating(false)} />}
           <ErrorNotice error={resource.error} retry={resource.reload} />
           <Panel>
             {!resource.data && resource.loading ? (
@@ -268,9 +268,13 @@ export function TargetsPage() {
               />
             )}
           </Panel>
-          {creating && <TargetForm onClose={() => setCreating(false)} />}
+
           {archive && (
-            <Panel title="Архивировать назначение" className="catalog-editor desktop-control">
+            <EditorDialog
+              title="Архивировать назначение"
+              busy={cmd.busy}
+              close={() => setArchive(null)}
+            >
               <form
                 className="form"
                 onSubmit={async (e) => {
@@ -292,13 +296,11 @@ export function TargetsPage() {
                   <input type="checkbox" required />
                   Подтверждаю архивирование назначения
                 </label>
-                <ErrorNotice
-                  error={cmd.error}
-                  retry={() => {
-                    setArchive(null)
-                    void resource.reload()
-                  }}
-                />
+                {cmd.error && (
+                  <p className="text-red" role="alert">
+                    {cmd.error.message}
+                  </p>
+                )}
                 <div className="row-actions">
                   <Submit busy={cmd.busy}>Архивировать</Submit>
                   <button type="button" className="btn" onClick={() => setArchive(null)}>
@@ -306,7 +308,7 @@ export function TargetsPage() {
                   </button>
                 </div>
               </form>
-            </Panel>
+            </EditorDialog>
           )}
         </>
       )}

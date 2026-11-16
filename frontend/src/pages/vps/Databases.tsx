@@ -101,11 +101,9 @@ function ClusterOnHost({ cluster, nodes }: { cluster: DataCluster; nodes: DataNo
       {!!visible?.length && (
         <ul className="vps-data-resources" aria-label="Ресурсы кластера">
           {visible.map((resource) => {
-            const canOpen =
-              resource.kind !== 'kv-namespace' &&
-              resource.allowedActions.some((action) =>
-                ['data.content.read', 'data.sql.read', 'data.sql.write'].includes(action),
-              )
+            const canOpen = resource.allowedActions.some((action) =>
+              ['data.content.read', 'data.sql.read', 'data.sql.write'].includes(action),
+            )
             return (
               <li key={resource.id}>
                 {canOpen ? (

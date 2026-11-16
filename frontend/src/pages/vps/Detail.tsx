@@ -70,6 +70,7 @@ export function VpsDetailPage() {
   const sectionName = {
     ssh: 'SSH',
     configuration: 'Конфигурация агента',
+    'configuration-history': 'История конфигурации',
     agent: 'Агент',
     metrics: 'Метрики',
     operations: 'Операции',
@@ -80,7 +81,13 @@ export function VpsDetailPage() {
     settings: 'Настройки сервера',
     detach: 'Отсоединение',
   }[tab ?? '']
-  const underSettings = ['ssh', 'configuration', 'agent', 'detach'].includes(tab ?? '')
+  const underSettings = [
+    'ssh',
+    'configuration',
+    'configuration-history',
+    'agent',
+    'detach',
+  ].includes(tab ?? '')
   return (
     <div className="vps-detail">
       <nav className="vps-crumbs" aria-label="Путь к серверу">
@@ -153,8 +160,9 @@ export function VpsDetailPage() {
             </>
           ) : tab === 'ssh' && can('vps.connection.update') ? (
             <SshPage host={host} />
-          ) : tab === 'configuration' && can('vps.agent.manage') ? (
-            <ConfigurationPage host={host} />
+          ) : ['configuration', 'configuration-history'].includes(tab ?? '') &&
+            can('vps.agent.manage') ? (
+            <ConfigurationPage host={host} versions={tab === 'configuration-history'} />
           ) : tab === 'agent' && can('vps.agent.manage') ? (
             <AgentPage host={host} />
           ) : tab === 'metrics' && metrics ? (

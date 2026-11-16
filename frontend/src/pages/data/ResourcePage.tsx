@@ -1,9 +1,10 @@
 import { useParams } from 'react-router-dom'
 import { dataPath, type DataCluster, type DataResource } from '../../entities/data/types'
 import { useResource } from '../../shared/api/model'
-import { Busy, Empty, ErrorNotice } from '../../shared/ui'
+import { Busy, Empty, ErrorNotice, Heading } from '../../shared/ui'
 import { ObjectBrowser } from './ObjectBrowser'
 import { PostgreSQL } from './PostgreSQL'
+import { KVBrowser } from './KVBrowser'
 import { clusterUrl, DataBreadcrumb } from './Navigation'
 import './browser.css'
 
@@ -21,7 +22,7 @@ export function DataResourcePage() {
   if (
     !resource ||
     resource.status === 'archived' ||
-    !['postgresql-database', 's3-bucket'].includes(resource.kind)
+    !['postgresql-database', 's3-bucket', 'kv-namespace'].includes(resource.kind)
   )
     return (
       <>
@@ -32,6 +33,25 @@ export function DataResourcePage() {
           ]}
         />
         <Empty>Ресурс недоступен.</Empty>
+      </>
+    )
+
+  if (resource.kind === 'kv-namespace')
+    return (
+      <>
+        <DataBreadcrumb
+          items={[
+            { label: 'Данные', to: '/data' },
+            { label: cluster.data.name, to: clusterUrl(id) },
+            { label: resource.name },
+          ]}
+        />
+        <Heading title={resource.name} />
+        {resource.allowedActions.includes('data.content.read') ? (
+          <KVBrowser key={resource.id} resource={resource} />
+        ) : (
+          <Empty>Нет доступа к ключам.</Empty>
+        )}
       </>
     )
 

@@ -1,3 +1,4 @@
+import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useUnit } from 'effector-react'
@@ -102,7 +103,6 @@ export function VpsListPage() {
     <>
       <Heading
         title="Серверы"
-        subtitle="VPS и состояние окружения"
         actions={
           <>
             <Refresh onClick={query.reload} />
@@ -115,64 +115,71 @@ export function VpsListPage() {
           </>
         }
       />
-      <form
-        className="filters"
-        onSubmit={(e) => {
-          e.preventDefault()
-          const d = new FormData(e.currentTarget)
-          setQ(String(d.get('q') ?? ''))
-          setStatus(String(d.get('status') ?? ''))
-          setCursor('')
-          setHistory([])
-        }}
-      >
-        <input name="q" aria-label="Поиск серверов" placeholder="Название или адрес" />
-        <select name="status" aria-label="Состояние подготовки">
-          <option value="">Все состояния</option>
-          <option value="ready">Готов</option>
-          <option value="preparing">Подготовка</option>
-          <option value="failed">Ошибка</option>
-          <option value="unprepared">Не подготовлен</option>
-        </select>
-        <button className="btn">Найти</button>
-      </form>
       <ErrorNotice error={query.error} retry={query.reload} />
       {!allows(session, 'vps.read') ? (
         <Panel>
           <div className="empty">Нет доступа к VPS. Назначения доступны в профиле.</div>
         </Panel>
       ) : (
-        <Panel title="Все серверы">
+        <Panel>
+          <form
+            className="section-filters vps-list-filters"
+            onSubmit={(e) => {
+              e.preventDefault()
+              const d = new FormData(e.currentTarget)
+              setQ(String(d.get('q') ?? ''))
+              setStatus(String(d.get('status') ?? ''))
+              setCursor('')
+              setHistory([])
+            }}
+          >
+            <Field label="Поиск">
+              <input name="q" aria-label="Поиск серверов" placeholder="Название или адрес" />
+            </Field>
+            <Field label="Состояние">
+              <select name="status" aria-label="Состояние подготовки">
+                <option value="">Все состояния</option>
+                <option value="ready">Готов</option>
+                <option value="preparing">Подготовка</option>
+                <option value="failed">Ошибка</option>
+                <option value="unprepared">Не подготовлен</option>
+              </select>
+            </Field>
+            <button className="btn">Найти</button>
+          </form>
+
           {!query.error && (query.loading && !query.data ? <Busy /> : <VpsTable hosts={hosts} />)}
-          <div className="panel-footer">
-            <span>
-              {query.data?.page?.total != null
-                ? `Всего: ${query.data.page.total}`
-                : `В выборке: ${hosts.length}`}
-            </span>
-            <span className="row-actions">
-              <button
-                className="btn"
-                disabled={!history.length}
-                onClick={() => {
-                  setCursor(history.at(-1) ?? '')
-                  setHistory(history.slice(0, -1))
-                }}
-              >
-                Назад
-              </button>
-              <button
-                className="btn"
-                disabled={!query.data?.page?.hasMore}
-                onClick={() => {
-                  setHistory([...history, cursor])
-                  setCursor(query.data?.page?.nextCursor ?? '')
-                }}
-              >
-                Далее
-              </button>
-            </span>
-          </div>
+          {query.data && (query.data.page?.hasMore || history.length > 0) && (
+            <div className="panel-footer">
+              <span>
+                {query.data?.page?.total != null
+                  ? `Всего: ${query.data.page.total}`
+                  : `В выборке: ${hosts.length}`}
+              </span>
+              <span className="row-actions">
+                <button
+                  className="btn"
+                  disabled={!history.length}
+                  onClick={() => {
+                    setCursor(history.at(-1) ?? '')
+                    setHistory(history.slice(0, -1))
+                  }}
+                >
+                  Назад
+                </button>
+                <button
+                  className="btn"
+                  disabled={!query.data?.page?.hasMore}
+                  onClick={() => {
+                    setHistory([...history, cursor])
+                    setCursor(query.data?.page?.nextCursor ?? '')
+                  }}
+                >
+                  Далее
+                </button>
+              </span>
+            </div>
+          )}
         </Panel>
       )}
     </>
@@ -187,7 +194,8 @@ export function AddVpsPage() {
     return <ErrorNotice error={new Error('Недостаточно прав для добавления VPS.')} />
   return (
     <>
-      <Heading title="Добавить сервер" subtitle="Подключение VPS по SSH" />
+      <PageBreadcrumb items={[{ label: 'Серверы', to: '/vps' }]} />
+      <Heading title="Добавить сервер" />
       <div className="mobile-only notice">Добавление сервера доступно в полной версии.</div>
       <div className="desktop-control">
         <Panel title="Подключение">

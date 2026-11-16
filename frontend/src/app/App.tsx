@@ -122,7 +122,7 @@ export function App() {
                 <Route path="vps/new" element={<AddVpsPage />} />
                 <Route path="vps/:id" element={<VpsDetailPage />} />
                 <Route path="vps/:id/:tab" element={<VpsDetailPage />} />
-                <Route path="profile" element={<ProfilePage />} />
+                <Route path="profile/:view?" element={<ProfilePage />} />
                 <Route path="oidc-clients" element={<OIDCClientsPage />} />
                 <Route path="users/:id" element={<AccessPage key="user-detail" section="users" />} />
                 {(['users', 'invitations', 'roles', 'memberships'] as const).map((section) => (

@@ -158,3 +158,25 @@
   list-style: none;
   overflow-wrap: anywhere;
 }
+
+.vps-list-filters {
+  align-items: end;
+}
+
+.vps-list-filters .field:first-child {
+  flex: 1 1 200px;
+}
+
+.vps-return {
+  margin-bottom: 12px;
+}
+
+.vps-history-link {
+  display: block;
+  padding: 10px 14px;
+  color: var(--blue);
+}
+
+.vps-history-link:hover {
+  background: var(--pale);
+}

@@ -23,6 +23,7 @@ import {
   Empty,
 } from '../../shared/ui'
 
+import { EditorDialog } from '../../shared/ui/EditorDialog'
 import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
 import './access.css'
 
@@ -297,8 +298,12 @@ export function AccessPage({
       {(showForm ||
         (section === 'invitations' && new URLSearchParams(location.search).has('userId'))) &&
         manage && (
-          <Panel
-            className={section === 'users' && !editUser ? '' : 'desktop-control'}
+          <EditorDialog
+            busy={cmd.busy}
+            close={() => {
+              close()
+              if (section === 'invitations') navigate(location.pathname, { replace: true })
+            }}
             title={
               editUser
                 ? 'Изменить пользователя'
@@ -313,17 +318,6 @@ export function AccessPage({
                         : section === 'memberships'
                           ? 'Новое назначение'
                           : 'Новое приглашение'
-            }
-            action={
-              <button
-                className="btn"
-                onClick={() => {
-                  close()
-                  navigate(location.pathname, { replace: true })
-                }}
-              >
-                Закрыть
-              </button>
             }
           >
             <form
@@ -613,15 +607,33 @@ export function AccessPage({
                   )}
                 </div>
               )}
-              <Submit busy={cmd.busy}>
-                {section === 'invitations'
-                  ? 'Выдать приглашение'
-                  : editUser || editing || editGrant
-                    ? 'Сохранить'
-                    : 'Создать'}
-              </Submit>
+              {cmd.error && (
+                <p className="text-red" role="alert">
+                  {cmd.error.message}
+                </p>
+              )}
+              <div className="row-actions">
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={cmd.busy}
+                  onClick={() => {
+                    close()
+                    if (section === 'invitations') navigate(location.pathname, { replace: true })
+                  }}
+                >
+                  Закрыть
+                </button>
+                <Submit busy={cmd.busy}>
+                  {section === 'invitations'
+                    ? 'Выдать приглашение'
+                    : editUser || editing || editGrant
+                      ? 'Сохранить'
+                      : 'Создать'}
+                </Submit>
+              </div>
             </form>
-          </Panel>
+          </EditorDialog>
         )}
       {!visible ? (
         <Empty>Недостаточно прав для просмотра этого раздела.</Empty>
@@ -849,32 +861,157 @@ export function AccessPage({
         </>
       )}
       {visible && selectedId && account.data && (
-        <Panel
-          title="Назначенные роли"
-          action={
-            <Link className="btn" to={'/memberships?userId=' + encodeURIComponent(selectedId)}>
-              Назначения
-            </Link>
-          }
-        >
-          <ErrorNotice error={memberships.error} retry={memberships.reload} />
-          {memberships.loading && !memberships.data && <Busy />}
-          {memberships.data && (
-            <Table
-              heads={['Роль', 'Область', 'Статус']}
-              rows={memberships.data
-                .filter((grant) => grant.userId === selectedId)
-                .map((grant) => [
-                  roles.data?.find((role) => role.id === grant.roleId)?.name ?? grant.roleId,
-                  grant.scope.type === 'platform'
-                    ? 'Платформа'
-                    : projectName(grant.scope.projectId),
-                  <Status value={grant.status} />,
-                ])}
-            />
-          )}
-        </Panel>
+        <UserRoles
+          userId={selectedId}
+          roles={roles.data ?? []}
+          canManage={can('identity.memberships.manage')}
+          rows={memberships.data?.filter((grant) => grant.userId === selectedId)}
+          loading={memberships.loading}
+          error={memberships.error}
+          reload={memberships.reload}
+          projectName={projectName}
+        />
       )}
     </>
+  )
+}
+
+function UserRoles({
+  userId,
+  roles,
+  rows,
+  canManage,
+  loading,
+  error,
+  reload,
+  projectName,
+}: {
+  userId: string
+  roles: Role[]
+  rows?: Membership[]
+  canManage: boolean
+  loading: boolean
+  error: unknown
+  reload: () => void
+  projectName: (id: string | null | undefined) => string | null | undefined
+}) {
+  const [editing, setEditing] = useState<Membership | 'new' | null>(null)
+  const [roleId, setRoleId] = useState('')
+  const [scope, setScope] = useState<Scope['type']>('platform')
+  const [project, setProject] = useState('')
+  const command = useCommand()
+  const revoke = useCommand()
+  const open = (grant: Membership | 'new') => {
+    command.reset()
+    setRoleId(grant === 'new' ? '' : grant.roleId)
+    setScope(grant === 'new' ? 'platform' : grant.scope.type)
+    setProject(grant === 'new' ? '' : (grant.scope.projectId ?? ''))
+    setEditing(grant)
+  }
+  return (
+    <Panel
+      title="Назначенные роли"
+      action={
+        canManage && (
+          <button className="btn" onClick={() => open('new')}>
+            Назначить роль
+          </button>
+        )
+      }
+    >
+      <ErrorNotice error={error} retry={reload} />
+      <CommandFeedback command={revoke} />
+      {loading && !rows && <Busy />}
+      {rows &&
+        (rows.length ? (
+          <Table
+            heads={['Роль', 'Область', 'Статус', ...(canManage ? ['Действия'] : [])]}
+            rows={rows.map((grant) => [
+              roles.find((role) => role.id === grant.roleId)?.name ?? grant.roleId,
+              grant.scope.type === 'platform' ? 'Платформа' : projectName(grant.scope.projectId),
+              <Status value={grant.status} />,
+              ...(canManage
+                ? [
+                    grant.status === 'active' && (
+                      <div className="row-actions">
+                        <button className="btn" onClick={() => open(grant)}>
+                          Изменить
+                        </button>
+                        <button
+                          className="btn danger"
+                          disabled={revoke.busy}
+                          onClick={() => {
+                            if (window.confirm('Отозвать назначение?'))
+                              void revoke.run('/memberships/' + encodeURIComponent(grant.id), {
+                                method: 'DELETE',
+                              })
+                          }}
+                        >
+                          Отозвать
+                        </button>
+                      </div>
+                    ),
+                  ]
+                : []),
+            ])}
+          />
+        ) : (
+          <Empty>Роли ещё не назначены.</Empty>
+        ))}
+      {editing && canManage && (
+        <EditorDialog
+          title={editing === 'new' ? 'Назначить роль' : 'Изменить назначение'}
+          close={() => setEditing(null)}
+          busy={command.busy}
+        >
+          <form
+            className="form"
+            onSubmit={async (event) => {
+              event.preventDefault()
+              const path =
+                '/memberships' + (editing === 'new' ? '' : '/' + encodeURIComponent(editing.id))
+              if (
+                await command.run(path, {
+                  method: editing === 'new' ? 'POST' : 'PUT',
+                  body: {
+                    userId,
+                    roleId,
+                    scope:
+                      scope === 'project' ? { type: scope, projectId: project } : { type: scope },
+                  },
+                })
+              )
+                setEditing(null)
+            }}
+          >
+            <ScopeFields
+              roles={roles}
+              roleId={roleId}
+              setRoleId={setRoleId}
+              scope={scope}
+              setScope={setScope}
+              project={project}
+              setProject={setProject}
+            />
+            {command.error && (
+              <p role="alert" className="text-red">
+                {command.error.message}
+              </p>
+            )}
+            <div className="row-actions">
+              <button
+                type="button"
+                className="btn"
+                disabled={command.busy}
+                onClick={() => setEditing(null)}
+              >
+                Отмена
+              </button>
+              <Submit busy={command.busy}>Сохранить</Submit>
+            </div>
+          </form>
+        </EditorDialog>
+      )}
+    </Panel>
   )
 }

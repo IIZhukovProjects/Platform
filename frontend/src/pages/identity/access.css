@@ -47,3 +47,6 @@
 .access-filters .field:first-child {
   flex: 1 1 220px;
 }
+.access-user-link:first-child {
+  border-top: 0;
+}

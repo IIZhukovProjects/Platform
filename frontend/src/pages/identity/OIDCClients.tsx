@@ -19,6 +19,7 @@ import {
   formData,
   useCommand,
 } from '../../shared/ui'
+import { EditorDialog } from '../../shared/ui/EditorDialog'
 import { AccessNavigation } from './Access'
 import './oidc-clients.css'
 
@@ -96,13 +97,29 @@ export function OIDCClientsPage() {
   const session = useUnit($session)
   const admin = session?.user.platformRole === 'administrator'
   const clients = useResource<OAuthClient[]>(admin ? '/oidc/clients' : null)
+  const [showForm, setShowForm] = useState(false)
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState<unknown>()
   const disable = useCommand()
   const [credential, setCredential] = useState<ClientCredential>()
   return (
     <>
-      <Heading title="OIDC-клиенты" subtitle="Вход в приложения через аккаунт Platform" />
+      <Heading
+        title="OIDC-клиенты"
+        actions={
+          admin && (
+            <button
+              className="btn primary"
+              onClick={() => {
+                setCreateError(undefined)
+                setShowForm(true)
+              }}
+            >
+              Зарегистрировать приложение
+            </button>
+          )
+        }
+      />
       <AccessNavigation />
       {admin ? (
         <>
@@ -136,77 +153,98 @@ export function OIDCClientsPage() {
               />
             )}
           </Panel>
-          <Panel title="Зарегистрировать приложение">
-            <form
-              className="form padded"
-              onSubmit={async (event) => {
-                const values = formData(event)
-                if (creating) return
-                setCreating(true)
-                setCreateError(undefined)
-                try {
-                  const result = await request<{
-                    id: string
-                    client_secret: string
-                    secret_id: string
-                  }>('/oidc/clients', {
-                    method: 'POST',
-                    body: {
-                      client_id: values.client_id,
-                      redirect_uri: values.redirect_uri,
-                      admins_only: values.access === 'admin',
-                    },
-                  })
-                  setCredential({
-                    clientId: result.id,
-                    secret: result.client_secret,
-                    secretId: result.secret_id,
-                  })
-                  invalidate()
-                } catch (error) {
-                  setCreateError(error)
-                } finally {
-                  setCreating(false)
-                }
-              }}
+          {showForm && (
+            <EditorDialog
+              title="Зарегистрировать приложение"
+              busy={creating}
+              close={() => setShowForm(false)}
             >
-              <Field label="Client ID">
-                <input
-                  name="client_id"
-                  required
-                  maxLength={64}
-                  pattern="[a-z0-9][a-z0-9_\-]{0,63}"
-                  placeholder="llm-gateway-prod"
-                />
-              </Field>
-              <Field label="HTTPS callback URL">
-                <input
-                  name="redirect_uri"
-                  type="url"
-                  required
-                  maxLength={2048}
-                  placeholder="https://example.ru/api/auth/callback"
-                />
-              </Field>
-              <Field label="Доступ">
-                <select name="access">
-                  <option value="active">Все активные пользователи</option>
-                  <option value="admin">Только администраторы</option>
-                </select>
-              </Field>
-              <Submit busy={creating}>Зарегистрировать</Submit>
-              <ErrorNotice error={createError} />
-            </form>
-            {credential && (
-              <ClientCredentialDialog
-                credential={credential}
-                onClose={() => setCredential(undefined)}
-              />
-            )}
-            <div className="padded">
-              <a href="/api/v1/oidc/.well-known/openid-configuration">OIDC Discovery</a>
-            </div>
-          </Panel>
+              <form
+                className="form padded"
+                onSubmit={async (event) => {
+                  const values = formData(event)
+                  if (creating) return
+                  setCreating(true)
+                  setCreateError(undefined)
+                  try {
+                    const result = await request<{
+                      id: string
+                      client_secret: string
+                      secret_id: string
+                    }>('/oidc/clients', {
+                      method: 'POST',
+                      body: {
+                        client_id: values.client_id,
+                        redirect_uri: values.redirect_uri,
+                        admins_only: values.access === 'admin',
+                      },
+                    })
+                    setShowForm(false)
+                    setCredential({
+                      clientId: result.id,
+                      secret: result.client_secret,
+                      secretId: result.secret_id,
+                    })
+                    invalidate()
+                  } catch (error) {
+                    setCreateError(error)
+                  } finally {
+                    setCreating(false)
+                  }
+                }}
+              >
+                <Field label="Client ID">
+                  <input
+                    name="client_id"
+                    required
+                    maxLength={64}
+                    pattern="[a-z0-9][a-z0-9_\-]{0,63}"
+                    placeholder="llm-gateway-prod"
+                  />
+                </Field>
+                <Field label="HTTPS callback URL">
+                  <input
+                    name="redirect_uri"
+                    type="url"
+                    required
+                    maxLength={2048}
+                    placeholder="https://example.ru/api/auth/callback"
+                  />
+                </Field>
+                <Field label="Доступ">
+                  <select name="access">
+                    <option value="active">Все активные пользователи</option>
+                    <option value="admin">Только администраторы</option>
+                  </select>
+                </Field>
+                {createError instanceof Error && (
+                  <p role="alert" className="text-red">
+                    {createError.message}
+                  </p>
+                )}
+                <div className="row-actions">
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={creating}
+                    onClick={() => setShowForm(false)}
+                  >
+                    Отмена
+                  </button>
+                  <Submit busy={creating}>Зарегистрировать</Submit>
+                </div>
+              </form>
+            </EditorDialog>
+          )}
+          {credential && (
+            <ClientCredentialDialog
+              credential={credential}
+              onClose={() => setCredential(undefined)}
+            />
+          )}
+          <div className="padded">
+            <a href="/api/v1/oidc/.well-known/openid-configuration">OIDC Discovery</a>
+          </div>
         </>
       ) : (
         <Empty>Для регистрации приложений нужен доступ администратора.</Empty>

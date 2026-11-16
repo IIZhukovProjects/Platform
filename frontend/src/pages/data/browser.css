@@ -658,3 +658,46 @@
 .data-deactivate-dialog .row-actions {
   justify-content: flex-end;
 }
+
+.kv-search {
+  align-items: end;
+}
+
+.kv-search .field {
+  flex: 1 1 180px;
+}
+
+.kv-workspace .key-snippet {
+  display: block;
+  max-width: 24ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kv-workspace .panel-head {
+  overflow-wrap: anywhere;
+}
+
+.data-filters .field:first-child {
+  flex: 1 1 200px;
+}
+
+.data-catalog-name {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.data-catalog-name > svg {
+  flex: none;
+  color: #58739c;
+}
+
+.backup-return {
+  margin-bottom: 12px;
+}
+
+.data-schedule-edit {
+  margin-bottom: 14px;
+}

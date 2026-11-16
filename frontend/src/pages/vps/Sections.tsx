@@ -1,3 +1,5 @@
+import { Link } from 'react-router-dom'
+import { EditorDialog } from '../../shared/ui/EditorDialog'
 import { MetricChart } from '../../shared/ui/Metrics'
 import { useState } from 'react'
 import { useUnit } from 'effector-react'
@@ -38,13 +40,29 @@ export function SshPage({ host }: { host: Vps }) {
     patch = useCommand(),
     confirm = useCommand(),
     [auth, setAuth] = useState('password')
+  const [sshEdit, setSshEdit] = useState<Vps>()
   const operation = useOperation(
       single(cmd.result as Envelope<Operation> | undefined, 'operations')?.id,
     ),
     challenge = operation.op?.result
   return (
     <>
-      <Panel title="SSH">
+      <Panel
+        title="Параметры подключения"
+        action={
+          host.allowedActions.includes('vps.update') && (
+            <button
+              className="btn desktop-control"
+              onClick={() => {
+                patch.reset()
+                setSshEdit(host)
+              }}
+            >
+              Редактировать
+            </button>
+          )
+        }
+      >
         <KV label="Адрес">
           {host.ssh.host}:{host.ssh.port}
         </KV>
@@ -105,73 +123,86 @@ export function SshPage({ host }: { host: Vps }) {
             </div>
           </Panel>
         )}
-      {host.allowedActions.includes('vps.update') && (
-        <div className="desktop-control">
-          <Panel title="Изменить SSH-подключение">
-            <form
-              key={host.revision}
-              className="form"
-              onSubmit={async (e) => {
-                const d = formData(e)
-                await patch.run('/vps/' + host.id + '/connection', {
-                  method: 'PATCH',
-                  revision: host.revision,
-                  body: {
-                    host: d.host,
-                    port: Number(d.port),
-                    username: d.username,
-                    ...(d.credential ? { [auth]: d.credential } : {}),
-                  },
-                })
-              }}
-            >
-              <Field label="Host">
-                <input name="host" required defaultValue={host.ssh.host} />
+      {sshEdit && host.allowedActions.includes('vps.update') && (
+        <EditorDialog
+          title="Изменить SSH-подключение"
+          busy={patch.busy}
+          close={() => setSshEdit(undefined)}
+        >
+          <form
+            key={sshEdit.revision}
+            className="form"
+            onSubmit={async (e) => {
+              const d = formData(e)
+              const result = await patch.run('/vps/' + host.id + '/connection', {
+                method: 'PATCH',
+                revision: sshEdit.revision,
+                body: {
+                  host: d.host,
+                  port: Number(d.port),
+                  username: d.username,
+                  ...(d.credential ? { [auth]: d.credential } : {}),
+                },
+              })
+              if (result) setSshEdit(undefined)
+            }}
+          >
+            <Field label="Host">
+              <input name="host" required defaultValue={sshEdit.ssh.host} />
+            </Field>
+            <div className="form-row">
+              <Field label="Порт">
+                <input
+                  name="port"
+                  type="number"
+                  min={1}
+                  max={65535}
+                  defaultValue={sshEdit.ssh.port}
+                  required
+                />
               </Field>
-              <div className="form-row">
-                <Field label="Порт">
-                  <input
-                    name="port"
-                    type="number"
-                    min={1}
-                    max={65535}
-                    defaultValue={host.ssh.port}
-                    required
-                  />
-                </Field>
-                <Field label="Пользователь">
-                  <input name="username" defaultValue={host.ssh.username} required />
-                </Field>
-              </div>
-              <Field label="Авторизация">
-                <select value={auth} onChange={(e) => setAuth(e.target.value)}>
-                  <option value="password">Пароль</option>
-                  <option value="privateKey">Приватный ключ</option>
-                </select>
+              <Field label="Пользователь">
+                <input name="username" defaultValue={sshEdit.ssh.username} required />
               </Field>
-              <Field label="Новые данные доступа" hint="Оставьте пустым, чтобы сохранить текущие.">
-                {auth === 'password' ? (
-                  <input name="credential" type="password" autoComplete="new-password" />
-                ) : (
-                  <textarea name="credential" rows={5} spellCheck={false} />
-                )}
-              </Field>
-              <CommandFeedback command={patch} />
-              {patch.result && (
-                <p className="success-text" role="status">
-                  SSH-подключение обновлено
-                </p>
+            </div>
+            <Field label="Авторизация">
+              <select value={auth} onChange={(e) => setAuth(e.target.value)}>
+                <option value="password">Пароль</option>
+                <option value="privateKey">Приватный ключ</option>
+              </select>
+            </Field>
+            <Field label="Новые данные доступа" hint="Оставьте пустым, чтобы сохранить текущие.">
+              {auth === 'password' ? (
+                <input name="credential" type="password" autoComplete="new-password" />
+              ) : (
+                <textarea name="credential" rows={5} spellCheck={false} />
               )}
+            </Field>
+            <CommandFeedback command={patch} />
+            {patch.error && (
+              <p role="alert" className="text-red">
+                {patch.error.message}
+              </p>
+            )}
+            <div className="row-actions">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setSshEdit(undefined)}
+                disabled={patch.busy}
+              >
+                Отмена
+              </button>
               <Submit busy={patch.busy} />
-            </form>
-          </Panel>
-        </div>
+            </div>
+          </form>
+        </EditorDialog>
       )}
     </>
   )
 }
-export function ConfigurationPage({ host }: { host: Vps }) {
-  const query = useResource<Configuration>('/vps/' + host.id + '/configuration'),
+export function ConfigurationPage({ host, versions = false }: { host: Vps; versions?: boolean }) {
+  const query = useResource<Configuration>(versions ? null : '/vps/' + host.id + '/configuration'),
     history = useResource<{
       items: {
         id: string
@@ -179,10 +210,40 @@ export function ConfigurationPage({ host }: { host: Vps }) {
         createdAt: string
         spec: unknown
       }[]
-    }>('/vps/' + host.id + '/configuration-versions')
+    }>(versions ? '/vps/' + host.id + '/configuration-versions' : null)
   const session = useUnit($session),
     cmd = useCommand(),
     config = query.data
+  const editable = allows(session, 'vps.prepare', []) && host.allowedActions.includes('vps.prepare')
+  const [revision, setRevision] = useState<Configuration>()
+  if (versions)
+    return (
+      <>
+        <Link
+          className="text-link vps-return"
+          to={'/vps/' + encodeURIComponent(host.id) + '/configuration'}
+        >
+          К конфигурации агента
+        </Link>
+        <Panel>
+          {history.loading && !history.data && <Busy />}
+          <ErrorNotice error={history.error} retry={history.reload} />
+          {history.data && (
+            <Table
+              heads={['Поколение', 'Создана', 'Состав']}
+              rows={(history.data?.items ?? []).map((v) => [
+                v.generation,
+                date(v.createdAt),
+                <details>
+                  <summary>Конфигурация</summary>
+                  <JsonView value={v.spec} />
+                </details>,
+              ])}
+            />
+          )}
+        </Panel>
+      </>
+    )
   return (
     <>
       <ErrorNotice error={query.error} retry={query.reload} />
@@ -190,17 +251,66 @@ export function ConfigurationPage({ host }: { host: Vps }) {
         query.loading && <Busy />
       ) : (
         <>
-          <Panel title="Конфигурация">
+          <Panel
+            title="Состояние"
+            action={
+              editable &&
+              config.desired && (
+                <button
+                  className="btn"
+                  onClick={() => {
+                    cmd.reset()
+                    setRevision(config)
+                  }}
+                >
+                  Редактировать
+                </button>
+              )
+            }
+          >
             <KV label="Желаемое поколение">{config.desiredGeneration}</KV>
             <KV label="Применённое поколение">{config.appliedGeneration}</KV>
             <KV label="Состояние">{String(config.agent.configurationDrift ?? '—')}</KV>
-            {config.desired ? (
+            {config.desired && (
+              <>
+                <KV label="Пакеты">
+                  {Object.entries(config.desired.spec.packages)
+                    .filter(([, enabled]) => enabled)
+                    .map(([name]) => name)
+                    .join(', ') || '—'}
+                </KV>
+                <KV label="Приватный ingress">
+                  {config.desired.spec.ingress.enabled
+                    ? String(config.desired.spec.ingress.listenPorts ?? '—')
+                    : 'Отключён'}
+                </KV>
+                <KV label="Терминал">
+                  {config.desired.spec.agent.terminalEnabled ? 'Включён' : 'Выключен'}
+                </KV>
+              </>
+            )}
+            {!config.desired && <Empty>Конфигурация появится после подготовки VPS.</Empty>}
+          </Panel>
+          <Panel>
+            <Link
+              className="vps-history-link"
+              to={'/vps/' + encodeURIComponent(host.id) + '/configuration-history'}
+            >
+              История версий →
+            </Link>
+          </Panel>
+          {revision?.desired && editable && (
+            <EditorDialog
+              title="Редактировать конфигурацию"
+              close={() => setRevision(undefined)}
+              busy={cmd.busy}
+            >
               <form
                 className="form"
-                key={config.revision}
+                key={revision.revision}
                 onSubmit={async (e) => {
                   const d = formData(e),
-                    old = config.desired!.spec
+                    old = revision.desired!.spec
                   const body: HostSettings = {
                     packages: {
                       ...old.packages,
@@ -215,11 +325,12 @@ export function ConfigurationPage({ host }: { host: Vps }) {
                     },
                     terminalEnabled: d.terminal === 'on',
                   }
-                  await cmd.run(
+                  const result = await cmd.run(
                     '/vps/' + host.id + '/configuration',
-                    { method: 'PUT', revision: config.revision, body },
+                    { method: 'PUT', revision: revision.revision, body },
                     true,
                   )
+                  if (result) setRevision(undefined)
                 }}
               >
                 <fieldset
@@ -230,7 +341,7 @@ export function ConfigurationPage({ host }: { host: Vps }) {
                   className="desktop-control"
                 >
                   <legend>Пакеты и возможности</legend>
-                  {Object.entries(config.desired.spec.packages).map(([name, enabled]) => (
+                  {Object.entries(revision.desired.spec.packages).map(([name, enabled]) => (
                     <label key={name} className="check-field">
                       <input type="checkbox" name={'pkg-' + name} defaultChecked={enabled} />
                       {name}
@@ -240,7 +351,7 @@ export function ConfigurationPage({ host }: { host: Vps }) {
                     <input
                       type="checkbox"
                       name="ingress"
-                      defaultChecked={config.desired.spec.ingress.enabled}
+                      defaultChecked={revision.desired.spec.ingress.enabled}
                     />
                     Приватный ingress
                   </label>
@@ -248,7 +359,7 @@ export function ConfigurationPage({ host }: { host: Vps }) {
                     <input
                       name="ports"
                       required
-                      defaultValue={String(config.desired.spec.ingress.listenPorts ?? '80')}
+                      defaultValue={String(revision.desired.spec.ingress.listenPorts ?? '80')}
                       pattern="[0-9 ,]+"
                     />
                   </Field>
@@ -256,33 +367,31 @@ export function ConfigurationPage({ host }: { host: Vps }) {
                     <input
                       type="checkbox"
                       name="terminal"
-                      defaultChecked={config.desired.spec.agent.terminalEnabled}
+                      defaultChecked={revision.desired.spec.agent.terminalEnabled}
                     />
                     Браузерный терминал
                   </label>
-                  <CommandFeedback command={cmd} />
-                  <Submit busy={cmd.busy}>Применить конфигурацию</Submit>
+                  {cmd.error && (
+                    <p className="text-red" role="alert">
+                      {cmd.error.message}
+                    </p>
+                  )}
+                  <div className="row-actions">
+                    <button
+                      className="btn"
+                      type="button"
+                      disabled={cmd.busy}
+                      onClick={() => setRevision(undefined)}
+                    >
+                      Отмена
+                    </button>
+                    <Submit busy={cmd.busy}>Применить конфигурацию</Submit>
+                  </div>
                 </fieldset>
               </form>
-            ) : (
-              <Empty>Желаемая конфигурация ещё не создана. Подготовьте сервер.</Empty>
-            )}
-          </Panel>
+            </EditorDialog>
+          )}
           <OperationReceipt response={cmd.result} />
-          <Panel title="История версий">
-            <ErrorNotice error={history.error} retry={history.reload} />
-            <Table
-              heads={['Поколение', 'Создана', 'Состав']}
-              rows={(history.data?.items ?? []).map((v) => [
-                v.generation,
-                date(v.createdAt),
-                <details>
-                  <summary>Конфигурация</summary>
-                  <JsonView value={v.spec} />
-                </details>,
-              ])}
-            />
-          </Panel>
         </>
       )}
     </>
@@ -296,7 +405,7 @@ export function AgentPage({ host }: { host: Vps }) {
     ['check', 'Проверить'],
     ['restart', 'Перезапустить'],
     ['upgrade', 'Обновить'],
-    ['rotate-credential', 'Ротировать credentials'],
+    ['rotate-credential', 'Обновить ключ доступа'],
     ['revoke', 'Отозвать'],
     ['re-enroll', 'Переподключить'],
   ]
@@ -317,6 +426,12 @@ export function AgentPage({ host }: { host: Vps }) {
             {String(agent.desiredConfigGeneration ?? '—')}
           </KV>
           <KV label="Revision">{agent.revision}</KV>
+        </Panel>
+      ) : (
+        query.loading && <Busy />
+      )}
+      {agent && (
+        <Panel title="Управление агентом" className="desktop-control">
           <div className="form desktop-control">
             <div className="row-actions">
               {actions.map(([action, label]) => (
@@ -348,8 +463,6 @@ export function AgentPage({ host }: { host: Vps }) {
             <CommandFeedback command={cmd} />
           </div>
         </Panel>
-      ) : (
-        query.loading && <Busy />
       )}
       <OperationReceipt response={cmd.result} />
     </>
