@@ -128,6 +128,7 @@ def profile(actor, user):
     return {
         "sub": user["id"],
         "name": user["name"],
+        **({"preferred_username": user["login"]} if user["login"] else {}),
         "platformRole": "administrator" if actor.admin else "member",
     }
 
@@ -160,6 +161,7 @@ class ApplicationOIDC:
                 "iat",
                 "nonce",
                 "name",
+                "preferred_username",
                 "platformRole",
             ],
             "token_endpoint_auth_methods_supported": [

@@ -92,6 +92,7 @@ def test_application_login_is_scoped_and_checks_live_platform_role():
             discovery = member.get(FLOW + "/.well-known/openid-configuration").json()
             assert discovery["issuer"] == settings.public_url + FLOW
             assert discovery["code_challenge_methods_supported"] == ["S256"]
+            assert "preferred_username" in discovery["claims_supported"]
 
             def authorize(browser, client_id, **extra):
                 return browser.get(
@@ -155,12 +156,18 @@ def test_application_login_is_scoped_and_checks_live_platform_role():
             )
             assert claims["sub"] == member_id and claims["nonce"] == "test-nonce"
             assert claims["platformRole"] == "member"
+            assert claims["preferred_username"] == "viewer"
             authorization = {"Authorization": "Bearer " + tokens["access_token"]}
             assert (
                 member.get(FLOW + "/userinfo", headers=authorization).json()[
                     "platformRole"
                 ]
                 == "member"
+            )
+            profile = member.get(FLOW + "/userinfo", headers=authorization).json()
+            assert (
+                profile["sub"] == member_id
+                and profile["preferred_username"] == "viewer"
             )
             assert member.get("/api/v1/users", headers=authorization).status_code == 401
             membership = admin.post(
