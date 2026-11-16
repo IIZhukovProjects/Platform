@@ -38,9 +38,7 @@
   color: var(--red);
 }
 .documentation-content {
-  max-width: 78ch;
-  margin: 0 auto;
-  padding: 4px 24px 24px;
+  padding: 0 22px 22px;
   line-height: 1.75;
   font-size: 14px;
   overflow-wrap: anywhere;
@@ -146,6 +144,11 @@
   padding: 9px 13px;
   text-align: left;
   white-space: normal;
+  overflow-wrap: break-word;
+}
+.documentation-content th code,
+.documentation-content td code {
+  white-space: nowrap;
 }
 .documentation-content th {
   background: #f6f8fb;
@@ -504,7 +507,7 @@
 
 .docs-article {
   min-width: 0;
-  padding-block: 16px 0;
+  padding-top: 14px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface);
