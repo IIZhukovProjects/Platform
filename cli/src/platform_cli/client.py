@@ -15,6 +15,12 @@ class ClientError(Exception):
     pass
 
 
+class APIError(ClientError):
+    def __init__(self, status_code, message):
+        super().__init__(f"HTTP {status_code}: {message}")
+        self.status_code = status_code
+
+
 def private_write(path, value):
     path = Path(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -102,7 +108,7 @@ class Client:
                 )
             except ValueError:
                 message = "Request rejected"
-            raise ClientError(f"HTTP {response.status_code}: {message}")
+            raise APIError(response.status_code, message)
         return response.json() if response.status_code != 204 else None
 
     def login(self, url, login, password, insecure=False):

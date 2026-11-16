@@ -1,0 +1,130 @@
+import json
+
+import anyio
+import httpx
+import pytest
+
+pytest.importorskip("mcp")
+from mcp.shared.memory import create_connected_server_and_client_session
+from platform_cli import mcp_server
+from platform_cli.client import Client, private_write
+
+
+def test_mcp_uses_session_and_returns_only_oidc_secret_reference(tmp_path, monkeypatch):
+    requests = []
+    secret_value = "test-plaintext-secret"
+
+    def respond(request):
+        requests.append(request)
+        if request.url.path == "/api/v1/oidc/clients":
+            if request.headers["Cookie"] == "platform_session=expired":
+                return httpx.Response(401, json={"error": {"message": "Expired"}})
+            return httpx.Response(
+                201,
+                json={
+                    "id": "portfolio-prod",
+                    "redirect_uri": "https://portfolio.test/",
+                    "admins_only": True,
+                    "secret_id": "sec_oidc",
+                    "client_secret": secret_value,
+                },
+            )
+        return httpx.Response(404)
+
+    def client(state):
+        return Client(state, transport=httpx.MockTransport(respond))
+
+    monkeypatch.setattr(mcp_server, "Client", client)
+    credentials = tmp_path / "agent" / "credentials.json"
+    state = {"url": "https://platform.test", "session": "expired", "csrf": "csrf"}
+
+    async def run():
+        arguments = {
+            "client_id": "portfolio-prod",
+            "redirect_uri": "https://portfolio.test/",
+            "admins_only": True,
+        }
+        server = mcp_server.create_server(credentials)
+        async with create_connected_server_and_client_session(server) as session:
+            tool_names = {tool.name for tool in (await session.list_tools()).tools}
+            assert {"whoami", "register_oidc_client", "apply_deployment"} <= tool_names
+            assert "reveal_secret" not in tool_names
+
+            missing = await session.call_tool("register_oidc_client", arguments)
+            assert missing.isError and "login --url" in missing.content[0].text
+            assert not requests
+
+            private_write(credentials, json.dumps(state))
+            failure = await session.call_tool("register_oidc_client", arguments)
+            assert failure.isError and "session expired" in failure.content[0].text
+
+            private_write(credentials, json.dumps({**state, "session": "active"}))
+            created = await session.call_tool("register_oidc_client", arguments)
+            assert not created.isError
+            assert "sec_oidc" in created.content[0].text
+            assert secret_value not in created.model_dump_json()
+            assert requests[-1].headers["Cookie"] == "platform_session=active"
+            assert requests[-1].headers["X-CSRF-Token"] == "csrf"
+            assert "Authorization" not in requests[-1].headers
+            assert json.loads(requests[-1].content) == arguments
+
+            invalid = await session.call_tool(
+                "list_applications", {"project_id": "../secrets"}
+            )
+            assert invalid.isError
+            assert len(requests) == 2
+
+    anyio.run(run)
+
+
+def test_bind_secret_requires_complete_metadata_before_replacing_rules(
+    tmp_path, monkeypatch
+):
+    requests = []
+    binding = {
+        "projectId": "existing",
+        "applicationId": None,
+        "environmentId": None,
+        "serviceId": None,
+    }
+    secret = {"id": "sec_example", "revision": 3, "bindings": [binding]}
+    permissions = []
+
+    def respond(request):
+        requests.append(request)
+        if request.url.path == "/api/v1/session":
+            return httpx.Response(200, json={"session": {"permissions": permissions}})
+        if request.method == "GET":
+            return httpx.Response(200, json=secret)
+        updated = json.loads(request.content)
+        assert request.headers["If-Match"] == "3"
+        assert updated["bindings"] == [binding, {**binding, "projectId": "another"}]
+        return httpx.Response(200, json={**secret, **updated, "revision": 4})
+
+    monkeypatch.setattr(
+        mcp_server,
+        "Client",
+        lambda state: Client(state, transport=httpx.MockTransport(respond)),
+    )
+    credentials = tmp_path / "agent" / "credentials.json"
+    private_write(
+        credentials,
+        json.dumps(
+            {"url": "https://platform.test", "session": "active", "csrf": "csrf"}
+        ),
+    )
+
+    async def run():
+        server = mcp_server.create_server(credentials)
+        arguments = {"secret_id": "sec_example", "project_id": "another"}
+        async with create_connected_server_and_client_session(server) as session:
+            rejected = await session.call_tool("bind_secret", arguments)
+            assert rejected.isError and "secret.read" in rejected.content[0].text
+            assert all(request.method == "GET" for request in requests)
+
+            permissions.append("secret.read")
+            updated = await session.call_tool("bind_secret", arguments)
+            assert not updated.isError
+            assert requests[-1].method == "PATCH"
+
+    anyio.run(run)

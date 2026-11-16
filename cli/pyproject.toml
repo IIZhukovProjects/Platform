@@ -7,6 +7,9 @@ name = "platform-client"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = ["httpx>=0.27,<1", "cryptography>=44", "paramiko>=3,<6"]
+[project.optional-dependencies]
+mcp = ["mcp>=1.28,<2"]
+
 [project.scripts]
 platform = "platform_cli.main:main"
 [tool.setuptools.packages.find]

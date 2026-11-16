@@ -27,6 +27,7 @@ def parser():
     login.add_argument("--login")
     login.add_argument("--allow-insecure-http", action="store_true")
     sub.add_parser("logout")
+    sub.add_parser("mcp", help="Serve Platform tools over MCP stdio")
     vpn = sub.add_parser("vpn").add_subparsers(dest="action", required=True)
     connect = vpn.add_parser("connect")
     connect.add_argument("--name", default=socket.gethostname())
@@ -68,6 +69,18 @@ def execute(args, client):
 
         return execute_instance(args)
     path = args.config_dir / "credentials.json"
+    if args.group == "mcp":
+        try:
+            from .mcp_server import create_server
+        except ModuleNotFoundError as exc:
+            if exc.name != "mcp":
+                raise
+            raise ClientError(
+                "Install MCP support with python -m pip install './cli[mcp]'"
+            ) from None
+
+        create_server(path).run(transport="stdio")
+        return 0
     if args.group == "login":
         client.login(
             args.url,
