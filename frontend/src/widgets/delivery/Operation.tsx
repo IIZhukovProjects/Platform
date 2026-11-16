@@ -1,105 +1,78 @@
 import { useEffect } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
-import { ArrowLeft, RotateCcw } from 'lucide-react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { ChevronRight, RotateCcw } from 'lucide-react'
 import type { Application, Environment } from '../../entities/catalog/types'
 import {
   deliveryKinds,
   deliveryRoot,
   deploymentOperationLink,
-  isDeliveryRunning,
+  deliveryServiceLink,
+  deliveryStepComponent,
+  environmentDeploymentLink,
+  projectDeploymentLink,
   type Delivery,
   type DeliveryOperation,
 } from '../../entities/delivery/types'
 import { useResource } from '../../shared/api/model'
-import {
-  Busy,
-  Empty,
-  ErrorNotice,
-  Heading,
-  KV,
-  Panel,
-  Table,
-  date,
-  useCommand,
-} from '../../shared/ui'
+import { Busy, Empty, ErrorNotice, Heading, KV, Panel, date, useCommand } from '../../shared/ui'
 import { DeliveryStatus, elapsed, retryable } from './Shared'
-
-const stepNames: Record<string, string> = {
-  checkout: 'Получение исходников',
-  toolchain: 'Подготовка codegen',
-  validate: 'Проверка манифестов',
-  generate: 'Генерация кода',
-  tests: 'Тесты',
-  build: 'Сборка образов',
-  publish: 'Публикация образов',
-  manifest: 'Подготовка манифеста релиза',
-  release: 'Сохранение релиза',
-  'verify-agent-capabilities': 'Проверка агентов VPS',
-  'prepare-rollout': 'Подготовка выкладки',
-  'private-gateway': 'Внутренний ingress',
-  resource: 'Подготовка ресурсов',
-  observability: 'Доступ к observability',
-  configuration: 'Подготовка конфигурации',
-  migrate: 'Миграция',
-  initialize: 'Инициализация',
-  start: 'Запуск реплики',
-  readiness: 'Проверка готовности',
-  'route-replica': 'Подключение реплики к маршрутам',
-  'route-cutover': 'Переключение маршрутов',
-  retire: 'Остановка старой реплики',
-  'remove-retired': 'Удаление старой реплики',
-  'retire-credentials': 'Отзыв прежних доступов',
-  restore: 'Восстановление реплики',
-  discard: 'Удаление новой реплики',
-  'restore-environment': 'Восстановление окружения',
-}
+import { Pipeline } from './Pipeline'
 
 export function OperationJournal({
   operation,
   compact = false,
+  component,
 }: {
   operation: DeliveryOperation
   compact?: boolean
+  component?: string
 }) {
+  const link = deploymentOperationLink(operation.applicationId, operation.id)
+  const services = Array.from(
+    new Set(operation.steps.map(deliveryStepComponent).filter((key): key is string => !!key)),
+  )
   return (
     <Panel
-      title={compact ? 'Текущая операция' : 'Журнал шагов'}
+      title={component ? 'Граф операции · ' + component : 'Граф операции'}
       action={<DeliveryStatus value={operation.status} />}
     >
-      {compact && (
-        <KV label={deliveryKinds[operation.kind]}>
-          <Link
-            className="text-link"
-            to={deploymentOperationLink(operation.applicationId, operation.id)}
-          >
-            Открыть операцию
-          </Link>
-        </KV>
+      {(compact || component) && (
+        <div className="delivery-pipeline-links row-actions">
+          {compact && (
+            <Link
+              className="text-link"
+              to={component ? deliveryServiceLink(link, component) : link}
+            >
+              Открыть операцию
+            </Link>
+          )}
+          {component && (
+            <Link className="text-link" to={link}>
+              Граф всей выкладки
+            </Link>
+          )}
+        </div>
+      )}
+      {!compact && services.length > 1 && (
+        <nav className="delivery-operation-services" aria-label="Сервисы операции">
+          {services.map((service) => (
+            <Link
+              className="btn"
+              key={service}
+              aria-current={component === service ? 'page' : undefined}
+              to={deliveryServiceLink(link, service)}
+            >
+              {service}
+            </Link>
+          ))}
+        </nav>
       )}
       {operation.error && (
         <p className="delivery-message" role="alert">
           {operation.error}
         </p>
       )}
-      {operation.steps.length ? (
-        <Table
-          heads={['Шаг', 'Статус', 'Начало', 'Длительность']}
-          rows={operation.steps.map((step) => {
-            const [key, ...detail] = step.name.split('/')
-            return [
-              <span>
-                {stepNames[key] ?? key}
-                {detail.length > 0 && <small className="secondary">{detail.join(' / ')}</small>}
-              </span>,
-              <DeliveryStatus value={step.status} />,
-              date(step.startedAt),
-              elapsed(step.startedAt, step.finishedAt),
-            ]
-          })}
-        />
-      ) : (
-        <Empty>{isDeliveryRunning(operation) ? 'Ожидает выполнения' : 'Шаги не записаны'}</Empty>
-      )}
+      <Pipeline operation={operation} component={component} />
     </Panel>
   )
 }
@@ -173,15 +146,34 @@ export function DeliveryOperationDetail({
   const operation = query.data
   const env = envs.data?.find((e) => e.id === operation?.environmentId)
   const state = delivery.data?.environments.find((e) => e.id === operation?.environmentId)
-  const back = new URLSearchParams({ application: applicationId })
-  if (app.data) back.set('project', app.data.projectId)
-  if (operation?.kind === 'build') back.set('view', 'builds')
-  if (operation?.environmentId) back.set('environment', operation.environmentId)
+  const [search] = useSearchParams()
+  const component = search.get('service') ?? undefined
+  const application = app.data
+  const environmentUrl =
+    application && operation?.environmentId
+      ? environmentDeploymentLink(application.projectId, applicationId, operation.environmentId)
+      : undefined
   return (
     <>
-      <Link className="text-link delivery-back" to={'/deployments?' + back}>
-        <ArrowLeft /> Деплои
-      </Link>
+      <nav className="delivery-breadcrumb" aria-label="Путь к операции">
+        <Link to="/deployments">Деплои</Link>
+        {application && (
+          <>
+            <ChevronRight size={13} aria-hidden="true" />
+            <Link to={projectDeploymentLink(application.projectId)}>Деплои проекта</Link>
+            <ChevronRight size={13} aria-hidden="true" />
+            {environmentUrl ? (
+              <Link to={environmentUrl}>
+                {application.name} · {env?.kind ?? 'Окружение'}
+              </Link>
+            ) : (
+              <Link to={root + '/delivery?view=builds'}>{application.name}</Link>
+            )}
+          </>
+        )}
+        <ChevronRight size={13} aria-hidden="true" />
+        <span aria-current="page">{operation ? deliveryKinds[operation.kind] : 'Операция'}</span>
+      </nav>
       <Heading
         title={operation ? deliveryKinds[operation.kind] : 'Операция деплоя'}
         subtitle={[app.data?.name, env?.kind].filter(Boolean).join(' · ')}
@@ -189,19 +181,7 @@ export function DeliveryOperationDetail({
       <ErrorNotice error={query.error} retry={query.reload} />
       {operation ? (
         <>
-          <Panel title="Операция">
-            <KV label="ID">
-              <code>{operation.id}</code>
-            </KV>
-            <KV label="В очереди с">{date(operation.createdAt)}</KV>
-            <KV label="Длительность">{elapsed(operation.startedAt, operation.finishedAt)}</KV>
-            {operation.result?.releaseId && (
-              <KV label="Релиз">
-                <code>{operation.result.releaseId}</code>
-              </KV>
-            )}
-          </Panel>
-          <OperationJournal operation={operation} />
+          <OperationJournal operation={operation} component={component} />
           <ErrorNotice error={delivery.error} retry={delivery.reload} />
           {delivery.data?.canDeploy && (
             <Recovery
@@ -215,6 +195,18 @@ export function DeliveryOperationDetail({
               }
             />
           )}
+          <Panel title="Операция">
+            <KV label="ID">
+              <code>{operation.id}</code>
+            </KV>
+            <KV label="В очереди с">{date(operation.createdAt)}</KV>
+            <KV label="Длительность">{elapsed(operation.startedAt, operation.finishedAt)}</KV>
+            {operation.result?.releaseId && (
+              <KV label="Релиз">
+                <code>{operation.result.releaseId}</code>
+              </KV>
+            )}
+          </Panel>
         </>
       ) : query.loading ? (
         <Busy />

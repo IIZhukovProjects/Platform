@@ -1,4 +1,9 @@
-import { DeploymentsPage, DeploymentOperationPage } from '../pages/delivery/Delivery'
+import {
+  DeploymentsPage,
+  DeploymentOperationPage,
+  ProjectDeploymentsPage,
+  EnvironmentDeploymentPage,
+} from '../pages/delivery/Delivery'
 import {
   DocumentationListPage,
   DocumentationReaderPage,
@@ -157,6 +162,11 @@ export function App() {
                 <Route path="operations" element={<OperationsPage />} />
                 <Route path="operations/:id" element={<OperationPage />} />
                 <Route path="deployments" element={<DeploymentsPage />} />
+                <Route path="projects/:projectId/deployments" element={<ProjectDeploymentsPage />} />
+                <Route
+                  path="projects/:projectId/deployments/:applicationId/:environmentId/:section?"
+                  element={<EnvironmentDeploymentPage />}
+                />
                 <Route
                   path="deployments/:applicationId/operations/:operationId"
                   element={<DeploymentOperationPage />}

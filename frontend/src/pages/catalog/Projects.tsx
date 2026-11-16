@@ -1,3 +1,4 @@
+import { projectDeploymentLink } from '../../entities/delivery/types'
 import { ProjectObservability } from '../observability/Project'
 import { useState } from 'react'
 import { useUnit } from 'effector-react'
@@ -174,6 +175,11 @@ function ProjectDetails({ projectId }: { projectId: string }) {
                 void repos.reload()
               }}
             />
+            {project.data && can('application.read') && (
+              <Link className="btn" to={projectDeploymentLink(projectId)}>
+                Деплои
+              </Link>
+            )}
             {project.data && can('documentation.read') && (
               <Link className="btn" to={'/documentation?project=' + encodeURIComponent(projectId)}>
                 Документация

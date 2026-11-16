@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { GitCommitHorizontal, Hammer } from 'lucide-react'
+import { ArrowRight, GitCommitHorizontal, Hammer, History, Settings2 } from 'lucide-react'
 import { useUnit } from 'effector-react'
 import {
   catalogPath,
@@ -11,6 +11,9 @@ import {
 import {
   deliveryRoot,
   deploymentOperationLink,
+  deliveryKinds,
+  environmentDeploymentLink,
+  operationForEnvironment,
   imageDigest,
   isDeliveryRunning,
   previouslyDeployed,
@@ -23,17 +26,7 @@ import type { ProxyPool } from '../../entities/traffic/types'
 import { $session, allows } from '../../entities/session/model'
 import type { Vps } from '../../shared/api/types'
 import { useResource } from '../../shared/api/model'
-import {
-  Busy,
-  Empty,
-  ErrorNotice,
-  Field,
-  KV,
-  Panel,
-  Table,
-  date,
-  useCommand,
-} from '../../shared/ui'
+import { Busy, Empty, ErrorNotice, KV, Panel, Table, date, useCommand } from '../../shared/ui'
 import { ConfigurationEditor, ConfigurationSummary } from './Configuration'
 import { DeploymentPlanner } from './Plan'
 import { OperationJournal, Recovery } from './Operation'
@@ -48,50 +41,53 @@ import {
 } from './Shared'
 import './delivery.css'
 
-export function DeliveryWorkspace({ application }: { application: Application }) {
+export function DeliveryWorkspace({
+  application,
+  environmentId,
+  section,
+}: {
+  application: Application
+  environmentId?: string
+  section?: string
+}) {
   const root = deliveryRoot(application.id)
   const query = useResource<Delivery>(root + '/delivery', 2000)
   const environments = useResource<Environment[]>(root + '/environments')
-  const [search, setSearch] = useSearchParams()
-  const requested = search.get('environment')
-  const environment =
-    environments.data?.find((row) => row.id === requested) ??
-    environments.data?.find((row) => row.kind === 'test') ??
-    environments.data?.[0]
+  const [search] = useSearchParams()
+  const requested = environmentId ?? search.get('environment')
+  const environment = requested
+    ? environments.data?.find((row) => row.id === requested || row.kind === requested)
+    : (environments.data?.find((row) => row.kind === 'test') ?? environments.data?.[0])
   const state = query.data?.environments.find((row) => row.id === environment?.id)
-  const setEnvironment = (id: string) =>
-    setSearch((current) => {
-      const next = new URLSearchParams(current)
-      next.set('environment', id)
-      next.delete('view')
-      return next
-    })
+
   return (
     <>
       <ErrorNotice error={query.error} retry={query.reload} />
       <ErrorNotice error={environments.error} retry={environments.reload} />
       {query.data && environment && state ? (
         <>
-          <div className="delivery-context">
-            <Field label="Окружение">
-              <select value={environment.id} onChange={(e) => setEnvironment(e.target.value)}>
-                {environments.data?.map((row) => (
-                  <option key={row.id} value={row.id}>
-                    {row.kind} · {row.name}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            {environment.kind === 'prod' && <span className="env prod">prod</span>}
+          <nav className="delivery-environment-switch" aria-label="Окружения приложения">
+            {(environments.data ?? []).map((item) => (
+              <Link
+                className="btn"
+                key={item.id}
+                aria-current={item.id === environment.id ? 'page' : undefined}
+                to={environmentDeploymentLink(application.projectId, application.id, item.id)}
+              >
+                {item.kind}
+              </Link>
+            ))}
             {!query.data.canDeploy && <span className="secondary">Только чтение</span>}
-          </div>
+          </nav>
           <EnvironmentContent
-            key={environment.id}
+            key={environment.id + ':' + (section ?? search.get('view') ?? '')}
             application={application}
             environment={environment}
             state={state}
             delivery={query.data}
             reload={query.reload}
+            section={section ?? search.get('view') ?? undefined}
+            component={search.get('service') ?? undefined}
           />
         </>
       ) : query.loading || environments.loading ? (
@@ -100,7 +96,7 @@ export function DeliveryWorkspace({ application }: { application: Application })
         !query.error &&
         !environments.error && (
           <Panel>
-            <Empty>У приложения нет окружений</Empty>
+            <Empty>{requested ? 'Окружение недоступно' : 'У приложения нет окружений'}</Empty>
           </Panel>
         )
       )}
@@ -108,27 +104,26 @@ export function DeliveryWorkspace({ application }: { application: Application })
   )
 }
 
-const views = [
-  ['overview', 'Обзор'],
-  ['builds', 'Сборки и релизы'],
-  ['settings', 'Настройки окружения'],
-] as const
-
 function EnvironmentContent({
   application,
   environment,
   state,
   delivery,
   reload,
+  section,
+  component,
 }: {
   application: Application
   environment: Environment
   state: DeliveryEnvironment
   delivery: Delivery
   reload: ReturnType<typeof useResource<Delivery>>['reload']
+  section?: string
+  component?: string
 }) {
-  const [search, setSearch] = useSearchParams()
-  const page = views.find(([key]) => key === search.get('view'))?.[0] ?? 'overview'
+  const page = section ?? 'overview'
+  const url = (view?: 'builds' | 'settings' | 'history') =>
+    environmentDeploymentLink(application.projectId, application.id, environment.id, view)
   const [candidate, setCandidate] = useState<{ id: string; rollback: boolean }>()
   const hosts = useDeliveryHosts()
   const releases = [...delivery.releases].sort((a, b) => b.createdAt - a.createdAt)
@@ -142,30 +137,33 @@ function EnvironmentContent({
       : null,
     2000,
   )
-  const activeOperation = operation ?? current.data
-  const selectView = (key: string) => {
-    setCandidate(undefined)
-    setSearch((current) => {
-      const next = new URLSearchParams(current)
-      if (key === 'overview') next.delete('view')
-      else next.set('view', key)
-      return next
-    })
-  }
+  const activeOperation =
+    operation ?? (current.data?.id === state.operationId ? current.data : undefined)
+  const lastOperation = activeOperation ?? operationForEnvironment(delivery, state)
+  const history = delivery.operations
+    .filter((item) => item.environmentId === environment.id)
+    .sort((a, b) => b.createdAt - a.createdAt)
+
   return (
     <>
-      <nav className="tabs" aria-label="Разделы деплоя">
-        {views.map(([key, label]) => (
-          <button
-            type="button"
-            className={'tab delivery-tab ' + (page === key ? 'active' : '')}
-            aria-current={page === key ? 'page' : undefined}
-            key={key}
-            onClick={() => selectView(key)}
-          >
-            {label}
-          </button>
-        ))}
+      <nav className="delivery-section-links" aria-label="Разделы окружения">
+        {page === 'overview' ? (
+          <>
+            <Link className="btn" to={url('builds')}>
+              <Hammer size={15} /> Сборки и релизы
+            </Link>
+            <Link className="btn" to={url('history')}>
+              <History size={15} /> История выкладок
+            </Link>
+            <Link className="btn" to={url('settings')}>
+              <Settings2 size={15} /> Настройки окружения
+            </Link>
+          </>
+        ) : (
+          <Link className="btn" to={url()}>
+            К окружению <ArrowRight size={15} />
+          </Link>
+        )}
       </nav>
       {state.needsAttention && (
         <p className="delivery-message" role="alert">
@@ -174,68 +172,99 @@ function EnvironmentContent({
       )}
       {page === 'overview' && (
         <>
+          <div className="delivery-overview">
+            <Panel title="Активный релиз">
+              {state.active ? (
+                <>
+                  <KV label="SHA">
+                    <code className="delivery-digest">{active?.commitSha ?? '—'}</code>
+                  </KV>
+                  <KV label="Реплики">{state.active.instances.length}</KV>
+                  <KV label="Ревизия окружения">{state.revision}</KV>
+                  <KV label="Выкладка">
+                    <Link
+                      className="text-link"
+                      to={deploymentOperationLink(application.id, state.active.deploymentId)}
+                    >
+                      Открыть операцию
+                    </Link>
+                  </KV>
+                </>
+              ) : (
+                <Empty>Активного релиза нет</Empty>
+              )}
+            </Panel>
+            <Panel title={state.operationId ? 'Текущая операция' : 'Последняя выкладка'}>
+              {lastOperation ? (
+                <>
+                  <KV label={deliveryKinds[lastOperation.kind]}>
+                    <DeliveryStatus value={lastOperation.status} />
+                  </KV>
+                  <KV label="Начало">{date(lastOperation.startedAt ?? lastOperation.createdAt)}</KV>
+                  <KV label="Длительность">
+                    {elapsed(lastOperation.startedAt, lastOperation.finishedAt)}
+                  </KV>
+                </>
+              ) : state.operationId ? (
+                <KV label="Операция">
+                  <Link
+                    className="text-link"
+                    to={deploymentOperationLink(application.id, state.operationId)}
+                  >
+                    Открыть операцию
+                  </Link>
+                </KV>
+              ) : (
+                <Empty>Выкладок пока нет</Empty>
+              )}
+            </Panel>
+          </div>
+          <ErrorNotice error={current.error} retry={current.reload} />
+          {lastOperation && (
+            <OperationJournal operation={lastOperation} compact component={component} />
+          )}
+          {activeOperation && delivery.canDeploy && (
+            <Recovery
+              key={activeOperation.id}
+              operationId={activeOperation.id}
+              applicationId={application.id}
+              available={
+                state.needsAttention &&
+                activeOperation.status === 'needs_attention' &&
+                state.operationId === activeOperation.id
+              }
+            />
+          )}
           <EnvironmentOverview
             application={application}
             environment={environment}
             state={state}
             active={active}
             hosts={hosts.hosts}
+            component={component}
             deployedOperation={delivery.operations.find(
               (row) => row.id === state.active?.deploymentId,
             )}
           />
-          <ErrorNotice error={current.error} retry={current.reload} />
-          {activeOperation ? (
-            <>
-              <OperationJournal operation={activeOperation} compact />
-              {delivery.canDeploy && (
-                <Recovery
-                  key={activeOperation.id}
-                  operationId={activeOperation.id}
-                  applicationId={application.id}
-                  available={
-                    state.needsAttention &&
-                    activeOperation.status === 'needs_attention' &&
-                    state.operationId === activeOperation.id
-                  }
-                />
-              )}
-            </>
-          ) : (
-            <Panel title="Текущая операция">
-              {state.operationId ? (
-                <KV label="Операция">
-                  <Link
-                    className="text-link"
-                    to={deploymentOperationLink(application.id, state.operationId)}
-                  >
-                    {state.operationId}
-                  </Link>
-                </KV>
-              ) : (
-                <Empty>Нет выполняющихся операций</Empty>
-              )}
-            </Panel>
-          )}
-          <Panel title="История выкладок">
-            <Table
-              heads={['Операция', 'Начало', 'Релиз', 'Статус', 'Длительность']}
-              rows={delivery.operations
-                .filter((op) => op.environmentId === environment.id)
-                .map((op) => [
-                  <OperationLink operation={op} />,
-                  date(op.startedAt ?? op.createdAt),
-                  <code>
-                    {releases.find((r) => r.id === op.result?.releaseId)?.commitSha.slice(0, 12) ??
-                      op.result?.releaseId ??
-                      '—'}
-                  </code>,
-                  <DeliveryStatus value={op.status} />,
-                  elapsed(op.startedAt, op.finishedAt),
-                ])}
-            />
-          </Panel>
         </>
+      )}
+      {page === 'history' && (
+        <Panel title="История выкладок">
+          <Table
+            heads={['Операция', 'Начало', 'Релиз', 'Статус', 'Длительность']}
+            rows={history.map((op) => [
+              <OperationLink operation={op} />,
+              date(op.startedAt ?? op.createdAt),
+              <code>
+                {releases.find((r) => r.id === op.result?.releaseId)?.commitSha.slice(0, 12) ??
+                  op.result?.releaseId ??
+                  '—'}
+              </code>,
+              <DeliveryStatus value={op.status} />,
+              elapsed(op.startedAt, op.finishedAt),
+            ])}
+          />
+        </Panel>
       )}
       {page === 'settings' &&
         (delivery.canDeploy && delivery.canConfigure ? (
@@ -254,6 +283,11 @@ function EnvironmentContent({
         ) : (
           <ConfigurationSummary configuration={state.configuration} />
         ))}
+      {!['overview', 'history', 'settings', 'builds'].includes(page) && (
+        <Panel>
+          <Empty>Раздел недоступен.</Empty>
+        </Panel>
+      )}
       {page === 'builds' && (
         <>
           <Builds application={application} delivery={delivery} />
@@ -290,6 +324,7 @@ function EnvironmentOverview({
   active,
   hosts,
   deployedOperation,
+  component,
 }: {
   application: Application
   environment: Environment
@@ -297,6 +332,7 @@ function EnvironmentOverview({
   active?: Release
   hosts: Vps[]
   deployedOperation?: DeliveryOperation
+  component?: string
 }) {
   const session = useUnit($session)
   const activeState = state.active
@@ -322,112 +358,89 @@ function EnvironmentOverview({
   const declared = active?.manifest.environments[environment.kind]?.ingress ?? []
   const groups = new Map<string, NonNullable<DeliveryEnvironment['active']>['instances']>()
   for (const instance of activeState?.instances ?? []) {
+    if (component && instance.component !== component) continue
     const group = groups.get(instance.vpsId) ?? []
     group.push(instance)
     groups.set(instance.vpsId, group)
   }
   return (
     <>
-      <div className="delivery-overview">
-        <Panel
-          title="Активный релиз"
-          action={
-            activeState && (
-              <span className="badge">
-                <i className="dot" />
-                Активен
-              </span>
-            )
-          }
-        >
-          {activeState ? (
-            <>
-              <KV label="SHA">
-                <code className="delivery-digest">{active?.commitSha ?? '—'}</code>
-              </KV>
-              <KV label="Релиз">
-                <code>{activeState.releaseId}</code>
-              </KV>
-              <KV label="Ревизия окружения">{state.revision}</KV>
-              <KV label="Последняя выкладка">
-                <Link
-                  className="text-link"
-                  to={deploymentOperationLink(application.id, activeState.deploymentId)}
-                >
-                  Журнал выкладки
-                </Link>
-              </KV>
-            </>
-          ) : (
-            <Empty>Активного релиза нет</Empty>
-          )}
-        </Panel>
-        <Panel title="Ingress">
-          {activeState && (
-            <KV label="Внутренний шлюз">
-              <code>
-                {activeState.gateway.ip}:{activeState.gateway.port}
-              </code>
-              {' · '}
-              <HostName id={activeState.gateway.vpsId} hosts={hosts} />
-            </KV>
-          )}
-          <KV label="Пул">
-            {pool.data ? (
-              <Link className="text-link" to={catalogPath('traffic', pool.data.id)}>
-                {pool.data.spec.name}
-              </Link>
-            ) : (
-              (selectedPoolId ?? '—')
-            )}
+      <Panel title="Ingress">
+        {activeState && (
+          <KV label="Внутренний шлюз">
+            <code>
+              {activeState.gateway.ip}:{activeState.gateway.port}
+            </code>
+            {' · '}
+            <HostName id={activeState.gateway.vpsId} hosts={hosts} />
           </KV>
-          {activeState &&
-          pool.data &&
-          routes?.some((route) =>
-            pool.data?.spec.nodes.some((node) => node.bindAddress === route.hostname),
-          ) ? (
-            <KV label="Публичные адреса">
-              {pool.data.spec.nodes.map((node) => (
-                <small className="secondary" key={node.vpsId}>
-                  <code>
-                    http://{node.bindAddress}:{node.httpPort ?? 80}
-                  </code>
-                </small>
-              ))}
-            </KV>
-          ) : null}
-          {activeState && routes?.length ? (
-            <Table
-              heads={['Публичный маршрут', 'Протокол']}
-              rows={routes.map((route) => [
+        )}
+        <KV label="Пул">
+          {pool.data ? (
+            <Link className="text-link" to={catalogPath('traffic', pool.data.id)}>
+              {pool.data.spec.name}
+            </Link>
+          ) : (
+            (selectedPoolId ?? '—')
+          )}
+        </KV>
+        {activeState &&
+        pool.data &&
+        routes?.some((route) =>
+          pool.data?.spec.nodes.some((node) => node.bindAddress === route.hostname),
+        ) ? (
+          <KV label="Публичные адреса">
+            {pool.data.spec.nodes.map((node) => (
+              <small className="secondary" key={node.vpsId}>
                 <code>
-                  {route.hostname}
+                  http://{node.bindAddress}:{node.httpPort ?? 80}
+                </code>
+              </small>
+            ))}
+          </KV>
+        ) : null}
+        {activeState && routes?.length ? (
+          <Table
+            heads={['Публичный маршрут', 'Протокол']}
+            rows={routes.map((route) => [
+              <code>
+                {route.hostname}
+                {route.pathPrefix}
+              </code>,
+              route.tls === 'automatic' ? 'HTTPS' : 'HTTP',
+            ])}
+          />
+        ) : activeState && declared.length && !pool.data ? (
+          <Table
+            heads={['Маршрут из релиза', 'Цель']}
+            rows={declared.flatMap((host) =>
+              host.routes.map((route) => [
+                <code>
+                  {host.hostname}
                   {route.pathPrefix}
                 </code>,
-                route.tls === 'automatic' ? 'HTTPS' : 'HTTP',
-              ])}
-            />
-          ) : activeState && declared.length && !pool.data ? (
-            <Table
-              heads={['Маршрут из релиза', 'Цель']}
-              rows={declared.flatMap((host) =>
-                host.routes.map((route) => [
-                  <code>
-                    {host.hostname}
-                    {route.pathPrefix}
-                  </code>,
-                  route.target + ':' + route.port,
-                ]),
-              )}
-            />
-          ) : (
-            <Empty>Нет опубликованных маршрутов в доступных данных</Empty>
-          )}
-        </Panel>
-      </div>
+                route.target + ':' + route.port,
+              ]),
+            )}
+          />
+        ) : (
+          <Empty>Нет опубликованных маршрутов в доступных данных</Empty>
+        )}
+      </Panel>
       <Panel
-        title="Инстансы по VPS"
-        action={<span className="secondary">{activeState?.instances.length ?? 0}</span>}
+        title={component ? 'Инстансы · ' + component : 'Инстансы по VPS'}
+        action={
+          component ? (
+            <Link
+              className="text-link"
+              to={environmentDeploymentLink(application.projectId, application.id, environment.id)}
+            >
+              Все сервисы
+            </Link>
+          ) : (
+            <span className="secondary">{activeState?.instances.length ?? 0}</span>
+          )
+        }
       >
         {groups.size ? (
           [...groups].map(([id, instances]) => (

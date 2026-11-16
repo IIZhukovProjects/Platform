@@ -94,7 +94,7 @@ export interface DeliveryStep {
   status: string
   startedAt: number
   finishedAt?: number | null
-  request?: { poolId?: string | null }
+  request?: { poolId?: string | null; vpsId?: string }
 }
 export interface DeliveryOperation {
   id: string
@@ -167,4 +167,54 @@ export function previouslyDeployed(delivery: Delivery, environmentId: string) {
         : [],
     ),
   )
+}
+
+export const projectDeploymentLink = (projectId: string) =>
+  catalogPath('projects', projectId) + '/deployments'
+
+export const environmentDeploymentLink = (
+  projectId: string,
+  applicationId: string,
+  environmentId: string,
+  section?: 'builds' | 'settings' | 'history',
+) =>
+  projectDeploymentLink(projectId) +
+  '/' +
+  encodeURIComponent(applicationId) +
+  '/' +
+  encodeURIComponent(environmentId) +
+  (section ? '/' + section : '')
+
+export const deliveryServiceLink = (path: string, component: string) =>
+  path + '?service=' + encodeURIComponent(component)
+
+export function latestDeliveryOperation(operations: DeliveryOperation[]) {
+  return operations.reduce<DeliveryOperation | undefined>(
+    (latest, operation) => (!latest || operation.createdAt > latest.createdAt ? operation : latest),
+    undefined,
+  )
+}
+
+export function operationForEnvironment(delivery: Delivery, environment: DeliveryEnvironment) {
+  return environment.operationId
+    ? delivery.operations.find((operation) => operation.id === environment.operationId)
+    : latestDeliveryOperation(
+        delivery.operations.filter((operation) => operation.environmentId === environment.id),
+      )
+}
+
+export function deliveryStepComponent(step: DeliveryStep) {
+  const [phase, component] = step.name.split('/')
+  return [
+    'start',
+    'readiness',
+    'route-replica',
+    'resource',
+    'observability',
+    'configuration',
+    'migrate',
+    'initialize',
+  ].includes(phase)
+    ? component
+    : undefined
 }
