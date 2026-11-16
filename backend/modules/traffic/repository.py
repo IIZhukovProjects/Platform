@@ -221,6 +221,8 @@ class TrafficRepository:
             "enabled": int(enabled), "job_id": job["id"],
         }
         if previous:
+            if previous["pool_id"] != pool_id:
+                record.update(applied_revision=None, observation=None, observation_job_id=None)
             c.execute(update(nodes).where(nodes.c.host_id == host_id).values(**record))
         else:
             c.execute(insert(nodes).values(host_id=host_id, **record))

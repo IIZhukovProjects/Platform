@@ -173,6 +173,7 @@ def test_split_transfers_nodes_routes_and_existing_tls(setup, monkeypatch):
     assert [route.hostname for route in source.spec.routes] == ["app.example.com"]
     assert [route.hostname for route in target.spec.routes] == ["api.example.com"]
     assert repo.assignment("vps_two")["pool_id"] == target.id
+    assert service.deployments(ADMIN, target.id)[0].appliedRevision is None
     for _ in range(2):
         assert worker.once(store, "test", lane="control")
     assert [action for action in calls[2:] if action[0] == "vps_two"] == [
