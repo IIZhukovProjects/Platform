@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useUnit } from 'effector-react'
-import { Eye, EyeOff, Plus } from 'lucide-react'
+import { ChevronRight, Eye, EyeOff, History, KeyRound, ListChecks, Plus } from 'lucide-react'
 import type { Project } from '../../entities/catalog/types'
 import { $session, allows } from '../../entities/session/model'
 import type {
@@ -12,7 +12,7 @@ import type {
 } from '../../entities/secret/types'
 import { secretPath } from '../../entities/secret/types'
 import { createSecretValue } from '../../features/secret-value/model'
-import { useResource } from '../../shared/api/model'
+import { isRevisionError, useResource } from '../../shared/api/model'
 import {
   Heading,
   Panel,
@@ -22,13 +22,13 @@ import {
   ErrorNotice,
   Busy,
   Table,
-  Tabs,
   KV,
   date,
   formData,
   useCommand,
 } from '../../shared/ui'
 import { BindingSummary, BindingsEditor } from './Bindings'
+import './secrets.css'
 
 function useVault() {
   const [vault] = useState(createSecretValue)
@@ -62,7 +62,7 @@ function Rules({ bindings }: { bindings: Binding[] }) {
     <div className="secret-binding-list">
       {bindings.map((b, i) => (
         <div key={i}>
-          {i > 0 && <small className="secondary">ИЛИ </small>}
+          {i > 0 && <small className="secret-rule-join">ИЛИ</small>}
           <BindingSummary binding={b} />
         </div>
       ))}
@@ -112,7 +112,7 @@ export function SecretsPage() {
           )
         }
       />
-      <Panel>
+      <Panel className="secret-catalog">
         <div className="secret-filters">
           <Field label="Поиск">
             <input
@@ -159,12 +159,17 @@ export function SecretsPage() {
                     : projectIds
                 ).map(label)
                 return [
-                  <>
-                    <Link className="text-link" to={secretPath(secret.id)}>
-                      {secret.name}
-                    </Link>
-                    {secret.description && <span className="secondary">{secret.description}</span>}
-                  </>,
+                  <div className="secret-list-name">
+                    <KeyRound size={16} aria-hidden="true" />
+                    <div>
+                      <Link className="text-link" to={secretPath(secret.id)}>
+                        {secret.name}
+                      </Link>
+                      {secret.description && (
+                        <span className="secondary">{secret.description}</span>
+                      )}
+                    </div>
+                  </div>,
                   names.length ? (
                     <span className="secret-binding" title={names.join(', ')}>
                       {names.slice(0, 2).join(', ')}
@@ -205,14 +210,8 @@ export function NewSecretPage() {
     )
   return (
     <>
-      <Heading
-        title="Новый секрет"
-        actions={
-          <Link className="btn" to="/secrets">
-            Закрыть
-          </Link>
-        }
-      />
+      <SecretBreadcrumb />
+      <Heading title="Новый секрет" />
       <Panel className="catalog-editor desktop-control">
         <form
           className="form"
@@ -237,7 +236,12 @@ export function NewSecretPage() {
           <ValueField label="Значение" />
           {canBind && <BindingsEditor value={bindings} onChange={setBindings} />}
           <ErrorNotice error={secure.error} />
-          <Submit busy={secure.pending}>Создать секрет</Submit>
+          <div className="row-actions">
+            <Submit busy={secure.pending}>Создать секрет</Submit>
+            <Link className="btn" to="/secrets">
+              Отмена
+            </Link>
+          </div>
         </form>
       </Panel>
       <p className="mobile-only subtitle">Создание секретов доступно на большом экране.</p>
@@ -272,6 +276,53 @@ function ValueField({ label }: { label: string }) {
         spellCheck={false}
       />
     </Field>
+  )
+}
+
+function SecretBreadcrumb({ detail }: { detail?: { title: string; path: string } }) {
+  return (
+    <nav className="secret-crumbs" aria-label="Путь к секрету">
+      <Link to="/secrets">Секреты</Link>
+      {detail && (
+        <>
+          <ChevronRight size={13} aria-hidden="true" />
+          <Link to={detail.path}>{detail.title}</Link>
+        </>
+      )}
+    </nav>
+  )
+}
+
+function SecretEditDialog({
+  title,
+  onClose,
+  busy,
+  children,
+}: {
+  title: string
+  onClose: () => void
+  busy: boolean
+  children: ReactNode
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const element = dialog.current
+    element?.showModal()
+    return () => element?.close()
+  }, [])
+  return (
+    <dialog
+      ref={dialog}
+      className="secret-editor-dialog"
+      aria-labelledby="secret-editor-title"
+      onCancel={(event) => {
+        event.preventDefault()
+        if (!busy) onClose()
+      }}
+    >
+      <h2 id="secret-editor-title">{title}</h2>
+      {children}
+    </dialog>
   )
 }
 
@@ -336,150 +387,150 @@ function SecretCard({ id, tab }: { id: string; tab: string }) {
     setBindings(structuredClone(record.bindings))
     setEditor(kind)
   }
+  const editorError = editor === 'value' ? secure.error : cmd.error
+  const title = tab === 'versions' ? 'История версий' : tab === 'audit' ? 'Аудит' : record.name
   return (
     <>
-      <div className="back-link">
-        <Link className="text-link" to="/secrets">
-          ← Все секреты
-        </Link>
-      </div>
+      <SecretBreadcrumb detail={tab ? { title: record.name, path } : undefined} />
       <Heading
-        title={record.name}
-        subtitle={record.description}
-        actions={
-          <>
-            <State value={record.status} />
-            <Link className="btn" to="/secrets">
-              Закрыть карточку
-            </Link>
-          </>
-        }
+        title={title}
+        subtitle={tab ? undefined : record.description}
+        actions={!tab && <State value={record.status} />}
       />
       <ErrorNotice error={resource.error} retry={resource.reload} />
-      <Tabs
-        items={[
-          [path, 'Секрет'],
-          [path + '/versions', 'Версии'],
-          ...(canAudit ? [[path + '/audit', 'Аудит'] as [string, string]] : []),
-        ]}
-      />
       {!tab && (
         <>
-          <Panel
-            title="Значение"
-            action={
-              canReveal && (
-                <button
-                  className="btn"
-                  disabled={secure.pending}
-                  onClick={() =>
-                    secure.value ? secure.vault.clear() : void secure.vault.reveal(path)
-                  }
-                >
-                  {secure.value ? <EyeOff /> : <Eye />}
-                  {secure.value ? 'Скрыть' : 'Раскрыть значение'}
-                </button>
-              )
-            }
-          >
-            <div className="form">
-              {secure.value ? (
-                <>
-                  <span className="secondary">Версия {secure.value.version}</span>
-                  <pre className="secret-plaintext" aria-label="Раскрытое значение">
-                    {secure.value.value}
-                  </pre>
-                </>
-              ) : (
-                <p className="secret-mask" aria-label="Значение скрыто">
-                  ••••••••••••••••
-                </p>
-              )}
-              {!canReveal && (
-                <p className="form-hint">
-                  {active
-                    ? 'Для раскрытия требуется право secret.reveal.'
-                    : 'Архивный секрет нельзя раскрыть или изменить.'}
-                </p>
-              )}
-              {active && global('secret.update') && (
-                <button
-                  disabled={secure.pending || cmd.busy}
-                  className="btn desktop-control"
-                  onClick={() => open('value')}
-                >
-                  Изменить значение
-                </button>
-              )}
-              {!editor && <ErrorNotice error={secure.error} />}
-            </div>
-          </Panel>
-          <Panel
-            title="Метаданные"
-            action={
-              active &&
-              global('secret.update') && (
-                <button
-                  disabled={secure.pending || cmd.busy}
-                  className="btn desktop-control"
-                  onClick={() => open('metadata')}
-                >
-                  Изменить метаданные
-                </button>
-              )
-            }
-          >
-            <div className="detail-body">
-              <KV label="Текущая версия">v{record.currentVersion}</KV>
-              <KV label="Создан">{date(record.createdAt)}</KV>
-              <KV label="Обновлён">{date(record.updatedAt)}</KV>
-              <KV label="Автор">{record.createdBy}</KV>
-              <KV label="Revision">{record.revision}</KV>
-            </div>
-          </Panel>
-          <Panel
-            title="Правила доступности"
-            action={
-              active &&
-              canBind && (
-                <button
-                  disabled={secure.pending || cmd.busy}
-                  className="btn desktop-control"
-                  onClick={() => open('bindings')}
-                >
-                  Изменить привязки
-                </button>
-              )
-            }
-          >
-            <div className="form">
-              <Rules bindings={record.bindings} />
-              {global('secret.bind') && !global('secret.read') && (
-                <p className="form-hint">
-                  Для безопасного редактирования всех правил требуется глобальное secret.read: часть
-                  привязок может быть скрыта.
-                </p>
-              )}
-              <p className="form-hint">
-                Все условия внутри правила действуют вместе; разные правила — альтернативы. Видны
-                только привязки к проектам с правом чтения секретов.
-              </p>
-            </div>
-          </Panel>
-          {active && global('secret.delete') && (
-            <div className="row-actions desktop-control">
-              <button
-                disabled={secure.pending || cmd.busy}
-                className="btn danger"
-                onClick={() => open('archive')}
+          <div className="secret-overview">
+            <div>
+              <Panel
+                title="Значение"
+                action={
+                  canReveal && (
+                    <button
+                      className="btn"
+                      disabled={secure.pending}
+                      onClick={() =>
+                        secure.value ? secure.vault.clear() : void secure.vault.reveal(path)
+                      }
+                    >
+                      {secure.value ? <EyeOff /> : <Eye />}
+                      {secure.value ? 'Скрыть' : 'Раскрыть значение'}
+                    </button>
+                  )
+                }
               >
-                Архивировать секрет
-              </button>
+                <div className="secret-card-body">
+                  {secure.value ? (
+                    <>
+                      <span className="secondary">Версия {secure.value.version}</span>
+                      <pre className="secret-plaintext" aria-label="Раскрытое значение">
+                        {secure.value.value}
+                      </pre>
+                    </>
+                  ) : (
+                    <p className="secret-mask" aria-label="Значение скрыто">
+                      ••••••••••••••••
+                    </p>
+                  )}
+                  {!canReveal && (
+                    <p className="form-hint">
+                      {active
+                        ? 'Для раскрытия требуется право secret.reveal.'
+                        : 'Архивный секрет нельзя раскрыть или изменить.'}
+                    </p>
+                  )}
+                  {active && global('secret.update') && (
+                    <button
+                      disabled={secure.pending || cmd.busy}
+                      className="text-link desktop-control"
+                      onClick={() => open('value')}
+                    >
+                      Изменить значение
+                    </button>
+                  )}
+                  {!editor && <ErrorNotice error={secure.error} />}
+                </div>
+              </Panel>
+              <Panel
+                title="Привязки"
+                action={
+                  active &&
+                  canBind && (
+                    <button
+                      disabled={secure.pending || cmd.busy}
+                      className="btn desktop-control"
+                      onClick={() => open('bindings')}
+                    >
+                      Изменить привязки
+                    </button>
+                  )
+                }
+              >
+                <div className="secret-card-body">
+                  <Rules bindings={record.bindings} />
+                  {global('secret.bind') && !global('secret.read') && (
+                    <p className="form-hint">
+                      Для безопасного редактирования всех правил требуется глобальное secret.read:
+                      часть привязок может быть скрыта.
+                    </p>
+                  )}
+                </div>
+              </Panel>
             </div>
-          )}
+            <div>
+              <Panel
+                title="Метаданные"
+                action={
+                  active &&
+                  global('secret.update') && (
+                    <button
+                      disabled={secure.pending || cmd.busy}
+                      className="btn desktop-control"
+                      onClick={() => open('metadata')}
+                    >
+                      Редактировать
+                    </button>
+                  )
+                }
+              >
+                <div className="detail-body">
+                  <KV label="Текущая версия">v{record.currentVersion}</KV>
+                  <KV label="Создан">{date(record.createdAt)}</KV>
+                  <KV label="Обновлён">{date(record.updatedAt)}</KV>
+                  <KV label="Автор">{record.createdBy}</KV>
+                </div>
+              </Panel>
+              <Panel>
+                <Link to={path + '/versions'} className="secret-section-link">
+                  <History size={16} aria-hidden="true" />
+                  <strong>История версий</strong>
+                  <ChevronRight size={14} aria-hidden="true" />
+                </Link>
+                {canAudit && (
+                  <Link to={path + '/audit'} className="secret-section-link">
+                    <ListChecks size={16} aria-hidden="true" />
+                    <strong>Аудит</strong>
+                    <ChevronRight size={14} aria-hidden="true" />
+                  </Link>
+                )}
+              </Panel>
+              {active && global('secret.delete') && (
+                <div className="row-actions desktop-control">
+                  <button
+                    disabled={secure.pending || cmd.busy}
+                    className="btn danger"
+                    onClick={() => open('archive')}
+                  >
+                    Архивировать секрет
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
           {editor && snapshot && (
-            <Panel
-              className="catalog-editor desktop-control"
+            <SecretEditDialog
+              onClose={close}
+              busy={secure.pending || cmd.busy}
               title={
                 {
                   metadata: 'Изменить метаданные',
@@ -488,17 +539,16 @@ function SecretCard({ id, tab }: { id: string; tab: string }) {
                   archive: 'Архивировать секрет',
                 }[editor]
               }
-              action={
-                <button className="btn" onClick={close}>
-                  Отмена
-                </button>
-              }
             >
               <form
                 key={editor}
                 className="form"
                 autoComplete="off"
                 onSubmit={async (e) => {
+                  if (secure.pending || cmd.busy || isRevisionError(editorError)) {
+                    e.preventDefault()
+                    return
+                  }
                   const form = e.currentTarget,
                     d = formData(e)
                   if (editor === 'value') {
@@ -535,9 +585,11 @@ function SecretCard({ id, tab }: { id: string; tab: string }) {
                     </p>
                     <p className="form-hint">Использующие проекты по доступным вам привязкам:</p>
                     <ProjectImpact bindings={snapshot.bindings} />
-                    <p className="form-hint">
-                      При ограниченных правах чтения часть проектов может быть скрыта сервером.
-                    </p>
+                    {!global('secret.read') && (
+                      <p className="form-hint">
+                        Часть проектов может быть скрыта из-за прав доступа.
+                      </p>
+                    )}
                     <ValueField label="Новое значение" />
                     <label className="check-field">
                       <input type="checkbox" required />
@@ -557,24 +609,52 @@ function SecretCard({ id, tab }: { id: string; tab: string }) {
                     </label>
                   </>
                 )}
-                <ErrorNotice
-                  error={editor === 'value' ? secure.error : cmd.error}
-                  retry={reload}
-                  widget={false}
-                />
-                <Submit busy={secure.pending || cmd.busy}>
-                  {editor === 'archive' ? 'Архивировать' : 'Сохранить'}
-                </Submit>
+                {editorError && (
+                  <div role="alert" className="text-red">
+                    {isRevisionError(editorError)
+                      ? 'Секрет изменился. Обновите карточку и повторите правку.'
+                      : editor === 'value'
+                        ? 'Не удалось изменить значение.'
+                        : editorError.message}
+                  </div>
+                )}
+                {editor !== 'value' && <ErrorNotice error={editorError} widget={false} />}
+                {isRevisionError(editorError) && (
+                  <button type="button" className="text-link" onClick={reload}>
+                    Обновить карточку
+                  </button>
+                )}
+                <div className="row-actions">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={close}
+                    disabled={secure.pending || cmd.busy}
+                  >
+                    Отмена
+                  </button>
+                  {editor === 'archive' ? (
+                    <button
+                      type="submit"
+                      className="btn danger"
+                      disabled={cmd.busy || isRevisionError(editorError)}
+                    >
+                      Архивировать
+                    </button>
+                  ) : (
+                    <Submit
+                      busy={secure.pending || cmd.busy}
+                      disabled={isRevisionError(editorError)}
+                    />
+                  )}
+                </div>
               </form>
-            </Panel>
+            </SecretEditDialog>
           )}
         </>
       )}
       {tab === 'versions' && (
-        <Panel title="История версий">
-          <div className="form-hint padded">
-            Исторические значения раскрываются отдельной кнопкой с проверкой права.
-          </div>
+        <Panel>
           <ErrorNotice error={versions.error} retry={versions.reload} />
           {!versions.data && versions.loading ? (
             <Busy />
@@ -582,7 +662,12 @@ function SecretCard({ id, tab }: { id: string; tab: string }) {
             <Table
               heads={['Версия', 'Создана', 'Автор', 'Значение']}
               rows={(versions.data ?? []).map((v) => [
-                `v${v.version}`,
+                <span>
+                  v{v.version}
+                  {v.version === record.currentVersion && (
+                    <small className="secondary">Текущая</small>
+                  )}
+                </span>,
                 date(v.createdAt),
                 v.createdBy,
                 canReveal ? (
@@ -603,7 +688,7 @@ function SecretCard({ id, tab }: { id: string; tab: string }) {
             />
           )}
           {secure.value && (
-            <div className="form">
+            <div className="secret-card-body">
               <div className="row-actions">
                 <strong>Версия {secure.value.version}</strong>
                 <button className="btn" onClick={() => secure.vault.clear()}>
@@ -620,10 +705,7 @@ function SecretCard({ id, tab }: { id: string; tab: string }) {
       )}
       {tab === 'audit' &&
         (canAudit ? (
-          <Panel title="Аудит">
-            <p className="form-hint padded">
-              Успешные изменения и раскрытия. Значения и неудачные попытки не включаются.
-            </p>
+          <Panel>
             <ErrorNotice error={audit.error} retry={audit.reload} />
             {!audit.data && audit.loading ? (
               <Busy />
