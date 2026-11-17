@@ -73,3 +73,34 @@ def test_worker_hosts_keep_the_api_and_vpn_on_the_replica():
     assert workers["delivery"]["environment"]["PLATFORM_DELIVERY_DOCKER_HOST"] == (
         "unix:///builder/docker.sock"
     )
+
+
+def test_release_verification_rejects_worker_running_the_old_image(monkeypatch):
+    from platform_cli.installation import Installation
+    from platform_cli.instance import Topology, WORKERS
+
+    replica, worker = "198.51.100.1", "198.51.100.2"
+    topology = Topology(
+        "production", [replica, worker], [replica], [replica], [], replica, replica,
+        worker_hosts=[worker],
+    )
+
+    class WorkerHost:
+        def command(self, *argv):
+            assert argv[:2] == ("docker", "ps")
+            return "\n".join(
+                f"{role} platform-install-control:{'old' if role == 'delivery' else 'new'}"
+                for role in WORKERS
+            )
+
+    install = Installation(topology, {replica: object(), worker: WorkerHost()}, "new")
+    hosts = {worker: {"mesh": "10.77.0.2"}}
+
+    def check(label, fetch, success, **kwargs):
+        assert "delivery" in label
+        assert not success(fetch())
+        raise ClientError("Timed out waiting for " + label)
+
+    monkeypatch.setattr("platform_cli.installation.poll", check)
+    with pytest.raises(ClientError, match="delivery"):
+        install.verify_release(worker, install.bundle(worker, hosts, {}))

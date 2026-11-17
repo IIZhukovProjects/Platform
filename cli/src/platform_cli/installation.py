@@ -497,20 +497,45 @@ class Installation:
                 delivery["volumes"].append(self.root + "/wheels:/wheels:ro")
         return services
 
-    def apply(self, address, hosts, values, fence):
+    def running_images(self, address):
+        output = self.nodes[address].command(
+            "docker", "ps", "--filter", f"label=com.docker.compose.project=pd-{self.id}",
+            "--format", '{{.Label "com.docker.compose.service"}} {{.Image}}',
+        )
+        rows = [line.split() for line in output.splitlines()]
+        if any(len(row) != 2 for row in rows) or len({row[0] for row in rows}) != len(rows):
+            raise ClientError(f"Unexpected Platform container inventory on {address}")
+        return dict(rows)
+
+    def verify_release(self, address, bundle):
+        expected = {role: spec["image"] for role, spec in bundle["services"].items()}
+        poll(
+            f"Platform release on {address} ({', '.join(sorted(expected))})",
+            lambda: self.running_images(address),
+            lambda running: running == expected,
+            timeout=90,
+        )
+
+    def apply(self, address, hosts, values, fence, *, previous_images=None):
         from .installation_edge import firewall
 
         firewall(self, address)
         print("Applying platform through VPS agent on " + address, flush=True)
+        bundle = self.bundle(address, hosts, values)
+        if previous_images:
+            for role, spec in bundle["services"].items():
+                if role in previous_images:
+                    spec["image"] = previous_images[role]
         self.runtime(
             "apply",
             {
                 "host": hosts[address]["id"],
                 "instance": self.id,
                 "fence": fence,
-                "files": {"compose.json": compact(self.bundle(address, hosts, values))},
+                "files": {"compose.json": compact(bundle)},
             },
         )
+        self.verify_release(address, bundle)
 
     def public_ready(self):
         def ready():
@@ -565,6 +590,7 @@ class Installation:
         previous = Installation(self.topology, self.nodes, state["commit"])
         hosts = state["hostsState"]
         fence = time.time_ns() // 10**9
+        old_images = {address: self.running_images(address) for address in self.topology.service_hosts}
         attempted = []
         try:
             for address in self.topology.service_hosts:
@@ -577,7 +603,7 @@ class Installation:
                         self.public_ready()
         except (ClientError, httpx.HTTPError):
             for address in reversed(attempted):
-                previous.apply(address, hosts, values, fence + 1)
+                previous.apply(address, hosts, values, fence + 1, previous_images=old_images[address])
                 if address in self.topology.replicas:
                     with previous.control(address, token):
                         pass
