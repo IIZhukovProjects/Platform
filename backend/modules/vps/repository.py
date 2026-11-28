@@ -480,10 +480,10 @@ def set_desired(store, host_id, spec, expected_revision):
     return implementation(store, host_id, spec, expected_revision)
 
 
-def persist_spec(store, host_id, spec):
+def persist_spec(store, host_id, spec, *, expected_generation=None):
     from .state_repository import persist_spec as implementation
 
-    return implementation(store, host_id, spec)
+    return implementation(store, host_id, spec,expected_generation=expected_generation)
 
 
 def mark_applied(store, host_id, generation):

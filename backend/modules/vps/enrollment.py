@@ -39,13 +39,20 @@ def export_enrollment(store,actor,host_id):
 
 
 
-def request_preparation(store,actor,host_id,idempotency):
+def request_preparation(store,actor,host_id,idempotency,preparation=None):
     actor.require("vps.agent.manage");actor.require("vps.prepare")
     host=require_host(store,host_id);state=repository.ensure_agent(store,host_id)
     if host['status'] in ('ready','detached') or state['status']=='revoked' or state['desired_status']=='revoked':
         raise DomainError('conflict','Initial script preparation requires an unready, active enrollment; use explicit upgrade/re-enrollment otherwise')
+    payload={}
+    if preparation is not None:
+        if (json.loads(host['public']).get('enrollmentMode')!='ssh-script'
+                or state['applied_generation'] or state['remote_identity']
+                or repository.latest_config(store,host_id) is None):
+            raise DomainError('conflict','Initial settings require an unconfirmed manual enrollment')
+        payload=Preparation.model_validate(preparation).model_dump(mode='json')
     owner=None if actor.admin and actor.user_id=='service:control' and actor.session_id is None else actor
-    try:return store.enqueue(host_id,'vps.enrollment.prepare',{},idempotency,actor=owner)
+    try:return store.enqueue(host_id,'vps.enrollment.prepare',payload,idempotency,actor=owner)
     except ValueError:raise DomainError('conflict','Enrollment preparation idempotency conflict') from None
 
 
@@ -109,7 +116,30 @@ def commit_confirmation(store, host, latest, spec, identity, observed):
 
 
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from agent.src.modules.configuration import Packages, Ingress
+
+
+class InitialSettings(BaseModel):
+    """Package ownership, never identity/network/credential overrides."""
+    model_config=ConfigDict(extra='forbid')
+    packages:Packages=Field(default_factory=lambda:Packages(nginx=True))
+    ingress:Ingress=Field(default_factory=lambda:Ingress(enabled=True))
+    terminalEnabled:bool=Field(default=True,strict=True)
+
+    @model_validator(mode='after')
+    def coherent(self):
+        if not self.packages.wireguard:
+            raise ValueError('Initial enrollment requires managed WireGuard tools')
+        if self.ingress.enabled and not self.packages.nginx:
+            raise ValueError('Ingress requires nginx')
+        return self
+
+
+class Preparation(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    expectedGeneration:int=Field(ge=0,strict=True)
+    settings:InitialSettings
 
 
 class InitialHostKey(BaseModel):

@@ -1,7 +1,25 @@
 """Explicit operator-supplied initial SSH public key; contains no private material."""
 import os
 import stat
+import json
 from .client import ClientError
+
+
+def preparation_input(path):
+    descriptor=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(descriptor,'rb') as stream:
+        info=os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size>16384:
+            raise ClientError('Expected a bounded initial-enrollment settings file')
+        raw=stream.read(16385)
+    try:body=json.loads(raw)
+    except (ValueError,UnicodeError):raise ClientError('Expected initial-enrollment settings JSON') from None
+    if (not isinstance(body,dict) or set(body)!={'expectedGeneration','settings'}
+            or type(body['expectedGeneration']) is not int or body['expectedGeneration']<0
+            or not isinstance(body['settings'],dict)
+            or set(body['settings'])-{'packages','ingress','terminalEnabled'}):
+        raise ClientError('Expected generation and initial package/ingress settings only')
+    return body
 
 
 def initial_key(client, args):

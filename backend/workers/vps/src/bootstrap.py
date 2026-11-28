@@ -187,7 +187,7 @@ def _http_apply(config, host_id, spec, store=None):
         client.close()
 
 
-def prepare_host(host, config):
+def prepare_host(host, config, *, initial_settings=None):
     config = deepcopy(config)
     state = Path(config["state_dir"])
     hub = (
@@ -295,6 +295,10 @@ def prepare_host(host, config):
         spec["ingress"] = deepcopy(old["ingress"])
         spec["agent"]["terminalEnabled"] = old["agent"]["terminalEnabled"]
         spec["policies"] = deepcopy(old.get("policies", {}))
+    if initial_settings is not None:
+        spec['packages']=deepcopy(initial_settings['packages'])
+        spec['ingress']=deepcopy(initial_settings['ingress'])
+        spec['agent']['terminalEnabled']=initial_settings['terminalEnabled']
     spec = _save_spec(config, host["id"], spec)
     controller = wg_config(
         cprivate,

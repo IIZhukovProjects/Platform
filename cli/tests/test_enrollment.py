@@ -113,6 +113,27 @@ def test_enrollment_queue_commands_keep_explicit_idempotency_and_session(tmp_pat
         client.close()
 
 
+def test_prepare_cli_sends_explicit_initial_settings_and_generation(tmp_path,capsys):
+    body={'expectedGeneration':1,'settings':{'packages':{'docker':False,'compose':False,'wireguard':True,'dns':True,'nginx':False},'ingress':{'enabled':False},'terminalEnabled':True}}
+    settings=tmp_path/'initial.json';settings.write_text(json.dumps(body));calls=[]
+    def handler(request):
+        calls.append(request)
+        assert json.loads(request.content)==body and request.headers['Idempotency-Key']=='settings-1'
+        return httpx.Response(202,json={'data':{'id':'prepared'}})
+    client=Client(STATE.copy(),transport=httpx.MockTransport(handler))
+    try:
+        config=tmp_path/'config';private_write(config/'credentials.json',json.dumps(STATE))
+        args=parser().parse_args(['--config-dir',str(config),'vps','enrollment-prepare','vps_one','--settings',str(settings),'--idempotency-key','settings-1'])
+        assert execute(args,client)==0 and len(calls)==1
+    finally:client.close()
+
+
+def test_prepare_cli_refuses_non_settings_json_before_network(tmp_path):
+    from platform_cli.enrollment import preparation_input
+    path=tmp_path/'not-settings.json';path.write_text(json.dumps({'session':'never-send-credential'}))
+    with pytest.raises(ClientError,match='generation'):preparation_input(path)
+
+
 
 def test_initial_host_key_cli_binds_console_key_to_endpoint_revision(tmp_path, capsys):
     calls = []

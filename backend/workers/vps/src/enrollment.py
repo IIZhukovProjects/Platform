@@ -17,18 +17,29 @@ def prepare_enrollment(store,job):
     config=bootstrap_configuration(store,job)
     previous=repository.latest_config(store,host['id'])
     if previous:config.setdefault('host_specs',{})[host['id']]=store.decrypt(previous['encrypted_spec'])
+    preparation=None
+    raw_preparation=json.loads(job['input'])
+    if raw_preparation!={}:
+        from platform_backend.modules.vps.enrollment import Preparation
+        preparation=Preparation.model_validate(raw_preparation)
+        if (public.get('enrollmentMode')!='ssh-script' or agent['applied_generation'] or agent['remote_identity'] or previous is None):
+            raise DomainError('conflict','Initial settings require an unconfirmed manual enrollment')
+        config['_persist_spec']=lambda host_id,spec:state.persist_spec(
+            store,host_id,spec,expected_generation=preparation.expectedGeneration)
     bootstrap._agent_archive(config['agent_source_dir'])
     node={**credentials,'id':host['id'],'name':host['name'],'dns_name':public.get('dnsName'),
         'mesh_ip':host['mesh_ip'],'ssh_host':public.get('sshHost',credentials.get('ssh_host')),
         'ssh_port':public.get('sshPort',credentials.get('ssh_port',22)),
         'ssh_user':public.get('sshUser',credentials.get('ssh_user','root'))}
-    prepared=bootstrap.prepare_host(node,config)
+    prepared=(bootstrap.prepare_host(node,config,initial_settings=preparation.settings.model_dump(mode='json'))
+              if preparation is not None else bootstrap.prepare_host(node,config))
     config,spec=prepared['network'],prepared['configuration']
     for name in ('_persist_spec','_current_agent_token'):config.pop(name,None)
     checkpoint();state.authorize_queued_command(store,job)
     store.save_network(config)
-    public.update(agentUrl='http://'+prepared['address']+':1111',enrollmentMode='ssh-script')
-    store.save_host(host['id'],public=json.dumps(public),status='preparing')
+    if preparation is None:
+        public.update(agentUrl='http://'+prepared['address']+':1111',enrollmentMode='ssh-script')
+        store.save_host(host['id'],public=json.dumps(public),status='preparing')
     repository.update_agent(store,host['id'],desired_version=state.AGENT_VERSION)
     return dict(vpsId=host['id'],phase='prepared',desiredGeneration=spec['generation'],
         desiredDigest=hashlib.sha256(json.dumps(spec,sort_keys=True,separators=(',',':')).encode()).hexdigest(),

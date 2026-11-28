@@ -47,6 +47,8 @@ def parser():
         action = vps.add_parser(name)
         action.add_argument("vps")
         action.add_argument("--idempotency-key", required=True)
+        if name=='enrollment-prepare':
+            action.add_argument('--settings',type=Path,help='Initial package/ingress settings JSON with expectedGeneration; manual unconfirmed hosts only')
     key = vps.add_parser("initial-host-key", help="Confirm a fresh enrollment public key independently verified through provider console")
     key.add_argument("vps")
     key.add_argument("--host", required=True)
@@ -202,7 +204,11 @@ def execute(args, client):
         return 0
     if args.action in ("enrollment-prepare", "enrollment-confirm"):
         suffix = args.action.removeprefix("enrollment-")
-        emit(client.request("POST", base + "/enrollment/" + suffix, {},
+        body={}
+        if args.action=='enrollment-prepare' and args.settings is not None:
+            from .enrollment import preparation_input
+            body=preparation_input(args.settings)
+        emit(client.request("POST", base + "/enrollment/" + suffix, body,
                             headers={"Idempotency-Key": args.idempotency_key}))
         return 0
     if args.action == "enrollment":

@@ -198,8 +198,10 @@ def set_desired(store, host_id, spec, expected_revision):
         }
 
 
-def persist_spec(store, host_id, spec):
+def persist_spec(store, host_id, spec, *, expected_generation=None):
     """Persist a full secret-bearing desired spec once; retries reuse its generation."""
+    if expected_generation is not None and (type(expected_generation) is not int or expected_generation<0):
+        raise ValueError('Invalid expected configuration generation')
     ensure_agent(store, host_id)
     candidate = json.loads(json.dumps(spec))
     if candidate.get("hostId", host_id) != host_id:
@@ -209,6 +211,12 @@ def persist_spec(store, host_id, spec):
     with store.engine.begin() as c:
         if store.engine.dialect.name == "sqlite":
             c.exec_driver_sql("BEGIN IMMEDIATE")
+        if expected_generation is not None:
+            # Same lock order as enrollment confirmation. Do not turn an initial
+            # preparation into an update of a host confirmed during dispatch.
+            host_status=c.execute(select(hosts.c.status).where(hosts.c.id==host_id).with_for_update()).scalar_one()
+            if host_status in ('ready','detached'):
+                raise ValueError('Initial settings require an unconfirmed host')
         row = (
             c.execute(
                 select(agents).where(agents.c.host_id == host_id).with_for_update()
@@ -216,6 +224,9 @@ def persist_spec(store, host_id, spec):
             .mappings()
             .one()
         )
+        if expected_generation is not None and (row['applied_generation'] or row['remote_identity']
+                or row['status']=='revoked' or row['desired_status']=='revoked'):
+            raise ValueError('Initial settings require an unconfirmed active agent')
         previous = (
             c.execute(
                 select(configs)
@@ -230,6 +241,8 @@ def persist_spec(store, host_id, spec):
             saved = store.decrypt(previous["encrypted_spec"])
             if {k: v for k, v in saved.items() if k != "generation"} == content:
                 return saved
+        if expected_generation is not None and row['desired_generation']!=expected_generation:
+            raise ValueError('Desired configuration generation changed; prepare again')
         generation = row["desired_generation"] + 1
         candidate["generation"] = generation
         c.execute(

@@ -85,6 +85,106 @@ def test_prepare_retries_keep_same_keys_generation_and_apply_no_remote_mutation(
     assert worker.once(store,'retry',lane='control')
     fresh=store.decrypt(repository.latest_config(store,host['id'])['encrypted_spec'])
     assert fresh==saved and store.host(host['id'])['status']=='preparing'
+    # Existing CLI sends an explicit empty object, rather than an absent body.
+    response=api.post('/api/v1/vps/'+host['id']+'/enrollment/prepare',json={},headers={'Idempotency-Key':'empty-prepare'})
+    assert response.status_code==202,response.text
+    assert worker.once(store,'empty-prepare',lane='control')
+    assert store.decrypt(repository.latest_config(store,host['id'])['encrypted_spec'])==saved
+
+
+def external_docker_settings(generation):
+    return {'expectedGeneration':generation,'settings':{
+        'packages':{'docker':False,'compose':False,'wireguard':True,'dns':True,'nginx':False},
+        'ingress':{'enabled':False,'visibility':'private','listenPorts':[80]},'terminalEnabled':True}}
+
+
+def test_manual_initial_settings_preserve_keys_and_external_runtime_without_remote_apply(api,store,initial_configuration,monkeypatch):
+    hub(store,initial_configuration);no_remote(monkeypatch)
+    host,_,_=register(api,store);assert worker.once(store,'initial',lane='control')
+    saved=store.decrypt(repository.latest_config(store,host['id'])['encrypted_spec'])
+    body=external_docker_settings(saved['generation'])
+    path='/api/v1/vps/'+host['id']+'/enrollment/prepare'
+    response=api.post(path,json=body,headers={'Idempotency-Key':'external-runtime'})
+    assert response.status_code==202,response.text
+    operation=response.json()['data']['id']
+    assert worker.once(store,'settings',lane='control')
+    assert store.get_job(operation)['status']=='succeeded'
+    fresh=store.decrypt(repository.latest_config(store,host['id'])['encrypted_spec'])
+    assert fresh['generation']==saved['generation']+1
+    assert fresh['packages']==body['settings']['packages'] and fresh['ingress']==body['settings']['ingress']
+    assert fresh['network']==saved['network'] and fresh['agent']==saved['agent'] and fresh['dns']==saved['dns']
+    assert store.host(host['id'])['status']=='preparing' and state.ensure_agent(store,host['id'])['applied_generation']==0
+    artifact=api.get('/api/v1/vps/'+host['id']+'/enrollment')
+    assert artifact.status_code==200 and int(artifact.headers['X-Configuration-Generation'])==fresh['generation']
+    repeat=api.post(path,json=body,headers={'Idempotency-Key':'external-runtime'})
+    assert repeat.status_code==202 and repeat.json()['data']['id']==operation
+    # A worker interrupted after desired persistence can safely finish the same
+    # operation without incrementing generation or replacing any identity/key.
+    from platform_vps_worker.enrollment import prepare_enrollment
+    prepare_enrollment(store,store.get_job(operation))
+    assert store.decrypt(repository.latest_config(store,host['id'])['encrypted_spec'])==fresh
+
+
+def test_initial_settings_cannot_overwrite_a_newer_different_desired_spec(api,store,initial_configuration,monkeypatch):
+    hub(store,initial_configuration);no_remote(monkeypatch)
+    host,_,_=register(api,store);assert worker.once(store,'initial',lane='control')
+    saved=store.decrypt(repository.latest_config(store,host['id'])['encrypted_spec'])
+    response=api.post('/api/v1/vps/'+host['id']+'/enrollment/prepare',json=external_docker_settings(saved['generation']),headers={'Idempotency-Key':'stale-settings'})
+    assert response.status_code==202
+    saved['agent']['terminalEnabled']=False
+    changed=state.persist_spec(store,host['id'],saved)
+    assert worker.once(store,'stale',lane='control')
+    assert store.get_job(response.json()['data']['id'])['status']=='needs_attention'
+    assert store.decrypt(repository.latest_config(store,host['id'])['encrypted_spec'])==changed
+
+
+@pytest.mark.parametrize('invalid',['identity','network','no-wireguard','nginx','boolean-generation'])
+def test_initial_settings_reject_identity_overrides_and_unsafe_package_combinations(api,store,invalid):
+    host,_,_=register(api,store);body=external_docker_settings(0)
+    if invalid=='identity':body['settings']['agent']={'token':'replacement'}
+    if invalid=='network':body['settings']['network']={'address':'10.77.0.9/24'}
+    if invalid=='no-wireguard':body['settings']['packages']['wireguard']=False
+    if invalid=='nginx':body['settings']['ingress']['enabled']=True
+    if invalid=='boolean-generation':body['expectedGeneration']=False
+    response=api.post('/api/v1/vps/'+host['id']+'/enrollment/prepare',json=body,headers={'Idempotency-Key':'invalid-'+invalid})
+    assert response.status_code==422
+
+
+def test_initial_settings_are_limited_to_unconfirmed_manual_hosts(api,store,initial_configuration):
+    body=external_docker_settings(0)
+    assert api.post('/api/v1/vps/vps_one/enrollment/prepare',json=body,headers={'Idempotency-Key':'ready-settings'}).status_code==409
+    host,_,_=register(api,store,mode='automatic')
+    assert api.post('/api/v1/vps/'+host['id']+'/enrollment/prepare',json=body,headers={'Idempotency-Key':'automatic-settings'}).status_code==409
+
+
+@pytest.mark.parametrize('timing',['before-persist','after-persist'])
+def test_initial_settings_do_not_downgrade_a_host_confirmed_during_dispatch(api,store,initial_configuration,monkeypatch,timing):
+    hub(store,initial_configuration);no_remote(monkeypatch)
+    host,_,_=register(api,store);assert worker.once(store,'initial',lane='control')
+    saved=store.decrypt(repository.latest_config(store,host['id'])['encrypted_spec'])
+    def confirmed(generation):
+        state.mark_applied(store,host['id'],generation)
+        store.save_host(host['id'],status='ready')
+    if timing=='before-persist':
+        original=state.persist_spec
+        def persist(store_arg,host_id,spec,**kwargs):
+            confirmed(saved['generation'])
+            return original(store_arg,host_id,spec,**kwargs)
+        monkeypatch.setattr(state,'persist_spec',persist)
+    else:
+        original=bootstrap.prepare_host
+        def prepare(*args,**kwargs):
+            result=original(*args,**kwargs)
+            confirmed(result['configuration']['generation'])
+            return result
+        monkeypatch.setattr(bootstrap,'prepare_host',prepare)
+    result=api.post('/api/v1/vps/'+host['id']+'/enrollment/prepare',json=external_docker_settings(saved['generation']),headers={'Idempotency-Key':'confirm-race'})
+    assert result.status_code==202
+    assert worker.once(store,'race',lane='control')
+    assert store.host(host['id'])['status']=='ready'
+    final=store.decrypt(repository.latest_config(store,host['id'])['encrypted_spec'])
+    assert final['generation']==saved['generation']+(timing=='after-persist')
+    assert final['network']==saved['network'] and final['agent']==saved['agent']
 
 
 

@@ -1,7 +1,7 @@
 "Real configuration history, agent observations and route management for VPS UI."
 
 from platform_backend.modules.vps import service, repository
-from platform_backend.api.vps.requests import HostSettings
+from platform_backend.api.vps.requests import HostSettings, Empty
 
 import json
 from typing import Annotated
@@ -81,7 +81,7 @@ def install_vps_state_routes(app, store, auth, operation, envelope):
             "Content-Disposition":'attachment; filename="vpn-control-'+artifact.node_id+'.sh"',
             "X-Artifact-SHA256":artifact.sha256,"X-Control-Delivery-Revision":str(artifact.revision)})
 
-    from platform_backend.modules.vps.enrollment import InitialHostKey
+    from platform_backend.modules.vps.enrollment import InitialHostKey, Preparation
 
     @app.post("/api/v1/vps/{id}/enrollment/host-key", dependencies=deps, tags=["vps-state"])
     def initial_host_key(id: str, request: Request, body: InitialHostKey,
@@ -92,10 +92,12 @@ def install_vps_state_routes(app, store, auth, operation, envelope):
                             headers={"Cache-Control": "no-store"})
 
     @app.post("/api/v1/vps/{id}/enrollment/prepare",dependencies=deps,tags=["vps-state"],status_code=202)
-    def prepare_enrollment(id:str,request:Request,idempotency_key:Annotated[str,Header(min_length=1,max_length=128)]):
+    def prepare_enrollment(id:str,request:Request,idempotency_key:Annotated[str,Header(min_length=1,max_length=128)],
+                           body:Preparation|Empty|None=None):
         from platform_backend.api.common.security import authenticated
         from platform_backend.modules.vps.enrollment import request_preparation
-        job=request_preparation(store,authenticated(request),id,idempotency_key)
+        job=request_preparation(store,authenticated(request),id,idempotency_key,
+                                body.model_dump(mode='json') if isinstance(body,Preparation) else None)
         return JSONResponse(envelope("operations",[operation(job)],True),status_code=202,headers={"Cache-Control":"no-store"})
 
     @app.post("/api/v1/vps/{id}/enrollment/confirm", dependencies=deps, tags=["vps-state"], status_code=202)
