@@ -27,3 +27,14 @@ with TemporaryDirectory() as directory:
             assert max(connection.execute(select(versions.c.version)).scalars())==38
         print('API image factory: schema 38, VPN routes and agent/default version 0.2.5 verified offline')
     finally:store.engine.dispose()
+
+from platform_backend.modules.network.egress_contracts import InternetConfiguration
+from platform_backend.modules.network.wg_direct_policy import DirectProfile
+schema=InternetConfiguration.model_json_schema()
+assert 'wireguardDirectProfiles' in schema['properties']
+assert 'directProfileId' in schema['$defs']['WireGuardIngress']['properties']
+assert DirectProfile(id='ru',domains=['tbank.ru']).matches('cdn.tbank.ru')
+try:DirectProfile(id='unsafe',networks=['8.0.0.0/6'])
+except ValueError:pass
+else:raise AssertionError('Direct profile accepted a CIDR containing private space')
+print('WG direct-profile schema and suffix/public-CIDR validation verified offline')

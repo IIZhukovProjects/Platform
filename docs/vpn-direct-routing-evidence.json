@@ -1,0 +1,45 @@
+{
+  "observedAt": "2026-11-28T10:32:38.152270+00:00",
+  "status": "local-source-followup-not-published-or-deployed",
+  "baseCommit": "dc6ea244a4a5ffca5386223aca0c0a9fe17c5429",
+  "postgresAndNetworkSuite": {
+    "passed": 417,
+    "seconds": 92.81,
+    "log": "/private/tmp/vpn-direct-postgres.log",
+    "postgresIsolated": true
+  },
+  "installedRelease": {
+    "criticalModules": 14,
+    "agentVersion": "0.2.5",
+    "checkedOutsideSource": true,
+    "profileModuleAndContractsAndServiceMatchCurrentSourceBytes": true,
+    "log": "/private/tmp/vpn-direct-install-check.log"
+  },
+  "actualApiImage": {
+    "tag": "platform-vpn-direct-api:local",
+    "builtWith": "backend/Dockerfile --target api",
+    "network": "none for smoke",
+    "databaseSchema": 38,
+    "agentVersion": "0.2.5",
+    "directProfileSchemaValidated": true,
+    "buildLog": "/private/tmp/vpn-direct-api-build-retry.log",
+    "smokeLog": "/private/tmp/vpn-direct-api-smoke.log"
+  },
+  "sourceSha256": {
+    "backend/modules/network/egress_contracts.py": "41a9e80e680040bc1946d58d002f27369fec452efe83e258dd87d764c9e541d1",
+    "backend/modules/network/egress_service.py": "51a521e1848f8041603c50e0e7a29cb63d49038f1b95b14d06bb3ae8464b5b8a",
+    "backend/modules/network/wg_direct_policy.py": "18a121f038fb9d928e15b6c52896fa3d8c3397e0dcbd7b5204ae46c4a7f41ada"
+  },
+  "backendWheelSha256": "ef3944f25f3c75d28ec308bf9f378e42fda3a872120db9d7386432e34951405d",
+  "originalReleaseWorktreeChanged": false,
+  "unrelatedUserWorktreeStagedOrReset": false,
+  "publicRepositoryPushedOrVisibilityChanged": false,
+  "vpsContactedOrDeployed": false,
+  "remaining": [
+    "Publication choice and authenticated Platform rollout",
+    "Managed unprivileged DNS and root broker",
+    "Live capability/readiness and provider verification",
+    "DNS-only established flow retention across address TTL",
+    "Live migration and rollback"
+  ]
+}

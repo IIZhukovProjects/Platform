@@ -17,6 +17,7 @@ source=Path(__file__).resolve().parents[1]
 expected=tomllib.loads((source/'agent/pyproject.toml').read_text())['project']['version']
 modules=['agent.src.modules.internet','agent.src.modules.transport_metrics','agent.src.modules.wg_metrics',
  'platform_backend.api.network.egress','platform_backend.modules.network.metric_history',
+ 'platform_backend.modules.network.wg_direct_policy','platform_backend.modules.network.egress_contracts',
  'platform_backend.modules.network.wg_forward_delivery','platform_backend.infrastructure.vps.enrollment',
  'platform_backend.modules.vps.control_delivery','platform_vps_worker.transport','platform_vps_worker.relay',
  'platform_vps_worker.wg_forward','platform_cli.enrollment']
@@ -39,4 +40,4 @@ if not VERSION==AGENT_VERSION==metadata.version('platform-vps-agent')==expected:
     raise SystemExit('Agent package/runtime/backend version mismatch')
 if 'platform-vps-agent=='+expected not in metadata.requires('platform-backend-api'):
     raise SystemExit('Backend wheel pins another agent')
-print('Verified installed wheel contents, 12 VPN/control/enrollment/history modules and agent version '+expected)
+print('Verified installed wheel contents, '+str(len(modules))+' VPN/control/enrollment/history modules and agent version '+expected)

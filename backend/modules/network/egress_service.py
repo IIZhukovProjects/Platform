@@ -126,6 +126,8 @@ class InternetEgressService:
                         for ingress in configuration.ingresses for address in ingress.serverAddresses):
                     raise DomainError("invalid_input", "Transport address space overlaps internet devices")
         for ingress in configuration.ingresses:
+            if ingress.directProfileId is not None and self._labels().get(ingress.vpsId,{}).get('region')!='RU':
+                raise DomainError('invalid_input','WG direct routing requires an explicitly Russian ingress')
             for address in ingress.serverAddresses:
                 network = ipaddress.ip_interface(address).network
                 for management in (self.store.config.mesh_cidr, self.store.config.vpn_cidr):
@@ -297,6 +299,8 @@ class InternetEgressService:
                     transportHost=public.get("sshHost"), meshAddress=row["mesh_ip"],
                     labels={key: value for key, value in public.get("labels", {}).items()
                             if key in ("type", "region", "vpn.proxy", "vpn.ingress", "vpn.exit")}))
+            if any(ingress.directProfileId is not None and json.loads(rows[ingress.vpsId]['public']).get('labels',{}).get('region')!='RU' for ingress in config.ingresses):
+                raise DomainError('unavailable','WG direct routing ingress region requires reconciliation')
             allocations = records.allocations()
             records_nodes = records.nodes()
             revoked = records.inactive_subjects()

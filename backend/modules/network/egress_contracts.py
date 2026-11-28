@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .egress_topology import InternetTopology
+from .wg_direct_policy import DirectProfile
 
 
 class Model(BaseModel):
@@ -48,6 +49,7 @@ class ProxyEndpoint(Model):
 
 
 class WireGuardIngressPublic(Model):
+    directProfileId: str | None = None
     vpsId: str = Field(min_length=1)
     endpoint: str
     publicKey: str
@@ -259,12 +261,17 @@ class InternetConfiguration(Model):
     transportAddressSpace: TransportAddressSpace | None = None
     proxies: tuple[ProxyEndpoint, ...] = ()
     ingresses: tuple[WireGuardIngress, ...] = ()
+    wireguardDirectProfiles: tuple[DirectProfile,...] = Field(default=(),max_length=32)
     destinations: tuple[DestinationProfile, ...] = ()
     bindings: tuple[ServiceBinding, ...] = ()
     controller: Controller | None = None
 
     @model_validator(mode="after")
     def references(self):
+        profile_ids={p.id for p in self.wireguardDirectProfiles}
+        if len(profile_ids)!=len(self.wireguardDirectProfiles):raise ValueError('Duplicate WG direct profile')
+        if any(i.directProfileId is not None and i.directProfileId not in profile_ids for i in self.ingresses):
+            raise ValueError('Unknown WG direct profile')
         for values in (tuple(x.vpsId for x in self.ingresses), tuple(x.vpsId for x in self.proxies), tuple(x.id for x in self.destinations),
                        tuple(x.id for x in self.bindings),
                        tuple((x.projectId, x.applicationId, x.environmentId, x.serviceId, x.name)
