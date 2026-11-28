@@ -38,6 +38,7 @@ def export_manifest(root, build_result, images):
             "clients": {
                 client.upper().replace("-", "_") + "_URL": client for client in clients
             },
+            "egress": required.get("egress", {}),
             "resources": dependencies,
             "observability": telemetry,
             "initialize": required.get("initialize"),

@@ -192,6 +192,8 @@ def test_revoked_devices_ownership_expiration_and_disabled_account():
 def test_upgrade_v10_adds_network_tables_and_actor_columns():
     app = create_app(delay=0)
     store = app.state.control
+    with store.engine.connect() as c:
+        original_jobs=c.exec_driver_sql("SELECT id FROM control_jobs ORDER BY id").scalars().all()
     with store.engine.begin() as c:
         for table in (devices, gateway, audit):
             table.drop(c)
@@ -202,9 +204,9 @@ def test_upgrade_v10_adds_network_tables_and_actor_columns():
     with store.engine.connect() as c:
         assert (
             c.exec_driver_sql(
-                "SELECT actor_user_id,actor_session_id FROM control_jobs"
+                "SELECT id,actor_user_id,actor_session_id FROM control_jobs ORDER BY id"
             ).all()
-            == []
+            == [(ident,None,None) for ident in original_jobs]
         )
         assert c.exec_driver_sql("SELECT id FROM network_devices").all() == []
     store.engine.dispose()

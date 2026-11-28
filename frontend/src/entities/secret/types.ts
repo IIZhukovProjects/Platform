@@ -3,6 +3,7 @@ export interface Binding {
   applicationId?: string | null
   environmentId?: string | null
   serviceId?: string | null
+  runtime?: boolean
 }
 export interface ManagedSecret {
   id: string

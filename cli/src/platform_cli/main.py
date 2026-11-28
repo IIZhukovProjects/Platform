@@ -40,6 +40,26 @@ def parser():
     vps.add_parser("list")
     for name in ("show", "system", "agent", "configuration"):
         vps.add_parser(name).add_argument("vps")
+    enrollment = vps.add_parser("enrollment")
+    enrollment.add_argument("vps")
+    enrollment.add_argument("--output", type=Path, required=True)
+    for name in ("enrollment-prepare", "enrollment-confirm"):
+        action = vps.add_parser(name)
+        action.add_argument("vps")
+        action.add_argument("--idempotency-key", required=True)
+    key = vps.add_parser("initial-host-key", help="Confirm a fresh enrollment public key independently verified through provider console")
+    key.add_argument("vps")
+    key.add_argument("--host", required=True)
+    key.add_argument("--port", type=int, default=22, choices=range(1, 65536), metavar="PORT")
+    key.add_argument("--public-key", type=Path, required=True)
+    key.add_argument("--fingerprint", required=True)
+    key.add_argument("--revision", type=int, required=True)
+    control_installer=vps.add_parser("control-installer")
+    control_installer.add_argument("vps")
+    control_installer.add_argument("route")
+    control_installer.add_argument("node")
+    control_installer.add_argument("--revision",type=int,required=True)
+    control_installer.add_argument("--output",type=Path,required=True)
     command = vps.add_parser("exec")
     command.add_argument(
         "--timeout", type=int, default=60, choices=range(1, 3601), metavar="SECONDS"
@@ -175,6 +195,22 @@ def execute(args, client):
             "configuration": "/configuration",
         }[args.action]
         emit(client.request("GET", base + suffix))
+        return 0
+    if args.action == "initial-host-key":
+        from .enrollment import initial_key
+        emit(initial_key(client, args))
+        return 0
+    if args.action in ("enrollment-prepare", "enrollment-confirm"):
+        suffix = args.action.removeprefix("enrollment-")
+        emit(client.request("POST", base + "/enrollment/" + suffix, {},
+                            headers={"Idempotency-Key": args.idempotency_key}))
+        return 0
+    if args.action == "enrollment":
+        emit(client.download_enrollment(base + "/enrollment", args.output))
+        return 0
+    if args.action=="control-installer":
+        path=base+"/agent/control-routes/"+quote(args.route,safe="")+"/installers/"+quote(args.node,safe="")+"?revision="+str(args.revision)
+        emit(client.download_control_installer(path,args.output,args.revision))
         return 0
     if args.action == "exec":
         argv = args.argv[1:] if args.argv[:1] == ["--"] else args.argv

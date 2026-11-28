@@ -1,10 +1,12 @@
 """Queue leasing, retries and execution lanes for VPS operations."""
 
+from platform_backend.infrastructure.vps.control import AgentControlRoutes
+
 import threading
 from contextlib import contextmanager
 from uuid import uuid4
 from platform_backend.modules.vps.repository import Store
-from platform_backend.infrastructure.vps.client import AgentClient
+from platform_backend.infrastructure.vps.client import AgentClient,agent_authority_scope
 from platform_backend.modules.vps import service as state
 from .dispatch import create_dispatcher
 from platform_backend.infrastructure.trace_jobs import consume
@@ -26,7 +28,8 @@ from platform_backend.modules.vps.repository import agent_relay_credentials
 
 def run_job(store, job):
     state.authorize_queued_command(store, job)
-    return create_dispatcher(AgentClient).execute(store, job)
+    with agent_authority_scope(lambda:state.authorize_queued_command(store,job)):
+        return create_dispatcher(AgentClient).execute(store, job)
 
 
 def observe_once(store, resolver=None, trace_targets=None):
@@ -84,7 +87,8 @@ def _execute(store, job, resolver):
     with lease_heartbeat(store, job) as execution:
         try:
             with guarded(execution), resolver_scope(resolver):
-                state.ensure_agent(store, job["host_id"])
+                if job["kind"] != "internet.reconcile":
+                    state.ensure_agent(store, job["host_id"])
                 state.step(
                     store, job["id"], job["kind"], "running", attempt=job["fence"]
                 )
@@ -183,6 +187,7 @@ def main():
     resolver = AgentEndpointResolver(
         lambda url: agent_relay_credentials(store, url),
         enabled=store.config.ssh_fallback,
+        control_lookup=AgentControlRoutes(store),
     )
     owner = "worker_" + uuid4().hex
     stop = threading.Event()
@@ -211,6 +216,8 @@ def main():
             try:
                 if time.monotonic() >= next_dns_check:
                     next_dns_check = time.monotonic() + 15
+                    from platform_backend.modules.vps.control_delivery import service_for_store as control_service
+                    control_service(store).renew_due()
                     schedule_dns(store)
                     schedule_certificates(store)
                     TrafficRepository(store).schedule_observations()
@@ -234,6 +241,17 @@ def main():
                 print("Journal backup worker error: " + type(exc).__name__, flush=True)
                 stop.wait(2)
 
+    def internet_jobs():
+        while not stop.is_set():
+            try:
+                if not once(store, owner + "_internet", lane="internet", resolver=resolver):
+                    stop.wait(store.config.worker_poll_seconds)
+            except Exception as exc:
+                print("Internet receipt worker error: " + type(exc).__name__, flush=True)
+                stop.wait(2)
+
+    internet_worker = threading.Thread(target=internet_jobs, daemon=True)
+    internet_worker.start()
     observer = threading.Thread(target=observations, daemon=True)
     journal_worker = threading.Thread(target=journal_jobs, daemon=True)
     journal_worker.start()
@@ -250,6 +268,7 @@ def main():
         stop.set()
         observer.join(timeout=5)
         journal_worker.join(timeout=5)
+        internet_worker.join(timeout=5)
         alert_thread.join(timeout=8)
         resolver.close()
         stop_worker_tracing(tracing)

@@ -61,14 +61,14 @@ def test_upgrade_uses_pinned_bootstrap_and_durable_spec_callback(store, bridge, 
     called = []
 
     def install(host, config):
-        assert config['agent_version'] == '0.2.4'
+        assert config['agent_version'] == state.AGENT_VERSION
         saved = config['_persist_spec'](host['id'], {'hostId': host['id'], 'generation': 10, 'agent': {'token': host['agent_token']}})
         called.append(saved)
         return {'agent_url': 'http://agent'}
     monkeypatch.setattr('platform_vps_worker.bootstrap.bootstrap_host', install)
-    job = store.enqueue('vps_one', 'agent.upgrade', {'version': '0.2.4'}, 'upgrade')
+    job = store.enqueue('vps_one', 'agent.upgrade', {'version': state.AGENT_VERSION}, 'upgrade')
     job = store.claim('worker')
-    assert run_agent_job(store, job)['observedVersion'] == '0.2.4'
+    assert run_agent_job(store, job)['observedVersion'] == state.AGENT_VERSION
     assert called[0]['generation'] == 1
     assert state.get_agent(store, 'vps_one')['desired_generation'] == 1
 
@@ -83,8 +83,55 @@ def test_explicit_ssh_reenrollment_accepts_replacement_agent_identity(store, bri
         reset_token_state(path, host['agent_token'])
         return {'agent_url': 'http://agent'}
     monkeypatch.setattr('platform_vps_worker.bootstrap.bootstrap_host', install)
-    job = store.enqueue('vps_one', 'agent.re-enroll', {'version': '0.2.4'}, 'replacement')
+    job = store.enqueue('vps_one', 'agent.re-enroll', {'version': state.AGENT_VERSION}, 'replacement')
     claimed = store.claim('worker')
     result = run_agent_job(store, claimed)
     assert result['remoteIdentity'] != 'lost-device-identity'
     assert result['desiredStatus'] == 'active'
+
+
+
+def test_native_release_versions_are_aligned():
+    import tomllib
+    from pathlib import Path
+    from agent.src.modules.identity import VERSION
+    from platform_backend.api.vps.requests import AgentAction
+    package=Path(__file__).resolve().parents[4]/'agent/pyproject.toml'
+    assert VERSION==state.AGENT_VERSION==AgentAction().version=='0.2.5'
+    assert tomllib.loads(package.read_text())['project']['version']==VERSION
+
+
+def test_new_backend_does_not_implicitly_upgrade_existing_native_agents(store,api):
+    from sqlalchemy import update
+    import json,time
+    old=state.ensure_agent(store,'vps_one')
+    with store.engine.begin() as c:
+        c.execute(update(state_tables.agents).where(state_tables.agents.c.host_id=='vps_one').values(desired_version='0.2.4',observed_version='0.2.4',status='ready',remote_identity='existing-native',last_seen=time.time()))
+    unchanged=state.ensure_agent(store,'vps_one')
+    assert unchanged['desired_version']=='0.2.4' and unchanged['observed_version']=='0.2.4'
+    credential=store.host('vps_one')['credential']
+    response=api.post('/api/v1/vps/vps_one/agent/upgrade',json={},headers={'If-Match':'"'+str(unchanged['revision'])+'"','Idempotency-Key':'explicit-version-five'})
+    assert response.status_code==202,response.text
+    record=state.ensure_agent(store,'vps_one')
+    assert record['desired_version']=='0.2.5' and record['observed_version']=='0.2.4'
+    assert record['remote_identity']=='existing-native' and store.host('vps_one')['credential']==credential
+    with store.engine.connect() as c:
+        from platform_backend.modules.vps.repository import jobs
+        job=c.execute(select(jobs).where(jobs.c.kind=='agent.upgrade')).mappings().one()
+        assert json.loads(job['input'])=={'version':'0.2.5'} and job['status']=='queued'
+
+
+
+@pytest.mark.parametrize('action',['check','restart','rotate-credential','revoke'])
+def test_non_install_actions_keep_the_existing_agent_target_version(store,api,action):
+    from sqlalchemy import update
+    import time
+    state.ensure_agent(store,'vps_one')
+    with store.engine.begin() as c:
+        c.execute(update(state_tables.agents).where(state_tables.agents.c.host_id=='vps_one').values(desired_version='0.2.4',observed_version='0.2.4',status='ready',remote_identity='existing-native',last_seen=time.time()))
+    before=state.ensure_agent(store,'vps_one')
+    response=api.post('/api/v1/vps/vps_one/agent/'+action,json={},headers={'If-Match':'"'+str(before['revision'])+'"','Idempotency-Key':'preserve-version-'+action})
+    assert response.status_code==202,response.text
+    after=state.ensure_agent(store,'vps_one')
+    assert after['desired_version']==after['observed_version']=='0.2.4'
+    assert after['remote_identity']=='existing-native'

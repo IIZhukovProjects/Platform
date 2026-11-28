@@ -9,6 +9,8 @@ from platform_backend.api.auth.grafana import BROWSER_AUTH, TOKEN, USERINFO
 from platform_backend.api.auth.oidc import CLIENTS as OIDC_CLIENTS, PUBLIC_ROUTES as OIDC_ROUTES
 from platform_backend.modules.observability.grafana import DATASOURCES
 from platform_backend.api.dynamic_config.routers import RUNTIME_PATH
+from platform_backend.api.secrets.routers import RUNTIME_SECRET_PATH
+from platform_backend.modules.network.egress_service import RUNTIME_ROUTE as EGRESS_ROUTE, RUNTIME_REPORT as EGRESS_REPORT, CONTROLLER_CONFIG as EGRESS_CONFIG, APPLICATION_CONFIG as EGRESS_APP_CONFIG, NODE_OPERATIONS as EGRESS_NODE_OPERATIONS
 from fastapi.responses import JSONResponse
 from platform_backend.common.errors import DomainError
 from platform_backend.modules.identity.service import Principal
@@ -23,6 +25,15 @@ POLICIES = {
     ("GET", "/vps/{id}"): "vps.read",
     ("PATCH", "/vps/{id}"): "vps.update",
     ("POST", "/vps/{id}/prepare"): "vps.prepare",
+    ("GET", "/vps/{id}/enrollment"): "vps.agent.manage",
+    ("POST", "/vps/{id}/enrollment/prepare"): "vps.agent.manage",
+    ("POST", "/vps/{id}/enrollment/confirm"): "vps.agent.manage",
+    ("POST", "/vps/{id}/enrollment/host-key"): "vps.agent.manage",
+    ("GET", "/vps/{id}/agent/control-routes"): "vps.agent.manage",
+    ("PUT", "/vps/{id}/agent/control-routes"): "vps.agent.manage",
+    ("GET", "/vps/{id}/agent/control-routes/{route}/delivery"): "vps.agent.manage",
+    ("POST", "/vps/{id}/agent/control-routes/{route}/deliveries"): "vps.agent.manage",
+    ("GET", "/vps/{id}/agent/control-routes/{route}/installers/{node}"): "vps.agent.manage",
     ("POST", "/vps/{id}/observations"): "vps.metrics.read",
     ("GET", "/vps/{id}/metrics"): "vps.metrics.read",
     ("GET", "/vps/{id}/prometheus-metrics"): "vps.metrics.read",
@@ -42,6 +53,13 @@ POLICIES = {
     ("GET", "/operations/{id}/steps"): "vps.operations.read",
     ("GET", "/operations/{id}/logs"): "vps.operations.read",
     ("POST", "/operations/{id}/cancel"): "vps.operations.cancel",
+    ("POST", "/network/internet/transport-links/{link}/deliveries"): "network.internet.manage",
+    ("POST", "/network/internet/transport-links/{link}/withdrawals"): "network.internet.manage",
+    ("GET", "/network/internet/transport-deliveries/{ident}"): "network.internet.manage",
+    ("POST", "/network/internet/transport-deliveries/{ident}/probes"): "network.internet.manage",
+    ("POST", "/network/internet/proxy-keys"): "network.internet.manage",
+    ("GET", "/network/internet/configuration"): "network.internet.read",
+    ("PUT", "/network/internet/configuration"): "network.internet.manage",
     ("GET", "/network"): "network.read",
     ("POST", "/network/records"): "network.update",
     ("POST", "/terminal-sessions"): "terminal.create",
@@ -172,7 +190,33 @@ def install_security(app, identity, store, settings, control_token):
             request.state.documentation_ci = claims
             request.state.principal = Principal("github-actions:" + claims["repository_id"], False)
             return
-        if request.method == "POST" and route_path == "/api/v1/observability/workload-token":
+        if (request.method, route_path) in (
+            ("POST", EGRESS_ROUTE),
+            ("POST", EGRESS_REPORT),
+            ("GET", EGRESS_CONFIG),
+            ("GET", EGRESS_APP_CONFIG),
+            ("GET", "/api/v1/network/internet/application/metrics"),
+            ("GET", "/api/v1/network/internet/controller/transports"),
+            ("GET", "/api/v1/network/internet/controller/wg-forwards"),
+            ("POST", "/api/v1/network/internet/controller/wg-forwards/policies"),
+            ("POST", "/api/v1/network/internet/controller/wg-forwards/deliveries"),
+            ("POST", "/api/v1/network/internet/controller/wg-forwards/nodes/{node}/withdrawals"),
+            ("GET", "/api/v1/network/internet/controller/wg-forwards/deliveries/{ident}"),
+            ("GET", "/api/v1/network/internet/controller/relays"),
+            ("POST", "/api/v1/network/internet/controller/relays/deliveries"),
+            ("POST", "/api/v1/network/internet/controller/relays/components/{component}/withdrawals"),
+            ("GET", "/api/v1/network/internet/controller/relays/deliveries/{ident}"),
+            ("POST", "/api/v1/network/internet/controller/relays/deliveries/{ident}/probes"),
+            ("POST", "/api/v1/network/internet/controller/transports/links/{link}/deliveries"),
+            ("POST", "/api/v1/network/internet/controller/transports/links/{link}/withdrawals"),
+            ("GET", "/api/v1/network/internet/controller/transports/deliveries/{ident}"),
+            ("POST", "/api/v1/network/internet/controller/transports/deliveries/{ident}/probes"),
+            ("POST", EGRESS_NODE_OPERATIONS),
+            ("GET", EGRESS_NODE_OPERATIONS + "/{identity}"),
+            ("POST", "/api/v1/observability/workload-token"),
+            ("GET", RUNTIME_SECRET_PATH),
+            ("HEAD", RUNTIME_SECRET_PATH),
+        ):
             record = app.state.observability_workloads.authenticate(
                 request.headers.get("authorization", "")
             )

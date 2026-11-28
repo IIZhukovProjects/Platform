@@ -11,9 +11,12 @@ from platform_backend.common.errors import DomainError
 from .repository import hosts, jobs, settings, identifier
 
 
-def register_host(store, name, incoming, labels, region, idempotency_key):
+def register_host(store, name, incoming, labels, region, idempotency_key,*,enrollment_mode="automatic",actor=None):
+    owner = None if actor is not None and actor.admin and actor.user_id == "service:control" and actor.session_id is None else actor
+    kind="vps.enrollment.prepare" if enrollment_mode=="ssh-script" else "vps.onboard"
     network = store.network()
     request = {"name": name, "ssh": incoming, "labels": labels, "region": region}
+    if enrollment_mode!="automatic":request["enrollmentMode"]=enrollment_mode
     import hashlib
 
     registry_key = "vps-create:" + hashlib.sha256(idempotency_key.encode()).hexdigest()
@@ -50,7 +53,7 @@ def register_host(store, name, incoming, labels, region, idempotency_key):
                         c.execute(
                             select(jobs).where(
                                 jobs.c.idempotency
-                                == existing["id"] + ":vps.onboard:" + idempotency_key
+                                == existing["id"] + ":"+kind+":" + idempotency_key
                             )
                         )
                         .mappings()
@@ -86,6 +89,7 @@ def register_host(store, name, incoming, labels, region, idempotency_key):
                         "sshPort": incoming["ssh_port"],
                         "sshUser": incoming["ssh_user"],
                         "agentUrl": None,
+                        "enrollmentMode": enrollment_mode,
                         "labels": labels,
                         "region": region,
                         "createdAt": datetime.fromtimestamp(time.time(), timezone.utc)
@@ -110,7 +114,7 @@ def register_host(store, name, incoming, labels, region, idempotency_key):
                         )
                     )
                     job = store.enqueue(
-                        ident, "vps.onboard", {}, idempotency_key, connection=c
+                        ident, kind, {}, idempotency_key, connection=c, actor=owner
                     )
                 c.execute(
                     insert(settings).values(

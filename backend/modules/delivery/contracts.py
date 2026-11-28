@@ -51,6 +51,7 @@ class Component(Model):
     httpPort: Port
     readiness: str = Field(pattern=r"^/[a-zA-Z0-9/_-]*$")
     clients: dict[str, Key] = Field(default_factory=dict)
+    egress: dict[Key, Key] = Field(default_factory=dict)
     resources: dict[Literal["postgres", "s3", "kv"], Dependency] = Field(
         default_factory=dict
     )

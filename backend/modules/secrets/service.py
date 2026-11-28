@@ -5,6 +5,7 @@ from uuid import uuid4
 from platform_backend.common.errors import DomainError
 from .models import ManagedSecret, SecretVersion, SecretAudit
 from .storage import SecretStorage
+from .protected_credentials import is_control_credential
 
 
 def now():
@@ -39,7 +40,9 @@ class SecretService:
                         "invalid_input",
                         "Binding resources belong to different applications",
                     )
-            signature = binding.model_dump_json()
+            signature = (
+                binding.projectId, binding.applicationId, binding.environmentId, binding.serviceId
+            )
             if signature in signatures:
                 raise DomainError("invalid_input", "Duplicate availability rule")
             signatures.add(signature)
@@ -132,6 +135,8 @@ class SecretService:
             )
             principal.require(action)
             if "bindings" in changes:
+                if changes["bindings"] and is_control_credential(records.connection,ident):
+                    raise DomainError("conflict","Platform control credentials cannot be bound to applications")
                 principal.require("secret.bind")
                 for binding in secret.bindings:
                     principal.require("project.update", [binding.projectId])
@@ -180,19 +185,47 @@ class SecretService:
             records.save(secret)
             self._audit(records, principal, secret, "archive")
 
-    def reveal(self, principal, ident, version=None):
-        with self.repository.transaction() as records:
+    def reveal(self, principal, ident, version=None, *, connection=None):
+        with self.repository.transaction(connection=connection) as records:
             secret = records.one(ident)
             self._authorize(principal, secret, "secret.reveal")
             if secret.status != "active":
                 raise DomainError("conflict", "Secret is archived")
-            info, ciphertext = records.encrypted(
-                ident, version or secret.currentVersion
-            )
-            value = self.storage.decrypt(ident, info.version, info.keyId, ciphertext)
-            event_secret = secret.model_copy(update={"currentVersion": info.version})
-            self._audit(records, principal, event_secret, "reveal")
-            return {"value": value, "version": info.version}
+            return self._reveal(records, principal, secret, version, "reveal")
+
+    def reveal_workload(self, principal, workload, ident, *, read_value):
+        with self.repository.transaction() as records:
+            secret = records.one(ident)
+            if is_control_credential(records.connection,ident):
+                raise DomainError("not_found","Secret not found")
+            project = workload["project_id"]
+            application = workload["application_id"]
+            environment = workload["environment_id"]
+            service = workload["service_id"]
+            if secret.status != "active" or not any(
+                binding.runtime
+                and (binding.projectId, binding.applicationId, binding.environmentId, binding.serviceId)
+                == (project, application, environment, service)
+                for binding in secret.bindings
+            ):
+                raise DomainError("not_found", "Secret not found")
+            for kind, item in (
+                ("applications", application),
+                ("environments", environment),
+                ("services", service),
+            ):
+                self.catalog.one(kind, item)
+            if read_value:
+                return self._reveal(records, principal, secret, None, "reveal-runtime")
+
+    def _reveal(self, records, principal, secret, version, action):
+        info, ciphertext = records.encrypted(
+            secret.id, version or secret.currentVersion
+        )
+        value = self.storage.decrypt(secret.id, info.version, info.keyId, ciphertext)
+        event_secret = secret.model_copy(update={"currentVersion": info.version})
+        self._audit(records, principal, event_secret, action)
+        return {"value": value, "version": info.version}
 
     def history(self, principal, ident, audit=False):
         if audit:
@@ -207,6 +240,8 @@ class SecretService:
         """Binding credentials to a connection may disclose them to its endpoint."""
         with self.repository.transaction() as records:
             secret = records.one(ident)
+            if is_control_credential(records.connection,ident):
+                raise DomainError("conflict","Platform control credentials cannot be used by application connections")
             self._authorize(principal, secret, "secret.reveal")
             if secret.status != "active":
                 raise DomainError("conflict", "Secret is archived")

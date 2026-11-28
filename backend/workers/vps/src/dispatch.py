@@ -7,6 +7,13 @@ from typing import Mapping, Protocol
 from platform_backend.modules.vps import service as state
 from platform_backend.modules.vps.repository import Store
 
+from .internet import reconcile as reconcile_internet
+from .internet_nodes import apply_node
+from .control import apply_control
+from .transport import dispatch_transport
+from .relay import dispatch_relay
+from .wg_forward import dispatch_forward
+from .enrollment import prepare_enrollment, confirm_enrollment
 from . import jobs
 from .agents import run_agent_job
 from .connections import run_check
@@ -51,11 +58,19 @@ class JobDispatcher:
 def create_dispatcher(client_factory):
     return JobDispatcher(
         {
+            "internet.reconcile": JobDefinition(reconcile_internet, check_access=False),
+            "internet.node.apply": JobDefinition(apply_node),
+            "agent.control.apply": JobDefinition(apply_control),
+            "internet.transport.dispatch": JobDefinition(dispatch_transport),
+            "internet.relay.dispatch": JobDefinition(dispatch_relay),
+            "internet.wg-forward.dispatch": JobDefinition(dispatch_forward),
             "traffic.observe": JobDefinition(observe_proxy, check_access=False),
             "traffic.apply": JobDefinition(apply_proxy),
             "traffic.certificates": JobDefinition(issue_certificates),
             "vps.connection-check": JobDefinition(run_check, check_access=False),
             "vps.detach": JobDefinition(run_host_job, allow_detached=True),
+            "vps.enrollment.prepare": JobDefinition(prepare_enrollment),
+            "vps.enrollment.confirm": JobDefinition(partial(confirm_enrollment, client_factory=client_factory)),
             "vps.onboard": JobDefinition(
                 partial(jobs.onboard, client_factory=client_factory)
             ),

@@ -315,7 +315,7 @@ def enqueue_agent_action(store, host_id, action, version, revision, key):
             .where(state.agents.c.host_id == host_id)
             .values(
                 revision=current["revision"] + 1,
-                desired_version=version,
+                desired_version=version if action in ("upgrade","re-enroll") else current["desired_version"],
                 desired_status="revoked"
                 if action == "revoke"
                 else current["desired_status"],

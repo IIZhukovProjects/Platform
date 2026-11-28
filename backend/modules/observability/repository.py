@@ -344,7 +344,7 @@ workload_identities = Table(
     Column("application_id", String, nullable=False),
     Column("environment_id", String, nullable=False),
     Column("service_id", String, nullable=False),
-    Column("zone_id", ForeignKey(zones.c.id), nullable=False),
+    Column("zone_id", ForeignKey(zones.c.id), nullable=True),
     Column("secret_hash", String, nullable=False),
     Column("revoked", Integer, nullable=False, server_default="0"),
 )
@@ -354,7 +354,10 @@ class WorkloadRepository:
     def __init__(self, engine):
         self.engine = engine
 
-    def create(self, record):
+    def create(self, record, connection=None):
+        if connection is not None:
+            connection.execute(insert(workload_identities).values(**record))
+            return
         with self.engine.begin() as connection:
             connection.execute(insert(workload_identities).values(**record))
 

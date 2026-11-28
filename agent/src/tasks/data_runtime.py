@@ -37,7 +37,7 @@ class DataTask(BaseModel):
     instanceId: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,90}$")
     fence: int = Field(ge=1)
     action: str = Field(
-        pattern=r"^(apply|inspect|stop|start|garage|snapshot|restore|remove-snapshot|postgres-sanitize|destroy|snapshot-journal|restore-journal|snapshot-history|restore-history|public-proxy|public-certificate|delivery-start|delivery-stop|delivery-restore|delivery-command|delivery-gateway)$"
+        pattern=r"^(apply|inspect|stop|start|garage|snapshot|restore|remove-snapshot|postgres-sanitize|destroy|snapshot-journal|restore-journal|snapshot-history|restore-history|public-proxy|public-certificate|delivery-start|delivery-stop|delivery-restore|delivery-command|delivery-gateway|internet-wg|internet-control|internet-transport|internet-relay|internet-wg-forward)$"
     )
     payload: SecretStr
 
@@ -50,6 +50,7 @@ class DataRuntime:
         self.db = self.root / "tasks.sqlite"
         self.lock = threading.RLock()
         self.pool = ThreadPoolExecutor(max_workers=2)
+        self.internet_pool = ThreadPoolExecutor(max_workers=1)
         with self.connect() as c:
             c.execute(
                 "CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,digest TEXT,status TEXT,result TEXT)"
@@ -88,7 +89,8 @@ class DataRuntime:
                     (request.taskId, digest, "queued", "{}"),
                 )
                 c.commit()
-                self.pool.submit(copy_context().run, self.execute, request)
+                pool = self.internet_pool if request.action in ("internet-wg","internet-control","internet-transport","internet-relay","internet-wg-forward") else self.pool
+                pool.submit(copy_context().run, self.execute, request)
         return self.status(request.taskId)
 
     def status(self, id):
@@ -184,11 +186,34 @@ class DataRuntime:
             c.execute("UPDATE tasks SET status='running' WHERE id=?", (request.taskId,))
         try:
             payload = json.loads(request.payload.get_secret_value())
+            if request.action=="internet-control" and request.fence!=payload.get("revision"):
+                raise ValueError("Control task fence does not match immutable delivery")
+            if request.action=="internet-transport":
+                from ..modules.internet import transport_authority
+                if request.fence!=transport_authority(payload)['sequence']:
+                    raise ValueError("Transport task fence does not match immutable delivery")
+            if request.action=="internet-wg-forward":
+                from ..modules.internet import forward_fence
+                if request.fence!=forward_fence(payload):raise ValueError("WG forward fence differs from immutable permission")
+            if request.action=="internet-relay":
+                from ..modules.internet import relay_fence
+                if request.fence!=relay_fence(payload):
+                    raise ValueError("Relay task fence does not match immutable delivery")
             with self.instance(request.instanceId, request.fence) as root:
                 result = self.perform(root, request.action, payload)
             status = "succeeded"
         except Exception as exc:
             result = {"error": "Data runtime task failed; inspect before retry"}
+            if request.action == "internet-wg":
+                result["errorCode"] = "INTERNET_WG_APPLY_FAILED"
+            if request.action == "internet-control":
+                result["errorCode"] = "INTERNET_CONTROL_APPLY_FAILED"
+            if request.action == "internet-transport":
+                result["errorCode"] = "INTERNET_TRANSPORT_ACTION_FAILED"
+            if request.action == "internet-wg-forward":
+                result["errorCode"] = "INTERNET_WG_FORWARD_FAILED"
+            if request.action == "internet-relay":
+                result["errorCode"] = "INTERNET_RELAY_ACTION_FAILED"
             if request.action in ("public-proxy", "public-certificate"):
                 from ..modules.public_proxy import PublicProxyError
                 result["errorCode"] = exc.code if isinstance(exc, PublicProxyError) else "PUBLIC_PROXY_ACME_FAILED" if request.action == "public-certificate" else "PUBLIC_PROXY_APPLY_FAILED"
@@ -200,6 +225,27 @@ class DataRuntime:
             )
 
     def perform(self, root, action, payload):
+        if action=="internet-wg-forward":
+            from ..modules.internet import apply_forward,forward_instance
+            if root.name!=forward_instance(payload):raise ValueError("WG forwarding instance differs from node/generation")
+            return apply_forward(self,root,payload)
+        if action=="internet-relay":
+            from ..modules.internet import apply_relay,relay_instance
+            if root.name!=relay_instance(payload):raise ValueError("Relay instance is not bound to node/component/generation")
+            return apply_relay(self,root,payload)
+        if action=="internet-transport":
+            from ..modules.internet import apply_transport,transport_instance
+            if root.name!=transport_instance(payload):raise ValueError("Transport instance is not bound to node/link/generation")
+            return apply_transport(self,root,payload)
+        if action=="internet-control":
+            from ..modules.internet import apply_control,control_instance
+            if root.name!=control_instance(payload):raise ValueError("Control instance is not bound to route/node")
+            return apply_control(self,root,payload)
+        if action == "internet-wg":
+            from ..modules.internet import InternetNode
+            if root.name != "internet-node-" + payload.get("nodeId", ""):
+                raise ValueError("Internet task instance is not bound to its VPS")
+            return InternetNode(self, root).apply(payload)
         if action.startswith("delivery-"):
             from .deployment import DeploymentRuntime
 
@@ -583,6 +629,7 @@ class DataRuntime:
 
     def close(self):
         self.pool.shutdown(wait=False, cancel_futures=True)
+        self.internet_pool.shutdown(wait=False, cancel_futures=True)
 
 
 def install_data_routes(app, auth, settings):
@@ -592,9 +639,15 @@ def install_data_routes(app, auth, settings):
 
     @router.get("/capabilities")
     def capabilities():
+        from ..modules.internet import available as internet_available,control_available,transport_available,relay_available,forward_available
         return {
             "version": 1,
             "features": [
+                *(["internet-wg-v1"] if internet_available() else []),
+                *(["internet-control-v1"] if control_available() else []),
+                *(["internet-transport-v1"] if transport_available() else []),
+                *(["internet-relay-v1"] if relay_available() else []),
+                *(["internet-wg-forward-v1"] if forward_available() else []),
                 "public-proxy-v1",
                 "public-proxy-page-v1",
                 "delivery-v1",

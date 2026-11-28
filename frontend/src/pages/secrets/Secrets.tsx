@@ -720,6 +720,7 @@ function SecretCard({ id, tab }: { id: string; tab: string }) {
                       'update-value': 'Изменение значения',
                       'update-metadata': 'Метаданные / привязки',
                       reveal: 'Раскрытие',
+                      'reveal-runtime': 'Чтение сервисом',
                       archive: 'Архивирование',
                     } as Record<string, string>
                   )[a.action] ?? a.action,

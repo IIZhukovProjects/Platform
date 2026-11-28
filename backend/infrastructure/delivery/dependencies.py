@@ -93,6 +93,10 @@ class Dependencies:
             service = services[key]
             if set(component.clients.values()) - manifest.components.keys():
                 raise DomainError("conflict", f"{key}: missing client target")
+            if component.egress:
+                from .egress import inspect_bindings
+
+                versions["egress:" + key] = inspect_bindings(self, app, env, component, service, config.hosts)
             if component.schema_:
                 schema_version(component.schema_)
             if component.observability:
@@ -110,6 +114,8 @@ class Dependencies:
                     not VARIABLE.fullmatch(variable)
                     or variable.startswith(RESERVED)
                     or variable in component.clients
+                    or variable in {name.upper().replace("-", "_") + suffix
+                                    for name in component.egress for suffix in ("_EGRESS_URL", "_EGRESS_TOKEN")}
                 ):
                     raise DomainError(
                         "invalid_input", f"{key}: {variable} is reserved or invalid"
@@ -260,6 +266,11 @@ class Dependencies:
                     f"{component.key}: invalid runtime ENV value for {key}",
                 )
         return values, selected
+
+    def instance_environment(self, app, env, component, service, **options):
+        from .egress import instance_environment
+
+        return instance_environment(self, app, env, component, service, **options)
 
     def revoke(self, application, steps):
         for step in steps:

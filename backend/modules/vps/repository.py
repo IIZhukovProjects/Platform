@@ -318,12 +318,14 @@ class Store:
                 query = query.where(
                     jobs.c.kind == "vps.observe", jobs.c.host_id.not_in(busy_hosts)
                 )
+            elif lane == "internet":
+                query = query.where(jobs.c.kind == "internet.reconcile")
             elif lane in (None, "control", "obs-backup"):
                 busy_hosts = (
                     select(jobs.c.host_id).where(active)
                     if lane is None
                     else select(jobs.c.host_id).where(
-                        active, jobs.c.kind != "vps.observe"
+                        active, jobs.c.kind != "vps.observe", jobs.c.kind != "internet.reconcile"
                     )
                 )
                 query = query.where(jobs.c.host_id.not_in(busy_hosts))
@@ -334,12 +336,14 @@ class Store:
                 )
                 if lane == "control":
                     query = query.where(
-                        jobs.c.kind != "vps.observe", jobs.c.kind.not_in(backup_kinds)
+                        jobs.c.kind != "vps.observe", jobs.c.kind != "internet.reconcile", jobs.c.kind.not_in(backup_kinds)
                     )
                 elif lane == "obs-backup":
                     query = query.where(jobs.c.kind.in_(backup_kinds))
                 network_kinds = (
                     "vps.onboard",
+                    "vps.enrollment.prepare",
+                    "vps.enrollment.confirm",
                     "vps.configure",
                     "network.dns",
                     "network.delivery-dns",
@@ -672,10 +676,11 @@ def persist_observation_receipt(store, host, job, result):
     return implementation(store, host, job, result)
 
 
-def register_host(store, name, incoming, labels, region, idempotency_key):
+def register_host(store, name, incoming, labels, region, idempotency_key,*,enrollment_mode="automatic",actor=None):
     from .registration import register_host as implementation
 
-    return implementation(store, name, incoming, labels, region, idempotency_key)
+    return implementation(store, name, incoming, labels, region, idempotency_key,
+                          enrollment_mode=enrollment_mode, **({"actor": actor} if actor is not None else {}))
 
 
 def last_control_operation_id(store, host_id):

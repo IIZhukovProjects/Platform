@@ -44,7 +44,7 @@ class ObservabilityWorkload(Model):
     applicationId: Id
     environmentId: Id
     serviceId: Id
-    zoneId: Id
+    zoneId: Id | None
     revoked: bool
 
 

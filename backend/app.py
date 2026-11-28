@@ -1,5 +1,7 @@
 """Production API composition. Run uvicorn platform_backend.app:create_app --factory."""
 
+from .infrastructure.vps.control import AgentControlRoutes
+
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from agent.src.infrastructure.tracing import TraceMiddleware
@@ -24,6 +26,7 @@ from .modules.secrets.repository import SecretRepository
 from .modules.secrets.service import SecretService
 from .infrastructure.secret_storage import EncryptedSecretStorage
 from .api.secrets.routers import create_router as secrets_router
+from .api.secrets.routers import create_runtime_router as runtime_secrets_router
 from .api.dynamic_config.routers import create_router as config_router, create_runtime_router
 from .modules.dynamic_config.repository import ConfigRepository
 from .modules.dynamic_config.service import ConfigService
@@ -55,6 +58,7 @@ def create_app(
     resolver = AgentEndpointResolver(
         lambda url: agent_relay_credentials(database, url),
         enabled=settings.ssh_fallback,
+        control_lookup=AgentControlRoutes(database),
     )
 
     @asynccontextmanager
@@ -134,6 +138,7 @@ def create_app(
     )
     app.state.secrets = secrets
     app.router.routes.extend(secrets_router(secrets).routes)
+    app.router.routes.extend(runtime_secrets_router(secrets).routes)
     from .api.auth.oidc import create_router as oidc_router
     from .modules.identity.oidc import ApplicationOIDC
 
@@ -163,6 +168,15 @@ def create_app(
     network = NetworkService(NetworkRepository(database.engine), identity.repository, settings, database.encrypt, database.decrypt)
     app.state.network_access = network
     app.router.routes.extend(network_router(network).routes)
+    from .modules.network.egress_repository import EgressRepository
+    from .modules.network.egress_service import InternetEgressService
+    from .api.network.egress import create_router as internet_router
+
+    app.state.internet_egress = InternetEgressService(
+        EgressRepository(database.engine), projects.repository, database,
+        secrets, app.state.observability_workloads,
+    )
+    app.router.routes.extend(internet_router(app.state.internet_egress).routes)
     from .modules.traffic.repository import TrafficRepository
     from .modules.traffic.service import TrafficService
     from .api.traffic.routers import create_router as traffic_router

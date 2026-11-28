@@ -11,15 +11,14 @@ from platform_backend.infrastructure.ssh import (
 import base64
 from copy import deepcopy
 import hashlib
-import io
 import ipaddress
 import json
 import os
 from pathlib import Path
 import shlex
-import tarfile
 import time
 import httpx
+from platform_backend.infrastructure.vps.enrollment import agent_archive as _agent_archive, remote_installer as _installer
 from platform_backend.infrastructure.execution import checkpoint
 from .mesh import keypair, wg_config, dns_config
 from platform_backend.infrastructure.vps.client import AgentClient, AgentHTTPError
@@ -34,32 +33,6 @@ def _private_write(path: Path, value: str):
         stream.write(value)
 
 
-def _agent_archive(source):
-    source = Path(source)
-    if not (source / "main.py").is_file():
-        source = source / "agent"
-    if not (source / "main.py").exists():
-        raise BootstrapError("Agent source is unavailable")
-    import gzip
-
-    raw = io.BytesIO()
-    with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as archive:
-        for path in sorted(source.rglob("*.py")):
-            if (
-                not path.is_file()
-                or path.is_symlink()
-                or set(path.parts).intersection({"__pycache__", "tests", "build"})
-            ):
-                continue
-            data = path.read_bytes()
-            info = tarfile.TarInfo("agent/" + str(path.relative_to(source)))
-            info.size = len(data)
-            info.mode = 384
-            info.mtime = 0
-            info.uid = 0
-            info.gid = 0
-            archive.addfile(info, io.BytesIO(data))
-    return gzip.compress(raw.getvalue(), mtime=0)
 
 
 def _pair(state, name, preferred=None):
@@ -77,10 +50,6 @@ def _pair(state, name, preferred=None):
     return (private, public)
 
 
-def _installer(bundle, archive_digest):
-    """SSH's sole executor installs Python agent, then delegates host management."""
-    quoted = shlex.quote(bundle)
-    return f"""#!/bin/sh\nset -eu\numask 077\nBUNDLE={quoted}\ntrap 'rm -rf -- "$BUNDLE"' EXIT\nLOG=/var/log/platform-agent-install.log\ninstall -d -m 700 /etc/platform-agent /opt/platform-agent /var/lib/platform-agent\nprintf '%s  %s\\n' '{archive_digest}' "$BUNDLE/source.tgz" | sha256sum -c - >>"$LOG" 2>&1\nexport DEBIAN_FRONTEND=noninteractive\napt-get update -qq >>"$LOG" 2>&1\napt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install -y -qq python3-venv >>"$LOG" 2>&1\npython3 -m venv /opt/platform-agent/venv >>"$LOG" 2>&1\n/opt/platform-agent/venv/bin/pip install --disable-pip-version-check fastapi==0.162.0 uvicorn==0.54.0 psutil==7.2.2 opentelemetry-sdk==1.45.2 opentelemetry-exporter-otlp-proto-common==1.45.2 "websockets==16.1.1; python_version < '3.11'" "websockets==17.4; python_version >= '3.11'" >>"$LOG" 2>&1\ntar --no-same-owner -xzf "$BUNDLE/source.tgz" -C /opt/platform-agent\n# Fixed archive mtimes can leave valid-looking bytecode across upgrades.\nfind /opt/platform-agent/agent -type d -name __pycache__ -prune -exec rm -rf -- {{}} +\ninstall -m 600 "$BUNDLE/configuration.json" /etc/platform-agent/bootstrap.json\nPYTHON=/opt/platform-agent/venv/bin/python\n"$PYTHON" /opt/platform-agent/agent/main.py configure --file /etc/platform-agent/bootstrap.json --state-dir /var/lib/platform-agent > /var/lib/platform-agent/bootstrap-result.json\n# A separate supervisor restarts only after the agent CLI journal is durable.\nsystemctl restart platform-agent.service\n"$PYTHON" /opt/platform-agent/agent/main.py configure --file /etc/platform-agent/bootstrap.json --state-dir /var/lib/platform-agent > /var/lib/platform-agent/bootstrap-result.json\nfor attempt in $(seq 1 20); do\n  if systemctl is-active --quiet platform-agent.service; then break; fi\n  sleep 1\ndone\nsystemctl is-active --quiet platform-agent.service\ncat /var/lib/platform-agent/bootstrap-result.json\nrm -rf -- "$BUNDLE"\n"""
 
 
 def _save_spec(config, host_id, spec):
@@ -218,10 +187,9 @@ def _http_apply(config, host_id, spec, store=None):
         client.close()
 
 
-def bootstrap_host(host, config):
+def prepare_host(host, config):
     config = deepcopy(config)
     state = Path(config["state_dir"])
-    archive = _agent_archive(config["agent_source_dir"])
     hub = (
         not config.get("mesh_hub_public_key")
         or config.get("hub_host", {}).get("id") == host["id"]
@@ -340,6 +308,16 @@ def bootstrap_host(host, config):
         ],
     )
     _private_write(state / "network" / "wg0.conf", controller)
+    return {"network":config,"configuration":spec,"address":address,"public_key":public,"hub":hub}
+
+
+def bootstrap_host(host, config):
+    archive = _agent_archive(config["agent_source_dir"])
+    prepared=prepare_host(host,config)
+    config,spec=prepared["network"],prepared["configuration"]
+    address,public,hub=prepared["address"],prepared["public_key"],prepared["hub"]
+    state=Path(config["state_dir"])
+    peers=config.setdefault("peers",[]);records=config.setdefault("dns_records",{})
     client, fingerprint = _connect(host, state)
     bundle = "/tmp/platform-agent-" + os.urandom(12).hex()
     try:

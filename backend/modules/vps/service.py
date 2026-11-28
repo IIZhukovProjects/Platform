@@ -44,6 +44,11 @@ from .terminal import (
 
 def authorize_queued_command(store, job):
     """Queued user commands do not retain permissions revoked before dispatch."""
+    if job.get("kind") in ("internet.reconcile", "internet.node.apply"):
+        # Typed internet operations have their own live workload/scope checks.
+        # Reconcile only observes receipts; node.apply rechecks controller authority
+        # and config revision before every external effect in its handler.
+        return
     if not job.get("actor_user_id"):
         return
     from platform_backend.modules.identity.repository import IdentityRepository
@@ -54,6 +59,12 @@ def authorize_queued_command(store, job):
     session = identity.one("sessions", id=job["actor_session_id"])
     if not session or session["user_id"] != actor.user_id or session["revoked"] or session["expires_at"] <= time.time() or time.time()-session["last_seen_at"] > store.config.session_idle_seconds:
         raise DomainError("forbidden", "Command owner session is no longer active")
+    if job.get("kind")=="internet.transport.dispatch":
+        actor.require("network.internet.manage");actor.require("vps.agent.manage");actor.require("vps.prepare")
+        return
+    if job.get("kind") in ("agent.control.apply","vps.enrollment.prepare","vps.enrollment.confirm"):
+        actor.require("vps.agent.manage");actor.require("vps.prepare")
+        return
     from .repository import host_project_ids
     actor.require("vps.read", host_project_ids(store, job["host_id"]))
     actor.require("vps.command")

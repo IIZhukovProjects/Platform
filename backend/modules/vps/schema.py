@@ -25,11 +25,19 @@ def initialize(engine):
         import_module("platform_backend.modules.identity.grafana")
         import_module("platform_backend.modules.identity.oidc")
         import_module("platform_backend.modules.network.repository")
+        import_module("platform_backend.modules.network.egress_repository")
+        import_module("platform_backend.modules.network.transport_credentials")
+        import_module("platform_backend.modules.network.transport_delivery")
+        import_module("platform_backend.modules.network.relay_credentials")
+        import_module("platform_backend.modules.network.relay_delivery")
+        import_module("platform_backend.modules.network.wg_forward_delivery")
         import_module("platform_backend.modules.projects.repository")
         import_module("platform_backend.modules.secrets.repository")
         import_module("platform_backend.modules.data.repository")
         import_module("platform_backend.modules.data.infra_repository")
         import_module("platform_backend.modules.vps.state_repository")
+        import_module("platform_backend.modules.vps.control_routes")
+        import_module("platform_backend.modules.vps.control_delivery")
         import_module("platform_backend.modules.vps.probes")
 
         import_module("platform_backend.modules.observability.repository")
@@ -46,8 +54,66 @@ def initialize(engine):
         existing = set(connection.execute(select(versions.c.version)).scalars())
         if not existing:
             metadata.create_all(connection)
-        for version in range(1, 27):
+        for version in range(1, 39):
             if version not in existing:
+                if version == 38:
+                    from platform_backend.modules.network.wg_forward_delivery import policies,intents
+                    metadata.create_all(connection,tables=[policies,intents])
+                if version == 37:
+                    from platform_backend.modules.network.relay_delivery import intents,probes
+                    metadata.create_all(connection,tables=[intents,probes])
+                if version == 36:
+                    from platform_backend.modules.secrets.protected_credentials import internal_credentials,backfill_internet_signing
+                    from platform_backend.modules.network.relay_credentials import authorities,certificates
+                    metadata.create_all(connection,tables=[internal_credentials,authorities,certificates])
+                    backfill_internet_signing(connection)
+                if version == 35:
+                    from platform_backend.modules.network.transport_delivery import batches, probes
+                    metadata.create_all(connection,tables=[batches,probes])
+                if version == 34:
+                    from platform_backend.modules.network.transport_credentials import host_credentials, link_credentials, deliveries
+                    metadata.create_all(connection, tables=[host_credentials, link_credentials, deliveries])
+                if version == 33:
+                    from platform_backend.modules.vps.control_delivery import deliveries
+                    deliveries.create(connection,checkfirst=True)
+                if version == 32:
+                    from platform_backend.modules.vps.control_routes import pools, routes
+                    metadata.create_all(connection,tables=[pools,routes])
+                if version == 31:
+                    from platform_backend.modules.network.egress_repository import node_dispatches
+                    node_dispatches.create(connection, checkfirst=True)
+                if version == 30:
+                    from platform_backend.modules.network.egress_repository import transport_space, transport_links
+                    metadata.create_all(connection, tables=[transport_space, transport_links])
+                if version == 29:
+                    schema = connection.get_execution_options().get("schema_translate_map", {}).get(None)
+                    prefix = (connection.dialect.identifier_preparer.quote_schema(schema) + ".") if schema else ""
+                    name = prefix + "observability_workload_identities"
+                    if connection.dialect.name == "postgresql":
+                        connection.exec_driver_sql(f"ALTER TABLE {name} ALTER COLUMN zone_id DROP NOT NULL")
+                    elif connection.dialect.name == "sqlite":
+                        columns = {c["name"]: c for c in inspect(connection).get_columns("observability_workload_identities")}
+                        if not columns["zone_id"]["nullable"]:
+                            connection.exec_driver_sql("CREATE TABLE runtime_identities_next ("
+                                "id VARCHAR PRIMARY KEY NOT NULL, project_id VARCHAR NOT NULL, "
+                                "application_id VARCHAR NOT NULL, environment_id VARCHAR NOT NULL, "
+                                "service_id VARCHAR NOT NULL, zone_id VARCHAR REFERENCES observability_zones(id), "
+                                "secret_hash VARCHAR NOT NULL, revoked INTEGER DEFAULT 0 NOT NULL)")
+                            connection.exec_driver_sql("INSERT INTO runtime_identities_next "
+                                "SELECT id,project_id,application_id,environment_id,service_id,zone_id,secret_hash,revoked "
+                                "FROM observability_workload_identities")
+                            connection.exec_driver_sql("DROP TABLE observability_workload_identities")
+                            connection.exec_driver_sql("ALTER TABLE runtime_identities_next RENAME TO observability_workload_identities")
+                            connection.exec_driver_sql("CREATE INDEX ix_observability_workload_identities_project_id "
+                                "ON observability_workload_identities(project_id)")
+                if version == 28:
+                    from platform_backend.modules.network.egress_repository import retirements
+
+                    retirements.create(connection, checkfirst=True)
+                if version == 27:
+                    from platform_backend.modules.network.egress_repository import TABLES as egress_tables
+
+                    metadata.create_all(connection, tables=egress_tables)
                 if version == 26:
                     from platform_backend.modules.observability.alert_repository import TABLES as alert_tables
 
@@ -272,7 +338,7 @@ def main():
 
     store = Store()
     initialize(store.engine)
-    print("Platform schema migration 21 applied")
+    print("Platform schema migrations applied")
 
 
 if __name__ == "__main__":

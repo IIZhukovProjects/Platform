@@ -161,9 +161,11 @@ def install(app, store=None, token=None, auth_dependency=None, host_key_inspecto
     @app.post("/api/v1/vps", dependencies=deps, tags=["real-vps"], status_code=202)
     def add_host(
         body: AddHost,
+        request: Request,
         idempotency_key: Annotated[str, Header(min_length=1, max_length=256)],
     ):
         from platform_backend.modules.vps.service import register_host
+        from platform_backend.api.common.security import authenticated
 
         job = register_host(
             database,
@@ -183,6 +185,7 @@ def install(app, store=None, token=None, auth_dependency=None, host_key_inspecto
             body.labels,
             body.region.model_dump() if body.region else None,
             idempotency_key,
+            **({"enrollment_mode":body.enrollmentMode,"actor":authenticated(request)} if body.enrollmentMode!="automatic" else {}),
         )
         return JSONResponse(
             envelope("operations", [operation(job)], True), status_code=202

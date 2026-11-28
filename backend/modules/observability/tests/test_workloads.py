@@ -113,3 +113,76 @@ def test_removed_application_cannot_refresh_workload_credentials():
             workload.post("/api/v1/observability/workload-token", json={}).status_code
             == 404
         )
+
+
+def test_workload_secret_requires_runtime_binding_and_reads_latest_version():
+    app = create_app(delay=0)
+    with TestClient(app) as admin, TestClient(app) as workload:
+        login(admin, "admin")
+        _, prefix, path = provision(admin, app)
+        provisioned = admin.post(path)
+        assert provisioned.status_code == 201, provisioned.text
+        identity = provisioned.json()["identity"]
+        environment = provisioned.json()["runtime"]["environment"]
+        credential = environment["PLATFORM_OBSERVABILITY_CREDENTIAL"]
+        workload.headers["Authorization"] = "Bearer " + credential
+        binding = {
+            "projectId": "lectify",
+            "applicationId": identity["applicationId"],
+            "environmentId": identity["environmentId"],
+            "serviceId": identity["serviceId"],
+        }
+        secret = admin.post(
+            "/api/v1/secrets",
+            json={"name": "Provider key", "bindings": [binding], "value": "first-fixture-key"},
+        )
+        assert secret.status_code == 201, secret.text
+        ident = secret.json()["id"]
+        path = f"/api/v1/runtime/secrets/{ident}"
+        management_path = f"/api/v1/secrets/{ident}"
+        assert workload.get(path).status_code == 404
+        assert admin.get(path).status_code == 401
+        assert workload.get(management_path).status_code == 401
+
+        revision = secret.json()["revision"]
+        broad = admin.patch(
+            management_path,
+            headers={"If-Match": str(revision)},
+            json={"bindings": [{**binding, "serviceId": None, "runtime": True}]},
+        )
+        assert broad.status_code == 422
+        updated = admin.patch(
+            management_path,
+            headers={"If-Match": str(revision)},
+            json={"bindings": [{**binding, "runtime": True}]},
+        )
+        assert updated.status_code == 200, updated.text
+        head = workload.head(path)
+        assert head.status_code == 204 and not head.content
+        assert head.headers["Cache-Control"] == "no-store"
+        result = workload.get(path)
+        assert result.status_code == 200, result.text
+        assert result.headers["Cache-Control"] == "no-store"
+        assert result.json() == {"value": "first-fixture-key", "version": 1}
+
+        rotated = admin.patch(
+            management_path,
+            headers={"If-Match": str(updated.json()["revision"])},
+            json={"value": "rotated-fixture-key"},
+        )
+        assert rotated.status_code == 200, rotated.text
+        assert workload.get(path).json() == {"value": "rotated-fixture-key", "version": 2}
+        audit = admin.get(management_path + "/audit-events").json()
+        reads = [row for row in audit if row["action"] == "reveal-runtime"]
+        assert sorted(row["version"] for row in reads) == [1, 2]
+        assert {row["actorId"] for row in reads} == {"workload:" + identity["id"]}
+
+        disabled = admin.patch(
+            management_path,
+            headers={"If-Match": str(rotated.json()["revision"])},
+            json={"bindings": [binding]},
+        )
+        assert disabled.status_code == 200, disabled.text
+        assert workload.get(path).status_code == 404
+        assert admin.delete(prefix + "/observability-identities/" + identity["id"]).status_code == 204
+        assert workload.get(path).status_code == 401

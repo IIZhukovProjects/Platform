@@ -1,5 +1,6 @@
-"""A revocable workload credential can obtain only its own short-lived OTLP key."""
+"""Revocable scoped workload identity for telemetry, secrets and managed egress."""
 
+from dataclasses import dataclass
 import hashlib
 import hmac
 import re
@@ -17,12 +18,22 @@ REFRESH_PATH = "/api/v1/observability/workload-token"
 CREDENTIAL = re.compile(r"ow_([0-9a-f]{32})\.([a-zA-Z0-9_-]{43})")
 
 
+@dataclass
+class RuntimeEnvironment:
+    environment: dict[str, str]
+
+
 class WorkloadService:
     def __init__(self, zones):
         self.zones = zones
         self.repository = WorkloadRepository(zones.repository.engine)
 
     def create(self, actor, application_id, environment_id, service_id):
+        record, runtime = self.prepare(actor, application_id, environment_id, service_id)
+        self.repository.create(record)
+        return {"identity": self.present(self.repository.get(record["id"])), "runtime": runtime}
+
+    def prepare(self, actor, application_id, environment_id, service_id):
         runtime = self.zones.runtime(
             actor, application_id, environment_id, service_id, lifetime_seconds=300
         )
@@ -43,8 +54,7 @@ class WorkloadService:
                 "unavailable", "Private platform endpoint is not configured"
             ) from None
         secret, ident = token_urlsafe(32), "ow_" + uuid4().hex
-        self.repository.create(
-            {
+        record = {
                 "id": ident,
                 "project_id": application.projectId,
                 "application_id": application_id,
@@ -54,17 +64,32 @@ class WorkloadService:
                 "secret_hash": hashlib.sha256(secret.encode()).hexdigest(),
                 "revoked": 0,
             }
-        )
         runtime.environment.update(
             {
                 "PLATFORM_OBSERVABILITY_REFRESH_URL": f"http://{address}:8000{REFRESH_PATH}",
                 "PLATFORM_OBSERVABILITY_CREDENTIAL": ident + "." + secret,
             }
         )
-        return {
-            "identity": self.present(self.repository.get(ident)),
-            "runtime": runtime,
-        }
+        return record, runtime
+
+    def prepare_identity(self, actor, application_id, environment_id, service_id):
+        """Prepare a generic runtime identity without provisioning telemetry."""
+        projects = self.zones.projects
+        application = projects.one("applications", application_id)
+        actor.require("application.deploy", [application.projectId])
+        environment = projects.one("environments", environment_id)
+        service = projects.one("services", service_id)
+        if (environment.applicationId != application_id or service.applicationId != application_id
+                or service.discoveryStatus != "present"):
+            raise DomainError("forbidden", "Runtime identity scope does not match the service")
+        secret, ident = token_urlsafe(32), "ow_" + uuid4().hex
+        record = dict(id=ident, project_id=application.projectId, application_id=application_id,
+            environment_id=environment_id, service_id=service_id, zone_id=None,
+            secret_hash=hashlib.sha256(secret.encode()).hexdigest(), revoked=0)
+        return record, RuntimeEnvironment({
+            "PLATFORM_API_URL": self.zones.repository.store.config.public_url,
+            "PLATFORM_RUNTIME_CREDENTIAL": ident + "." + secret,
+        })
 
     def authenticate(self, authorization):
         if not authorization.startswith("Bearer "):
@@ -90,6 +115,8 @@ class WorkloadService:
         current = self.repository.get(record["id"])
         if not current or current["revoked"]:
             raise DomainError("unauthenticated", "Workload credential revoked")
+        if current["zone_id"] is None:
+            raise DomainError("forbidden", "Workload has no observability grant")
         actor = Principal(
             "workload:" + current["id"],
             False,

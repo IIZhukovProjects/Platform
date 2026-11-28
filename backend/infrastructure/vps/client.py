@@ -6,10 +6,33 @@ from .endpoints import (
     fallback_enabled,
     resolve_agent_endpoint,
     invalidate_agent_endpoint,
+    agent_endpoint_mode,
 )
 
 
 from platform_backend.infrastructure.execution import checkpoint
+
+
+from contextvars import ContextVar
+from contextlib import contextmanager
+
+_authority=ContextVar("agent_request_authority",default=None)
+
+
+@contextmanager
+def agent_authority_scope(check):
+    previous=_authority.get()
+    def combined():
+        if previous:previous()
+        check()
+    token=_authority.set(combined)
+    try:yield
+    finally:_authority.reset(token)
+
+
+def before_agent_request():
+    checkpoint()
+    if check:=_authority.get():check()
 
 
 class AgentHTTPError(RuntimeError):
@@ -26,17 +49,22 @@ class AgentClient:
         self.client = create_http_client(headers={"Authorization": "Bearer " + token})
 
     def request(self, method, path, data=None):
-        checkpoint()
+        before_agent_request()
 
         def send():
-            checkpoint()
+            before_agent_request()
             try:
+                if self.transport!="wireguard":
+                    self.endpoint=resolve_agent_endpoint(self.url)
+                    self.transport=agent_endpoint_mode(self.url)
+                before_agent_request()
                 return self.client.request(method, self.endpoint + path, json=data)
             except (httpx.ConnectTimeout, httpx.ConnectError):
-                if not fallback_enabled() or self.transport != "wireguard":
+                if not fallback_enabled(self.url) or self.transport != "wireguard":
                     raise
                 self.endpoint = resolve_agent_endpoint(self.url)
-                self.transport = "ssh-tunnel"
+                self.transport = agent_endpoint_mode(self.url)
+                before_agent_request()
                 return self.client.request(method, self.endpoint + path, json=data)
 
         try:
@@ -44,12 +72,14 @@ class AgentClient:
         except (httpx.TransportError,):
             if method.upper() not in ("GET", "HEAD"):
                 raise
-            checkpoint()
-            if self.transport == "ssh-tunnel":
+            before_agent_request()
+            if self.transport != "wireguard":
                 invalidate_agent_endpoint(self.url)
                 self.endpoint = resolve_agent_endpoint(self.url)
+                self.transport=agent_endpoint_mode(self.url)
+            before_agent_request()
             response = self.client.request(method, self.endpoint + path, json=data)
-        checkpoint()
+        before_agent_request()
         if response.status_code >= 400:
             raise AgentHTTPError(response.status_code)
         result = response.json()

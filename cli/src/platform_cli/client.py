@@ -1,6 +1,9 @@
-"""Authenticated platform HTTP client. Never obtains a service/agent token."""
+"""Account-authenticated Platform HTTP, including private opaque enrollment files."""
 
 import json
+import hashlib
+import hmac
+import re
 import os
 import stat
 import tempfile
@@ -110,6 +113,58 @@ class Client:
                 message = "Request rejected"
             raise APIError(response.status_code, message)
         return response.json() if response.status_code != 204 else None
+
+    def download_enrollment(self,path,output):
+        return self.download_private_artifact(path,output)
+
+    def download_control_installer(self,path,output,revision):
+        if type(revision) is not int or revision<1:raise ClientError("Positive control delivery revision required")
+        return self.download_private_artifact(path,output,revision_header="X-Control-Delivery-Revision",
+            revision_field="revision",expected_revision=revision,max_bytes=65536)
+
+    def download_private_artifact(self,path,output,*,revision_header="X-Configuration-Generation",
+        revision_field="generation",expected_revision=None,max_bytes=16*1024*1024):
+        base=self.state.get("apiUrl")
+        if not base or not self.state.get("deviceId"):raise ClientError("Run platform vpn connect first")
+        output=Path(output)
+        output.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+        info=output.parent.stat()
+        if output.parent.is_symlink() or info.st_uid!=os.getuid() or info.st_mode&0o077:
+            raise ClientError("Enrollment output requires a private directory owned by you")
+        if output.exists() or output.is_symlink():raise ClientError("Refusing to overwrite an enrollment artifact")
+        headers={"Accept":"application/octet-stream","Cache-Control":"no-cache",
+            "X-Platform-Device-Id":self.state["deviceId"]}
+        if self.state.get("session"):
+            headers["Cookie"]="platform_session="+self.state["session"]
+            headers["X-CSRF-Token"]=self.state["csrf"]
+        temporary=None
+        try:
+            with self.http.stream("GET",base+"/api/v1"+path,headers=headers) as response:
+                if response.status_code!=200:raise APIError(response.status_code,"Enrollment download rejected")
+                expected=response.headers.get("X-Artifact-SHA256","")
+                generation=response.headers.get(revision_header,"")
+                if (response.headers.get("Content-Type","").split(";",1)[0]!="application/octet-stream"
+                        or not re.fullmatch(r"[a-f0-9]{64}",expected) or not re.fullmatch(r"[1-9][0-9]{0,18}",generation)):
+                    raise ClientError("Invalid enrollment download metadata")
+                if expected_revision is not None and int(generation)!=expected_revision:
+                    raise ClientError("Control installer revision mismatch")
+                fd,temporary=tempfile.mkstemp(dir=output.parent,prefix=".enrollment-")
+                digest=hashlib.sha256();size=0
+                with os.fdopen(fd,"wb") as stream:
+                    for chunk in response.iter_bytes():
+                        size+=len(chunk)
+                        if size>max_bytes:raise ClientError("Enrollment artifact exceeds download limit")
+                        stream.write(chunk);digest.update(chunk)
+                    stream.flush();os.fsync(stream.fileno())
+                if not hmac.compare_digest(digest.hexdigest(),expected):raise ClientError("Enrollment checksum mismatch")
+                # Publish only a verified file, never replace an existing path.
+                os.link(temporary,output)
+                directory=os.open(output.parent,os.O_DIRECTORY)
+                try:os.fsync(directory)
+                finally:os.close(directory)
+                return {"path":str(output),"sha256":expected,revision_field:int(generation)}
+        finally:
+            if temporary and os.path.exists(temporary):os.unlink(temporary)
 
     def login(self, url, login, password, insecure=False):
         self.state = {"url": validate_url(url, insecure)}

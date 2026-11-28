@@ -34,7 +34,7 @@ export interface Identity {
   applicationId: string
   environmentId: string
   serviceId: string
-  zoneId: string
+  zoneId: string | null
   revoked: boolean
 }
 export interface BackupStatus {

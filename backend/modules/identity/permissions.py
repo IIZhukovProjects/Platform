@@ -52,6 +52,7 @@ PLATFORM_ACTIONS = {
     "vps.operations.read",
     "vps.operations.cancel",
     "terminal.create",
+    "network.internet.read", "network.internet.manage", "network.internet.report",
     "network.vpn.connect",
     "network.vpn.audit.read",
     "network.read",

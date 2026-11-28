@@ -29,6 +29,7 @@ export function BindingRule({
     value.applicationId ? catalogPath('applications', value.applicationId) + '/services' : null,
   )
   const available = projects.data?.filter((p) => allows(session, 'project.update', [p.id])) ?? []
+  const canReadAtRuntime = Boolean(value.environmentId && value.serviceId)
   return (
     <fieldset className="secret-rule">
       <legend>Правило {index + 1}</legend>
@@ -75,7 +76,13 @@ export function BindingRule({
           <select
             disabled={!value.applicationId || envs.loading || !!envs.error}
             value={value.environmentId ?? ''}
-            onChange={(e) => onChange({ ...value, environmentId: e.target.value || null })}
+            onChange={(e) =>
+              onChange({
+                ...value,
+                environmentId: e.target.value || null,
+                runtime: Boolean(e.target.value && value.runtime),
+              })
+            }
           >
             <option value="">Любое</option>
             {envs.data?.map((a) => (
@@ -94,7 +101,13 @@ export function BindingRule({
           <select
             disabled={!value.applicationId || services.loading || !!services.error}
             value={value.serviceId ?? ''}
-            onChange={(e) => onChange({ ...value, serviceId: e.target.value || null })}
+            onChange={(e) =>
+              onChange({
+                ...value,
+                serviceId: e.target.value || null,
+                runtime: Boolean(e.target.value && value.runtime),
+              })
+            }
           >
             <option value="">Любой</option>
             {services.data?.map((a) => (
@@ -111,6 +124,16 @@ export function BindingRule({
           </select>
         </Field>
       </div>
+      {canReadAtRuntime && (
+        <label className="secret-runtime-access">
+          <input
+            type="checkbox"
+            checked={value.runtime ?? false}
+            onChange={(e) => onChange({ ...value, runtime: e.target.checked })}
+          />
+          Сервис может читать секрет во время работы
+        </label>
+      )}
       <ErrorNotice error={projects.error || apps.error || envs.error || services.error} />
       {projects.loading && <Busy />}
       <button className="text-link text-red" type="button" onClick={onRemove}>
@@ -178,6 +201,7 @@ export function BindingSummary({ binding }: { binding: Binding }) {
       {binding.serviceId && (
         <> / {services.data?.find((s) => s.id === binding.serviceId)?.name ?? binding.serviceId}</>
       )}
+      {binding.runtime && <> · Доступ во время работы</>}
     </span>
   )
 }

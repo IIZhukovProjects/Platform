@@ -10,7 +10,7 @@ def test_connect_failure_uses_enrolled_tcp_relay_and_marks_degraded(monkeypatch)
         if len(calls) == 1:
             raise httpx.ConnectTimeout('VPN unavailable', request=request)
         return httpx.Response(202, json={'status': 'queued'})
-    monkeypatch.setattr(client, 'fallback_enabled', lambda: True)
+    monkeypatch.setattr(client, 'fallback_enabled', lambda *args: True)
     monkeypatch.setattr(client, 'resolve_agent_endpoint', lambda url: 'http://127.0.0.1:49001')
     connection = client.AgentClient('http://10.77.0.1:1111', 'private-test-token')
     connection.client.close()
@@ -28,7 +28,7 @@ def test_ambiguous_read_timeout_is_never_replayed(monkeypatch):
 
     def respond(request):
         raise httpx.ReadTimeout('Response lost', request=request)
-    monkeypatch.setattr(client, 'fallback_enabled', lambda: True)
+    monkeypatch.setattr(client, 'fallback_enabled', lambda *args: True)
 
     def forbidden(url):
         raise AssertionError('A possibly delivered command must not be replayed')
@@ -43,7 +43,7 @@ def test_ambiguous_read_timeout_is_never_replayed(monkeypatch):
         connection.close()
 
 def test_auth_rejection_never_bypasses_revocation_with_ssh(monkeypatch):
-    monkeypatch.setattr(client, 'fallback_enabled', lambda: True)
+    monkeypatch.setattr(client, 'fallback_enabled', lambda *args: True)
     monkeypatch.setattr(client, 'resolve_agent_endpoint', lambda url: pytest.fail('401 must not trigger fallback'))
     connection = client.AgentClient('http://10.77.0.1:1111', 'revoked-token')
     connection.client.close()
@@ -64,7 +64,7 @@ def test_read_only_polling_reconnects_stale_relay_once(monkeypatch):
         if len(calls) == 2:
             raise httpx.RemoteProtocolError('stale SSH channel', request=request)
         return httpx.Response(200, json={'status': 'ready'})
-    monkeypatch.setattr(client, 'fallback_enabled', lambda: True)
+    monkeypatch.setattr(client, 'fallback_enabled', lambda *args: True)
     monkeypatch.setattr(client, 'resolve_agent_endpoint', lambda url: 'http://127.0.0.1:49001')
     monkeypatch.setattr(client, 'invalidate_agent_endpoint', invalidated.append)
     connection = client.AgentClient('http://10.77.0.1:1111', 'token')
@@ -84,7 +84,7 @@ def test_ambiguous_mutation_on_relay_is_not_replayed(monkeypatch):
         if len(calls) == 1:
             raise httpx.ConnectError('VPN unavailable', request=request)
         raise httpx.ReadTimeout('lost receipt', request=request)
-    monkeypatch.setattr(client, 'fallback_enabled', lambda: True)
+    monkeypatch.setattr(client, 'fallback_enabled', lambda *args: True)
     monkeypatch.setattr(client, 'resolve_agent_endpoint', lambda url: 'http://127.0.0.1:49001')
     monkeypatch.setattr(client, 'invalidate_agent_endpoint', lambda url: pytest.fail('No blind POST retry'))
     connection = client.AgentClient('http://10.77.0.1:1111', 'token')
@@ -109,7 +109,7 @@ def test_direct_read_retries_transient_failure_at_most_once(monkeypatch, failure
             raise failure("interrupted read", request=request)
         return httpx.Response(200, json={"status": "running"})
 
-    monkeypatch.setattr(client, "fallback_enabled", lambda: False)
+    monkeypatch.setattr(client, "fallback_enabled", lambda *args: False)
     monkeypatch.setattr(client, "resolve_agent_endpoint", lambda _: pytest.fail("No transport change"))
     connection = client.AgentClient("http://10.77.0.1:1111", "fixture-token")
     connection.client.close()
@@ -125,3 +125,12 @@ def test_direct_read_retries_transient_failure_at_most_once(monkeypatch, failure
         assert all(str(request.url) == "http://10.77.0.1:1111/v1/data/tasks/fixture" for request in calls)
     finally:
         connection.close()
+
+
+def test_backend_package_requires_its_bundled_agent_version():
+    import tomllib
+    from pathlib import Path
+    root=Path(__file__).resolve().parents[3]
+    agent=tomllib.loads((root/'agent/pyproject.toml').read_text())['project']['version']
+    dependencies=tomllib.loads((root/'backend/pyproject.toml').read_text())['project']['dependencies']
+    assert 'platform-vps-agent=='+agent in dependencies

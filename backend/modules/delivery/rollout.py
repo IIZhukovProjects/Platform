@@ -123,10 +123,22 @@ class Rollout:
                     instanceId=ident,
                     vpsId=place.vpsId,
                 ) as result:
+                    instance_env = runtime[key]
+                    prepare_instance = getattr(dependencies, "instance_environment", None)
+                    if component.egress and prepare_instance is None:
+                        raise DomainError("conflict", "Delivery does not support managed HTTP clients")
+                    if prepare_instance is not None:
+                        instance_env, identity_id = prepare_instance(
+                            app, env, component, services[key], instance_id=ident,
+                            host_id=place.vpsId, release_id=release["id"],
+                            environment=runtime[key], check=context.check,
+                        )
+                        if identity_id:
+                            result["identityId"] = identity_id
                     payload = self.agents.docker_payload(
-                        component, runtime[key], declared.workloads[key].resources
+                        component, instance_env, declared.workloads[key].resources
                     )
-                    attrs = runtime[key].get("OTEL_RESOURCE_ATTRIBUTES", "")
+                    attrs = instance_env.get("OTEL_RESOURCE_ATTRIBUTES", "")
                     payload["env"] = {
                         **payload["env"],
                         "OTEL_RESOURCE_ATTRIBUTES": ",".join(

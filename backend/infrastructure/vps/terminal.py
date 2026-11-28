@@ -31,7 +31,7 @@ def upstream_url(value):
         resolve_agent_endpoint,
     )
 
-    if fallback_enabled():
+    if fallback_enabled(value):
         value = resolve_agent_endpoint(value)
     parsed = urlsplit(value)
     if (

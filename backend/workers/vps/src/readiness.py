@@ -1,12 +1,13 @@
 """Readiness polling for VPS installation and upgrade jobs."""
 import httpx
+from platform_backend.modules.vps.models import AGENT_VERSION
 
 
 class AgentReadinessError(RuntimeError):
     pass
 
 
-def await_identity(read, expected_version="0.2.4", timeout=90):
+def await_identity(read, expected_version=AGENT_VERSION, timeout=90):
     """Wait for HTTP readiness after systemd accepted a start; never rerun installer."""
     import time
 

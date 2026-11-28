@@ -9,6 +9,29 @@ from platform_backend.modules.secrets.models import (
 )
 from .requests import CreateSecret, UpdateSecret, RevealSecret
 
+RUNTIME_SECRET_PATH = "/api/v1/runtime/secrets/{id}"
+
+
+def create_runtime_router(service):
+    router = APIRouter(tags=["runtime secrets"])
+
+    @router.head(RUNTIME_SECRET_PATH, status_code=204)
+    @router.get(RUNTIME_SECRET_PATH)
+    def reveal(id: str, request: Request, response: Response):
+        read_value = request.method == "GET"
+        result = service.reveal_workload(
+            request.state.principal,
+            request.state.observability_workload,
+            id,
+            read_value=read_value,
+        )
+        response.headers["Cache-Control"] = "no-store"
+        if not read_value:
+            return Response(status_code=204, headers={"Cache-Control": "no-store"})
+        return result
+
+    return router
+
 
 def revision(if_match: Annotated[str, Header(alias="If-Match")]):
     try:

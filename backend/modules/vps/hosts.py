@@ -173,8 +173,9 @@ def cancel_operation(store, id: str):
     return (store.get_job(id), receipt)
 
 
-def register_host(store, name, incoming, labels, region, idempotency_key):
+def register_host(store, name, incoming, labels, region, idempotency_key,*,enrollment_mode="automatic",actor=None):
     """Validate registration before atomically allocating a host and onboarding job."""
+    if enrollment_mode not in ("automatic","ssh-script"):raise DomainError("invalid_input","Invalid enrollment mode")
     if bool(incoming.get("password")) == bool(incoming.get("private_key")):
         raise DomainError(
             "invalid_input", "Choose exactly one SSH password or privateKey"
@@ -183,8 +184,12 @@ def register_host(store, name, incoming, labels, region, idempotency_key):
         not key or len(key) > 100 or len(value) > 500 for key, value in labels.items()
     ):
         raise DomainError("invalid_input", "Label limits exceeded")
+    if enrollment_mode == "ssh-script" and actor is not None:
+        actor.require("vps.agent.manage")
+        actor.require("vps.prepare")
     return repository.register_host(
-        store, name, incoming, labels, region, idempotency_key
+        store, name, incoming, labels, region, idempotency_key,
+        enrollment_mode=enrollment_mode, **({"actor": actor} if actor is not None else {})
     )
 
 

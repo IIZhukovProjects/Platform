@@ -26,6 +26,7 @@ class AddHost(Input):
     ssh: SSH
     labels: dict[str, str] = Field(default_factory=dict, max_length=64)
     region: VpsRegion | None = None
+    enrollmentMode: Literal["automatic","ssh-script"] = "automatic"
 
 
 class Command(Input):
@@ -56,7 +57,7 @@ class Empty(Input):
 class AgentAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reason: str = Field(default="", max_length=500)
-    version: Literal["0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4"] = "0.2.4"
+    version: Literal["0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5"] = "0.2.5"
 
 
 class HostSettings(BaseModel):

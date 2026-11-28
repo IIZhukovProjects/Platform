@@ -13,11 +13,14 @@ class Availability(Model):
     applicationId: Id | None = None
     environmentId: Id | None = None
     serviceId: Id | None = None
+    runtime: bool = False
 
     @model_validator(mode="after")
     def application_required(self):
         if (self.environmentId or self.serviceId) and not self.applicationId:
             raise ValueError("Environment and service require applicationId")
+        if self.runtime and not (self.environmentId and self.serviceId):
+            raise ValueError("Runtime reads require a specific environment and service")
         return self
 
 
