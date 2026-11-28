@@ -33,6 +33,9 @@ class InternetNode:
             raise ValueError("Node VPN package/enrollment is not installed")
         if set(payload)!={"nodeId","controllerView","catalog","sequence","selections"}:
             raise ValueError("Invalid typed node payload")
+        from .dns_receipt import requirement
+        if requirement(payload) is not None and not dns_available():
+            raise ValueError('Gateway DNS capability is not installed')
         self.root.mkdir(parents=True,exist_ok=True,mode=0o700)
         request=self.root/"request.json"
         self.runtime.write(request,json.dumps(payload))
@@ -46,6 +49,18 @@ class InternetNode:
                 sample=validate_sample(value['wireguardMetrics'])
                 if sample['peers']!=value.get('peers'):raise ValueError('WG peer metric mismatch')
                 allowed.add('wireguardMetrics')
+            from .dns_receipt import requirement,validate_receipt
+            ingress=requirement(payload)
+            needed=ingress is not None and type(value.get('peers')) is int and value['peers']>0
+            if ingress is not None and not dns_available():raise ValueError('Gateway DNS capability is not installed')
+            if needed:
+                import time
+                view=payload['controllerView']
+                validate_receipt(value.get('gatewayDNS'),node=payload['nodeId'],generation=view['configuration']['ownerGeneration'],
+                    revision=view['revision'],sequence=payload['sequence'],interface=ingress['interface'],request=payload,
+                    now=time.time(),bound_sockets=2*len(ingress['serverAddresses']))
+                if value['gatewayDNS']['validUntil']>value['validUntil']:raise ValueError('DNS proof exceeds WG lease')
+                allowed.add('gatewayDNS')
             if set(value)!=allowed or value["nodeId"]!=payload["nodeId"]:
                 raise ValueError("Unexpected node receipt")
             return value
@@ -94,6 +109,10 @@ def apply_control(runtime,root,payload):
             raise ValueError('Unexpected control receipt')
         return value
     finally:request.unlink(missing_ok=True)
+
+
+def dns_available():
+    return feature_available('internet-wg-dns-v1')
 
 
 def control_available():

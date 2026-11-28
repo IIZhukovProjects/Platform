@@ -302,7 +302,7 @@ class InternetEgressService:
             if any(ingress.directProfileId is not None and json.loads(rows[ingress.vpsId]['public']).get('labels',{}).get('region')!='RU' for ingress in config.ingresses):
                 raise DomainError('unavailable','WG direct routing ingress region requires reconciliation')
             allocations = records.allocations()
-            records_nodes = records.nodes()
+            records_nodes = self.published_dns_observations(records)
             revoked = records.inactive_subjects()
             disabled_bindings = []
             for binding in config.bindings:
@@ -318,6 +318,22 @@ class InternetEgressService:
                 "retiringNodes": sorted(retiring), "nodes": nodes, "revokedSubjects": revoked, "allocations": allocations,
                 "disabledBindingIds": sorted(disabled_bindings),
                 "observations": [node for node in records_nodes if node["vpsId"] in active | retiring]}
+
+    def published_dns_observations(self,records):
+        result=[]
+        for value in records.nodes():
+            if value.get('gatewayDNS') is not None:
+                try:
+                    from .dns_readiness import confirm
+                    confirm(self,records,NodeObservation.model_validate(value))
+                except (DomainError,ValueError,KeyError,TypeError):
+                    # Read-only projection: retain stored evidence for diagnostics,
+                    # but never publish an old proof after a newer pending/failed
+                    # WG operation, revoked controller or expired listener proof.
+                    value={**value,'gatewayDNS':None,'gatewayDNSOperationId':None,
+                        'deviceRevision':0,'devicePolicyHash':None,'deviceValidUntil':None}
+            result.append(value)
+        return result
 
     def application_configuration(self, workload):
         """Read-only app replicas; controller mutations remain host-bound."""
@@ -347,7 +363,7 @@ class InternetEgressService:
                     resources=host_usage(row["observation"],self.clock()) if row and ident in active else None,
                     labels={key: value for key, value in public.get("labels", {}).items()
                             if key in ("type", "region", "vpn.proxy", "vpn.ingress", "vpn.exit")}))
-            observations = [node for node in records.nodes() if node["vpsId"] in active]
+            observations = [node for node in self.published_dns_observations(records) if node["vpsId"] in active]
             from .metric_history import telemetry_scope
             from .wg_forward_readiness import configured_paths
             forwarding = configured_paths(self,records)
@@ -488,6 +504,9 @@ class InternetEgressService:
                         or not now < node.validUntil <= now + 60
                         or any((node.vpsId, exit_id) not in links for exit_id in node.readyExits)):
                     raise DomainError("conflict", "Observation does not match desired configuration")
+                if node.gatewayDNS is not None:
+                    from .dns_readiness import confirm
+                    confirm(self,records,node)
                 previous = old.get(node.vpsId)
                 if previous and (node.generation, node.sequence) <= (previous["generation"], previous["sequence"]):
                     raise DomainError("conflict", "Stale node observation")

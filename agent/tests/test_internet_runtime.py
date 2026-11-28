@@ -354,3 +354,33 @@ def test_transport_metrics_receipt_and_private_field_refusal(runtime,monkeypatch
     frame['endpoint']='never-export'
     with pytest.raises(ValueError):internet.apply_transport(runtime,runtime.root,body)
     assert not list(runtime.root.rglob('transport-request.json'))
+
+
+def test_missing_dns_capability_refuses_direct_policy_before_command(runtime,monkeypatch):
+    monkeypatch.setattr(internet,'dns_available',lambda:False)
+    calls=[];monkeypatch.setattr(runtime,'run',lambda *a,**kw:calls.append(a))
+    direct={**payload(),'controllerView':{'configuration':{'ingresses':[{'vpsId':'gateway','directProfileId':'ru'}]}}}
+    with pytest.raises(ValueError,match='DNS capability'):
+        runtime.perform(runtime.root/'internet-node-gateway','internet-wg',direct)
+    assert calls==[]
+
+
+def test_agent_binds_dns_proof_to_exact_request_and_current_listener(runtime,monkeypatch):
+    from agent.src.modules.dns_receipt import request_digest,PROTOCOL
+    import hashlib
+    now=time.time();direct={**payload(),'controllerView':{'revision':1,'configuration':{'ownerGeneration':1,
+        'ingresses':[{'vpsId':'gateway','interface':'wg-internet','directProfileId':'ru','serverAddresses':['10.88.0.1/16','fd42:88::1/64']}]}}}
+    proof=dict(protocol=PROTOCOL,nodeId='gateway',interface='wg-internet',componentId=hashlib.sha256(b'gateway:wg-internet').hexdigest()[:24],
+        requestHash=request_digest(direct),generation=1,revision=1,sequence=1,checkedAt=now,validUntil=now+60,boundSockets=4,
+        metrics=dict(requestsTotal=0,answersTotal=0,failedTotal=0,inflight=0))
+    value={**receipt(),'peers':1,'validUntil':now+600,'gatewayDNS':proof}
+    monkeypatch.setattr(internet,'dns_available',lambda:True)
+    monkeypatch.setattr(runtime,'run',lambda *a,**kw:json.dumps(value).encode())
+    assert runtime.perform(runtime.root/'internet-node-gateway','internet-wg',direct)==value
+    for mutation in ('hash','version','missing'):
+        bad={**value,'gatewayDNS':dict(proof)}
+        if mutation=='hash':bad['gatewayDNS']['requestHash']='sha256:'+'a'*64
+        elif mutation=='version':bad['gatewayDNS']['sequence']=2
+        else:bad.pop('gatewayDNS')
+        monkeypatch.setattr(runtime,'run',lambda *a,result=bad,**kw:json.dumps(result).encode())
+        with pytest.raises(ValueError):runtime.perform(runtime.root/'internet-node-gateway','internet-wg',direct)

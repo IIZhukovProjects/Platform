@@ -5,7 +5,7 @@ import re
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator, model_serializer
 
 from .egress_topology import InternetTopology
 from .wg_direct_policy import DirectProfile
@@ -306,9 +306,22 @@ class NodeObservation(Model):
     deviceRevision: int = Field(default=0, ge=0)
     deviceValidUntil: float | None = None
     originValidUntil: float | None = None
+    gatewayDNS: dict | None = None
+    gatewayDNSOperationId: str | None = Field(default=None,min_length=1,max_length=128)
     devicePolicyHash: str | None = Field(default=None, pattern=r"^sha256:[a-f0-9]{64}$")
     state: Literal["ready", "draining", "down", "retired"] = "ready"
     score: float = Field(default=0, ge=0)
+
+
+    @model_validator(mode='after')
+    def gateway_dns_proof(self):
+        if self.gatewayDNS is not None:
+            from .dns_receipt import validate_receipt
+            proof=validate_receipt(self.gatewayDNS,node=self.vpsId,generation=self.generation,revision=self.revision)
+            if (self.gatewayDNSOperationId is None or not self.deviceRevision or self.devicePolicyHash is None or self.deviceValidUntil is None
+                    or self.deviceValidUntil>proof['validUntil']):raise ValueError('DNS observation has no matching WG authority')
+        elif self.gatewayDNSOperationId is not None:raise ValueError('DNS operation has no proof')
+        return self
 
 
 class ResolveRoute(Model):
@@ -460,9 +473,20 @@ class NodeApplyReceipt(Model):
     validUntil: float
     peers: int = Field(ge=0)
     wireguardMetrics: dict | None = None
+    gatewayDNS: dict | None = None
+
+    @model_serializer(mode='wrap')
+    def optional_dns(self,handler):
+        value=handler(self)
+        if self.gatewayDNS is None:value.pop('gatewayDNS',None)
+        return value
 
     @model_validator(mode='after')
     def metrics(self):
+        if self.gatewayDNS is not None:
+            from .dns_receipt import validate_receipt
+            proof=validate_receipt(self.gatewayDNS,node=self.nodeId,generation=self.generation,revision=self.revision)
+            if self.peers<1 or proof['validUntil']>self.validUntil:raise ValueError('DNS proof exceeds WG authority')
         if self.wireguardMetrics is not None:
             from .wg_metrics import validate_sample
             if validate_sample(self.wireguardMetrics)['peers']!=self.peers:

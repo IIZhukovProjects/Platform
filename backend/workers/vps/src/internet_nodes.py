@@ -9,6 +9,7 @@ import httpx
 from platform_backend.common.errors import DomainError
 from platform_backend.infrastructure.execution import checkpoint, ReceiptWaitExpired
 from platform_backend.modules.network.egress_contracts import NodeApplyReceipt
+from platform_backend.modules.network.dns_receipt import FEATURE,requirement,validate_receipt
 from platform_backend.modules.network.egress_repository import EgressRepository
 from platform_backend.modules.network.egress_service import InternetEgressService
 from platform_backend.modules.projects.repository import ProjectRepository
@@ -46,6 +47,9 @@ def apply_node(store, job, *, service=None, client_factory=None, timeout=120, pa
         capabilities = send("GET", "/v1/data/capabilities")
         if capabilities.get("version") != 1 or "internet-wg-v1" not in capabilities.get("features", ()):
             raise DomainError("unavailable", "Enroll/upgrade the node: typed internet-wg-v1 capability is required")
+        ingress=requirement(envelope)
+        if ingress is not None and FEATURE not in capabilities.get('features',()):
+            raise DomainError('unavailable','Upgrade the node: gateway DNS capability is required')
         try:
             status = send("GET", "/v1/data/tasks/"+identity)
         except Exception as exc:
@@ -68,6 +72,12 @@ def apply_node(store, job, *, service=None, client_factory=None, timeout=120, pa
                 or receipt.validUntil > envelope["controllerView"]["issuedAt"]
                     + envelope["controllerView"]["configuration"]["deviceLeaseSeconds"]+1):
             raise DomainError("unavailable", "Node receipt does not match dispatched policy")
+        needed=ingress is not None and receipt.peers>0
+        if needed:
+            validate_receipt(receipt.gatewayDNS,node=request.nodeId,generation=request.generation,revision=request.revision,
+                sequence=request.sequence,interface=ingress['interface'],request=envelope,now=service.clock(),
+                bound_sockets=2*len(ingress['serverAddresses']))
+        elif receipt.gatewayDNS is not None:raise DomainError('unavailable','Unexpected gateway DNS proof')
         return {"receipt": receipt.model_dump(mode="json")}
     except httpx.TransportError:
         # A POST outcome can be unknown. Existing task ID/envelope are preserved.

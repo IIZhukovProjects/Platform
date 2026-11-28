@@ -45,3 +45,10 @@ try:DirectProfile(id='unsafe',networks=['8.0.0.0/6'])
 except ValueError:pass
 else:raise AssertionError('Direct profile accepted a CIDR containing private space')
 print('WG direct-profile schema and suffix/public-CIDR validation verified offline')
+
+from platform_backend.modules.network.egress_contracts import NodeApplyReceipt,NodeObservation
+from platform_backend.modules.network.dns_receipt import FEATURE
+from platform_backend.modules.network.dns_readiness import confirm
+assert 'gatewayDNS' in NodeApplyReceipt.model_fields and 'gatewayDNSOperationId' in NodeObservation.model_fields
+assert FEATURE=='internet-wg-dns-v1' and callable(confirm)
+print('Typed gateway DNS receipt, capability and durable-operation readiness modules verified offline')

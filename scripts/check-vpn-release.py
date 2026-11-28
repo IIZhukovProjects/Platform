@@ -15,7 +15,8 @@ parser.add_argument('--wheels',type=Path,required=True)
 args=parser.parse_args();root=args.installed.resolve();sys.path.insert(0,str(root))
 source=Path(__file__).resolve().parents[1]
 expected=tomllib.loads((source/'agent/pyproject.toml').read_text())['project']['version']
-modules=['agent.src.modules.internet','agent.src.modules.transport_metrics','agent.src.modules.wg_metrics',
+modules=['agent.src.modules.dns_receipt','platform_backend.modules.network.dns_receipt',
+ 'platform_backend.modules.network.dns_readiness','platform_vps_worker.internet_nodes','agent.src.modules.internet','agent.src.modules.transport_metrics','agent.src.modules.wg_metrics',
  'platform_backend.api.common.route_matching','platform_backend.api.common.security',
  'platform_backend.api.network.egress','platform_backend.modules.network.metric_history',
  'platform_backend.modules.network.wg_direct_policy','platform_backend.modules.network.egress_contracts',

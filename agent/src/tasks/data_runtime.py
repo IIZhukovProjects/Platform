@@ -639,11 +639,12 @@ def install_data_routes(app, auth, settings):
 
     @router.get("/capabilities")
     def capabilities():
-        from ..modules.internet import available as internet_available,control_available,transport_available,relay_available,forward_available
+        from ..modules.internet import available as internet_available,control_available,transport_available,relay_available,forward_available,dns_available
         return {
             "version": 1,
             "features": [
                 *(["internet-wg-v1"] if internet_available() else []),
+                *(["internet-wg-dns-v1"] if dns_available() else []),
                 *(["internet-control-v1"] if control_available() else []),
                 *(["internet-transport-v1"] if transport_available() else []),
                 *(["internet-relay-v1"] if relay_available() else []),
