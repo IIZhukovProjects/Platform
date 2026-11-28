@@ -6,6 +6,8 @@ from tempfile import TemporaryDirectory
 from cryptography.fernet import Fernet
 from sqlalchemy import select
 from platform_backend.app import create_app
+from fastapi.testclient import TestClient
+from platform_backend.api.common.route_matching import match_route
 from platform_backend.modules.vps.repository import Store
 from platform_backend.modules.vps.models import AGENT_VERSION
 from platform_backend.api.vps.requests import AgentAction
@@ -18,14 +20,19 @@ with TemporaryDirectory() as directory:
     root=Path(directory);store=Store('sqlite:///'+str(root/'platform.sqlite'),Fernet.generate_key(),root)
     try:
         app=create_app(store,'isolated-release-smoke-control')
-        paths={route.path for route in app.routes}
         for path in ('/api/v1/network/internet/application/configuration','/api/v1/network/internet/application/metrics',
                      '/api/v1/network/internet/controller/transports','/api/v1/network/internet/controller/relays',
                      '/api/v1/network/internet/controller/wg-forwards','/api/v1/vps/{id}/enrollment'):
-            assert path in paths,path
+            scope=dict(type='http',method='GET',path=path.replace('{id}','isolated'),root_path='',headers=[])
+            resolved=match_route(app.routes,scope)
+            assert resolved is not None and resolved[0]==path,path
+        with TestClient(app,client=('127.0.0.1',50000)) as client:
+            url='/api/v1/network/internet/configuration'
+            assert client.get(url).status_code==401
+            assert client.get(url,headers={'Authorization':'Bearer isolated-release-smoke-control'}).status_code==200
         with store.engine.connect() as connection:
             assert max(connection.execute(select(versions.c.version)).scalars())==38
-        print('API image factory: schema 38, VPN routes and agent/default version 0.2.5 verified offline')
+        print('API image factory: schema 38, VPN route resolution/authentication and agent/default version 0.2.5 verified offline')
     finally:store.engine.dispose()
 
 from platform_backend.modules.network.egress_contracts import InternetConfiguration

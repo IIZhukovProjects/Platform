@@ -1,0 +1,54 @@
+{
+  "observedAt": "2026-11-28T12:12:38.154097+00:00",
+  "status": "source-and-installed-wheel-linux-http-auth-tested-not-deployed",
+  "baseCommit": "507948f",
+  "localApiChecks": {
+    "passed": 196,
+    "skipped": 2,
+    "seconds": 54.44,
+    "fastapi": "0.138.1",
+    "log": "/private/tmp/platform-vpn-route-security-api-final.log"
+  },
+  "actualLinuxApiChecks": {
+    "passed": 194,
+    "skipped": 4,
+    "seconds": 53.09,
+    "fastapi": "0.165.0",
+    "log": "/private/tmp/platform-vpn-route-security-linux-final.log"
+  },
+  "installedApiImage": {
+    "tag": "platform-vpn-route-security-api-tests:local",
+    "offlineSmokePassed": true,
+    "sourceBytesVerified": true,
+    "log": "/private/tmp/platform-vpn-route-security-api-smoke.log"
+  },
+  "installedWheelChecks": {
+    "wheels": 4,
+    "criticalModules": 16,
+    "agentVersion": "0.2.5",
+    "log": "/private/tmp/platform-vpn-route-security-wheel-check.log"
+  },
+  "databaseSchema": 38,
+  "productionChanged": false,
+  "publicRepositoryPublished": false,
+  "verified": [
+    "real admin and control session200; anonymous401 and nonadmin403 on internet config",
+    "nested included-router prefixes and converted parameters",
+    "custom APIRoute.matches behavior and HTTP method precedence",
+    "unknown FULL match fails closed",
+    "offline API image actual route/auth smoke",
+    "exact installed wheel module bytes and consistent agent0.2.5"
+  ],
+  "remaining": [
+    "production installation image and full fleet release check",
+    "Platform repository publication decision and live API rollout",
+    "live workload/agent canaries and complete VPN parity"
+  ],
+  "sourceSha256": {
+    "backend/api/common/security.py": "0511a8f7fdda1d00f175768fa6856b6607117746e836221a7541c1597e6d6dc3",
+    "backend/api/common/route_matching.py": "78599c51d4c4bf84af1c41e8b50bc984564a8c0aa97a9cbdb3a23dc4432711ae",
+    "backend/api/tests/test_route_security.py": "26063b8e439f9795fdd19ac4fd90971bf0ade4177b16f04ef8433850af67af7a",
+    "scripts/check-vpn-release.py": "cc5f8ecc5f0eee34dda8330e1f5b9509e050899d21f6c6186a996ff60857630c",
+    "scripts/check-vpn-api-image.py": "b46e491564b9eaf81890cbe0a24b1cebf596a35e6f8ce8c65acb34ded8123117"
+  }
+}

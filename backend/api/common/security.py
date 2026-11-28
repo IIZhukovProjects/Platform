@@ -16,7 +16,7 @@ from platform_backend.common.errors import DomainError
 from platform_backend.modules.identity.service import Principal
 from platform_backend.modules.vps import repository as vps
 from starlette.concurrency import run_in_threadpool
-from starlette.routing import Match
+from .route_matching import match_route
 
 PUBLIC = {("POST", "/api/v1/auth/login"), ("POST", "/api/v1/auth/invitations/accept")}
 POLICIES = {
@@ -288,12 +288,9 @@ def install_security(app, identity, store, settings, control_token):
             return await call_next(request)
         route_path = "unmatched"
         parameters = {}
-        for route in app.routes:
-            match, child = route.matches(request.scope)
-            if match is Match.FULL:
-                route_path = route.path
-                parameters = child.get("path_params", {})
-                break
+        resolved = match_route(app.routes, request.scope)
+        if resolved is not None:
+            route_path, parameters = resolved
         if request.method == "GET" and route_path == RUNTIME_PATH:
             # The runtime handler authenticates a dedicated credential on every poll.
             # Successful polls do not create user-session audit rows.
