@@ -260,3 +260,28 @@ def test_controller_metadata_http_needs_no_signing_key_reveal(system,monkeypatch
         assert response.status_code==200,response.text
         assert response.json()['verificationKeys']=={} and response.json()['configuration']['topology']
         assert response.headers['Cache-Control']=='no-store' and 'PRIVATE KEY' not in response.text
+
+
+
+def test_queued_relay_probe_gets_thirty_seconds_of_actual_evidence(system):
+    service,a,w=setup(system);clock=[time.time()];service.clock=lambda:clock[0]
+    value=service.issue(w,'ru1','proxy',None,0,'delayed-config');native=Native(service);run(system,service,value,native)
+    probe=service.probe(w,value['id'],'delayed-probe');start=clock[0]
+    assert probe['probe']['expiresAt']==pytest.approx(start+120)
+    clock[0]+=45;run(system,service,probe,native,probe=True)
+    assert service.get(w,value['id'])['healthyUntil']==pytest.approx(clock[0]+30)
+    clock[0]+=31
+    assert service.get(w,value['id'])['healthyUntil'] is None
+    with pytest.raises(DomainError,match='stale'):run(system,service,probe,native,probe=True)
+    clock[0]=start+120
+    with pytest.raises(DomainError,match='expired'):run(system,service,probe,native,probe=True)
+
+
+
+def test_relay_probe_execution_window_is_clipped_by_its_grant(system):
+    service,a,w=setup(system);clock=[time.time()];service.clock=lambda:clock[0]
+    value=service.issue(w,'ru1','proxy',None,0,'short-config',ttl=60);native=Native(service);run(system,service,value,native)
+    probe=service.probe(w,value['id'],'short-probe')
+    assert probe['probe']['expiresAt']==value['expiresAt']
+    clock[0]+=45;run(system,service,probe,native,probe=True)
+    assert service.get(w,value['id'])['healthyUntil']==value['expiresAt']

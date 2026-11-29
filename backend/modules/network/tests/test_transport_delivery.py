@@ -125,7 +125,8 @@ def test_health_needs_both_current_receipts_and_cannot_be_extended_by_retry(syst
     clock[0]+=10;dispatch_transport(system.store,second,service=service,client_factory=native.factory)
     assert service.get(CONTROL,issued['id'])['healthyUntil']==before
     clock[0]+=21;assert service.get(CONTROL,issued['id'])['healthyUntil'] is None
-    with pytest.raises(DomainError,match='expired'):service.authorize_job(first)
+    service.authorize_job(first) # Execution window remains open; old evidence is stale.
+    with pytest.raises(DomainError,match='stale'):dispatch_transport(system.store,first,service=service,client_factory=native.factory)
     # A fresh round has new immutable task IDs even with a fixed test clock.
     round2=service.probe(CONTROL,issued['id'],'probe-two');round3=service.probe(CONTROL,issued['id'],'probe-three')
     assert round2['probe']['id']!=round3['probe']['id']
@@ -414,3 +415,29 @@ def test_periodic_probe_keeps_original_proof_until_expiry_but_new_failure_denies
     with system.store.engine.begin() as connection:
         connection.execute(update(repository.jobs).where(repository.jobs.c.id==jobs(system,fourth,True)[0]['id']).values(status='failed'))
     assert service.get(CONTROL,one['id'])['healthyUntil'] is None
+
+
+
+def test_queue_delay_does_not_consume_fresh_measurement_lifetime(system):
+    clock=[time.time()];service,a=setup(system,clock);value=service.issue(CONTROL,a['id'],1,0,'queued-config');native=Native(service)
+    apply_all(system,service,value,native)
+    probe=service.probe(CONTROL,value['id'],'queued-probe');start=clock[0]
+    assert probe['probe']['expiresAt']==pytest.approx(start+120)
+    clock[0]+=45
+    apply_all(system,service,probe,native,True)
+    assert service.get(CONTROL,value['id'])['healthyUntil']==pytest.approx(clock[0]+30)
+    clock[0]+=31
+    assert service.get(CONTROL,value['id'])['healthyUntil'] is None
+    with pytest.raises(DomainError,match='stale'):apply_all(system,service,probe,native,True)
+    clock[0]=start+120
+    with pytest.raises(DomainError,match='expired'):service.authorize_job(jobs(system,probe,True)[0])
+
+
+
+def test_probe_execution_window_cannot_outlive_transport_permission(system):
+    clock=[time.time()];service,a=setup(system,clock);value=service.issue(CONTROL,a['id'],1,0,'short-config',ttl=60);native=Native(service)
+    apply_all(system,service,value,native)
+    probe=service.probe(CONTROL,value['id'],'short-probe')
+    assert probe['probe']['expiresAt']==value['expiresAt']
+    clock[0]+=45;apply_all(system,service,probe,native,True)
+    assert service.get(CONTROL,value['id'])['healthyUntil']==value['expiresAt']

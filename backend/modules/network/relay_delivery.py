@@ -21,6 +21,9 @@ from .transport_controller import current_scope,validate_scope
 
 KIND='internet.relay.dispatch'
 HEALTH_SECONDS=30
+# Queue/execution time is not measurement age. A receipt still expires 30s
+# after checkedAt and must pass every current authority/fencing check.
+PROBE_DEADLINE_SECONDS=120
 intents=Table('internet_relay_deliveries',metadata,
     Column('id',String,primary_key=True),Column('component_id',String,nullable=False),Column('node_id',String,nullable=False),
     Column('generation',Integer,nullable=False),Column('sequence',BigInteger,nullable=False),Column('operation',String,nullable=False),
@@ -294,7 +297,7 @@ class RelayDelivery:
             if not old:
                 sequence=c.scalar(select(probes.c.sequence).where(probes.c.delivery_id==ident).order_by(probes.c.sequence.desc()).limit(1)) or 0
                 now=float(self.clock());probe=dict(sequence=sequence+1,id=repository.identifier('rprobe'),delivery_id=ident,issued_at=now,
-                    expires_at=min(now+HEALTH_SECONDS,public_plan(row).grant['expiresAt']),job_id='',ack='{}',idempotency=idem)
+                    expires_at=min(now+PROBE_DEADLINE_SECONDS,public_plan(row).grant['expiresAt']),job_id='',ack='{}',idempotency=idem)
                 probe['job_id']=self.enqueue(c,scope,row,probe['id']);c.execute(insert(probes).values(**probe))
             return self.view(c,row)
 

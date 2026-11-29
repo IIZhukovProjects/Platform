@@ -45,3 +45,9 @@ can progress together, so paired VPN health requests no longer wait behind an
 unrelated node's configuration. Observation, backup and Internet-reconcile lanes
 retain their separate existing consumers. Endpoint resolution remains shared
 through its existing lock; each control consumer has a distinct lease owner.
+
+
+Internet transport/relay health probes have a bounded 120-second scheduling and
+execution window, clipped to their existing grant. Readiness still requires
+actual native measurements no older than 30 seconds. Queue delay cannot count
+as measurement age, and a delayed receipt never renews authority or freshness.

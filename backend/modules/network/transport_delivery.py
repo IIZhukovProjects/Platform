@@ -22,6 +22,9 @@ from .transport_credentials import TransportCredentials,SYSTEM,canonical,deliver
 
 KIND='internet.transport.dispatch'
 HEALTH_SECONDS=30
+# Queue/execution time is not measurement age. A receipt still expires 30s
+# after checkedAt and must pass every current authority/fencing check.
+PROBE_DEADLINE_SECONDS=120
 batches=Table('internet_transport_batches',metadata,
     Column('id',String,primary_key=True),Column('credential_id',String,unique=True,nullable=False),
     Column('operation',String,nullable=False),Column('operations',Text,nullable=False),
@@ -245,7 +248,7 @@ class TransportDelivery:
             now=self.clock();ident=repository.identifier('tprobe')
             operations=self.enqueue(connection,actor,batch,'inspect',(intent['exitVpsId'],intent['gatewayVpsId']),ident,controller=controller)
             connection.execute(insert(probes).values(id=ident,batch_id=batch,sequence=previous+1,issued_at=now,
-                expires_at=min(now+HEALTH_SECONDS,intent['expiresAt']),operations=canonical(operations),acks='{}',idempotency=idem))
+                expires_at=min(now+PROBE_DEADLINE_SECONDS,intent['expiresAt']),operations=canonical(operations),acks='{}',idempotency=idem))
             return self.view(connection,row)
 
     def healthy_until(self,connection,row,probe):
