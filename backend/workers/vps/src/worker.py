@@ -256,16 +256,28 @@ def main():
     journal_worker = threading.Thread(target=journal_jobs, daemon=True)
     journal_worker.start()
     observer.start()
-    try:
+    def controls(index):
+        identity = owner if index == 0 else owner + "_control_" + str(index)
         while not stop.is_set():
             try:
-                if not once(store, owner, lane="control", resolver=resolver):
+                # Store.claim atomically excludes another active control job
+                # on the same VPS; independent nodes may make progress together.
+                if not once(store, identity, lane="control", resolver=resolver):
                     stop.wait(store.config.worker_poll_seconds)
             except Exception as exc:
                 print("Control worker error: " + type(exc).__name__, flush=True)
                 stop.wait(2)
+
+    control_threads = [threading.Thread(target=controls, args=(index,), daemon=True)
+        for index in range(1, store.config.control_workers)]
+    for thread in control_threads:
+        thread.start()
+    try:
+        controls(0)
     finally:
         stop.set()
+        for thread in control_threads:
+            thread.join(timeout=5)
         observer.join(timeout=5)
         journal_worker.join(timeout=5)
         internet_worker.join(timeout=5)

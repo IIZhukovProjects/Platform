@@ -37,3 +37,11 @@ Projects содержит Application, Service, Environment, Project; delivery �
 рефакторинга. Приложение, сборки и тесты на этом этапе не запускались.
 
 План оставшегося разделения control: [control-refactoring.md](../docs/control-refactoring.md).
+
+VPS control operations use four consumers by default (`PLATFORM_CONTROL_WORKERS`,
+1–16; set 1 for the previous serial mode). The repository's atomic per-host lease
+still permits only one mutating control operation on a VPS. Independent hosts
+can progress together, so paired VPN health requests no longer wait behind an
+unrelated node's configuration. Observation, backup and Internet-reconcile lanes
+retain their separate existing consumers. Endpoint resolution remains shared
+through its existing lock; each control consumer has a distinct lease owner.
