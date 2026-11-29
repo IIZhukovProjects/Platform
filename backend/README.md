@@ -51,3 +51,9 @@ Internet transport/relay health probes have a bounded 120-second scheduling and
 execution window, clipped to their existing grant. Readiness still requires
 actual native measurements no older than 30 seconds. Queue delay cannot count
 as measurement age, and a delayed receipt never renews authority or freshness.
+
+Typed transport/relay inspect jobs may share a VPS with at most one other
+inspect job. Mutations, upgrades, commands and backups remain exclusive against
+all such jobs. New inspections wait behind an older eligible queued mutation,
+so health polling cannot starve configuration changes. Claims retain the same
+atomic queue lock, lease/fence and global network-mutation barrier.

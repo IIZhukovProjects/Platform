@@ -23,6 +23,10 @@ from sqlalchemy import (
     Float,
     Integer,
     Index,
+    and_,
+    or_,
+    func,
+    cast,
     select,
     update,
     insert,
@@ -78,6 +82,25 @@ settings = Table(
 
 def identifier(prefix):
     return prefix + "_" + uuid4().hex
+
+
+def read_only_probe(table, dialect):
+    """Only typed inspect jobs can share a host; all other commands stay exclusive.
+
+    A non-null probeId makes transport/relay authorization select an immutable
+    inspect grant or reject the job before I/O. It can never select configure.
+    """
+    if dialect == "postgresql":
+        from sqlalchemy.dialects.postgresql import JSONB
+        reference = cast(table.c.input, JSONB)["probeId"].astext
+    else:
+        reference = func.json_extract(table.c.input, "$.probeId")
+    return func.coalesce(or_(
+        and_(table.c.kind == "internet.transport.dispatch", func.length(reference) == 39,
+             reference.startswith("tprobe_", autoescape=True)),
+        and_(table.c.kind == "internet.relay.dispatch", func.length(reference) == 39,
+             reference.startswith("rprobe_", autoescape=True)),
+    ), False)
 
 
 class Store:
@@ -328,7 +351,30 @@ class Store:
                         active, jobs.c.kind != "vps.observe", jobs.c.kind != "internet.reconcile"
                     )
                 )
-                query = query.where(jobs.c.host_id.not_in(busy_hosts))
+                if lane == "control":
+                    # Native actions still serialize under their existing root
+                    # locks. Two read-only probes may overlap their DB/network
+                    # waits; no mutation may overlap either probe or mutation.
+                    busy = jobs.alias("busy_control")
+                    busy_active = and_(busy.c.status == "running", busy.c.lease_until >= now,
+                        busy.c.kind.not_in(("vps.observe", "internet.reconcile")))
+                    probe = read_only_probe(jobs, self.engine.dialect.name)
+                    busy_probe = read_only_probe(busy, self.engine.dialect.name)
+                    mutations = select(busy.c.host_id).where(busy_active, ~busy_probe)
+                    full = select(busy.c.host_id).where(busy_active, busy_probe).group_by(
+                        busy.c.host_id).having(func.count() >= 2)
+                    waiting = jobs.alias("waiting_mutation")
+                    older_mutation = select(waiting.c.id).where(
+                        waiting.c.host_id == jobs.c.host_id,
+                        waiting.c.status.in_(("queued", "running")), waiting.c.lease_until < now,
+                        waiting.c.created_at <= jobs.c.created_at,
+                        waiting.c.kind.not_in(("vps.observe", "internet.reconcile")),
+                        ~read_only_probe(waiting, self.engine.dialect.name)).correlate(jobs).exists()
+                    query = query.where(or_(
+                        and_(probe, jobs.c.host_id.not_in(mutations), jobs.c.host_id.not_in(full), ~older_mutation),
+                        and_(~probe, jobs.c.host_id.not_in(busy_hosts))))
+                else:
+                    query = query.where(jobs.c.host_id.not_in(busy_hosts))
                 backup_kinds = (
                     "observability.journal-backup",
                     "observability.journal-restore",

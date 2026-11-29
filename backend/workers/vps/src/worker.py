@@ -260,8 +260,8 @@ def main():
         identity = owner if index == 0 else owner + "_control_" + str(index)
         while not stop.is_set():
             try:
-                # Store.claim atomically excludes another active control job
-                # on the same VPS; independent nodes may make progress together.
+                # Mutations retain per-host exclusion. Bounded read-only probes
+                # may overlap their network waits without starving older changes.
                 if not once(store, identity, lane="control", resolver=resolver):
                     stop.wait(store.config.worker_poll_seconds)
             except Exception as exc:
