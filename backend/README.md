@@ -78,3 +78,10 @@ bind only to that node's assigned mesh/transport address; hostname endpoints
 bind to its private mesh address. The default private endpoint therefore does
 not silently create a listener on the public SSH/transport address. Explicit
 public endpoints still require the existing pinned TLS and scoped admission.
+
+Typed transport/relay authorization checks use shared PostgreSQL advisory and
+`FOR SHARE` row locks while reading current authority without key delivery.
+Configuration changes, credential issuance, withdrawals and transactional ACKs
+keep the default exclusive locks. Shared readers therefore overlap, while a
+revocation must wait for their current snapshot and is checked again at the next
+network boundary. The connection-scoped read flag is restored on every exit.

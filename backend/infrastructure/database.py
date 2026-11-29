@@ -1,6 +1,7 @@
 """Shared database connection configuration; no VPS tables or repository methods."""
 
 import re
+from contextlib import contextmanager
 from pathlib import Path
 
 from opentelemetry.trace import get_current_span
@@ -63,3 +64,34 @@ def _instrument_engine(engine):
             context.execution_context.platform_trace = None
             exc = context.original_exception
             manager.__exit__(type(exc), exc, exc.__traceback__)
+
+
+_AUTHORITY_READ = "platform_authority_read"
+
+
+def authority_is_read(connection):
+    """Only explicitly scoped, non-mutating authorization may share locks."""
+    return connection.info.get(_AUTHORITY_READ) is True
+
+
+@contextmanager
+def authority_read_scope(connection, enabled=False):
+    # Connection.info survives pool checkout; restore even after an exception.
+    missing = object()
+    previous = connection.info.get(_AUTHORITY_READ, missing)
+    connection.info[_AUTHORITY_READ] = enabled is True
+    try:
+        yield
+    finally:
+        if previous is missing:
+            connection.info.pop(_AUTHORITY_READ, None)
+        else:
+            connection.info[_AUTHORITY_READ] = previous
+
+
+def authority_advisory_lock(connection, key):
+    if type(key) is not int or not 0 < key < 2**63:
+        raise ValueError("An exact positive advisory authority key is required")
+    if connection.dialect.name == "postgresql":
+        function = "pg_advisory_xact_lock_shared" if authority_is_read(connection) else "pg_advisory_xact_lock"
+        connection.exec_driver_sql("SELECT " + function + "(" + str(key) + ")")

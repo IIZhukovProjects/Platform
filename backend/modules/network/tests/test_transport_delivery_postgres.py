@@ -129,3 +129,47 @@ def test_postgres_discovery_real_health_and_final_token_identity_lock(tmp_path,m
         generator.close()
         with admin.begin() as connection:connection.exec_driver_sql('DROP SCHEMA '+schema+' CASCADE')
         admin.dispose()
+
+
+@pytest.mark.skipif(not os.environ.get('PLATFORM_TEST_POSTGRES_URL'),reason='Set PLATFORM_TEST_POSTGRES_URL')
+def test_postgres_paired_full_read_guards_overlap_and_linearize_workload_revoke(tmp_path,monkeypatch):
+    import threading
+    from concurrent.futures import TimeoutError
+    from platform_backend.modules.network.transport_controller import ControllerTransports
+    from platform_backend.modules.network.tests.test_transport_delivery import jobs
+    from platform_backend.infrastructure.database import authority_is_read
+    module=importlib.import_module('platform_backend.modules.network.tests.test_egress_discovery')
+    admin=create_engine(os.environ['PLATFORM_TEST_POSTGRES_URL']);schema='transport_read_test_'+uuid4().hex
+    with admin.begin() as connection:connection.exec_driver_sql('CREATE SCHEMA '+schema)
+    url=admin.url.update_query_dict({'options':'-csearch_path='+schema})
+    monkeypatch.setattr(module,'Store',lambda _url,key,state_dir:Store(url,key,state_dir))
+    generator=module.system.__wrapped__(tmp_path)
+    try:
+        system=next(generator);_,allocation=setup(system)
+        controller=ControllerTransports(system.service);workload,_=system.identity('ru1','svc-vpn')
+        issued=controller.issue(workload,allocation['id'],1,0,'shared-read',1,1)
+        pair=jobs(system,issued);service=controller.delivery;original=service.authorize
+        reached=threading.Barrier(3);release=threading.Event();revoking=threading.Event()
+        def fenced(connection,job,**kwargs):
+            value=original(connection,job,**kwargs)
+            if threading.current_thread().name.startswith('parallel-authority'):
+                assert authority_is_read(connection)
+                reached.wait(timeout=5);assert release.wait(5)
+            return value
+        monkeypatch.setattr(service,'authorize',fenced)
+        def revoke():revoking.set();system.workloads.repository.revoke(workload['id'])
+        with ThreadPoolExecutor(max_workers=2,thread_name_prefix='parallel-authority') as readers,ThreadPoolExecutor(max_workers=1) as writers:
+            pending=[readers.submit(service.authorize_job,job) for job in pair]
+            try:
+                reached.wait(timeout=5) # Both complete guards hold shared locks concurrently.
+                revoked=writers.submit(revoke);assert revoking.wait(5)
+                with pytest.raises(TimeoutError):revoked.result(timeout=.2)
+            finally:release.set()
+            assert all(p.result(timeout=5).command is None for p in pending)
+            revoked.result(timeout=5)
+        for job in pair:
+            with pytest.raises(DomainError):service.authorize_job(job)
+    finally:
+        generator.close()
+        with admin.begin() as connection:connection.exec_driver_sql('DROP SCHEMA '+schema+' CASCADE')
+        admin.dispose()

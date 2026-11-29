@@ -4,7 +4,7 @@ Relations remain protected across credential retirement; the ordinary secret
 catalog still owns storage, versioning and audit. No raw value is read here.
 """
 from sqlalchemy import inspect,select,or_,Table,Column,String,insert
-from platform_backend.infrastructure.database import metadata
+from platform_backend.infrastructure.database import metadata,authority_is_read,authority_advisory_lock
 
 internal_credentials=Table('platform_internal_credentials',metadata,
     Column('secret_id',String,primary_key=True),Column('purpose',String,nullable=False))
@@ -42,7 +42,8 @@ def credential(connection,identity,version,expected_purpose,*,reserve=False):
     """No raw read; linearize immutable purpose and current metadata with writes."""
     from platform_backend.common.errors import DomainError
     from .repository import SecretRecords
-    if connection.dialect.name=='postgresql':connection.exec_driver_sql('SELECT pg_advisory_xact_lock(721411)')
+    if reserve and authority_is_read(connection):raise ValueError('Cannot reserve credentials during read authorization')
+    authority_advisory_lock(connection,721411)
     secret=SecretRecords(connection).one(identity)
     if type(version) is not int or secret.status!='active' or secret.bindings or secret.currentVersion!=version:
         raise DomainError('conflict','Internal credential is archived, rebound or superseded')

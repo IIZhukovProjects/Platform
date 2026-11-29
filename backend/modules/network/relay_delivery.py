@@ -1,4 +1,5 @@
 """Controller-instance-owned relay outbox. Jobs contain immutable references only."""
+from platform_backend.infrastructure.database import authority_is_read
 from copy import deepcopy
 from dataclasses import dataclass,field
 import hashlib,json,math,time
@@ -84,7 +85,7 @@ class RelayDelivery:
 
     def scope(self,c,w):return current_scope(self.service,c,w)
     def row(self,c,ident):
-        value=c.execute(select(intents).where(intents.c.id==ident).with_for_update()).mappings().first()
+        value=c.execute(select(intents).where(intents.c.id==ident).with_for_update(read=authority_is_read(c))).mappings().first()
         if not value:raise DomainError('not_found','Relay delivery not found')
         return value
     def latest(self,c,component,generation=None):
@@ -97,8 +98,8 @@ class RelayDelivery:
         return scope
 
     def target(self,c,node):
-        host=c.execute(select(repository.hosts).where(repository.hosts.c.id==node).with_for_update()).mappings().first()
-        agent=c.execute(select(agents).where(agents.c.host_id==node).with_for_update()).mappings().first()
+        host=c.execute(select(repository.hosts).where(repository.hosts.c.id==node).with_for_update(read=authority_is_read(c))).mappings().first()
+        agent=c.execute(select(agents).where(agents.c.host_id==node).with_for_update(read=authority_is_read(c))).mappings().first()
         if (not host or host['status']!='ready' or not agent or agent['status']!='ready' or agent['desired_status']=='revoked'
                 or not agent['remote_identity'] or agent['observed_version']!=agent['desired_version']):
             raise DomainError('conflict','Relay target requires a confirmed current native agent')
@@ -122,8 +123,8 @@ class RelayDelivery:
         if revision!=view['revision'] or raw!=view['configuration']:raise DomainError('revision_mismatch','Relay configuration changed')
         # Lock inventory and subjects before deriving current authorization; final ACK
         # cannot cross a source detach or consumer revoke after this snapshot.
-        rows={r['id']:r for r in c.execute(select(repository.hosts).order_by(repository.hosts.c.id).with_for_update()).mappings()}
-        list(c.execute(select(workload_identities.c.id).order_by(workload_identities.c.id).with_for_update()))
+        rows={r['id']:r for r in c.execute(select(repository.hosts).order_by(repository.hosts.c.id).with_for_update(read=authority_is_read(c))).mappings()}
+        list(c.execute(select(workload_identities.c.id).order_by(workload_identities.c.id).with_for_update(read=authority_is_read(c))))
         nodes=[]
         for old in view['nodes']:
             host=rows.get(old['vpsId']);public=json.loads(host['public']) if host else {}
@@ -250,7 +251,7 @@ class RelayDelivery:
 
     def authorize(self,c,job,*,read_keys=False):
         if job['kind']!=KIND:raise DomainError('forbidden','Not a relay operation')
-        stored=c.execute(select(repository.jobs).where(repository.jobs.c.id==job['id']).with_for_update()).mappings().first()
+        stored=c.execute(select(repository.jobs).where(repository.jobs.c.id==job['id']).with_for_update(read=authority_is_read(c))).mappings().first()
         if not stored or any(stored[k]!=job.get(k) for k in ('kind','host_id','input','actor_user_id','actor_session_id')):
             raise DomainError('forbidden','Relay job differs from stored operation')
         body=json.loads(job['input'])
@@ -259,7 +260,7 @@ class RelayDelivery:
         if job['host_id']!=row['node_id']:raise DomainError('forbidden','Relay target differs from operation')
         plan=self.validate_plan(c,row);operation=row['operation'];probe=None
         if body['probeId'] is not None:
-            probe=c.execute(select(probes).where(probes.c.id==body['probeId'],probes.c.delivery_id==row['id']).with_for_update()).mappings().first()
+            probe=c.execute(select(probes).where(probes.c.id==body['probeId'],probes.c.delivery_id==row['id']).with_for_update(read=authority_is_read(c))).mappings().first()
             latest=c.scalar(select(probes.c.id).where(probes.c.delivery_id==row['id']).order_by(probes.c.sequence.desc()).limit(1))
             if not probe or probe['id']!=latest or probe['job_id']!=job['id'] or row['operation']!='configure' or self.clock()>=probe['expires_at']:
                 raise DomainError('conflict','Relay probe expired or was superseded')
@@ -273,7 +274,7 @@ class RelayDelivery:
         return AuthorizedRelay(operation,plan.grant,command),row,probe
     def authorize_job(self,job,*,read_keys=False):
         state.authorize_queued_command(self.store,job)
-        with transaction(self.store) as c:return self.authorize(c,job,read_keys=read_keys)[0]
+        with transaction(self.store,read_authority=read_keys is False) as c:return self.authorize(c,job,read_keys=read_keys)[0]
 
     def acknowledge(self,job,value):
         with transaction(self.store) as c:
@@ -316,7 +317,7 @@ class RelayDelivery:
         plan=public_plan(row)
         for probe in c.execute(select(probes).where(probes.c.delivery_id==row['id'],
                 probes.c.expires_at>self.clock()).order_by(probes.c.sequence.desc())).mappings():
-            status=c.scalar(select(repository.jobs.c.status).where(repository.jobs.c.id==probe['job_id']).with_for_update())
+            status=c.scalar(select(repository.jobs.c.status).where(repository.jobs.c.id==probe['job_id']).with_for_update(read=authority_is_read(c)))
             if status in ('failed','cancelled','outcome-unknown'):return None
             ack=json.loads(probe['ack'])
             if ack:
@@ -328,7 +329,7 @@ class RelayDelivery:
 
     def probe_pending(self,c,probe):
         if json.loads(probe['ack']):return False
-        status=c.scalar(select(repository.jobs.c.status).where(repository.jobs.c.id==probe['job_id']).with_for_update())
+        status=c.scalar(select(repository.jobs.c.status).where(repository.jobs.c.id==probe['job_id']).with_for_update(read=authority_is_read(c)))
         return status in ('queued','running','retrying','pending','cancel_requested')
 
     def current_origin_health(self,c,row):

@@ -3,6 +3,7 @@
 This prepares same-link endpoint envelopes. Root service delivery/acknowledgement
 is a separate integration step; credential preparation never claims readiness.
 """
+from platform_backend.infrastructure.database import authority_is_read,authority_advisory_lock
 import hashlib
 import json
 import secrets as random
@@ -103,7 +104,7 @@ class TransportCredentials:
             raise DomainError('conflict', 'Data transport allocation was withdrawn or superseded')
         nodes = sorted((allocation['gatewayVpsId'], allocation['exitVpsId']))
         locked = {row['id']: dict(row) for row in connection.execute(select(repository.hosts).where(
-            repository.hosts.c.id.in_(nodes)).order_by(repository.hosts.c.id).with_for_update()).mappings()}
+            repository.hosts.c.id.in_(nodes)).order_by(repository.hosts.c.id).with_for_update(read=authority_is_read(connection))).mappings()}
         hosts.update(locked)
         labels = {key: json.loads(host['public']).get('labels', {}) for key, host in hosts.items()}
         try:
@@ -111,7 +112,7 @@ class TransportCredentials:
         except ValueError:
             raise DomainError('conflict', 'Data transport assignments changed during preparation') from None
         states = {row['host_id']: row for row in connection.execute(select(agents).where(
-            agents.c.host_id.in_(nodes)).order_by(agents.c.host_id).with_for_update()).mappings()}
+            agents.c.host_id.in_(nodes)).order_by(agents.c.host_id).with_for_update(read=authority_is_read(connection))).mappings()}
         context = {}
         for node in nodes:
             host = hosts.get(node)
@@ -138,7 +139,7 @@ class TransportCredentials:
     def key(self, connection, reference, version, *, read=False):
         if connection.dialect.name=="postgresql":
             # Secret mutations use the same lock; a final ACK cannot cross key revocation.
-            connection.exec_driver_sql("SELECT pg_advisory_xact_lock(721411)")
+            authority_advisory_lock(connection,721411)
         secret = SecretRecords(connection).one(reference)
         if secret.status != 'active' or secret.bindings or secret.currentVersion != version:
             raise DomainError('conflict', 'Data transport credential is archived, rebound or superseded')
@@ -296,8 +297,8 @@ class TransportCredentials:
             return envelope
 
     def negative_context(self, connection, node):
-        host = connection.execute(select(repository.hosts).where(repository.hosts.c.id==node).with_for_update()).mappings().first()
-        state = connection.execute(select(agents).where(agents.c.host_id==node).with_for_update()).mappings().first()
+        host = connection.execute(select(repository.hosts).where(repository.hosts.c.id==node).with_for_update(read=authority_is_read(connection))).mappings().first()
+        state = connection.execute(select(agents).where(agents.c.host_id==node).with_for_update(read=authority_is_read(connection))).mappings().first()
         if not host or not state or not state['remote_identity']:
             raise DomainError('conflict','Native identity is unavailable for transport withdrawal')
         from platform_backend.modules.vps.control_delivery import numeric

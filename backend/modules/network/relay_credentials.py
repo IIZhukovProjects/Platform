@@ -1,4 +1,5 @@
 """Platform-only relay PKI. Public preparation is never a runtime readiness ACK."""
+from platform_backend.infrastructure.database import authority_is_read,authority_advisory_lock
 import ipaddress,json,re,time
 from contextlib import nullcontext
 from dataclasses import dataclass,field
@@ -56,14 +57,14 @@ class RelayTLSCredentials:
         actor.require('network.internet.manage');actor.require('vps.agent.manage');actor.require('vps.prepare')
 
     def current(self,connection,node,revision,generation):
-        if connection.dialect.name=='postgresql':connection.exec_driver_sql('SELECT pg_advisory_xact_lock(721430)')
+        if connection.dialect.name=='postgresql':authority_advisory_lock(connection,721430)
         current,raw=Records(connection).config()
         if type(revision) is not int or type(generation) is not int or current!=revision or not raw or raw['ownerGeneration']!=generation:
             raise DomainError('conflict','Exact current relay configuration required')
         config=InternetConfiguration.model_validate(raw)
         hosts={row['id']:dict(row) for row in connection.execute(select(repository.hosts)).mappings()}
-        host=connection.execute(select(repository.hosts).where(repository.hosts.c.id==node).with_for_update()).mappings().first()
-        state=connection.execute(select(agents).where(agents.c.host_id==node).with_for_update()).mappings().first()
+        host=connection.execute(select(repository.hosts).where(repository.hosts.c.id==node).with_for_update(read=authority_is_read(connection))).mappings().first()
+        state=connection.execute(select(agents).where(agents.c.host_id==node).with_for_update(read=authority_is_read(connection))).mappings().first()
         if (not host or host['status']!='ready' or not state or state['status']!='ready' or state['desired_status']=='revoked'
                 or not state['remote_identity'] or state['observed_version']!=state['desired_version']):
             raise DomainError('conflict','Relay TLS requires a confirmed current native agent')

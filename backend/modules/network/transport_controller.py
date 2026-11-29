@@ -1,4 +1,5 @@
 """Instance-bound transport delegation; apps never receive keys or operator tokens."""
+from platform_backend.infrastructure.database import authority_is_read
 import json
 from types import SimpleNamespace
 from sqlalchemy import select
@@ -30,10 +31,10 @@ def current_scope(service,connection,workload):
     records=Records(connection)
     # Row locks linearize final ACK with workload revocation and controller detach.
     identity=connection.execute(select(workload_identities).where(
-        workload_identities.c.id==workload['id']).with_for_update()).mappings().first()
+        workload_identities.c.id==workload['id']).with_for_update(read=authority_is_read(connection))).mappings().first()
     if not identity or identity['revoked']:raise DomainError('forbidden','A live controller workload is required')
     current,location=service._workload(records,workload)
-    host=connection.execute(select(hosts).where(hosts.c.id==location['host_id']).with_for_update()).mappings().first()
+    host=connection.execute(select(hosts).where(hosts.c.id==location['host_id']).with_for_update(read=authority_is_read(connection))).mappings().first()
     if not host or host['status']=='detached':raise DomainError('forbidden','Controller VPS is unavailable')
     revision,raw=records.config()
     if not raw:raise DomainError('unavailable','Internet configuration is not installed')

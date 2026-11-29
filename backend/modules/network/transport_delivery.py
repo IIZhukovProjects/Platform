@@ -3,6 +3,7 @@
 Jobs contain references only. Configure secrets are revealed just before native
 submission. This proves private transport, never HTTP policy or user WG readiness.
 """
+from platform_backend.infrastructure.database import authority_is_read
 from dataclasses import dataclass,field
 import hashlib
 import json
@@ -130,7 +131,7 @@ class TransportDelivery:
             return self.view(connection,row)
 
     def row(self,connection,ident):
-        row=connection.execute(select(batches).where(batches.c.id==ident).with_for_update()).mappings().first()
+        row=connection.execute(select(batches).where(batches.c.id==ident).with_for_update(read=authority_is_read(connection))).mappings().first()
         if not row:raise DomainError('not_found','Transport delivery not found')
         return dict(row)
 
@@ -161,11 +162,11 @@ class TransportDelivery:
 
     def authorize(self,connection,job,*,read_keys=False):
         if job['kind']!=KIND:raise DomainError('forbidden','Not a transport operation')
-        stored=connection.execute(select(repository.jobs).where(repository.jobs.c.id==job['id']).with_for_update()).mappings().first()
+        stored=connection.execute(select(repository.jobs).where(repository.jobs.c.id==job['id']).with_for_update(read=authority_is_read(connection))).mappings().first()
         if not stored or any(stored[key]!=job.get(key) for key in ('kind','host_id','input','actor_user_id','actor_session_id')):
             raise DomainError('forbidden','Transport operation identity differs from stored job')
-        target=connection.execute(select(repository.hosts).where(repository.hosts.c.id==job['host_id']).with_for_update()).mappings().first()
-        agent=connection.execute(select(agents).where(agents.c.host_id==job['host_id']).with_for_update()).mappings().first()
+        target=connection.execute(select(repository.hosts).where(repository.hosts.c.id==job['host_id']).with_for_update(read=authority_is_read(connection))).mappings().first()
+        agent=connection.execute(select(agents).where(agents.c.host_id==job['host_id']).with_for_update(read=authority_is_read(connection))).mappings().first()
         if not target or target['status']=='detached' or not agent or agent['status']=='revoked' or agent['desired_status']=='revoked':
             raise DomainError('forbidden','Native transport target is detached or revoked')
         body=json.loads(job['input'])
@@ -177,7 +178,7 @@ class TransportDelivery:
             raise DomainError('forbidden','Transport controller provenance differs from its batch')
         operations=json.loads(row['operations']);operation=row['operation']
         if body['probeId'] is not None:
-            probe=connection.execute(select(probes).where(probes.c.id==body['probeId'],probes.c.batch_id==row['id']).with_for_update()).mappings().first()
+            probe=connection.execute(select(probes).where(probes.c.id==body['probeId'],probes.c.batch_id==row['id']).with_for_update(read=authority_is_read(connection))).mappings().first()
             if (not probe or row['operation']!='configure' or self.clock()>=probe['expires_at']):
                 raise DomainError('conflict','Transport probe is expired or has another owner')
             latest=connection.scalar(select(probes.c.id).where(probes.c.batch_id==row['id']).order_by(probes.c.sequence.desc()).limit(1))
@@ -196,7 +197,7 @@ class TransportDelivery:
     def authorize_job(self,job,*,read_keys=False):
         # The shared guard is required even for direct worker invocation/tests.
         state.authorize_queued_command(self.store,job)
-        with transaction(self.store) as connection:
+        with transaction(self.store,read_authority=read_keys is False) as connection:
             return self.authorize(connection,job,read_keys=read_keys)[0]
 
     def acknowledge(self,job,receipt):
