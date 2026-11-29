@@ -260,8 +260,11 @@ class TransportDelivery:
         try:
             controller=self.batch_controller(connection,row)
             if controller is not None:self.check_controller(connection,controller)
+            # for_node validates both hosts/agents and all three credentials of
+            # this immutable pair. Only the public endpoint nodeId differs.
+            paired=self.authority(connection,row,intent['gatewayVpsId'])
             for operation in operations:
-                authority=self.authority(connection,row,operation['nodeId'])
+                authority={**paired,'nodeId':operation['nodeId']}
                 saved=acks.get(operation['operationId'])
                 if saved is None:return None
                 value=exact_receipt('inspect',authority,saved['receipt'],self.clock,probe=probe)

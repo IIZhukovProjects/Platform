@@ -115,7 +115,9 @@ class RelayDelivery:
         batch=c.execute(select(batches).where(batches.c.credential_id==latest['id'])).mappings().first() if latest else None
         if not batch or batch['operation']!='configure' or not self.transport.confirmed(c,batch):
             raise DomainError('conflict','Relay requires configured paired native transport')
-        for node in (allocation['gatewayVpsId'],allocation['exitVpsId']):self.transport.authority(c,batch,node)
+        # Public authority checks the complete configured pair, including the
+        # foreign host identity/credentials, regardless of requested endpoint.
+        self.transport.authority(c,batch,allocation['gatewayVpsId'])
         return context
 
     def refreshed_view(self,c,view):
