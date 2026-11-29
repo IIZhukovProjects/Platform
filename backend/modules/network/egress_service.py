@@ -4,6 +4,7 @@ import hashlib
 import json
 import ipaddress
 import time
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import jwt
@@ -141,6 +142,8 @@ class InternetEgressService:
         if configuration.controller and configuration.controller.vpsId not in self._labels():
             raise DomainError("not_found", "VPN controller VPS not found")
         for proxy in configuration.proxies:
+            if (urlsplit(proxy.url).port or 443)!=8443:
+                raise DomainError('invalid_input','Managed relay requires the assigned fixed port8443')
             actor.require('secret.reveal')
             self.verification_key(self.secrets.reveal(actor, proxy.signingSecretRef, proxy.signingSecretVersion)["value"])
         for ingress in configuration.ingresses:

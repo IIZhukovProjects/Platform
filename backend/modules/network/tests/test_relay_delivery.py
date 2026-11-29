@@ -320,3 +320,19 @@ def test_read_only_relay_inspection_retries_identical_task_without_private_read(
     receipt=dispatch_relay(system.store,job,service=service,client_factory=factory)['receipt']
     assert receipt['checkedAt']==start and len(attempts)==2 and len(posted)==1
     assert service.get(w,value['id'])['healthyUntil']==pytest.approx(start+30)
+
+
+def test_managed_proxy_plan_listener_and_tls_match_assigned_private_endpoint(system):
+    service,a,w=setup(system)
+    changed=deepcopy(system.config);address=system.store.host('ru1')['mesh_ip'];changed['proxies'][0]['url']='https://'+address+':8443'
+    system.service.configure(ADMIN,changed,1,'private-proxy-endpoint')
+    from platform_backend.modules.network.transport_delivery import TransportDelivery
+    data=TransportDelivery(system.store,system.service.secrets)
+    renewed=data.issue(CONTROL,a['id'],1,1,'private-proxy-data');apply_all(system,data,renewed,DataNative(data))
+    value=service.issue(w,'ru1','proxy',None,0,'private-proxy-plan');native=Native(service)
+    run(system,service,value,native)
+    command=json.loads(native.posts[0]['payload']);spec=command['configuration']['spec']
+    assert spec['listen']==[address] and spec['port']==8443
+    assert spec['tls']['serverName']==address
+    target=next(n for n in system.service.controller_configuration(w)['nodes'] if n['vpsId']=='ru1')
+    assert spec['listen']!=[target['transportHost']]

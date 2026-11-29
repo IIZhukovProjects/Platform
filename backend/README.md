@@ -71,3 +71,10 @@ actions still check the currently installed capability. Configure/withdraw keep
 capability discovery and read-before-replay, with private reads only for a new
 configure submission. This internal inspection protocol does not change the
 application HTTP client's prohibition on replaying accepted paid POST requests.
+
+Managed HTTP relay uses fixed port8443. Configuration rejects another port
+before committing a revision or creating PKI material. Numeric proxy endpoints
+bind only to that node's assigned mesh/transport address; hostname endpoints
+bind to its private mesh address. The default private endpoint therefore does
+not silently create a listener on the public SSH/transport address. Explicit
+public endpoints still require the existing pinned TLS and scoped admission.

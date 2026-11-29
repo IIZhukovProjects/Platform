@@ -7,6 +7,7 @@ Wire defaults/order are cross-checked against the independently installed node.
 from dataclasses import dataclass,field
 from copy import deepcopy
 import hashlib,ipaddress,json,math,re,time
+from urllib.parse import urlsplit
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes,serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -43,6 +44,25 @@ class PublicRelayPlan:
         return {'operation':'configure','grant':deepcopy(self.grant),'configuration':configuration}
 
 
+def assigned_proxy_listener(endpoint, node):
+    """Bind the configured node address; hostname endpoints default to its mesh."""
+    host=urlsplit(endpoint.url).hostname
+    try:address=ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            mesh=ipaddress.ip_address(node.meshAddress)
+            if not mesh.is_private or mesh.is_loopback or mesh.is_link_local or mesh.is_unspecified:raise ValueError
+            return str(mesh)
+        except ValueError:raise DomainError('conflict','Hostname proxy requires an assigned private management address') from None
+    assigned=set()
+    for value in (node.meshAddress,node.transportHost):
+        try:assigned.add(ipaddress.ip_address(value))
+        except ValueError:pass
+    if address not in assigned:
+        raise DomainError('conflict','Proxy endpoint is not an assigned address of its node')
+    return str(address)
+
+
 def project_relay(view,node,role,sequence,*,data_link_id=None,available_links=None,tls=None,expires_at=None,now=None):
     """Compile trusted Platform view, never an HTTP caller-supplied snapshot."""
     view=ControllerConfiguration.model_validate(view);config=view.configuration
@@ -74,8 +94,8 @@ def project_relay(view,node,role,sequence,*,data_link_id=None,available_links=No
         if node not in proxy_ids or data_link_id is not None:raise DomainError('conflict','Exact assigned proxy component required')
         links=[a for a in allocations if a.id in selected and a.gatewayVpsId==node]
         peers={node}
-        try:listen=[str(ipaddress.ip_address(target.transportHost))]
-        except ValueError:raise DomainError('conflict','Proxy requires an explicit numeric transport address') from None
+        endpoint=next(p for p in config.proxies if p.vpsId==node)
+        listen=[assigned_proxy_listener(endpoint,target)]
     else:
         link=allocated.get(data_link_id)
         if not link or link.id not in selected or link.exitVpsId!=node or link.gatewayVpsId not in proxy_ids or tls is not None:

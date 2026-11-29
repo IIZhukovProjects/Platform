@@ -271,6 +271,7 @@ def test_postgres_parallel_tls_prepare_and_archive_linearizes_with_private_read(
 @pytest.mark.parametrize('endpoint',['https://bad..vpn.test:8443','https://ru1.vpn.test:443'])
 def test_tls_rejects_invalid_name_or_unmanaged_port_before_ca_creation(system,endpoint):
     service=setup(system);changed=deepcopy(system.config);changed['proxies'][0]['url']=endpoint
-    system.service.configure(ADMIN,changed,1,'invalid-endpoint')
-    with pytest.raises(DomainError):service.prepare(ADMIN,'ru1',2,1)
+    with pytest.raises(DomainError):
+        system.service.configure(ADMIN,changed,1,'invalid-endpoint')
+        service.prepare(ADMIN,'ru1',2,1)
     with system.store.engine.connect() as c:assert c.scalar(select(func.count()).select_from(authorities))==0
