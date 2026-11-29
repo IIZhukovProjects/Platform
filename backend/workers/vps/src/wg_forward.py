@@ -5,7 +5,7 @@ import time
 import httpx
 from platform_backend.common.errors import DomainError
 from platform_backend.infrastructure.execution import checkpoint,ReceiptWaitExpired
-from platform_backend.infrastructure.vps.client import agent_authority_scope
+from platform_backend.infrastructure.vps.client import checked_agent_request
 from platform_backend.modules.network.wg_forward_delivery import service_for_store
 from platform_backend.modules.vps import service as state
 
@@ -14,16 +14,13 @@ def dispatch_forward(store,job,*,service=None,client_factory=None,timeout=180,pa
     service=service or service_for_store(store)
     def authorize():
         checkpoint()
-        state.authorize_queued_command(store,job)
         return service.authorize_job(job)
     first=authorize();authority=first.authority
     identity='iwgforward_'+hashlib.sha256(job['id'].encode()).hexdigest()[:48]
     instance='internet-wg-forward-'+hashlib.sha256(json.dumps([authority['nodeId'],authority['generation']],separators=(',',':')).encode()).hexdigest()[:48]
     client=client_factory(authority['nodeId']) if client_factory else state.agent_client(store,store.host(authority['nodeId']))
     def send(method,path,body=None):
-        authorize()
-        with agent_authority_scope(authorize):
-            return client.request(method,path,body) if body is not None else client.request(method,path)
+        return checked_agent_request(client,authorize,method,path,body)
     try:
         features=send('GET','/v1/data/capabilities')
         if features.get('version')!=1 or 'internet-wg-forward-v1' not in features.get('features',[]):
@@ -47,7 +44,7 @@ def dispatch_forward(store,job,*,service=None,client_factory=None,timeout=180,pa
             status=send('GET','/v1/data/tasks/'+identity)
         if status.get('status')=='outcome-unknown':raise ReceiptWaitExpired('WG forwarding task outcome requires inspection')
         if status.get('status')!='succeeded':raise DomainError('unavailable','Native WG forwarding action did not confirm')
-        authorize()
+        # acknowledge revalidates complete authority inside its write transaction.
         return service.acknowledge(job,status['result'])
     except httpx.TransportError:
         raise ReceiptWaitExpired('WG forwarding request outcome may be unknown; inspect the same durable task') from None

@@ -30,6 +30,12 @@ class Native:
                 if path.endswith('/capabilities'):
                     if parent.after:parent.after('capability')
                     return {'version':1,'features':['internet-relay-v1']}
+                if method=='POST' and (node,body['taskId']) in parent.tasks:
+                    prior=next(v for v in parent.posts if v['taskId']==body['taskId'])
+                    assert prior==body # Same durable task never executes twice.
+                    parent.posts.append(deepcopy(body))
+                    if parent.after:parent.after('receipt')
+                    return deepcopy(parent.tasks[node,body['taskId']])
                 if method=='POST':
                     parent.posts.append(deepcopy(body));command=json.loads(body['payload']);operation=command['operation']
                     receipt={**command['grant'],'status':{'configure':'configured','withdraw':'denied','inspect':'http-ready'}[operation]}
@@ -285,3 +291,32 @@ def test_relay_probe_execution_window_is_clipped_by_its_grant(system):
     assert probe['probe']['expiresAt']==value['expiresAt']
     clock[0]+=45;run(system,service,probe,native,probe=True)
     assert service.get(w,value['id'])['healthyUntil']==value['expiresAt']
+
+
+def test_read_only_relay_inspection_retries_identical_task_without_private_read(system,monkeypatch):
+    service,a,w=setup(system);clock=[time.time()];service.clock=lambda:clock[0]
+    value=service.issue(w,'ru1','proxy',None,0,'fast-config');native=Native(service);run(system,service,value,native)
+    probe=service.probe(w,value['id'],'fast-probe');start=clock[0];posted={};attempts=[]
+    def factory(node):
+        base=native.factory(node)
+        class IdempotentNative:
+            def request(self,method,path,body=None):
+                if method=='POST':
+                    assert json.loads(body['payload'])['operation']=='inspect'
+                    assert set(json.loads(body['payload']))=={'operation','grant'}
+                    key=(node,body['taskId']);attempts.append(key)
+                    if key in posted:
+                        assert posted[key]==body
+                        return deepcopy(native.tasks[key])
+                    posted[key]=deepcopy(body)
+                assert not path.endswith('/capabilities')
+                return base.request(method,path,body)
+            def close(self):base.close()
+        return IdempotentNative()
+    job=system.store.get_job(probe['probe']['operationId']);monkeypatch.setattr(service.secrets,'reveal',lambda *a,**kw:pytest.fail('Inspection read private material'))
+    native.unknown=True
+    with pytest.raises(ReceiptWaitExpired):dispatch_relay(system.store,job,service=service,client_factory=factory)
+    clock[0]+=10
+    receipt=dispatch_relay(system.store,job,service=service,client_factory=factory)['receipt']
+    assert receipt['checkedAt']==start and len(attempts)==2 and len(posted)==1
+    assert service.get(w,value['id'])['healthyUntil']==pytest.approx(start+30)

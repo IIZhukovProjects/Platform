@@ -57,3 +57,17 @@ inspect job. Mutations, upgrades, commands and backups remain exclusive against
 all such jobs. New inspections wait behind an older eligible queued mutation,
 so health polling cannot starve configuration changes. Claims retain the same
 atomic queue lock, lease/fence and global network-mutation barrier.
+
+Typed dispatch reuses the stock AgentClient authority checks immediately before
+and after each network request. Injected/overridden adapters receive equivalent
+explicit checks. The final ACK independently revalidates complete authority and
+worker fencing inside its database transaction; redundant checks outside these
+boundaries are unnecessary.
+
+Read-only transport/relay inspection submits its immutable native task directly.
+Native task-ID/digest deduplication returns an existing result after an ambiguous
+response and never reexecutes it or refreshes its measurement time. Native typed
+actions still check the currently installed capability. Configure/withdraw keep
+capability discovery and read-before-replay, with private reads only for a new
+configure submission. This internal inspection protocol does not change the
+application HTTP client's prohibition on replaying accepted paid POST requests.

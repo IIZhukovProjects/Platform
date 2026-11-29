@@ -18,7 +18,7 @@ from platform_backend.modules.secrets.repository import SecretRepository
 from platform_backend.modules.secrets.service import SecretService
 from platform_backend.infrastructure.secret_storage import EncryptedSecretStorage
 from platform_backend.modules.vps.service import agent_client
-from platform_backend.infrastructure.vps.client import agent_authority_scope
+from platform_backend.infrastructure.vps.client import checked_agent_request
 
 
 def service_for_store(store):
@@ -38,11 +38,7 @@ def apply_node(store, job, *, service=None, client_factory=None, timeout=120, pa
         action="internet-wg", payload=json.dumps(envelope, sort_keys=True, separators=(",", ":")))
     client = client_factory(request.nodeId) if client_factory else agent_client(store, store.host(request.nodeId))
     def send(method, path, body=None):
-        checkpoint()
-        # Recheck revocation/config before each new request, including submit.
-        service.authorize_node_job(job)
-        with agent_authority_scope(lambda:service.authorize_node_job(job)):
-            return client.request(method, path, body) if body is not None else client.request(method, path)
+        return checked_agent_request(client,lambda:service.authorize_node_job(job),method,path,body)
     try:
         capabilities = send("GET", "/v1/data/capabilities")
         if capabilities.get("version") != 1 or "internet-wg-v1" not in capabilities.get("features", ()):

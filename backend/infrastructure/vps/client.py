@@ -95,6 +95,23 @@ class AgentClient:
         self.client.close()
 
 
+# Keep the exact implementation, so an overridden/monkeypatched adapter cannot
+# accidentally inherit a promise that it performs the boundary guards itself.
+_BOUNDARY_GUARDED_REQUEST = AgentClient.request
+
+
+def checked_agent_request(client, check, method, path, body=None):
+    """One full scoped check per network boundary, including injected adapters."""
+    stock = getattr(client.request, "__func__", None) is _BOUNDARY_GUARDED_REQUEST
+    with agent_authority_scope(check):
+        if not stock:
+            before_agent_request()
+        result = client.request(method, path, body) if body is not None else client.request(method, path)
+        if not stock:
+            before_agent_request()
+        return result
+
+
 # Request-scoped adapter injection keeps simulated transports out of production state.
 from contextlib import contextmanager
 from contextvars import ContextVar

@@ -49,6 +49,12 @@ class Native:
                 if path.endswith('/capabilities'):
                     if parent.after:parent.after('capability',node)
                     return {'version':1,'features':['internet-transport-v1']}
+                if method=='POST' and (node,body['taskId']) in parent.tasks:
+                    prior=next(v for v in parent.posts if v['taskId']==body['taskId'])
+                    assert prior==body # Native DataRuntime checks the immutable digest.
+                    parent.posts.append(deepcopy(body))
+                    if parent.after:parent.after('receipt',node)
+                    return deepcopy(parent.tasks[node,body['taskId']])
                 if method=='POST':
                     parent.posts.append(deepcopy(body));command=json.loads(body['payload'])
                     authority=command.get('enrollment') or command['grant'];operation=command['operation']
@@ -441,3 +447,33 @@ def test_probe_execution_window_cannot_outlive_transport_permission(system):
     assert probe['probe']['expiresAt']==value['expiresAt']
     clock[0]+=45;apply_all(system,service,probe,native,True)
     assert service.get(CONTROL,value['id'])['healthyUntil']==value['expiresAt']
+
+
+def test_read_only_inspect_retry_uses_native_idempotency_and_never_renews_old_sample(system,monkeypatch):
+    clock=[time.time()];service,a=setup(system,clock);value=service.issue(CONTROL,a['id'],1,0,'fast-inspect-config');native=Native(service)
+    apply_all(system,service,value,native)
+    probe=service.probe(CONTROL,value['id'],'fast-inspect');job=jobs(system,probe,True)[0];start=clock[0];posted={};attempts=[]
+    def factory(node):
+        base=native.factory(node)
+        class IdempotentNative:
+            def request(self,method,path,body=None):
+                if method=='POST':
+                    assert set(json.loads(body['payload']))=={'operation','grant'}
+                    assert json.loads(body['payload'])['operation']=='inspect'
+                    key=(node,body['taskId']);attempts.append(key)
+                    if key in posted:
+                        assert posted[key]==body
+                        return deepcopy(native.tasks[key])
+                    posted[key]=deepcopy(body)
+                assert not path.endswith('/capabilities')
+                return base.request(method,path,body)
+            def close(self):base.close()
+        return IdempotentNative()
+    monkeypatch.setattr(service.secrets,'reveal',lambda *a,**kw:pytest.fail('Inspection read private material'))
+    native.unknown_post=True
+    with pytest.raises(ReceiptWaitExpired):dispatch_transport(system.store,job,service=service,client_factory=factory)
+    clock[0]+=10
+    receipt=dispatch_transport(system.store,job,service=service,client_factory=factory)['receipt']
+    assert receipt['checkedAt']==start and len(attempts)==2 and len(posted)==1
+    dispatch_transport(system.store,jobs(system,probe,True)[1],service=service,client_factory=factory)
+    assert service.get(CONTROL,value['id'])['healthyUntil']==pytest.approx(start+30)

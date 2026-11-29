@@ -181,3 +181,30 @@ def test_revocation_during_fallback_resolution_prevents_second_network_attempt(m
             with pytest.raises(PermissionError,match="revoked"):connection.request("POST","/v1/commands",{})
         assert len(calls)==1
     finally:connection.close()
+
+
+@pytest.mark.parametrize('kind',['stock','adapter','override'])
+@pytest.mark.parametrize('revoke_after_response',[False,True])
+def test_typed_request_has_one_scoped_check_before_and_after_for_each_client_kind(kind,revoke_after_response):
+    events=[];revoked=False
+    def check():
+        events.append('guard')
+        if revoked:raise PermissionError('revoked')
+    def response():
+        nonlocal revoked
+        events.append('http');revoked=revoke_after_response
+        return {'status':'ready'}
+    class Adapter:
+        def request(self,method,path,body=None):return response()
+        def close(self):pass
+    class Override(client.AgentClient):
+        def request(self,method,path,body=None):return response()
+    connection=Adapter() if kind=='adapter' else Override('http://10.77.0.1:1111','fixture') if kind=='override' else client.AgentClient('http://10.77.0.1:1111','fixture')
+    if kind=='stock':
+        connection.client.close();connection.client=httpx.Client(transport=httpx.MockTransport(lambda request:httpx.Response(200,json=response())))
+    try:
+        if revoke_after_response:
+            with pytest.raises(PermissionError,match='revoked'):client.checked_agent_request(connection,check,'GET','/v1/identity')
+        else:assert client.checked_agent_request(connection,check,'GET','/v1/identity')['status']=='ready'
+        assert events==['guard','http','guard']
+    finally:connection.close()
