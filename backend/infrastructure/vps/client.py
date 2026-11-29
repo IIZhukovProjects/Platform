@@ -49,12 +49,12 @@ class AgentClient:
         self.client = create_http_client(headers={"Authorization": "Bearer " + token})
 
     def request(self, method, path, data=None):
-        before_agent_request()
-
         def send():
-            before_agent_request()
             try:
                 if self.transport!="wireguard":
+                    # Resolution can open an SSH control hop, so it has its own
+                    # guard. Direct HTTP needs only its before/after guards.
+                    before_agent_request()
                     self.endpoint=resolve_agent_endpoint(self.url)
                     self.transport=agent_endpoint_mode(self.url)
                 before_agent_request()
@@ -62,6 +62,7 @@ class AgentClient:
             except (httpx.ConnectTimeout, httpx.ConnectError):
                 if not fallback_enabled(self.url) or self.transport != "wireguard":
                     raise
+                before_agent_request()
                 self.endpoint = resolve_agent_endpoint(self.url)
                 self.transport = agent_endpoint_mode(self.url)
                 before_agent_request()

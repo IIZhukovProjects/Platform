@@ -134,3 +134,50 @@ def test_backend_package_requires_its_bundled_agent_version():
     agent=tomllib.loads((root/'agent/pyproject.toml').read_text())['project']['version']
     dependencies=tomllib.loads((root/'backend/pyproject.toml').read_text())['project']['dependencies']
     assert 'platform-vps-agent=='+agent in dependencies
+
+
+@pytest.mark.parametrize("revoke_after_response", [False, True])
+def test_direct_request_guards_each_network_boundary_without_duplicate_db_checks(monkeypatch, revoke_after_response):
+    # A full scoped guard reads current DB authority. Duplicate checks before
+    # the same network boundary can consume a short health probe's whole TTL.
+    events=[];revoked=False
+    def authority():
+        events.append("guard")
+        if revoked:raise PermissionError("revoked")
+    def respond(request):
+        nonlocal revoked
+        events.append("http")
+        revoked=revoke_after_response
+        return httpx.Response(200,json={"status":"ready"})
+    connection=client.AgentClient("http://10.77.0.1:1111","fixture-token")
+    connection.client.close()
+    connection.client=httpx.Client(transport=httpx.MockTransport(respond))
+    try:
+        with client.agent_authority_scope(authority):
+            if revoke_after_response:
+                with pytest.raises(PermissionError,match="revoked"):connection.request("GET","/v1/identity")
+            else:assert connection.request("GET","/v1/identity")["status"]=="ready"
+        assert events==["guard","http","guard"]
+    finally:connection.close()
+
+
+def test_revocation_during_fallback_resolution_prevents_second_network_attempt(monkeypatch):
+    calls=[];revoked=False
+    def authority():
+        if revoked:raise PermissionError("revoked")
+    def respond(request):
+        calls.append(request)
+        raise httpx.ConnectError("unavailable",request=request)
+    def resolve(url):
+        nonlocal revoked
+        revoked=True
+        return "http://127.0.0.1:49001"
+    monkeypatch.setattr(client,"fallback_enabled",lambda _:True)
+    monkeypatch.setattr(client,"resolve_agent_endpoint",resolve)
+    connection=client.AgentClient("http://10.77.0.1:1111","fixture-token")
+    connection.client.close();connection.client=httpx.Client(transport=httpx.MockTransport(respond))
+    try:
+        with client.agent_authority_scope(authority):
+            with pytest.raises(PermissionError,match="revoked"):connection.request("POST","/v1/commands",{})
+        assert len(calls)==1
+    finally:connection.close()
