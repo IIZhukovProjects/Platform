@@ -101,7 +101,9 @@ class InternetEgressService:
 
     def get_configuration(self, actor):
         actor.require("network.internet.read")
-        with self.repository.transaction() as records:
+        # This view issues no permissions. Read committed metadata as one
+        # snapshot instead of queuing the admin UI behind grant mutations.
+        with self.repository.read_snapshot() as records:
             revision, payload = records.config()
             return {"revision": revision, "configuration": payload,
                     "observations": records.nodes()}

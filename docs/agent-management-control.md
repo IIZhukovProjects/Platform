@@ -28,3 +28,32 @@ no POST replay on receipt loss; revocation during resolution; unavailable or
 withdrawn routes; and unchanged behavior for nodes without a control assignment.
 Live verification with the direct management port blocked remains required before
 claiming independent ICMP management acceptance.
+
+
+## Operator configuration snapshots
+
+The operator GET of internet configuration previously acquired the same exclusive
+721430 advisory lock as grant mutations. Live observations on the restored994
+runtime found an eight-second configuration timeout while private/public ready
+checks succeeded. Database samples showed that GETs could queue behind a grant
+transaction and other exclusive waiters. This proves an independently failing
+readiness condition; the earlier generic rollout log did not identify every
+failed gate.
+
+Only this informational operator view now uses a database snapshot. PostgreSQL
+uses REPEATABLE READ and READ ONLY; SQLite explicitly starts a deferred read
+transaction. Configuration revision and observations are read together. A reader
+can return the last committed state while a writer is pending, then return the
+new state after commit. This view issues no token, grant, command or secret.
+Controller dispatch, revocation, CAS and grant mutation locks remain unchanged.
+
+The real PostgreSQL regression holds the writer lock and an uncommitted update
+while the operator GET must finish. It also checks coherent configuration and
+observation revisions across a concurrent commit, rejection of writes inside the
+snapshot, and that read-only settings do not leak into a later pooled writer.
+
+A separate live probe of the configured control resolver verified the foreign
+native identity through the assigned RU gateway with mode=icmp-control, without
+attempting direct foreign HTTP or foreign SSH. It used the real gateway pin,
+foreign bearer and identity checks. This is management-path evidence; it does
+not establish that default agent traffic or a user WG/HTTP route is healthy.

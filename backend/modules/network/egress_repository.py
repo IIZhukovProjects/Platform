@@ -186,6 +186,20 @@ class EgressRepository:
         self.engine = engine
 
     @contextmanager
+    def read_snapshot(self):
+        """Consistent operator metadata, without taking the grant writer lock."""
+        with self.engine.connect() as connection:
+            if self.engine.dialect.name == "postgresql":
+                connection = connection.execution_options(isolation_level="REPEATABLE READ")
+            with connection.begin():
+                if self.engine.dialect.name == "postgresql":
+                    connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+                elif self.engine.dialect.name == "sqlite":
+                    # sqlite3's legacy mode otherwise does not BEGIN on SELECT.
+                    connection.exec_driver_sql("BEGIN")
+                yield Records(connection)
+
+    @contextmanager
     def transaction(self):
         with self.engine.begin() as connection:
             if self.engine.dialect.name == "postgresql":
