@@ -2,6 +2,60 @@ import httpx
 import pytest
 from platform_backend.infrastructure.vps import client
 
+
+def test_assigned_control_precedes_first_mutation_and_never_replays_its_timeout(monkeypatch):
+    events = []
+    monkeypatch.setattr(client, 'assigned_control_enabled', lambda _: True)
+    monkeypatch.setattr(client, 'agent_endpoint_mode', lambda _: 'icmp-control')
+
+    def resolve(url):
+        events.append('resolve')
+        return 'http://127.0.0.1:49001'
+
+    def respond(request):
+        events.append('post')
+        assert str(request.url) == 'http://127.0.0.1:49001/v1/commands'
+        assert request.headers['Authorization'] == 'Bearer fixture-token'
+        assert request.read() == b'{"commandId":"immutable-command"}'
+        raise httpx.ReadTimeout('Accepted but receipt lost', request=request)
+
+    monkeypatch.setattr(client, 'resolve_agent_endpoint', resolve)
+    monkeypatch.setattr(client, 'invalidate_agent_endpoint', lambda _: pytest.fail('Do not replay POST'))
+    connection = client.AgentClient('http://10.77.0.7:1111', 'fixture-token')
+    connection.client.close()
+    connection.client = httpx.Client(transport=httpx.MockTransport(respond), headers={'Authorization': 'Bearer fixture-token'})
+    try:
+        with pytest.raises(httpx.ReadTimeout):
+            connection.request('POST', '/v1/commands', {'commandId': 'immutable-command'})
+        assert events == ['resolve', 'post']
+    finally:
+        connection.close()
+
+
+def test_revocation_during_assigned_control_resolution_blocks_first_payload(monkeypatch):
+    revoked = False
+    monkeypatch.setattr(client, 'assigned_control_enabled', lambda _: True)
+
+    def resolve(url):
+        nonlocal revoked
+        revoked = True
+        return 'http://127.0.0.1:49001'
+
+    def authority():
+        if revoked:
+            raise PermissionError('revoked')
+
+    monkeypatch.setattr(client, 'resolve_agent_endpoint', resolve)
+    connection = client.AgentClient('http://10.77.0.7:1111', 'fixture-token')
+    connection.client.close()
+    connection.client = httpx.Client(transport=httpx.MockTransport(lambda _: pytest.fail('No payload after revocation')))
+    try:
+        with client.agent_authority_scope(authority):
+            with pytest.raises(PermissionError, match='revoked'):
+                connection.request('POST', '/v1/commands', {'commandId': 'immutable-command'})
+    finally:
+        connection.close()
+
 def test_connect_failure_uses_enrolled_tcp_relay_and_marks_degraded(monkeypatch):
     calls = []
 

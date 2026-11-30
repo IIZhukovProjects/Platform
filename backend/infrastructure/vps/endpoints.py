@@ -21,6 +21,11 @@ class AgentEndpointResolver:
     def allows(self,url=None):
         return bool(self.enabled or url and self.control_lookup and self.control_lookup.configured(url))
 
+    def prefers_control(self,url):
+        # An explicitly assigned management hop must not depend on a successful
+        # direct request (or wait for a failed POST) before it can be used.
+        return bool(self.control_lookup and self.control_lookup.configured(url))
+
     def mode(self,url):
         parsed=urlsplit(url)
         return self._route_meta.get((parsed.hostname,parsed.port or 80),{}).get("mode","ssh-tunnel")
@@ -131,6 +136,11 @@ def resolver_scope(resolver):
 def fallback_enabled(url=None):
     resolver = _resolver.get()
     return resolver is not None and resolver.allows(url)
+
+
+def assigned_control_enabled(url):
+    resolver = _resolver.get()
+    return resolver is not None and resolver.prefers_control(url)
 
 
 def resolve_agent_endpoint(url):

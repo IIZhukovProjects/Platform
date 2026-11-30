@@ -85,7 +85,9 @@ def test_backend_control_uses_gateway_pin_and_native_probe_before_payload(system
         return object(),"pin"
     resolver=endpoints.AgentEndpointResolver(lambda url:pytest.fail("Foreign SSH must not be used"),enabled=False,connector=connect,control_lookup=provider)
     def respond(request):
-        if request.url.host!="127.0.0.1":raise httpx.ConnectError("direct WG unavailable",request=request)
+        # A direct listener could accept a POST and then lose its response.
+        # Use the assigned control route before sending any such request.
+        assert request.url.host=="127.0.0.1", "Assigned control must precede the first payload"
         events.append("payload")
         assert request.headers["Authorization"]=="Bearer "+TOKEN
         return httpx.Response(202,json={"status":"queued"})

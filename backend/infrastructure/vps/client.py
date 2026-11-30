@@ -4,6 +4,7 @@ import httpx
 from platform_backend.infrastructure.http import create_http_client
 from .endpoints import (
     fallback_enabled,
+    assigned_control_enabled,
     resolve_agent_endpoint,
     invalidate_agent_endpoint,
     agent_endpoint_mode,
@@ -51,7 +52,7 @@ class AgentClient:
     def request(self, method, path, data=None):
         def send():
             try:
-                if self.transport!="wireguard":
+                if self.transport!="wireguard" or assigned_control_enabled(self.url):
                     # Resolution can open an SSH control hop, so it has its own
                     # guard. Direct HTTP needs only its before/after guards.
                     before_agent_request()
