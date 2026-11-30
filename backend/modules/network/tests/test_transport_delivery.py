@@ -492,5 +492,53 @@ def test_batch_inventory_projects_only_its_own_job_statuses_and_original_issue_t
     assert value['issuedAt']==intent['issuedAt'] and value['expiresAt']==intent['expiresAt']
     by_id={o['operationId']:o for o in value['operations']}
     assert by_id[first]['operationStatus']==status and by_id[second]['operationStatus']=='queued'
-    assert all(set(o)=={'nodeId','operationId','operationStatus'} for o in value['operations'])
+    assert all(set(o)=={'nodeId','operationId','operationStatus','failureConfirmed'} for o in value['operations'])
+    assert all(o['failureConfirmed'] is False for o in value['operations'])
     assert 'payload' not in json.dumps(value) and 'PRIVATE KEY' not in json.dumps(value)
+
+
+@pytest.mark.parametrize('status,code,kind,confirmed',[
+    ('needs_attention','INTERNET_TRANSPORT_NATIVE_FAILED',KIND,True),
+    ('failed','INTERNET_TRANSPORT_NATIVE_FAILED',KIND,True),
+    ('needs_attention','RECEIPT_WAIT_EXPIRED',KIND,False),
+    ('needs_attention','RuntimeError',KIND,False),
+    ('needs_attention',None,KIND,False),
+    ('queued','INTERNET_TRANSPORT_NATIVE_FAILED',KIND,False),
+    ('cancelled','INTERNET_TRANSPORT_NATIVE_FAILED',KIND,False),
+    ('succeeded','INTERNET_TRANSPORT_NATIVE_FAILED',KIND,False),
+    ('needs_attention','INTERNET_TRANSPORT_NATIVE_FAILED','other-kind',False),
+])
+def test_failure_evidence_requires_reserved_native_verdict_not_attention_status(system,status,code,kind,confirmed):
+    service,a=setup(system);issued=service.issue(CONTROL,a['id'],1,0,'failure-evidence')
+    first=issued['operations'][0]['operationId']
+    with system.store.engine.begin() as c:
+        c.execute(update(repository.jobs).where(repository.jobs.c.id==first).values(status=status,error=code,kind=kind))
+    value=service.get(CONTROL,issued['id'])
+    public=next(o for o in value['operations'] if o['operationId']==first)
+    assert public['failureConfirmed'] is confirmed
+    assert 'error' not in public and 'input' not in public
+
+
+@pytest.mark.parametrize('outcome',['failed','outcome-unknown','running','cancelled'])
+def test_dispatch_marks_only_explicit_failed_native_task_for_early_repair(system,outcome):
+    from platform_backend.infrastructure.data.agent import AgentTaskFailure
+    from platform_backend.modules.network.transport_delivery import NATIVE_FAILURE_CODE
+    service,a=setup(system);issued=service.issue(CONTROL,a['id'],1,0,'native-failure-proof')
+    native=Native(service);base=native.factory
+    def factory(node):
+        inner=base(node)
+        class Verdict:
+            def request(self,method,path,body=None):
+                value=inner.request(method,path,body)
+                if isinstance(value,dict) and 'taskId' in value:
+                    value={**value,'status':outcome,'result':{'privateKey':'never-reflect-native-error-input'}}
+                return value
+            def close(self):inner.close()
+        return Verdict()
+    error=AgentTaskFailure if outcome=='failed' else ReceiptWaitExpired if outcome in ('outcome-unknown','running') else DomainError
+    with pytest.raises(error) as captured:
+        dispatch_transport(system.store,jobs(system,issued)[0],service=service,client_factory=factory,timeout=0)
+    assert 'never-reflect-native-error-input' not in str(captured.value)
+    if outcome=='failed':assert captured.value.error_code==NATIVE_FAILURE_CODE
+    else:assert not isinstance(captured.value,AgentTaskFailure)
+    assert service.get(CONTROL,issued['id'])['confirmed'] is False

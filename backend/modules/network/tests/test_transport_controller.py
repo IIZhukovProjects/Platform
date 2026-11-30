@@ -113,6 +113,13 @@ def test_real_api_uses_workload_auth_rejects_control_token_and_does_not_export_k
         current=next(item['delivery'] for item in inventory.json()['links'] if item['allocation']['id']==a['id'])
         assert current['issuedAt']==one['issuedAt']
         assert {o['operationId']:o['operationStatus'] for o in current['operations']}[failed]=='needs_attention'
+        assert all(o['failureConfirmed'] is False for o in current['operations'])
+        from platform_backend.modules.network.transport_delivery import NATIVE_FAILURE_CODE
+        with system.store.engine.begin() as connection:
+            connection.execute(update(repository.jobs).where(repository.jobs.c.id==failed).values(error=NATIVE_FAILURE_CODE))
+        inventory=http.get(PATH,headers={'Authorization':authorization})
+        current=next(item['delivery'] for item in inventory.json()['links'] if item['allocation']['id']==a['id'])
+        assert next(o for o in current['operations'] if o['operationId']==failed)['failureConfirmed'] is True
         assert http.post(path,headers={**headers,'Authorization':'Bearer operator-test-token'},json=body).status_code==401
         assert http.post(path,headers={'Idempotency-Key':'none','If-Match':'1'},json=body).status_code==401
         assert http.post(path,headers={**headers,'Idempotency-Key':'bad'},json={**body,'privateKey':'forbidden'}).status_code==422

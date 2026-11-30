@@ -22,6 +22,7 @@ from platform_backend.modules.vps.control_routes import transaction
 from .transport_credentials import TransportCredentials,SYSTEM,canonical,deliveries as credential_intents
 
 KIND='internet.transport.dispatch'
+NATIVE_FAILURE_CODE='INTERNET_TRANSPORT_NATIVE_FAILED'
 HEALTH_SECONDS=30
 # Queue/execution time is not measurement age. A receipt still expires 30s
 # after checkedAt and must pass every current authority/fencing check.
@@ -298,11 +299,13 @@ class TransportDelivery:
         # Read only the exact paired jobs already owned by this scoped batch.
         # No queue payload, error details or private enrollment enter inventory.
         ids=[operation['operationId'] for operation in operations]
-        statuses=dict(connection.execute(select(repository.jobs.c.id,repository.jobs.c.status)
-            .where(repository.jobs.c.id.in_(ids))).all())
+        outcomes={job['id']:job for job in connection.execute(select(repository.jobs.c.id,repository.jobs.c.status,
+            repository.jobs.c.kind,repository.jobs.c.error).where(repository.jobs.c.id.in_(ids))).mappings()}
         return {'id':row['id'],'linkId':intent['linkId'],'operation':row['operation'],
             **{key:intent[key] for key in ('generation','revision','sequence','incarnation','issuedAt','expiresAt')},
-            'operations':[{**operation,'operationStatus':statuses.get(operation['operationId'])} for operation in operations],
+            'operations':[{**operation,'operationStatus':outcomes[operation['operationId']]['status'] if operation['operationId'] in outcomes else None,
+                'failureConfirmed':bool((job:=outcomes.get(operation['operationId'])) and job['kind']==KIND
+                    and job['status'] in ('failed','needs_attention') and job['error']==NATIVE_FAILURE_CODE)} for operation in operations],
             'confirmed':self.confirmed(connection,row),
             'healthyUntil':self.current_health_until(connection,row),'probe':None if not probe else
                 {'id':probe['id'],'issuedAt':probe['issued_at'],'expiresAt':probe['expires_at'],'pending':self.probe_pending(connection,probe),'operations':json.loads(probe['operations'])}}

@@ -4,9 +4,10 @@ import json
 import time
 import httpx
 from platform_backend.common.errors import DomainError
+from platform_backend.infrastructure.data.agent import AgentTaskFailure
 from platform_backend.infrastructure.execution import checkpoint,ReceiptWaitExpired
 from platform_backend.infrastructure.vps.client import checked_agent_request
-from platform_backend.modules.network.transport_delivery import service_for_store
+from platform_backend.modules.network.transport_delivery import service_for_store,NATIVE_FAILURE_CODE
 from platform_backend.modules.vps import service as state
 
 
@@ -52,6 +53,9 @@ def dispatch_transport(store,job,*,service=None,client_factory=None,timeout=180,
             pause(min(.3,max(0,deadline-time.monotonic())))
             status=send('GET','/v1/data/tasks/'+identity)
         if status.get('status')=='outcome-unknown':raise ReceiptWaitExpired('Transport task outcome requires inspection')
+        # A timeout or missing receipt stays outcome-unknown. Only the exact
+        # native task's explicit final failed verdict may authorize early repair.
+        if status.get('status')=='failed':raise AgentTaskFailure(NATIVE_FAILURE_CODE)
         if status.get('status')!='succeeded':raise DomainError('unavailable','Native transport action did not confirm')
         # acknowledge revalidates complete authority inside its write transaction.
         return service.acknowledge(job,status['result'])
