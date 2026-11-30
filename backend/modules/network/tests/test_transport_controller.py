@@ -102,6 +102,17 @@ def test_real_api_uses_workload_auth_rejects_control_token_and_does_not_export_k
         assert response.headers['Cache-Control']=='no-store'
         one=response.json();assert one['sequence']==1 and 'carrierKey' not in response.text
         assert http.get(PATH+'/deliveries/'+one['id'],headers={'Authorization':authorization}).status_code==200
+        assert one['issuedAt']<one['expiresAt']
+        assert all(o['operationStatus']=='queued' for o in one['operations'])
+        from platform_backend.modules.vps import repository
+        failed=one['operations'][0]['operationId']
+        with system.store.engine.begin() as connection:
+            connection.execute(update(repository.jobs).where(repository.jobs.c.id==failed).values(status='needs_attention'))
+        inventory=http.get(PATH,headers={'Authorization':authorization})
+        assert inventory.status_code==200
+        current=next(item['delivery'] for item in inventory.json()['links'] if item['allocation']['id']==a['id'])
+        assert current['issuedAt']==one['issuedAt']
+        assert {o['operationId']:o['operationStatus'] for o in current['operations']}[failed]=='needs_attention'
         assert http.post(path,headers={**headers,'Authorization':'Bearer operator-test-token'},json=body).status_code==401
         assert http.post(path,headers={'Idempotency-Key':'none','If-Match':'1'},json=body).status_code==401
         assert http.post(path,headers={**headers,'Idempotency-Key':'bad'},json={**body,'privateKey':'forbidden'}).status_code==422

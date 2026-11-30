@@ -294,9 +294,16 @@ class TransportDelivery:
     def view(self,connection,row):
         intent=self.intent(connection,row)
         probe=connection.execute(select(probes).where(probes.c.batch_id==row['id']).order_by(probes.c.sequence.desc()).limit(1)).mappings().first()
+        operations=json.loads(row['operations'])
+        # Read only the exact paired jobs already owned by this scoped batch.
+        # No queue payload, error details or private enrollment enter inventory.
+        ids=[operation['operationId'] for operation in operations]
+        statuses=dict(connection.execute(select(repository.jobs.c.id,repository.jobs.c.status)
+            .where(repository.jobs.c.id.in_(ids))).all())
         return {'id':row['id'],'linkId':intent['linkId'],'operation':row['operation'],
-            **{key:intent[key] for key in ('generation','revision','sequence','incarnation','expiresAt')},
-            'operations':json.loads(row['operations']),'confirmed':self.confirmed(connection,row),
+            **{key:intent[key] for key in ('generation','revision','sequence','incarnation','issuedAt','expiresAt')},
+            'operations':[{**operation,'operationStatus':statuses.get(operation['operationId'])} for operation in operations],
+            'confirmed':self.confirmed(connection,row),
             'healthyUntil':self.current_health_until(connection,row),'probe':None if not probe else
                 {'id':probe['id'],'issuedAt':probe['issued_at'],'expiresAt':probe['expires_at'],'pending':self.probe_pending(connection,probe),'operations':json.loads(probe['operations'])}}
 

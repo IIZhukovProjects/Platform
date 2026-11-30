@@ -477,3 +477,20 @@ def test_read_only_inspect_retry_uses_native_idempotency_and_never_renews_old_sa
     assert receipt['checkedAt']==start and len(attempts)==2 and len(posted)==1
     dispatch_transport(system.store,jobs(system,probe,True)[1],service=service,client_factory=factory)
     assert service.get(CONTROL,value['id'])['healthyUntil']==pytest.approx(start+30)
+
+
+@pytest.mark.parametrize('status',[None,'queued','running','retrying','pending','cancel_requested','succeeded','failed','cancelled','needs_attention'])
+def test_batch_inventory_projects_only_its_own_job_statuses_and_original_issue_time(system,status):
+    service,a=setup(system);issued=service.issue(CONTROL,a['id'],1,0,'status-projection')
+    refs=issued['operations'];assert len(refs)==2
+    first=refs[0]['operationId'];second=refs[1]['operationId']
+    with system.store.engine.begin() as c:
+        if status is None:c.execute(delete(repository.jobs).where(repository.jobs.c.id==first))
+        else:c.execute(update(repository.jobs).where(repository.jobs.c.id==first).values(status=status))
+        row=service.row(c,issued['id']);intent=service.intent(c,row)
+    value=service.get(CONTROL,issued['id'])
+    assert value['issuedAt']==intent['issuedAt'] and value['expiresAt']==intent['expiresAt']
+    by_id={o['operationId']:o for o in value['operations']}
+    assert by_id[first]['operationStatus']==status and by_id[second]['operationStatus']=='queued'
+    assert all(set(o)=={'nodeId','operationId','operationStatus'} for o in value['operations'])
+    assert 'payload' not in json.dumps(value) and 'PRIVATE KEY' not in json.dumps(value)
