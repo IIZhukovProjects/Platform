@@ -38,3 +38,30 @@ same-instance stale-fence rejection, bounded wait validation and immutable
 receipt replay without timestamp renewal. The broad agent/network/lifecycle suite passed507 tests with19 optional skips.
 Live three-node acceptance remains required before claiming that user traffic
 works.
+
+## Remaining coordinator contention after native027
+
+Live verification accepted all three027 native agents without changing their
+root packages, identities, configuration, containers or legacy217 VPN. The first
+completed paired probe had a2.27-second foreign sample-to-ACK delay but only
+12.26 seconds of overlapping health: its foreign job waited behind an unrelated
+network writer. External WG handshake succeeded; Internet probes still timed out.
+Eight PostgreSQL sessions were observed waiting on authority advisory locks.
+This remains an open traffic acceptance gate.
+
+The follow-up makes the two controller configuration read transactions and the
+application configuration projection explicitly share authority locks. Catalog,
+secret metadata and current workload/configuration validation remain in place;
+private delivery, audits and mutations retain exclusive transactions. No private
+key or positive health proof is cached and no deadline is increased.
+
+The Platform control queue can admit at most two exactly classified immutable
+transport/relay inspections while a typed writer for a different network module
+is already running on that host. Typed forward writes may overlap either kind of
+inspection; transport and relay writes may overlap only the other kind. The
+writer must carry its canonical durable delivery/batch reference. Same-module
+changes, arbitrary commands and native upgrades still exclude inspections.
+All writers remain mutually exclusive and an older waiting writer prevents new
+inspections from starving it. The native027 instance/fence/root locks remain the
+final ordering boundary. On older native versions the same durable inspections
+may simply wait on the old serial executor; they acquire no new authority.

@@ -87,3 +87,79 @@ def test_new_probes_cannot_starve_an_older_configuration_change(store):
     assert store.claim('p2',lane='control') is None
     assert store.finish(m,'succeeded')
     assert store.claim('p2',lane='control')['id']==last['id']
+
+
+@pytest.mark.parametrize('reader_kind,writer_kind,body',[
+    ('internet.transport.dispatch','internet.relay.dispatch',{'deliveryId':'rdelivery_'+'a'*32,'probeId':None}),
+    ('internet.relay.dispatch','internet.transport.dispatch',{'batchId':'tbatch_'+'a'*32,'nodeId':'vps_one','probeId':None}),
+    ('internet.transport.dispatch','internet.wg-forward.dispatch',{'deliveryId':'wgdelivery_'+'a'*32}),
+    ('internet.relay.dispatch','internet.wg-forward.dispatch',{'deliveryId':'wgdelivery_'+'a'*32}),
+])
+def test_immutable_inspection_progresses_behind_unrelated_typed_writer(store,reader_kind,writer_kind,body):
+    writer=store.enqueue('vps_one',writer_kind,body,'active-network-writer')
+    probe_prefix='tprobe_' if reader_kind=='internet.transport.dispatch' else 'rprobe_'
+    probes=[store.enqueue('vps_one',reader_kind,{'probeId':probe_prefix+str(i)*32},'new-read-'+str(i)) for i in range(3)]
+    next_writer=store.enqueue('vps_one','vps.command',{'argv':['true']},'second-writer')
+    mutation=store.claim('m',lane='control');assert mutation['id']==writer['id']
+    readers=[store.claim('r'+str(i),lane='control') for i in range(2)]
+    assert [r['id'] for r in readers]==[p['id'] for p in probes[:2]]
+    assert store.claim('third-read',lane='control') is None
+    assert store.finish(mutation,'succeeded')
+    # A writer still cannot start behind unfinished inspections.
+    assert store.finish(readers[0],'succeeded')
+    last=store.claim('third-read',lane='control');assert last['id']==probes[2]['id']
+    assert store.claim('second-writer',lane='control') is None
+    for row in (readers[1],last):assert store.finish(row,'succeeded')
+    assert store.claim('second-writer',lane='control')['id']==next_writer['id']
+
+
+@pytest.mark.parametrize('kind,body,probe_kind',[
+    ('internet.transport.dispatch',{'batchId':'tbatch_'+'a'*32,'probeId':None},'internet.transport.dispatch'),
+    ('internet.relay.dispatch',{'deliveryId':'rdelivery_'+'a'*32,'probeId':None},'internet.relay.dispatch'),
+    ('agent.upgrade',{'version':'0.2.7'},'internet.transport.dispatch'),
+    ('vps.command',{'argv':['true'],'deliveryId':'wgdelivery_'+'a'*32},'internet.transport.dispatch'),
+    ('internet.relay.dispatch',{'deliveryId':'rdelivery_bad','probeId':None},'internet.transport.dispatch'),
+])
+def test_same_module_or_untyped_mutation_still_excludes_inspection(store,kind,body,probe_kind):
+    mutation=store.enqueue('vps_one',kind,body,'exclusive-change')
+    prefix='tprobe_' if probe_kind=='internet.transport.dispatch' else 'rprobe_'
+    store.enqueue('vps_one',probe_kind,{'probeId':prefix+'b'*32},'inspect-after-change')
+    assert store.claim('m',lane='control')['id']==mutation['id']
+    assert store.claim('r',lane='control') is None
+
+
+def test_concurrent_inspection_admission_behind_writer_on_postgres(tmp_path,store):
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+    from uuid import uuid4
+    from sqlalchemy import create_engine
+    from platform_backend.modules.vps.repository import Store
+    url=os.environ.get('PLATFORM_TEST_POSTGRES_URL')
+    if not url:pytest.skip('Set PLATFORM_TEST_POSTGRES_URL for actual PostgreSQL admission')
+    admin=create_engine(url);schema='inspection_queue_'+uuid4().hex;target=None
+    with admin.begin() as c:c.exec_driver_sql('CREATE SCHEMA '+schema)
+    try:
+        from cryptography.fernet import Fernet
+        target=Store(admin.url.update_query_dict({'options':'-csearch_path='+schema}),key=Fernet.generate_key(),state_dir=tmp_path/'pg')
+        with store.engine.connect() as c:host=dict(c.execute(select(hosts).where(hosts.c.id=='vps_one')).mappings().one())
+        with target.engine.begin() as c:c.execute(insert(hosts).values(**host))
+        change=target.enqueue('vps_one','internet.relay.dispatch',{'deliveryId':'rdelivery_'+'a'*32,'probeId':None},'typed-change')
+        for i in range(3):target.enqueue('vps_one','internet.transport.dispatch',{'probeId':'tprobe_'+str(i)*32},'probe-'+str(i))
+        target.enqueue('vps_one','vps.command',{'argv':['true']},'generic-next-writer')
+        mutation=target.claim('writer',lane='control');assert mutation['id']==change['id']
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            claims=list(pool.map(lambda i:target.claim('reader-'+str(i),lane='control'),range(4)))
+        readers=[row for row in claims if row is not None]
+        assert len(readers)==2 and len({row['id'] for row in readers})==2
+        assert target.claim('another',lane='control') is None
+        assert target.finish(mutation,'succeeded')
+        assert target.claim('writer-after',lane='control') is None
+        for reader in readers:assert target.finish(reader,'succeeded')
+        last=target.claim('last-reader',lane='control');assert last['kind']=='internet.transport.dispatch'
+        assert target.claim('writer-after',lane='control') is None
+        assert target.finish(last,'succeeded')
+        assert target.claim('writer-after',lane='control')['kind']=='vps.command'
+    finally:
+        if target is not None:target.engine.dispose()
+        with admin.begin() as c:c.exec_driver_sql('DROP SCHEMA '+schema+' CASCADE')
+        admin.dispose()

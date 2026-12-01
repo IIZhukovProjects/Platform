@@ -5,7 +5,7 @@ from uuid import uuid4
 from contextlib import contextmanager
 
 from sqlalchemy import Column, Float, Integer, String, Table, Text, UniqueConstraint, insert, select, update
-from platform_backend.infrastructure.database import metadata
+from platform_backend.infrastructure.database import metadata, authority_read_scope, authority_advisory_lock
 from .egress_contracts import FIXED_TRANSPORT_PORTS
 
 
@@ -200,10 +200,10 @@ class EgressRepository:
                 yield Records(connection)
 
     @contextmanager
-    def transaction(self):
+    def transaction(self, *, read_authority=False):
         with self.engine.begin() as connection:
-            if self.engine.dialect.name == "postgresql":
-                connection.exec_driver_sql("SELECT pg_advisory_xact_lock(721430)")
-            elif self.engine.dialect.name == "sqlite":
-                connection.exec_driver_sql("BEGIN IMMEDIATE")
-            yield Records(connection)
+            with authority_read_scope(connection, read_authority):
+                authority_advisory_lock(connection, 721430)
+                if self.engine.dialect.name == "sqlite":
+                    connection.exec_driver_sql("BEGIN IMMEDIATE")
+                yield Records(connection)

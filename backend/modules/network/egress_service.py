@@ -256,7 +256,7 @@ class InternetEgressService:
         return current, location
 
     def controller_configuration(self, workload, *, verification_proxy_ids=None):
-        with self.repository.transaction() as records:
+        with self.repository.transaction(read_authority=True) as records:
             current, location = self._workload(records, workload)
             revision, raw = records.config()
             if not raw:
@@ -271,7 +271,7 @@ class InternetEgressService:
         key_proxies=[p for p in config.proxies if p.vpsId in requested]
         verification_keys = {proxy.vpsId: self.verification_key(
             self.proxy_signing_key(proxy)) for proxy in key_proxies}
-        with self.repository.transaction() as records:
+        with self.repository.transaction(read_authority=True) as records:
             # Secret-store reads above use an independent audited transaction.
             # Revalidate authority and revision after it, before returning data.
             current, location = self._workload(records, workload)
@@ -342,7 +342,7 @@ class InternetEgressService:
 
     def application_configuration(self, workload):
         """Read-only app replicas; controller mutations remain host-bound."""
-        with self.repository.transaction() as records:
+        with self.repository.transaction(read_authority=True) as records:
             current, location = self._workload(records, workload)
             revision, raw = records.config()
             if not raw:

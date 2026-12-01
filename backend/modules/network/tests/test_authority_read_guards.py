@@ -41,7 +41,10 @@ def test_full_authorization_uses_shared_rows_only_for_non_mutating_read(system,k
 
 
 def reader(system,kind):
-    if kind.startswith('transport-'):
+    if kind in ('controller-configuration','application-configuration'):
+        workload,_=system.identity('ru1','svc-vpn')
+        call=(lambda:system.service.controller_configuration(workload)) if kind.startswith('controller-') else (lambda:system.service.application_configuration(workload))
+    elif kind.startswith('transport-'):
         from platform_backend.modules.network.transport_controller import ControllerTransports
         _,allocation=transport_setup(system)
         workload,_=system.identity('ru1','svc-vpn')
@@ -63,7 +66,8 @@ def reader(system,kind):
 
 
 READERS=['transport-inventory','transport-status','relay-inventory','relay-status',
-         'forward-inventory','forward-status','forward-authorize']
+         'forward-inventory','forward-status','forward-authorize',
+         'controller-configuration','application-configuration']
 
 
 @pytest.mark.parametrize('kind',READERS)
@@ -79,7 +83,8 @@ def test_controller_readers_share_rows_and_do_not_mutate(system,kind):
     event.listen(system.store.engine,'before_execute',before)
     try:call()
     finally:event.remove(system.store.engine,'before_execute',before)
-    assert queries and locks and all(locks)
+    assert queries and all(locks)
+    if kind not in ('controller-configuration','application-configuration'):assert locks
 
 
 @pytest.mark.parametrize('kind',READERS)

@@ -104,6 +104,30 @@ def read_only_probe(table, dialect):
     ), False)
 
 
+def separate_network_change(reader, writer, dialect):
+    """Only a typed, unrelated network writer may overlap immutable inspections.
+
+    Node install/upgrade, arbitrary commands and same-module changes stay
+    exclusive. Native instance/fence/root locks still order each real operation.
+    """
+    if dialect == "postgresql":
+        from sqlalchemy.dialects.postgresql import JSONB
+        value = cast(writer.c.input, JSONB)
+        probe, delivery, batch = (value[key].astext for key in ("probeId", "deliveryId", "batchId"))
+    else:
+        probe, delivery, batch = (func.json_extract(writer.c.input, "$." + key)
+                                  for key in ("probeId", "deliveryId", "batchId"))
+    relay_change = and_(writer.c.kind == "internet.relay.dispatch", probe.is_(None),
+        func.length(delivery) == 42, delivery.startswith("rdelivery_", autoescape=True))
+    transport_change = and_(writer.c.kind == "internet.transport.dispatch", probe.is_(None),
+        func.length(batch) == 39, batch.startswith("tbatch_", autoescape=True))
+    forward_change = and_(writer.c.kind == "internet.wg-forward.dispatch",
+        func.length(delivery) == 43, delivery.startswith("wgdelivery_", autoescape=True))
+    return func.coalesce(or_(forward_change,
+        and_(reader.c.kind == "internet.transport.dispatch", relay_change),
+        and_(reader.c.kind == "internet.relay.dispatch", transport_change)), False)
+
+
 class Store:
     def __init__(self, url=None, key=None, state_dir=None, *, config=None):
         self.config = config or Settings.load()
@@ -353,15 +377,17 @@ class Store:
                     )
                 )
                 if lane == "control":
-                    # Native actions still serialize under their existing root
-                    # locks. Two read-only probes may overlap their DB/network
-                    # waits; no mutation may overlap either probe or mutation.
+                    # Two immutable inspections may overlap a typed writer for
+                    # another network module. Writers remain mutually exclusive;
+                    # generic operations and same-module changes exclude readers.
+                    # Native instance/fence/root locks remain authoritative.
                     busy = jobs.alias("busy_control")
                     busy_active = and_(busy.c.status == "running", busy.c.lease_until >= now,
                         busy.c.kind.not_in(("vps.observe", "internet.reconcile")))
                     probe = read_only_probe(jobs, self.engine.dialect.name)
                     busy_probe = read_only_probe(busy, self.engine.dialect.name)
-                    mutations = select(busy.c.host_id).where(busy_active, ~busy_probe)
+                    mutations = select(busy.c.host_id).where(busy_active, ~busy_probe,
+                        ~separate_network_change(jobs, busy, self.engine.dialect.name)).correlate(jobs)
                     full = select(busy.c.host_id).where(busy_active, busy_probe).group_by(
                         busy.c.host_id).having(func.count() >= 2)
                     waiting = jobs.alias("waiting_mutation")
