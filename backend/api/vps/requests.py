@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from platform_backend.common.models import Count, Id, Model
 from agent.src.modules.configuration import Packages, Ingress
-from platform_backend.modules.vps.models import VpsRegion
+from platform_backend.modules.vps.models import AGENT_VERSION, VpsRegion
 
 
 class Input(BaseModel):
@@ -57,7 +57,9 @@ class Empty(Input):
 class AgentAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reason: str = Field(default="", max_length=500)
-    version: Literal["0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5"] = "0.2.5"
+    version: Literal["0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6"] = Field(
+        default=AGENT_VERSION, validate_default=True
+    )
 
 
 class HostSettings(BaseModel):
