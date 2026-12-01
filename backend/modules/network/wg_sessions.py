@@ -70,6 +70,7 @@ class SessionOperations:
             try:job=self.service.store.enqueue(request.nodeId,KIND,payload,key,connection=records.connection,actor=actor)
             except ValueError:raise DomainError('conflict','Session idempotency key changed payload') from None
             self.service._audit(records,actor,KIND,request.revision,self.service.clock(),job['id'])
+        if job['status']=='succeeded':return self.operation(workload,job['id'])
         return dict(operationId=job['id'],status=job['status'],revision=request.revision,result=None)
 
     def authorize_job(self,job):

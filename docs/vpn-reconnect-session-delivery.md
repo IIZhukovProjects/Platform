@@ -76,3 +76,15 @@ atomic page consumption and a single different-exit decision on recognized
 reconnect within the allowed pool; writer takeover, rekey/roaming and live
 external-IP acceptance. This endpoint itself does not rotate exits or replay
 HTTP requests. Public Platform push remains prohibited; keep this candidate local.
+
+## Completed POST recovery
+
+An idempotent retry may arrive after the original job has already succeeded but
+its first HTTP response was lost. Both session-read and peer-apply submit paths
+now return that job's original validated receipt with `status=succeeded`; a
+success-with-null-result response would strand an outbox that never learned the
+operation ID. No new job, native task or authority expiry is issued. Tests cover
+both actual storage submit paths. A paired controller/API/queue/worker test loses
+both first POST responses, recovers them through the same keys, consumes one
+inferred same-endpoint reconnect and confirms only one compiled exit change.
+Native observations/execution in that paired test remain controlled, not physical.

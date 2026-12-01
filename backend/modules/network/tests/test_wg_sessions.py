@@ -131,3 +131,12 @@ def test_http_requires_actual_controller_workload_and_limits_operation_scope(sys
         assert read.status_code==200 and read.headers['cache-control']=='no-store'
         assert client.get(PATH+'/'+op,headers={'Authorization':replica}).status_code==403
         assert client.get(PATH+'/not-found',headers=headers).status_code==404
+
+
+def test_completed_idempotent_post_contains_receipt_after_lost_first_response(system):
+    body,controller,service,job=queued(system);agent=SessionsAgent()
+    result=read_sessions(system.store,job,service=system.service,client_factory=lambda node:agent)
+    system.store.finish(job,'succeeded',result)
+    replay=service.submit(controller,body,'session-1')
+    assert replay['operationId']==job['id'] and replay['status']=='succeeded'
+    assert replay['result']==result['receipt'] and len(agent.posts)==1

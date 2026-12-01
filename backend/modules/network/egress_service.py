@@ -427,6 +427,7 @@ class InternetEgressService:
             except ValueError:
                 raise DomainError("conflict", "Node operation idempotency key changed payload") from None
             self._audit(records, actor, "internet.node.apply", request.revision, self.clock(), job["id"])
+        if job["status"]=="succeeded":return self.node_operation(workload,job["id"])
         return {"operationId": job["id"], "status": job["status"], "revision": request.revision, "result": None}
 
     def node_operation(self, workload, identity):

@@ -186,3 +186,13 @@ def test_http_node_operations_use_workload_identity_not_user_or_agent_credential
         assert client.post(path,json=raw,headers=headers).status_code==422
         system.workloads.repository.revoke(controller["id"])
         assert client.get(path+"/"+operation,headers={"Authorization":token}).status_code==401
+
+
+def test_completed_peer_idempotent_post_contains_original_receipt(system):
+    body,controller,job=queued(system);agent=Agent()
+    result=apply_node(system.store,job,service=system.service,client_factory=lambda node:agent)
+    system.store.finish(job,'succeeded',result)
+    replay=system.service.submit_node(controller,body,'node-1')
+    assert replay['operationId']==job['id'] and replay['status']=='succeeded'
+    assert replay['result']['devicePolicyHash']==result['receipt']['devicePolicyHash']
+    assert replay['result']['validUntil']==result['receipt']['validUntil'] and len(agent.posts)==1
