@@ -38,3 +38,80 @@ def test_full_authorization_uses_shared_rows_only_for_non_mutating_read(system,k
     else:
         assert reads and not writes and authorized.command is None
         assert all(shared for _,shared in locks)
+
+
+def reader(system,kind):
+    if kind.startswith('transport-'):
+        from platform_backend.modules.network.transport_controller import ControllerTransports
+        _,allocation=transport_setup(system)
+        workload,_=system.identity('ru1','svc-vpn')
+        broker=ControllerTransports(system.service)
+        issued=broker.issue(workload,allocation['id'],1,0,'reader',1,1)
+        call=(lambda:broker.inventory(workload)) if kind.endswith('inventory') else (lambda:broker.status(workload,issued['id']))
+    elif kind.startswith('relay-'):
+        broker,_,workload=relay_setup(system)
+        issued=broker.issue(workload,'ru1','proxy',None,0,'reader')
+        call=(lambda:broker.inventory(workload)) if kind.endswith('inventory') else (lambda:broker.get(workload,issued['id']))
+    else:
+        from .test_wg_forward_delivery import setup,issue
+        broker,workload,_,_,policy,_=setup(system)
+        issued=issue(broker,workload,policy)
+        if kind.endswith('inventory'):call=lambda:broker.inventory(workload)
+        elif kind.endswith('status'):call=lambda:broker.get(workload,issued['id'])
+        else:call=lambda:broker.authorize_job(system.store.get_job(issued['operationId']))
+    return workload,call
+
+
+READERS=['transport-inventory','transport-status','relay-inventory','relay-status',
+         'forward-inventory','forward-status','forward-authorize']
+
+
+@pytest.mark.parametrize('kind',READERS)
+def test_controller_readers_share_rows_and_do_not_mutate(system,kind):
+    _,call=reader(system,kind);locks=[];queries=[]
+    def before(connection,statement,*args):
+        # Loading the durable job reference is separate from authorization.
+        if not authority_is_read(connection):return
+        queries.append(statement)
+        assert not any(getattr(statement,flag,False) for flag in ('is_insert','is_update','is_delete'))
+        lock=getattr(statement,'_for_update_arg',None)
+        if lock is not None:locks.append(lock.read)
+    event.listen(system.store.engine,'before_execute',before)
+    try:call()
+    finally:event.remove(system.store.engine,'before_execute',before)
+    assert queries and locks and all(locks)
+
+
+@pytest.mark.parametrize('kind',READERS)
+def test_postgres_controller_readers_overlap_and_still_observe_revocation(tmp_path,monkeypatch,kind):
+    import importlib,os
+    from concurrent.futures import ThreadPoolExecutor,TimeoutError
+    from uuid import uuid4
+    from sqlalchemy import create_engine
+    from platform_backend.common.errors import DomainError
+    from platform_backend.modules.vps.repository import Store
+    from platform_backend.modules.vps.control_routes import transaction
+    url=os.environ.get('PLATFORM_TEST_POSTGRES_URL')
+    if not url:pytest.skip('Set PLATFORM_TEST_POSTGRES_URL for real PostgreSQL locking')
+    admin=create_engine(url);schema='authority_readers_'+uuid4().hex
+    with admin.begin() as c:c.exec_driver_sql('CREATE SCHEMA '+schema)
+    target=admin.url.update_query_dict({'options':'-csearch_path='+schema})
+    module=importlib.import_module('platform_backend.modules.network.tests.test_egress_discovery')
+    monkeypatch.setattr(module,'Store',lambda _url,key,state_dir:Store(target,key,state_dir))
+    generator=module.system.__wrapped__(tmp_path)
+    try:
+        system=next(generator);workload,call=reader(system,kind)
+        def writer():
+            with transaction(system.store):return True
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with transaction(system.store,read_authority=True):
+                assert pool.submit(call).result(timeout=3) is not None
+                pending=pool.submit(writer)
+                with pytest.raises(TimeoutError):pending.result(timeout=.2)
+            assert pending.result(timeout=3)
+        system.workloads.repository.revoke(workload['id'])
+        with pytest.raises(DomainError):call()
+    finally:
+        generator.close()
+        with admin.begin() as c:c.exec_driver_sql('DROP SCHEMA '+schema+' CASCADE')
+        admin.dispose()

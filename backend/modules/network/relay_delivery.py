@@ -368,12 +368,12 @@ class RelayDelivery:
             'probe':None if not probe else {'id':probe['id'],'issuedAt':probe['issued_at'],'expiresAt':probe['expires_at'],
                 'pending':self.probe_pending(c,probe),'operationId':probe['job_id']}}
     def get(self,w,ident):
-        with transaction(self.store) as c:
+        with transaction(self.store,read_authority=True) as c:
             self.scope(c,w);row=self.row(c,ident);self.scoped(c,w,row);return self.view(c,row)
 
 
     def inventory(self,w):
-        with transaction(self.store) as c:
+        with transaction(self.store,read_authority=True) as c:
             scope=self.scope(c,w);_,raw=Records(c).config();config=InternetConfiguration.model_validate(raw)
             proxy_ids={g.vpsId for g in config.topology.gateways if 'proxy' in g.roles}
             components={digest([node,'proxy',None],sorted_keys=True)[:24]:{'nodeId':node,'role':'proxy','dataLinkId':None,'desired':True} for node in proxy_ids}

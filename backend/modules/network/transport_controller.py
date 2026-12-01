@@ -65,7 +65,7 @@ class ControllerTransports:
         from platform_backend.modules.vps.control_routes import transaction
         from .transport_credentials import deliveries
         from .transport_delivery import batches
-        with transaction(self.service.store) as connection:
+        with transaction(self.service.store,read_authority=True) as connection:
             scope=current_scope(self.service,connection,workload)
             links=[]
             for allocation in Records(connection).allocations():
@@ -95,7 +95,7 @@ class ControllerTransports:
 
     def status(self,workload,ident,*,probe_key=None):
         from platform_backend.modules.vps.control_routes import transaction
-        with transaction(self.service.store) as connection:
+        with transaction(self.service.store,read_authority=probe_key is None) as connection:
             scope=current_scope(self.service,connection,workload)
             row=self.delivery.row(connection,ident)
             if self.delivery.batch_controller(connection,row)!=scope:

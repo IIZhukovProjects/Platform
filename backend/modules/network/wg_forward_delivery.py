@@ -4,7 +4,7 @@ from dataclasses import dataclass,field
 import json
 from sqlalchemy import Table,Column,String,Integer,BigInteger,Text,Float,UniqueConstraint,select,insert,update
 from platform_backend.common.errors import DomainError
-from platform_backend.infrastructure.database import metadata
+from platform_backend.infrastructure.database import metadata,authority_is_read
 from platform_backend.infrastructure.execution import checkpoint
 from platform_backend.modules.vps import repository,service as state
 from platform_backend.modules.vps.state_repository import audit_events
@@ -74,7 +74,7 @@ class WGForwardDelivery:
         if generation is not None:q=q.where(intents.c.generation==generation)
         return c.execute(q.order_by(intents.c.generation.desc(),intents.c.sequence.desc()).limit(1)).mappings().first()
     def row(self,c,ident):
-        row=c.execute(select(intents).where(intents.c.id==ident).with_for_update()).mappings().first()
+        row=c.execute(select(intents).where(intents.c.id==ident).with_for_update(read=authority_is_read(c))).mappings().first()
         if not row:raise DomainError('not_found','WG forward delivery not found')
         return row
     def own(self,c,w,row):
@@ -188,7 +188,7 @@ class WGForwardDelivery:
             raise DomainError('conflict','WG forwarding authority changed')
         return command
     def authorize(self,c,job):
-        stored=c.execute(select(repository.jobs).where(repository.jobs.c.id==job['id']).with_for_update()).mappings().first()
+        stored=c.execute(select(repository.jobs).where(repository.jobs.c.id==job['id']).with_for_update(read=authority_is_read(c))).mappings().first()
         if not stored or job['kind']!=KIND or any(stored[k]!=job.get(k) for k in ('kind','host_id','input','actor_user_id','actor_session_id')):
             raise DomainError('forbidden','WG forward job provenance changed')
         body=json.loads(job['input'])
@@ -198,7 +198,7 @@ class WGForwardDelivery:
         command=self.validate(c,row);return row,command
     def authorize_job(self,job):
         state.authorize_queued_command(self.store,job)
-        with transaction(self.store) as c:
+        with transaction(self.store,read_authority=True) as c:
             row,command=self.authorize(c,job);return AuthorizedForward(authority(command['grant']),command)
     def acknowledge(self,job,value):
         with transaction(self.store) as c:
@@ -220,9 +220,9 @@ class WGForwardDelivery:
             operationStatus=c.scalar(select(repository.jobs.c.status).where(repository.jobs.c.id==row['job_id'])),
             confirmed=confirmed,current=current,grantDigest=authority(grant)['grantDigest'])
     def get(self,w,ident):
-        with transaction(self.store) as c:self.scope(c,w);row=self.row(c,ident);self.own(c,w,row);return self.view(c,row)
+        with transaction(self.store,read_authority=True) as c:self.scope(c,w);row=self.row(c,ident);self.own(c,w,row);return self.view(c,row)
     def inventory(self,w):
-        with transaction(self.store) as c:
+        with transaction(self.store,read_authority=True) as c:
             scope=self.scope(c,w);policy=latest_policy(c,scope['generation']);own_policy=policy and json.loads(policy['controller'])==scope
             desired=self.targets(c);nodes=set(desired)|set(c.execute(select(intents.c.node_id)).scalars());result=[]
             for node in sorted(nodes):
