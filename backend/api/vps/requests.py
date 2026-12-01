@@ -57,7 +57,7 @@ class Empty(Input):
 class AgentAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reason: str = Field(default="", max_length=500)
-    version: Literal["0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6"] = Field(
+    version: Literal["0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.2.7"] = Field(
         default=AGENT_VERSION, validate_default=True
     )
 

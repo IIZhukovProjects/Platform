@@ -15,11 +15,12 @@ import subprocess
 import tarfile
 import tempfile
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from opentelemetry.trace import SpanKind
 from ..infrastructure.tracing import span, trace_call
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, SecretStr
 
@@ -51,6 +52,7 @@ class DataRuntime:
         self.lock = threading.RLock()
         self.pool = ThreadPoolExecutor(max_workers=2)
         self.internet_pool = ThreadPoolExecutor(max_workers=1)
+        self.inspection_pool = ThreadPoolExecutor(max_workers=2)
         with self.connect() as c:
             c.execute(
                 "CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,digest TEXT,status TEXT,result TEXT)"
@@ -67,6 +69,19 @@ class DataRuntime:
                 yield connection
         finally:
             connection.close()
+
+    @staticmethod
+    def readonly_inspection(request):
+        # Only fixed typed inspection commands use this lane. Network mutations
+        # retain the single writer; instance/root ownership locks still apply.
+        if request.action not in ("internet-transport", "internet-relay"):
+            return False
+        try:
+            body = json.loads(request.payload.get_secret_value())
+        except (ValueError, TypeError):
+            return False
+        return (isinstance(body, dict) and set(body) == {"operation", "grant"}
+                and body["operation"] == "inspect" and isinstance(body["grant"], dict))
 
     def submit(self, request):
         canonical = (
@@ -90,6 +105,8 @@ class DataRuntime:
                 )
                 c.commit()
                 pool = self.internet_pool if request.action in ("internet-wg","internet-control","internet-transport","internet-relay","internet-wg-forward","internet-wg-sessions") else self.pool
+                if self.readonly_inspection(request):
+                    pool = self.inspection_pool
                 pool.submit(copy_context().run, self.execute, request)
         return self.status(request.taskId)
 
@@ -101,6 +118,16 @@ class DataRuntime:
         if not row:
             raise HTTPException(404, "Data task not found")
         return {"taskId": id, "status": row[0], "result": json.loads(row[1])}
+
+    def wait(self, id, seconds):
+        if not 0 <= seconds <= 5:
+            raise ValueError("Task response wait must be bounded")
+        deadline = time.monotonic() + seconds
+        while True:
+            result = self.status(id)
+            if result["status"] not in ("queued", "running") or time.monotonic() >= deadline:
+                return result
+            time.sleep(min(.05, max(0, deadline - time.monotonic())))
 
     @contextmanager
     def instance(self, id, fence):
@@ -639,6 +666,7 @@ class DataRuntime:
     def close(self):
         self.pool.shutdown(wait=False, cancel_futures=True)
         self.internet_pool.shutdown(wait=False, cancel_futures=True)
+        self.inspection_pool.shutdown(wait=False, cancel_futures=True)
 
 
 def install_data_routes(app, auth, settings):
@@ -663,6 +691,7 @@ def install_data_routes(app, auth, settings):
                 "public-proxy-page-v1",
                 "delivery-v1",
                 "delivery-rolling-v1",
+                "data-task-wait-v1",
                 "bundles",
                 "bundle-volume-directories",
                 "bundle-group-writable-directories",
@@ -676,8 +705,11 @@ def install_data_routes(app, auth, settings):
         }
 
     @router.post("/tasks", status_code=202)
-    def submit(body: DataTask):
-        return runtime.submit(body)
+    def submit(body: DataTask, wait_seconds: float = Query(0, alias="waitSeconds", ge=0, le=5)):
+        result = runtime.submit(body)
+        if wait_seconds and result["status"] in ("queued", "running"):
+            return runtime.wait(body.taskId, wait_seconds)
+        return result
 
     @router.get("/tasks/{id}")
     def status(id: str):

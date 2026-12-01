@@ -100,7 +100,7 @@ def test_native_release_versions_are_aligned():
     from agent.src.modules.identity import VERSION
     from platform_backend.api.vps.requests import AgentAction
     package=Path(__file__).resolve().parents[4]/'agent/pyproject.toml'
-    assert VERSION==state.AGENT_VERSION==AgentAction().version=='0.2.6'
+    assert VERSION==state.AGENT_VERSION==AgentAction().version=='0.2.7'
     assert AgentAction(version=VERSION).version==VERSION
     assert tomllib.loads(package.read_text())['project']['version']==VERSION
 
@@ -117,12 +117,12 @@ def test_new_backend_does_not_implicitly_upgrade_existing_native_agents(store,ap
     response=api.post('/api/v1/vps/vps_one/agent/upgrade',json={},headers={'If-Match':'"'+str(unchanged['revision'])+'"','Idempotency-Key':'explicit-current-version'})
     assert response.status_code==202,response.text
     record=state.ensure_agent(store,'vps_one')
-    assert record['desired_version']=='0.2.6' and record['observed_version']=='0.2.4'
+    assert record['desired_version']=='0.2.7' and record['observed_version']=='0.2.4'
     assert record['remote_identity']=='existing-native' and store.host('vps_one')['credential']==credential
     with store.engine.connect() as c:
         from platform_backend.modules.vps.repository import jobs
         job=c.execute(select(jobs).where(jobs.c.kind=='agent.upgrade')).mappings().one()
-        assert json.loads(job['input'])=={'version':'0.2.6'} and job['status']=='queued'
+        assert json.loads(job['input'])=={'version':'0.2.7'} and job['status']=='queued'
 
 
 

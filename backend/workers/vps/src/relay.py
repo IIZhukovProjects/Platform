@@ -30,7 +30,7 @@ def dispatch_relay(store,job,*,service=None,client_factory=None,timeout=180,paus
             if first.command is None:raise DomainError('conflict','Immutable relay inspection is unavailable')
             task={'taskId':identity,'instanceId':instance,'fence':(authority['revision']<<32)+authority['sequence'],
                 'action':'internet-relay','payload':json.dumps(first.command,sort_keys=True,separators=(',',':'))}
-            status=send('POST','/v1/data/tasks',task)
+            status=send('POST','/v1/data/tasks?waitSeconds=5',task)
         else:
             features=send('GET','/v1/data/capabilities')
             if features.get('version')!=1 or 'internet-relay-v1' not in features.get('features',[]):
