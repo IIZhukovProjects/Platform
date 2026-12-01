@@ -204,8 +204,8 @@ def test_postgres_policy_and_node_cas_and_final_ack_serialize_revocation(tmp_pat
         successes=[v for v in values if v];assert len(successes)==1;value=successes[0]
         job=system.store.get_job(value['operationId']);receipt={**service.authorize_job(job).authority,'status':'configured','installedTuples':0}
         entered=threading.Event();changing=threading.Event();original=system.service._catalog_scope
-        def checked(scope):
-            result=original(scope)
+        def checked(scope, connection=None):
+            result=original(scope, connection)
             if threading.current_thread().name.startswith('wg-final'):
                 entered.set();assert release.wait(5)
             return result

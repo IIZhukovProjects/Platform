@@ -40,7 +40,7 @@ def read(service,workload,metric,node_id,seconds,step,family,*,queries=None):
             config=InternetConfiguration.model_validate(raw) if raw else None
             if not config or not config.controller or not config.controller.matches_workload(current):
                 raise DomainError('forbidden','Workload is not the assigned VPN application')
-            service._catalog_scope(config.controller)
+            service._catalog_scope(config.controller,records.connection)
             if node_id not in service._required_nodes(config):
                 raise DomainError('forbidden','VPS is not assigned to the VPN application')
             # The workload has no general project read capability. This fixed

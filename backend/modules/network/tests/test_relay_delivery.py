@@ -233,8 +233,8 @@ def test_postgres_component_cas_and_final_ack_locks_consumer_revoke(tmp_path,mon
         value=successful[0];job=system.store.get_job(value['operationId']);grant=service.authorize_job(job).authority
         receipt={**grant,'status':'configured'};locked=threading.Event();revoking=threading.Event()
         original=system.service._catalog_scope
-        def scope_checked(scope):
-            result=original(scope)
+        def scope_checked(scope, connection=None):
+            result=original(scope, connection)
             if threading.current_thread().name.startswith('relay-final') and scope.serviceId=='svc-ai':
                 locked.set();assert release.wait(5)
             return result
@@ -336,3 +336,21 @@ def test_managed_proxy_plan_listener_and_tls_match_assigned_private_endpoint(sys
     assert spec['tls']['serverName']==address
     target=next(n for n in system.service.controller_configuration(w)['nodes'] if n['vpsId']=='ru1')
     assert spec['listen']!=[target['transportHost']]
+
+
+def test_application_configuration_with_existing_relay_uses_one_connection(system):
+    """Existing relay plans revalidate bindings without borrowing another connection."""
+    from sqlalchemy import create_engine
+
+    broker, allocation, workload = setup(system)
+    broker.issue(workload, 'ru1', 'proxy', None, 0, 'single-connection-relay')
+    engine = system.store.engine
+    limited = create_engine(engine.url, pool_size=1, max_overflow=0, pool_timeout=0.1)
+    engine.dispose()
+    engine.pool = limited.pool
+    try:
+        response = system.service.application_configuration(workload)
+        assert response['revision'] == 1
+        assert engine.pool.checkedout() == 0
+    finally:
+        limited.dispose()

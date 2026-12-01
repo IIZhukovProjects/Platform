@@ -138,7 +138,7 @@ class RelayDelivery:
         value['retiringNodes']=sorted(self.service._retiring_nodes(records,revision,self.service._required_nodes(config)))
         disabled=[]
         for binding in config.bindings:
-            try:self.service._catalog_scope(binding)
+            try:self.service._catalog_scope(binding,c)
             except DomainError as error:
                 if error.code not in ('forbidden','not_found'):raise
                 disabled.append(binding.id)
