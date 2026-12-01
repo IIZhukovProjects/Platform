@@ -211,6 +211,8 @@ def install_security(app, identity, store, settings, control_token):
             ("POST", "/api/v1/network/internet/controller/transports/links/{link}/withdrawals"),
             ("GET", "/api/v1/network/internet/controller/transports/deliveries/{ident}"),
             ("POST", "/api/v1/network/internet/controller/transports/deliveries/{ident}/probes"),
+            ("POST", "/api/v1/network/internet/wg-session-operations"),
+            ("GET", "/api/v1/network/internet/wg-session-operations/{identity}"),
             ("POST", EGRESS_NODE_OPERATIONS),
             ("GET", EGRESS_NODE_OPERATIONS + "/{identity}"),
             ("POST", "/api/v1/observability/workload-token"),

@@ -322,3 +322,41 @@ def apply_forward(runtime,root,payload):
                 or status=='denied' and v['installedTuples']!=0):raise ValueError('Unexpected WG forwarding receipt')
         return v
     finally:request.unlink(missing_ok=True)
+
+
+# Session reads have a distinct fenced instance; they never advance WG-apply state.
+def session_available():return feature_available('internet-wg-sessions-v1')
+
+
+def session_instance(payload):
+    import hashlib
+    return 'internet-wg-sessions-'+hashlib.sha256(json.dumps(
+        [payload['nodeId'],payload['controllerView']['configuration']['ownerGeneration']],separators=(',',':')).encode()).hexdigest()[:48]
+
+
+def session_fence(payload):
+    view=payload['controllerView']
+    return (view['configuration']['ownerGeneration']<<64)+(view['revision']<<32)+payload['sequence']
+
+
+def read_sessions(runtime,root,payload):
+    if not session_available():raise ValueError('Node WG session capability is not installed')
+    if set(payload)!={'nodeId','controllerView','sequence','deviceRevision','devicePolicyHash','resumeEpoch','afterCursor','limit'}:
+        raise ValueError('Invalid typed WG session read payload')
+    folder=Path(root)/'internet';folder.mkdir(parents=True,exist_ok=True,mode=0o700)
+    path=folder/'session-request.json';runtime.write(path,json.dumps(payload))
+    try:
+        output=runtime.run([str(PROGRAM),'-I','-m','vpn_node.session_control','--request',str(path)],timeout=30)
+        if len(output)>16384:raise ValueError('Oversized WG session receipt')
+        from .wg_sessions_schema import validate_reply
+        value=validate_reply(json.loads(output));view=payload['controllerView']
+        expected=dict(nodeId=payload['nodeId'],generation=view['configuration']['ownerGeneration'],revision=view['revision'],
+            sequence=payload['sequence'],deviceRevision=payload['deviceRevision'],devicePolicyHash=payload['devicePolicyHash'])
+        if (any(type(value[k]) is not type(v) or value[k]!=v for k,v in expected.items())
+                or value['validUntil']>view['validUntil'] or value['page']['observedAt']>view['validUntil']):
+            raise ValueError('WG session receipt differs from request')
+        if not value['reset'] and (value['page']['epoch']!=payload['resumeEpoch'] or value['page']['fromCursor']!=payload['afterCursor']):
+            raise ValueError('WG session receipt has a different cursor')
+        if len(value['page']['events'])>payload['limit']:raise ValueError('WG session page exceeds requested limit')
+        return value
+    finally:path.unlink(missing_ok=True)

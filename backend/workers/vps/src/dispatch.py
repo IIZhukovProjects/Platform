@@ -9,6 +9,7 @@ from platform_backend.modules.vps.repository import Store
 
 from .internet import reconcile as reconcile_internet
 from .internet_nodes import apply_node
+from .wg_sessions import read_sessions
 from .control import apply_control
 from .transport import dispatch_transport
 from .relay import dispatch_relay
@@ -60,6 +61,7 @@ def create_dispatcher(client_factory):
         {
             "internet.reconcile": JobDefinition(reconcile_internet, check_access=False),
             "internet.node.apply": JobDefinition(apply_node),
+            "internet.wg-sessions.read": JobDefinition(read_sessions),
             "agent.control.apply": JobDefinition(apply_control),
             "internet.transport.dispatch": JobDefinition(dispatch_transport),
             "internet.relay.dispatch": JobDefinition(dispatch_relay),

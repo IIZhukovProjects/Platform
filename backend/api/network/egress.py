@@ -124,6 +124,22 @@ def create_router(service):
         response.headers['Cache-Control']='no-store'
         return read(service,request.state.observability_workload,metric,nodeId,seconds,step,family)
 
+    from platform_backend.modules.network.wg_sessions import SessionOperations,ReadRequest,Operation,PATH as SESSION_PATH
+    session_operations=SessionOperations(service)
+
+    @router.post(SESSION_PATH,status_code=202,response_model=Operation)
+    def read_sessions(body:ReadRequest,request:Request,response:Response,
+                      idempotency_key:Annotated[str,Header(alias='Idempotency-Key')]):
+        response.headers['Cache-Control']='no-store'
+        result=session_operations.submit(request.state.observability_workload,body,idempotency_key)
+        response.headers['X-Platform-Operation-Id']=result['operationId']
+        return result
+
+    @router.get(SESSION_PATH+'/{identity}',response_model=Operation)
+    def session_operation(identity:str,request:Request,response:Response):
+        response.headers['Cache-Control']='no-store'
+        return session_operations.operation(request.state.observability_workload,identity)
+
     @router.post(NODE_OPERATIONS, status_code=202, response_model=NodeOperation)
     def submit_node(body: NodeApplyRequest, request: Request, response: Response,
                     idempotency_key: Annotated[str, Header(alias="Idempotency-Key")]):

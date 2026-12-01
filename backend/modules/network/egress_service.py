@@ -379,7 +379,7 @@ class InternetEgressService:
                        for ingress in config.ingresses], nodes=nodes, observations=observations,wgForwarding=forwarding,relayTelemetry=telemetry,transportTelemetry=transport_metrics,
             telemetryScope=telemetry_scope(config.controller))
 
-    def _node_authority(self, records, workload, request):
+    def _node_authority(self, records, workload, request, *, require_forwarding=True):
         current, location = self._workload(records, workload)
         revision, raw = records.config()
         if not raw:
@@ -401,15 +401,16 @@ class InternetEgressService:
             compile_topology(config.topology, self._labels())
         except ValueError:
             raise DomainError("unavailable", "Node assignments require reconciliation") from None
-        pools = {pool.id: set(pool.exits) for pool in config.topology.pools}
-        devices = {device.id: device for device in request.catalog.devices}
-        for ident, exit_id in request.selections.items():
-            device = devices.get(ident)
-            if (not device or not device.enabled or device.deleted or exit_id not in pools[gateway.poolId]
-                    or (device.exitPool is not None and exit_id not in device.exitPool)):
-                raise DomainError("forbidden", "Device exit selection is not authorized")
-        from .wg_forward_delivery import guard_node_policy
-        guard_node_policy(self,records.connection,workload,request)
+        if require_forwarding:
+            pools = {pool.id: set(pool.exits) for pool in config.topology.pools}
+            devices = {device.id: device for device in request.catalog.devices}
+            for ident, exit_id in request.selections.items():
+                device = devices.get(ident)
+                if (not device or not device.enabled or device.deleted or exit_id not in pools[gateway.poolId]
+                        or (device.exitPool is not None and exit_id not in device.exitPool)):
+                    raise DomainError("forbidden", "Device exit selection is not authorized")
+            from .wg_forward_delivery import guard_node_policy
+            guard_node_policy(self,records.connection,workload,request)
         return current, config
 
     def submit_node(self, workload, request, idempotency_key):
