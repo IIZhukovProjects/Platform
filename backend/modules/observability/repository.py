@@ -1,6 +1,7 @@
 """Persistence for observability zone desired state."""
 
 import json
+from contextlib import nullcontext
 from secrets import token_hex, token_urlsafe
 
 from platform_backend.common.errors import DomainError
@@ -361,9 +362,9 @@ class WorkloadRepository:
         with self.engine.begin() as connection:
             connection.execute(insert(workload_identities).values(**record))
 
-    def get(self, ident):
-        with self.engine.connect() as connection:
-            row = connection.execute(
+    def get(self, ident, *, connection=None):
+        with (nullcontext(connection) if connection is not None else self.engine.connect()) as current:
+            row = current.execute(
                 select(workload_identities).where(workload_identities.c.id == ident)
             ).mappings().one_or_none()
         return dict(row) if row else None

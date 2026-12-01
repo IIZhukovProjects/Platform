@@ -1,6 +1,6 @@
 """Catalog persistence and durable sync leases; public results are domain models."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 import time
 from uuid import uuid4
@@ -230,9 +230,9 @@ class ProjectRepository:
         with self.engine.connect() as connection:
             return Records(connection).all(kind, **filters)
 
-    def one(self, kind, identity):
-        with self.engine.connect() as connection:
-            return Records(connection).one(kind, identity)
+    def one(self, kind, identity, *, connection=None):
+        with (nullcontext(connection) if connection is not None else self.engine.connect()) as current:
+            return Records(current).one(kind, identity)
 
     def schedule(self, interval):
         with self.transaction() as records:

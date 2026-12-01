@@ -34,7 +34,7 @@ ADMIN = Principal("test-admin", True)
 
 
 class Catalog:
-    def one(self, kind, ident):
+    def one(self, kind, ident, *, connection=None):
         if kind == "applications" and ident == "app":
             return SimpleNamespace(id="app", projectId="project")
         if kind in ("environments", "services") and ident in ("prod", "svc-ai", "svc-vpn"):
@@ -541,10 +541,10 @@ def test_controller_fails_closed_on_out_of_band_exit_role_removal(system):
 def test_controller_disables_deleted_catalog_binding_without_rewriting_desired_config(system, monkeypatch):
     controller, _ = system.identity(host="ru1", service_id="svc-vpn")
     one = system.service.catalog.one
-    def catalog_one(kind, ident):
+    def catalog_one(kind, ident, *, connection=None):
         if kind == "services" and ident == "svc-ai":
             raise DomainError("not_found", "Service was removed")
-        return one(kind, ident)
+        return one(kind, ident, connection=connection)
     monkeypatch.setattr(system.service.catalog, "one", catalog_one)
     result = system.service.controller_configuration(controller)
     assert result["disabledBindingIds"] == ["binding-ai"]
@@ -717,3 +717,22 @@ def test_new_transport_allocations_skip_fixed_endpoints_without_moving_existing_
     with system.store.engine.connect() as connection:
         with pytest.raises(ValueError,match='reserved fixed'):
             check_data_ports(connection,[{**initial[0],'localSshPort':22473}])
+
+
+def test_runtime_configuration_works_with_one_database_connection(system):
+    """A lock holder must not need a second checkout to finish its request."""
+    from sqlalchemy import create_engine
+
+    controller, _ = system.identity("ru1", "svc-vpn")
+    engine = system.store.engine
+    limited = create_engine(engine.url, pool_size=1, max_overflow=0, pool_timeout=0.1)
+    engine.dispose()
+    engine.pool = limited.pool
+    try:
+        result = system.service.controller_configuration(controller)
+        assert result["revision"] == 1
+        result = system.service.application_configuration(controller)
+        assert result["revision"] == 1
+        assert engine.pool.checkedout() == 0
+    finally:
+        limited.dispose()

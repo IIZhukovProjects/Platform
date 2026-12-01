@@ -1,6 +1,7 @@
 """Persistent control-plane state; PostgreSQL in Compose, SQLite for isolated tests."""
 
 import hashlib
+from contextlib import nullcontext
 import json
 import os
 import secrets
@@ -126,13 +127,13 @@ class Store:
     def decrypt(self, value):
         return decrypt_json(self.cipher, value)
 
-    def host(self, ident):
-        with self.engine.connect() as c:
+    def host(self, ident, *, connection=None):
+        with (nullcontext(connection) if connection is not None else self.engine.connect()) as c:
             row = c.execute(select(hosts).where(hosts.c.id == ident)).mappings().first()
         return dict(row) if row else None
 
-    def list_hosts(self):
-        with self.engine.connect() as c:
+    def list_hosts(self, *, connection=None):
+        with (nullcontext(connection) if connection is not None else self.engine.connect()) as c:
             return [
                 dict(r)
                 for r in c.execute(select(hosts).order_by(hosts.c.id)).mappings()

@@ -42,7 +42,7 @@ def current_scope(service,connection,workload):
     if (not config.controller or not config.controller.matches_workload(current)
             or config.controller.vpsId!=location['host_id']):
         raise DomainError('forbidden','Workload is not the assigned controller instance')
-    service._catalog_scope(config.controller)
+    service._catalog_scope(config.controller, connection)
     return {'workloadId':current['id'],'instanceId':location['instance_id'],
         'releaseId':location['release_id'],'hostId':location['host_id'],
         'revision':revision,'generation':config.ownerGeneration}

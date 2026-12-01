@@ -43,7 +43,7 @@ def assignments(store,connection):
     _,raw=Records(connection).config()
     if not raw:raise DomainError("conflict","Internet gateway assignments are not configured")
     config=InternetConfiguration.model_validate(raw)
-    hosts={h["id"]:h for h in store.list_hosts() if h["status"]!="detached"}
+    hosts={h["id"]:h for h in store.list_hosts(connection=connection) if h["status"]!="detached"}
     labels={key:json.loads(row["public"]).get("labels",{}) for key,row in hosts.items()}
     try:compiled=compile_topology(config.topology,labels)
     except ValueError:raise DomainError("conflict","Internet gateway assignments require reconciliation") from None
@@ -129,7 +129,7 @@ def record_verified(store,row,identity,credential_stamp,gateway_credential,gatew
     with transaction(store) as connection:
         current=connection.execute(select(routes).where(routes.c.id==row["id"])).mappings().first()
         pool=connection.scalar(select(pools.c.revision).where(pools.c.target==row["target"]))
-        host=store.host(row["target"])
+        host=store.host(row["target"], connection=connection)
         if (not current or not current["active"] or current["revision"]!=row["revision"] or pool!=row["revision"]
                 or current["incarnation"]!=row["incarnation"] or not host or host["credential"]!=credential_stamp):
             raise DomainError("conflict","Agent control authority changed during probe")

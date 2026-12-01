@@ -70,17 +70,17 @@ class InternetEgressService:
         self.verification_key(value)
         return value
 
-    def _catalog_scope(self, scope):
-        app = self.catalog.one("applications", scope.applicationId)
-        env = self.catalog.one("environments", scope.environmentId)
-        service = self.catalog.one("services", scope.serviceId)
+    def _catalog_scope(self, scope, connection=None):
+        app = self.catalog.one("applications", scope.applicationId, connection=connection)
+        env = self.catalog.one("environments", scope.environmentId, connection=connection)
+        service = self.catalog.one("services", scope.serviceId, connection=connection)
         if (app.projectId != scope.projectId or env.applicationId != app.id
                 or service.applicationId != app.id or service.discoveryStatus != "present"):
             raise DomainError("forbidden", "Internet binding scope does not match the catalog")
 
-    def _labels(self):
+    def _labels(self, connection=None):
         return {row["id"]: json.loads(row["public"]).get("labels", {})
-                for row in self.store.list_hosts() if row["status"] != "detached"}
+                for row in self.store.list_hosts(connection=connection) if row["status"] != "detached"}
 
     @staticmethod
     def _audit(records, actor, action, revision, now, operation_id=None):
@@ -242,7 +242,7 @@ class InternetEgressService:
                 workload_identities.c.id==workload['id']).with_for_update()).mappings().first()
             current=dict(row) if row else None
         else:
-            current = self.workloads.repository.get(workload["id"])
+            current = self.workloads.repository.get(workload["id"], connection=records.connection)
         location = records.location(workload["id"])
         if not current or current["revoked"] or not location:
             raise DomainError("forbidden", "A live instance-bound workload is required")
@@ -250,7 +250,7 @@ class InternetEgressService:
             from platform_backend.modules.vps.repository import hosts
             host=records.connection.execute(select(hosts).where(hosts.c.id==location['host_id']).with_for_update()).mappings().first()
         else:
-            host = self.store.host(location["host_id"])
+            host = self.store.host(location["host_id"], connection=records.connection)
         if not host or host["status"] == "detached":
             raise DomainError("forbidden", "Workload VPS is unavailable")
         return current, location
@@ -265,7 +265,7 @@ class InternetEgressService:
             if (not config.controller or not config.controller.matches_workload(current)
                     or config.controller.vpsId != location["host_id"]):
                 raise DomainError("forbidden", "Workload is not the assigned VPN controller")
-            self._catalog_scope(config.controller)
+            self._catalog_scope(config.controller, records.connection)
         requested={p.vpsId for p in config.proxies} if verification_proxy_ids is None else set(verification_proxy_ids)
         if not requested<={p.vpsId for p in config.proxies}:raise DomainError('forbidden','Unassigned relay signing peer')
         key_proxies=[p for p in config.proxies if p.vpsId in requested]
@@ -281,10 +281,10 @@ class InternetEgressService:
             from platform_backend.modules.secrets.protected_credentials import credential,PROXY_SIGNING
             for proxy in key_proxies:
                 credential(records.connection,proxy.signingSecretRef,proxy.signingSecretVersion,PROXY_SIGNING)
-            self._catalog_scope(config.controller)
+            self._catalog_scope(config.controller, records.connection)
             active = self._required_nodes(config)
             retiring = self._retiring_nodes(records, revision, active)
-            rows = {row["id"]: row for row in self.store.list_hosts()}
+            rows = {row["id"]: row for row in self.store.list_hosts(connection=records.connection)}
             try:
                 compile_topology(config.topology, {
                     ident: json.loads(row["public"]).get("labels", {})
@@ -312,7 +312,7 @@ class InternetEgressService:
             disabled_bindings = []
             for binding in config.bindings:
                 try:
-                    self._catalog_scope(binding)
+                    self._catalog_scope(binding, records.connection)
                 except DomainError as exc:
                     if exc.code not in ("not_found", "forbidden"):
                         raise
@@ -350,10 +350,10 @@ class InternetEgressService:
             config = InternetConfiguration.model_validate(raw)
             if not config.controller or not config.controller.matches_workload(current):
                 raise DomainError("forbidden", "Workload is not the assigned VPN application")
-            self._catalog_scope(config.controller)
+            self._catalog_scope(config.controller, records.connection)
             active = self._required_nodes(config)
             inventory_ids = active | {client.sourceVpsId for client in config.topology.clients}
-            rows = {row["id"]: row for row in self.store.list_hosts()}
+            rows = {row["id"]: row for row in self.store.list_hosts(connection=records.connection)}
             from .relay_metrics import application_telemetry,host_usage
             telemetry=application_telemetry(self,records)
             from .transport_metrics import application_telemetry as transport_telemetry
@@ -388,17 +388,17 @@ class InternetEgressService:
         if (not config.controller or not config.controller.matches_workload(current)
                 or config.controller.vpsId != location["host_id"]):
             raise DomainError("forbidden", "Workload is not the assigned controller instance")
-        self._catalog_scope(config.controller)
+        self._catalog_scope(config.controller, records.connection)
         if revision != request.revision or config.ownerGeneration != request.generation:
             raise DomainError("revision_mismatch", "Node operation no longer matches desired configuration")
         ingress = next((item for item in config.ingresses if item.vpsId == request.nodeId), None)
-        if ingress is None or request.nodeId not in self._labels():
+        if ingress is None or request.nodeId not in self._labels(records.connection):
             raise DomainError("forbidden", "Node is not an active assigned WireGuard ingress")
         gateway = next((item for item in config.topology.gateways if item.vpsId == request.nodeId), None)
         if not gateway or "ingress" not in gateway.roles:
             raise DomainError("forbidden", "Node ingress role was removed")
         try:
-            compile_topology(config.topology, self._labels())
+            compile_topology(config.topology, self._labels(records.connection))
         except ValueError:
             raise DomainError("unavailable", "Node assignments require reconciliation") from None
         if require_forwarding:
@@ -443,7 +443,7 @@ class InternetEgressService:
             if (not config or not config.controller or not config.controller.matches_workload(current)
                     or config.controller.vpsId != location["host_id"]):
                 raise DomainError("forbidden", "Workload is not the current assigned controller")
-            self._catalog_scope(config.controller)
+            self._catalog_scope(config.controller, records.connection)
             result = json.loads(job["result"] or "{}")
             receipt = NodeApplyReceipt.model_validate(result["receipt"]).model_dump() if result.get("receipt") else None
             return {"operationId": identity, "status": job["status"], "revision": request.revision, "result": receipt}
@@ -493,10 +493,10 @@ class InternetEgressService:
                 if (not config.controller or not config.controller.matches_workload(current)
                         or config.controller.vpsId != location["host_id"]):
                     raise DomainError("forbidden", "Workload cannot report VPN observations")
-                self._catalog_scope(config.controller)
+                self._catalog_scope(config.controller, records.connection)
             else:
                 actor.require("network.internet.report")
-            compiled = compile_topology(config.topology, self._labels())
+            compiled = compile_topology(config.topology, self._labels(records.connection))
             known_nodes = {g.vpsId for g in config.topology.gateways} | {
                 ident for pool in config.topology.pools for ident in pool.exits}
             known_nodes |= self._retiring_nodes(records, revision, known_nodes)
@@ -570,8 +570,8 @@ class InternetEgressService:
                             and b.matches_workload(current)), None)
             if not binding or not binding.enabled:
                 raise DomainError("forbidden", "Internet binding is not available to this workload")
-            self._catalog_scope(binding)
-            compiled = compile_topology(config.topology, self._labels())
+            self._catalog_scope(binding, records.connection)
+            compiled = compile_topology(config.topology, self._labels(records.connection))
             pool = next(pool for pool in config.topology.pools if pool.id == binding.poolId)
             destination = next(d for d in config.destinations if d.id == binding.destinationProfileId)
             permitted_proxies = {proxy for source, proxy in compiled.client_proxy_access
