@@ -59,3 +59,45 @@ Additional regression cases cover six node/session readers under concurrent
 PostgreSQL authority locks, cached reads after workload revocation, concurrent
 public-key derivation, and denial for archived, rebound, superseded or incorrectly
 purposed credentials. Live traffic acceptance remains a separate release gate.
+
+## Follow-up: history projection and pure-read completion (December 2)
+
+The live `18e18c1` VPN app / `6f39158` Core still failed the 30-second relay
+cadence gate: maximum measurement gaps were 37.312 seconds on Core and 57.285
+seconds on217. Splitting producer loops did not fix that result.
+
+A read-only profile of relay inventory took3.676 seconds /364 SQL statements.
+The history table contained1194 deliveries for five historical components, with
+about12MB of view/plan/context/ACK payload. Inventory previously transferred all
+of it just to discover removed component identities. The candidate ranks only
+ID/component/generation/sequence, excludes configured components, and joins the
+first row per remaining component to fetch node/plan metadata. It preserves the
+former oldest-generation/oldest-sequence choice and durable retirement targets.
+Current delivery validation, receipt freshness and withdrawal rules are unchanged.
+
+The same investigation found another cost: shared authority reads could retain
+their locks while COMMIT waited for WAL durability. In60 short lock snapshots,
+43 had waiters;22 shared-holder observations were at COMMIT waiting for WALWrite
+or WalSync. The maximum observed transaction age was3.961 seconds. This is a
+bounded sample, not a complete attribution of every slow job.
+
+The candidate ends explicitly non-mutating authority transactions with rollback,
+after all checks have completed. PostgreSQL FOR SHARE/advisory locks remain held
+through the complete check; no check is skipped or reused across transactions.
+Writers, probe creation, private delivery/audit and final ACKs keep commit and
+exclusive authority as before. Rollback releases transient read locks without
+requiring durability for a result that persisted no records. No global PostgreSQL
+durability setting, permission TTL, health TTL, fence or task journal is changed.
+
+A separate diagnostic process evaluated the candidate against current data;
+the running API was not patched. Component identities/roles/desired flags were
+unchanged. Sequential elapsed times were2.893s baseline,4.192s history-only and
+2.759s history+read-completion under varying contention. These are not a
+controlled throughput benchmark and do not prove the cadence fixed. The local
+targeted regression suite passed151 tests, with21 optional PostgreSQL skips.
+The separate PostgreSQL17 run passed75 tests, including row/advisory exclusion,
+concurrent complete readers and denial after revocation, with the candidate
+modules verified by hash. Its owned temporary containers/network were removed;
+production databases and existing services were unchanged. A normal audited
+runtime rollout and a new cadence/route test remain separate gates. The active
+deployment remains Core6f/VPN18e until that rollout.

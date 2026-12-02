@@ -2,10 +2,10 @@
 from types import SimpleNamespace
 import os,uuid
 import pytest
-from sqlalchemy import create_engine,MetaData,Table,Column,Integer,Boolean,select,insert,update
+from sqlalchemy import create_engine,MetaData,Table,Column,Integer,Boolean,select,insert,update,func
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import DBAPIError
-from platform_backend.infrastructure.database import authority_is_read,authority_read_scope,authority_advisory_lock
+from platform_backend.infrastructure.database import authority_is_read,authority_read_scope,authority_advisory_lock,authority_transaction
 from platform_backend.modules.vps.control_routes import transaction
 
 
@@ -33,6 +33,33 @@ def test_lock_modes_default_exclusive_and_require_exact_key():
     statement=select(1).with_for_update(read=True)
     assert str(statement.compile(dialect=postgresql.dialect())).endswith('FOR SHARE')
     assert str(select(1).with_for_update().compile(dialect=postgresql.dialect())).endswith('FOR UPDATE')
+
+
+@pytest.mark.parametrize('reader',[False,True])
+@pytest.mark.parametrize('failed',[False,True])
+def test_authority_completion_rolls_back_pure_reads_and_failures_but_commits_writes(reader,failed):
+    from sqlalchemy import event
+    engine=create_engine('sqlite://');events=[]
+    table=Table('authority_completion',MetaData(),Column('value',Integer,primary_key=True))
+    table.create(engine)
+    def committed(c):events.append('commit')
+    def rolled_back(c):events.append('rollback')
+    event.listen(engine,'commit',committed);event.listen(engine,'rollback',rolled_back)
+    try:
+        def execute():
+            with authority_transaction(engine,read_authority=reader) as c:
+                assert authority_is_read(c)==reader
+                if reader:assert c.scalar(select(func.count()).select_from(table))==0
+                else:c.execute(insert(table).values(value=1))
+                if failed:raise ValueError('authorization failed')
+        if failed:
+            with pytest.raises(ValueError):execute()
+        else:execute()
+        assert events==['rollback' if reader or failed else 'commit']
+        with engine.connect() as c:
+            assert not authority_is_read(c)
+            assert c.scalar(select(func.count()).select_from(table))==int(not reader and not failed)
+    finally:engine.dispose()
 
 
 @pytest.fixture

@@ -293,6 +293,86 @@ def test_relay_probe_execution_window_is_clipped_by_its_grant(system):
     assert service.get(w,value['id'])['healthyUntil']==value['expiresAt']
 
 
+def test_inventory_keeps_retired_targets_without_loading_delivery_history(system):
+    from sqlalchemy import insert,event
+    service,a,w=setup(system)
+    issued=service.issue(w,'ru1','proxy',None,0,'inventory-current')
+    with system.store.engine.begin() as c:
+        template=dict(c.execute(select(intents).where(intents.c.id==issued['id'])).mappings().one())
+        for component in (issued['componentId'],'retired-proxy','retired-exit'):
+            for sequence in range(1,25):
+                row={**template,'id':component+'-'+str(sequence),'component_id':component,
+                    'node_id':'old-node' if component.startswith('retired') else 'ru1',
+                    'generation':0,'sequence':sequence,'idempotency':'history-'+component+'-'+str(sequence),
+                    'view':'x'*65536,'contexts':'x'*65536,'ack':'x'*65536}
+                plan=json.loads(template['plan'])
+                if component=='retired-exit':
+                    plan['grant']['role']='exit';plan['configuration']['dataLinkId']='old-link'
+                row['plan']=json.dumps(plan)
+                c.execute(insert(intents).values(**row))
+    statements=[]
+    def observe(c,cursor,statement,parameters,context,executemany):
+        statements.append(statement)
+    event.listen(system.store.engine,'before_cursor_execute',observe)
+    try:
+        with system.store.engine.connect() as c:
+            rows=list(service.retired_components(c,(issued['componentId'],)))
+    finally:event.remove(system.store.engine,'before_cursor_execute',observe)
+    assert len(rows)==2 and {row['component_id'] for row in rows}=={'retired-proxy','retired-exit'}
+    assert all(set(row)=={'component_id','node_id','plan'} for row in rows)
+    # A growing history must not fetch large snapshots, context or ACK payloads
+    # just to identify a component that still needs a withdrawal.
+    assert len(statements)==1
+    assert all('internet_relay_deliveries.'+column not in statements[0]
+               for column in ('view','contexts','ack','controller'))
+    inventory=service.inventory(w)
+    retired={row['componentId']:row for row in inventory['components'] if not row['desired']}
+    assert set(retired)=={'retired-proxy','retired-exit'}
+    assert retired['retired-proxy']['role']=='proxy' and retired['retired-proxy']['dataLinkId'] is None
+    assert retired['retired-exit']['role']=='exit' and retired['retired-exit']['dataLinkId']=='old-link'
+    assert all(row['delivery'] is None and not row['availableDataLinkIds'] for row in retired.values())
+    assert next(row for row in inventory['components'] if row['componentId']==issued['componentId'])['desired']
+
+
+def test_retired_identity_selection_preserves_oldest_generation_then_sequence(system):
+    from sqlalchemy import insert
+    service,a,w=setup(system)
+    issued=service.issue(w,'ru1','proxy',None,0,'identity-selection')
+    with system.store.engine.begin() as c:
+        template=dict(c.execute(select(intents).where(intents.c.id==issued['id'])).mappings().one())
+        # Insert out of order. Later generations must not change the original
+        # withdrawal target, and no known component needs a historical plan.
+        for generation,sequence in ((3,1),(1,3),(1,2)):
+            ident=f'historical-{generation}-{sequence}'
+            c.execute(insert(intents).values(**{**template,'id':ident,'component_id':'retired',
+                'node_id':ident,'generation':generation,'sequence':sequence,'idempotency':ident}))
+        rows=list(service.retired_components(c,(issued['componentId'],)))
+        assert len(rows)==1 and rows[0]['node_id']=='historical-1-2'
+        assert len(list(service.retired_components(c,())))==2
+        assert not list(service.retired_components(c,(issued['componentId'],'retired')))
+
+
+@pytest.mark.skipif(not __import__('os').environ.get('PLATFORM_TEST_POSTGRES_URL'),reason='Set PLATFORM_TEST_POSTGRES_URL')
+@pytest.mark.parametrize('check',[test_inventory_keeps_retired_targets_without_loading_delivery_history,
+                                 test_retired_identity_selection_preserves_oldest_generation_then_sequence])
+def test_postgres_retired_inventory(tmp_path,monkeypatch,check):
+    import importlib,os
+    from uuid import uuid4
+    from sqlalchemy import create_engine
+    from platform_backend.modules.vps.repository import Store
+    module=importlib.import_module('platform_backend.modules.network.tests.test_egress_discovery')
+    admin=create_engine(os.environ['PLATFORM_TEST_POSTGRES_URL']);schema='relay_inventory_'+uuid4().hex
+    with admin.begin() as c:c.exec_driver_sql('CREATE SCHEMA '+schema)
+    url=admin.url.update_query_dict({'options':'-csearch_path='+schema})
+    monkeypatch.setattr(module,'Store',lambda _url,key,state_dir:Store(url,key,state_dir))
+    fixture=module.system.__wrapped__(tmp_path)
+    try:check(next(fixture))
+    finally:
+        fixture.close()
+        with admin.begin() as c:c.exec_driver_sql('DROP SCHEMA '+schema+' CASCADE')
+        admin.dispose()
+
+
 def test_read_only_relay_inspection_retries_identical_task_without_private_read(system,monkeypatch):
     service,a,w=setup(system);clock=[time.time()];service.clock=lambda:clock[0]
     value=service.issue(w,'ru1','proxy',None,0,'fast-config');native=Native(service);run(system,service,value,native)

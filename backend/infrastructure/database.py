@@ -89,6 +89,24 @@ def authority_read_scope(connection, enabled=False):
             connection.info[_AUTHORITY_READ] = previous
 
 
+@contextmanager
+def authority_transaction(engine, *, read_authority=False):
+    """Keep authorization locks until completion without committing pure reads.
+
+    PostgreSQL FOR SHARE takes row locks even in a non-mutating authority read.
+    Committing those transactions can wait for WAL durability while retaining
+    all authority locks. A rollback releases the same locks after the complete
+    check, without requiring durability for a result which changed no records.
+    Mutations, private delivery/audit and ACKs retain the default commit path.
+    """
+    with engine.connect() as connection:
+        with connection.begin() as current:
+            with authority_read_scope(connection, read_authority):
+                yield connection
+            if read_authority is True:
+                current.rollback()
+
+
 def authority_advisory_lock(connection, key):
     if type(key) is not int or not 0 < key < 2**63:
         raise ValueError("An exact positive advisory authority key is required")

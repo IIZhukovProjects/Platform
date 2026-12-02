@@ -7,7 +7,7 @@ from uuid import uuid4
 from pydantic import BaseModel,ConfigDict,Field
 from sqlalchemy import Table,Column,String,Integer,Float,Text,UniqueConstraint,select,insert,update
 
-from platform_backend.infrastructure.database import metadata,authority_read_scope,authority_advisory_lock
+from platform_backend.infrastructure.database import metadata,authority_transaction,authority_advisory_lock
 from platform_backend.common.errors import DomainError
 from platform_backend.modules.network.egress_contracts import InternetConfiguration,FIXED_TRANSPORT_PORTS
 from platform_backend.modules.network.egress_topology import compile_topology
@@ -32,11 +32,10 @@ class ControlPool(BaseModel):
 
 @contextmanager
 def transaction(store, *, read_authority=False):
-    with store.engine.begin() as connection:
-        with authority_read_scope(connection, read_authority):
-            if store.engine.dialect.name=="sqlite":connection.exec_driver_sql("BEGIN IMMEDIATE")
-            authority_advisory_lock(connection, 721430)
-            yield connection
+    with authority_transaction(store.engine,read_authority=read_authority) as connection:
+        if store.engine.dialect.name=="sqlite":connection.exec_driver_sql("BEGIN IMMEDIATE")
+        authority_advisory_lock(connection, 721430)
+        yield connection
 
 
 def assignments(store,connection):

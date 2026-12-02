@@ -3,7 +3,7 @@ from platform_backend.infrastructure.database import authority_is_read
 from copy import deepcopy
 from dataclasses import dataclass,field
 import hashlib,json,math,time
-from sqlalchemy import Table,Column,String,Integer,BigInteger,Text,Float,UniqueConstraint,select,insert,update
+from sqlalchemy import Table,Column,String,Integer,BigInteger,Text,Float,UniqueConstraint,select,insert,update,func
 from platform_backend.common.errors import DomainError
 from platform_backend.infrastructure.database import metadata
 from platform_backend.infrastructure.execution import checkpoint
@@ -372,6 +372,20 @@ class RelayDelivery:
             self.scope(c,w);row=self.row(c,ident);self.scoped(c,w,row);return self.view(c,row)
 
 
+    def retired_components(self,c,known):
+        # History is durable, but inventory needs only one identity per removed
+        # component. Rank narrow columns first: do not transfer every historical
+        # view/plan/context/receipt into Python on each controller poll. Preserve
+        # the former first-generation/first-sequence identity selection. These
+        # rows describe withdrawal targets, never current positive authority.
+        history=select(intents.c.id,func.row_number().over(
+            partition_by=intents.c.component_id,
+            order_by=(intents.c.generation,intents.c.sequence)).label('ordinal'))
+        if known:history=history.where(intents.c.component_id.not_in(known))
+        ranked=history.subquery()
+        return c.execute(select(intents.c.component_id,intents.c.node_id,intents.c.plan)
+            .join(ranked,intents.c.id==ranked.c.id).where(ranked.c.ordinal==1)).mappings()
+
     def inventory(self,w):
         with transaction(self.store,read_authority=True) as c:
             scope=self.scope(c,w);_,raw=Records(c).config();config=InternetConfiguration.model_validate(raw)
@@ -380,9 +394,8 @@ class RelayDelivery:
             for a in Records(c).allocations():
                 if a['active'] and a['gatewayVpsId'] in proxy_ids:
                     components[digest([a['exitVpsId'],'exit',a['id']],sorted_keys=True)[:24]]={'nodeId':a['exitVpsId'],'role':'exit','dataLinkId':a['id'],'desired':True}
-            for row in c.execute(select(intents).order_by(intents.c.generation,intents.c.sequence)).mappings():
-                if row['component_id'] not in components:
-                    plan=public_plan(row);components[row['component_id']]={'nodeId':row['node_id'],'role':plan.grant['role'],'dataLinkId':plan.configuration['dataLinkId'],'desired':False}
+            for row in self.retired_components(c,tuple(components)):
+                plan=public_plan(row);components[row['component_id']]={'nodeId':row['node_id'],'role':plan.grant['role'],'dataLinkId':plan.configuration['dataLinkId'],'desired':False}
             # Public availability is derived here, never from app-ready flags.
             available={}
             for a in Records(c).allocations():
