@@ -33,12 +33,29 @@ def latest_policy(c,generation):
     return c.execute(select(policies).where(policies.c.generation==generation).order_by(policies.c.sequence.desc()).limit(1)).mappings().first()
 
 
+def policy_catalog(row):
+    # Account provenance lives only in the control DB. The public catalog hash
+    # and every native command retain the previous exact catalog schema.
+    raw=json.loads(row['catalog']);owners=raw.pop('_deviceOwners',{})
+    from .account_authority import validate_owners
+    return raw,validate_owners(owners)
+
+
+def guard_accounts(c,view,catalog,owners):
+    if InternetConfiguration.model_validate(view['configuration']).wireguardAccountGuard:
+        from .account_authority import authorize_device_accounts
+        authorize_device_accounts(c,catalog,owners)
+
+
 def guard_node_policy(service,c,workload,request):
     row=latest_policy(c,request.generation)
     if row is None:return # Old peer-only API cannot create forwarding authority.
     scope=current_scope(service,c,workload)
     if json.loads(row['controller'])!=scope:raise DomainError('forbidden','WG policy belongs to another controller instance')
-    if request.catalog.model_dump(mode='json')!=json.loads(row['catalog']) or request.selections!=json.loads(row['selections']).get(request.nodeId,{}):
+    catalog,owners=policy_catalog(row)
+    if InternetConfiguration.model_validate(Records(c).config()[1]).wireguardAccountGuard and request.deviceOwners!=owners:
+        raise DomainError('conflict','WG node owner mapping differs from current device policy')
+    if request.catalog.model_dump(mode='json')!=catalog or request.selections!=json.loads(row['selections']).get(request.nodeId,{}):
         raise DomainError('conflict','WG peer request no longer matches current device policy')
 
 
@@ -83,18 +100,21 @@ class WGForwardDelivery:
         return scope
     def policy_view(self,row):
         if row is None:return None
-        catalog=json.loads(row['catalog'])
+        catalog,_=policy_catalog(row)
         return dict(id=row['id'],sequence=row['sequence'],catalogRevision=catalog['revision'],catalogHash=catalog['policyHash'],
             selectionsDigest=digest(json.loads(row['selections'])),createdAt=row['created_at'])
 
-    def publish(self,w,catalog,selections,expected,key,revision,generation):
+    def publish(self,w,catalog,selections,expected,key,revision,generation,*,device_owners=None):
         view=self.service.controller_configuration(w,verification_proxy_ids=[])
         view,catalog,selections=validate_policy(view,catalog,selections);catalog=catalog.model_dump(mode='json')
+        from .account_authority import validate_owners
+        owners=validate_owners({} if device_owners is None else device_owners)
         with transaction(self.store) as c:
             scope=self.scope(c,w);self.coordinates(scope,revision,generation)
             fresh=self.meta.refreshed_view(c,view.model_dump(mode='json'))
-            validate_policy(fresh,catalog,selections)
-            idem,hashed=self.keys(scope,'policy',key,[expected,catalog,selections])
+            validate_policy(fresh,catalog,selections);guard_accounts(c,fresh,catalog,owners)
+            payload=[expected,catalog,selections]+([owners] if owners else [])
+            idem,hashed=self.keys(scope,'policy',key,payload)
             old=c.execute(select(policies).where(policies.c.idempotency==idem)).mappings().first()
             if old:
                 if old['request_hash']!=hashed:raise DomainError('conflict','WG policy idempotency changed payload')
@@ -103,11 +123,11 @@ class WGForwardDelivery:
             if type(expected) is not int or not 0<=expected<2**32-1 or (previous['sequence'] if previous else 0)!=expected:
                 raise DomainError('conflict','WG policy sequence changed')
             if previous:
-                before=json.loads(previous['catalog'])
+                before,_=policy_catalog(previous)
                 if catalog['revision']<before['revision'] or catalog['revision']==before['revision'] and catalog['policyHash']!=before['policyHash']:
                     raise DomainError('conflict','WG catalog rollback requires owner generation migration')
             row=dict(id=repository.identifier('wgpolicy'),generation=generation,sequence=expected+1,controller=preserved(scope),
-                catalog=preserved(catalog),selections=preserved(selections),created_at=self.clock(),idempotency=idem,request_hash=hashed)
+                catalog=preserved({**catalog,**({'_deviceOwners':owners} if owners else {})}),selections=preserved(selections),created_at=self.clock(),idempotency=idem,request_hash=hashed)
             c.execute(insert(policies).values(**row));self.audit(c,scope,'policy',None,dict(policyId=row['id'],catalogRevision=catalog['revision']))
             return self.policy_view(row)
 
@@ -123,7 +143,7 @@ class WGForwardDelivery:
         if not row or row['id']!=ident or json.loads(row['controller'])!=scope:raise DomainError('conflict','Exact latest controller WG policy required')
         return row
     def projection(self,c,view,policy,node,sequence,ttl):
-        catalog=json.loads(policy['catalog']);selections=json.loads(policy['selections'])
+        catalog,owners=policy_catalog(policy);guard_accounts(c,view,catalog,owners);selections=json.loads(policy['selections'])
         candidate=project_forward(view,catalog,selections,node,sequence,ttl=ttl,now=view['issuedAt']);contexts={};usable=set()
         for p in candidate['paths']:
             a=p['allocation']
@@ -143,6 +163,7 @@ class WGForwardDelivery:
         with transaction(self.store) as c:
             scope=self.scope(c,w);self.coordinates(scope,revision,generation)
             policy=self.require_policy(c,scope,policy_id)
+            catalog,owners=policy_catalog(policy);guard_accounts(c,self.meta.refreshed_view(c,view),catalog,owners)
             idem,hashed=self.keys(scope,node,key,['configure',policy_id,expected,ttl])
             old=c.execute(select(intents).where(intents.c.idempotency==idem)).mappings().first()
             if old:

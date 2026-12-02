@@ -193,6 +193,7 @@ def install_security(app, identity, store, settings, control_token):
         if (request.method, route_path) in (
             ("POST", EGRESS_ROUTE),
             ("POST", EGRESS_REPORT),
+            ("POST", "/api/v1/network/internet/controller/account-states"),
             ("GET", EGRESS_CONFIG),
             ("GET", EGRESS_APP_CONFIG),
             ("GET", "/api/v1/network/internet/application/metrics"),

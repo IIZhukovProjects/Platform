@@ -255,6 +255,7 @@ class TransportAllocation(Model):
 
 
 class InternetConfiguration(Model):
+    wireguardAccountGuard: bool = False
     deviceLeaseSeconds: int = Field(default=86400, ge=60, le=86400)
     ownerGeneration: int = Field(default=1, ge=1)
     topology: InternetTopology = Field(default_factory=InternetTopology)
@@ -265,6 +266,13 @@ class InternetConfiguration(Model):
     destinations: tuple[DestinationProfile, ...] = ()
     bindings: tuple[ServiceBinding, ...] = ()
     controller: Controller | None = None
+
+    @model_serializer(mode='wrap')
+    def optional_account_guard(self,handler):
+        value=handler(self)
+        # Inactive rollout retains the exact pre-feature persisted/wire shape.
+        if not self.wireguardAccountGuard:value.pop('wireguardAccountGuard',None)
+        return value
 
     @model_validator(mode="after")
     def references(self):
@@ -462,6 +470,22 @@ class NodeApplyRequest(Model):
     sequence: int = Field(ge=1, le=4294967295)
     catalog: CatalogSnapshot
     selections: dict[str, str] = Field(max_length=65536)
+    # Platform-only provenance; never forwarded to native VPN nodes.
+    deviceOwners: dict[str, str] = Field(default_factory=dict,max_length=65536)
+
+    @field_validator('deviceOwners')
+    @classmethod
+    def owner_identities(cls,values):
+        for device,owner in values.items():
+            if not re.fullmatch(r'dev_[a-f0-9]{32}',device):raise ValueError('Invalid owned device identity')
+            if not re.fullmatch(r'[a-zA-Z0-9_:-]{1,256}',owner):raise ValueError('Invalid opaque owner identity')
+        return values
+
+    @model_serializer(mode='wrap')
+    def optional_owners(self,handler):
+        value=handler(self)
+        if not self.deviceOwners:value.pop('deviceOwners',None)
+        return value
 
 
 class NodeApplyReceipt(Model):

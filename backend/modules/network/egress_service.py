@@ -417,6 +417,9 @@ class InternetEgressService:
             compile_topology(config.topology, self._labels(records.connection))
         except ValueError:
             raise DomainError("unavailable", "Node assignments require reconciliation") from None
+        if config.wireguardAccountGuard:
+            from .account_authority import authorize_catalog
+            authorize_catalog(records.connection,request)
         if require_forwarding:
             pools = {pool.id: set(pool.exits) for pool in config.topology.pools}
             devices = {device.id: device for device in request.catalog.devices}

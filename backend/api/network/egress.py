@@ -2,7 +2,7 @@
 from typing import Annotated,Literal
 
 from fastapi import APIRouter, Header, Request, Response, Query
-from pydantic import Field, BaseModel, ConfigDict
+from pydantic import Field, BaseModel, ConfigDict, field_validator
 
 from platform_backend.common.errors import DomainError
 from platform_backend.modules.network.egress_contracts import (
@@ -73,6 +73,12 @@ class RelayCancel(BaseModel):
 class ForwardPolicySubmit(RelayCancel):
     catalog:CatalogSnapshot
     selections:dict[str,dict[str,str]]=Field(max_length=1024)
+    deviceOwners:dict[str,str]=Field(default_factory=dict,max_length=65536)
+
+    @field_validator('deviceOwners')
+    @classmethod
+    def owner_identities(cls,values):
+        return NodeApplyRequest.owner_identities(values)
 
 
 class ForwardSubmit(RelayCancel):
@@ -120,6 +126,13 @@ def create_router(service):
     def controller_configuration(request: Request, response: Response):
         response.headers["Cache-Control"] = "no-store"
         return service.controller_configuration(request.state.observability_workload,verification_proxy_ids=[])
+
+    from platform_backend.modules.network.account_authority import PATH as ACCOUNT_STATES,AccountStatesRequest,AccountStates,states as account_states
+
+    @router.post(ACCOUNT_STATES,response_model=AccountStates)
+    def controller_account_states(body:AccountStatesRequest,request:Request,response:Response):
+        response.headers['Cache-Control']='no-store'
+        return account_states(service,request.state.observability_workload,body)
 
     @router.get(APPLICATION_CONFIG, response_model=ApplicationConfiguration)
     def application_configuration(request: Request, response: Response):
@@ -270,7 +283,7 @@ def create_router(service):
                        idempotency_key:Annotated[str,Header(alias='Idempotency-Key')]):
         response.headers['Cache-Control']='no-store'
         return forward.publish(request.state.observability_workload,body.catalog,body.selections,body.expectedSequence,
-            idempotency_key,body.revision,body.generation)
+            idempotency_key,body.revision,body.generation,device_owners=body.deviceOwners)
 
     @router.post(FWD_PATH+'/deliveries',status_code=202)
     def forward_submit(body:ForwardSubmit,request:Request,response:Response,
