@@ -93,7 +93,7 @@ class ControllerTransports:
             return self.delivery.issue(SYSTEM,link,incarnation,expected,idempotency,operation=operation,
                 ttl=ttl,connection=connection,_controller=scope)
 
-    def status(self,workload,ident,*,probe_key=None):
+    def status(self,workload,ident,*,probe_key=None,accepted_only=False):
         from platform_backend.modules.vps.control_routes import transaction
         with transaction(self.service.store,read_authority=probe_key is None) as connection:
             scope=current_scope(self.service,connection,workload)
@@ -101,5 +101,6 @@ class ControllerTransports:
             if self.delivery.batch_controller(connection,row)!=scope:
                 raise DomainError('forbidden','Transport batch belongs to another controller instance')
             if probe_key is not None:
-                return self.delivery.probe(SYSTEM,ident,probe_key,connection=connection,_controller=scope)
+                return self.delivery.probe(SYSTEM,ident,probe_key,connection=connection,_controller=scope,
+                    accepted_only=accepted_only)
             return self.delivery.view(connection,row)

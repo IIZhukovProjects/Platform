@@ -230,7 +230,7 @@ class TransportDelivery:
             except DomainError:return False
         return True
 
-    def probe(self,actor,batch,idempotency,*,connection=None,_controller=None):
+    def probe(self,actor,batch,idempotency,*,connection=None,_controller=None,accepted_only=False):
         self.require(actor)
         if not isinstance(idempotency,str) or not 1<=len(idempotency)<=128:raise DomainError('invalid_input','Bounded probe idempotency key required')
         idem=hashlib.sha256(canonical([actor.user_id,batch,idempotency]).encode()).hexdigest()
@@ -241,7 +241,11 @@ class TransportDelivery:
                 raise DomainError('forbidden','Transport batch belongs to another controller')
             if controller is not None:self.check_controller(connection,controller)
             old=connection.execute(select(probes).where(probes.c.idempotency==idem)).mappings().first()
-            if old:return self.view(connection,row)
+            if old:
+                if accepted_only:
+                    from .probe_receipts import accepted_probe
+                    return accepted_probe(old,batch,json.loads(old['operations']))
+                return self.view(connection,row)
             if row['operation']!='configure' or not self.confirmed(connection,row):
                 raise DomainError('conflict','Both endpoints must confirm current transport before probing')
             intent=self.intent(connection,row)
@@ -249,8 +253,12 @@ class TransportDelivery:
             previous=connection.scalar(select(probes.c.sequence).where(probes.c.batch_id==batch).order_by(probes.c.sequence.desc()).limit(1)) or 0
             now=self.clock();ident=repository.identifier('tprobe')
             operations=self.enqueue(connection,actor,batch,'inspect',(intent['exitVpsId'],intent['gatewayVpsId']),ident,controller=controller)
-            connection.execute(insert(probes).values(id=ident,batch_id=batch,sequence=previous+1,issued_at=now,
-                expires_at=min(now+PROBE_DEADLINE_SECONDS,intent['expiresAt']),operations=canonical(operations),acks='{}',idempotency=idem))
+            value=dict(id=ident,batch_id=batch,sequence=previous+1,issued_at=now,
+                expires_at=min(now+PROBE_DEADLINE_SECONDS,intent['expiresAt']),operations=canonical(operations),acks='{}',idempotency=idem)
+            connection.execute(insert(probes).values(**value))
+            if accepted_only:
+                from .probe_receipts import accepted_probe
+                return accepted_probe(value,batch,operations)
             return self.view(connection,row)
 
     def healthy_until(self,connection,row,probe):

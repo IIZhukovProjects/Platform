@@ -290,7 +290,7 @@ class RelayDelivery:
             c.execute(update(table).where(table.c.id==target['id']).values(ack=preserved(ack)))
             return {'receipt':value}
 
-    def probe(self,w,ident,idempotency):
+    def probe(self,w,ident,idempotency,*,accepted_only=False):
         with transaction(self.store) as c:
             self.scope(c,w);row=self.row(c,ident);scope=self.scoped(c,w,row);self.validate_plan(c,row)
             if row['operation']!='configure' or not self.confirmed(row):raise DomainError('conflict','Configured relay required for readiness probe')
@@ -302,6 +302,10 @@ class RelayDelivery:
                 now=float(self.clock());probe=dict(sequence=sequence+1,id=repository.identifier('rprobe'),delivery_id=ident,issued_at=now,
                     expires_at=min(now+PROBE_DEADLINE_SECONDS,public_plan(row).grant['expiresAt']),job_id='',ack='{}',idempotency=idem)
                 probe['job_id']=self.enqueue(c,scope,row,probe['id']);c.execute(insert(probes).values(**probe))
+            if accepted_only:
+                from .probe_receipts import accepted_probe
+                selected=old if old else probe
+                return accepted_probe(selected,ident,[dict(nodeId=row['node_id'],operationId=selected['job_id'])])
             return self.view(c,row)
 
     def confirmed(self,row):

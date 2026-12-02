@@ -216,9 +216,11 @@ def create_router(service):
 
     @router.post(PATH+'/deliveries/{ident}/probes',status_code=202)
     def controller_probe(ident:str,request:Request,response:Response,
-                         idempotency_key:Annotated[str,Header(alias='Idempotency-Key')]):
+                         idempotency_key:Annotated[str,Header(alias='Idempotency-Key')],
+                         receipt:Literal['full','accepted']='full'):
         response.headers['Cache-Control']='no-store'
-        return controller.status(request.state.observability_workload,ident,probe_key=idempotency_key)
+        return controller.status(request.state.observability_workload,ident,probe_key=idempotency_key,
+            accepted_only=receipt=='accepted')
 
     from platform_backend.modules.network.relay_delivery import RelayDelivery
     relay=RelayDelivery(service);relay_path='/api/v1/network/internet/controller/relays'
@@ -249,9 +251,11 @@ def create_router(service):
 
     @router.post(relay_path+'/deliveries/{ident}/probes',status_code=202)
     def relay_probe(ident:str,request:Request,response:Response,
-                    idempotency_key:Annotated[str,Header(alias='Idempotency-Key')]):
+                    idempotency_key:Annotated[str,Header(alias='Idempotency-Key')],
+                    receipt:Literal['full','accepted']='full'):
         response.headers['Cache-Control']='no-store'
-        return relay.probe(request.state.observability_workload,ident,idempotency_key)
+        return relay.probe(request.state.observability_workload,ident,idempotency_key,
+            accepted_only=receipt=='accepted')
 
     from platform_backend.modules.network.wg_forward_delivery import WGForwardDelivery,PATH as FWD_PATH
     forward=WGForwardDelivery(service)
