@@ -485,10 +485,12 @@ def write_snapshot(store, connection, host, result):
     # VPN/enrollment authority locks the host before its agent. Observations
     # must follow the same order: agent-first followed by UPDATE hosts forms
     # a real deadlock with a reader holding the host and waiting for the agent.
-    # Lock only; keep every stale-identity/generation/revocation/CAS guard below
-    # before writing either record.
+    # No key columns change: NO KEY UPDATE still excludes authority SHARE and
+    # metadata writers, while allowing FK KEY SHARE from an agent receipt's
+    # observation INSERT (that receipt may already hold the agent row).
+    # Keep every stale-identity/generation/revocation/CAS guard below.
     connection.execute(
-        select(hosts.c.id).where(hosts.c.id == host["id"]).with_for_update()
+        select(hosts.c.id).where(hosts.c.id == host["id"]).with_for_update(key_share=True)
     ).scalar_one()
     current = (
         connection.execute(

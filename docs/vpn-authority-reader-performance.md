@@ -134,3 +134,17 @@ revocation and observation tests;108 local tests also passed (19 optional PG
 skips). A normal bounded VPS-worker-only rollout and a new complete-route/deadlock
 measurement remain required before claiming a live fix. API code paths do not
 call `write_snapshot`; the existing API container need not be restarted.
+
+Before activation, a third PostgreSQL test exposed an additional cycle with a
+direct `observe_agent` receipt. That receipt already holds the agent row and its
+observation INSERT needs an FK KEY SHARE lock on the host. A snapshot holding
+host FOR UPDATE and waiting for that agent would deadlock it. Candidate7bac3f0
+was built but never activated. The final candidate uses FOR NO KEY UPDATE for
+the snapshot's host lock (`with_for_update(key_share=True)` in SQLAlchemy).
+Only observation/updated-at metadata changes; this lock still excludes authority
+FOR SHARE, metadata updates and host deletion, while allowing the referential
+KEY SHARE needed to finish the existing receipt. The third baseline test
+reproduced DeadlockDetected before this refinement. The refined candidate passed
+all51 real-PostgreSQL tests together, including all three reproduced concurrency
+cases, plus108 local tests (19 optional PG skips). Its owned QA containers/network
+were removed. The final image and worker-only rollout still need live validation.

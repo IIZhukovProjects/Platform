@@ -68,3 +68,54 @@ def test_observation_writer_cannot_invert_host_agent_locks_of_live_authority(tmp
         finally:
             with admin.begin() as c:c.exec_driver_sql('DROP SCHEMA '+schema+' CASCADE')
             admin.dispose()
+
+
+@pytest.mark.skipif(not os.environ.get('PLATFORM_TEST_POSTGRES_URL'),reason='Set PLATFORM_TEST_POSTGRES_URL')
+def test_observation_host_lock_allows_concurrent_agent_receipt_foreign_key(tmp_path,monkeypatch):
+    from platform_backend.modules.vps.state_repository import observe_agent,observations
+    from sqlalchemy import select
+    module=importlib.import_module('platform_backend.modules.network.tests.test_egress_discovery')
+    admin=create_engine(os.environ['PLATFORM_TEST_POSTGRES_URL']);schema='observation_fk_'+uuid4().hex
+    with admin.begin() as c:c.exec_driver_sql('CREATE SCHEMA '+schema)
+    url=admin.url.update_query_dict({'options':'-csearch_path='+schema})
+    monkeypatch.setattr(module,'Store',lambda _url,key,state_dir:Store(url,key,state_dir))
+    fixture=module.system.__wrapped__(tmp_path);agent_held=threading.Event();release_agent=threading.Event();snapshot_started=threading.Event();snapshot_pid=[];engine=None
+    def pause_receipt(c,cursor,statement,parameters,context,executemany):
+        if (threading.current_thread().name.startswith('direct-agent-receipt')
+                and not agent_held.is_set() and statement.startswith('INSERT INTO vps_observations')):
+            agent_held.set();assert release_agent.wait(8),'Test did not release agent receipt'
+    try:
+        system=next(fixture);transport_setup(system);engine=system.store.engine
+        host=system.store.host('ru1');agent=get_agent(system.store,'ru1')
+        identity={'agent':{'identity':agent['remote_identity'],'version':agent['observed_version'],
+            'configGeneration':agent['applied_generation'],'credentialGeneration':agent['credential_generation']}}
+        def snapshot():
+            with engine.begin() as c:
+                snapshot_pid.append(c.exec_driver_sql('SELECT pg_backend_pid()').scalar_one());snapshot_started.set()
+                write_snapshot(system.store,c,host,{**identity,'testMarker':'snapshot'})
+        event.listen(engine,'before_cursor_execute',pause_receipt)
+        with ThreadPoolExecutor(max_workers=1,thread_name_prefix='direct-agent-receipt') as receipts,ThreadPoolExecutor(max_workers=1,thread_name_prefix='snapshot-writer') as snapshots:
+            receipt=receipts.submit(observe_agent,system.store,'ru1',{**identity,'testMarker':'native-receipt'})
+            try:
+                assert agent_held.wait(5),'Actual agent receipt did not hold its agent row'
+                saving=snapshots.submit(snapshot);assert snapshot_started.wait(3)
+                deadline=time.monotonic()+3;blocked=False
+                while time.monotonic()<deadline:
+                    with admin.connect() as c:blocked=c.scalar(text('SELECT cardinality(pg_blocking_pids(:pid))>0'),{'pid':snapshot_pid[0]})
+                    if blocked:break
+                    time.sleep(.01)
+                assert blocked,'Snapshot did not contend with the actual receipt writer'
+            finally:release_agent.set()
+            receipt.result(timeout=6);saving.result(timeout=6)
+        with engine.connect() as c:
+            markers={json.loads(payload).get('testMarker') for payload in c.scalars(select(observations.c.payload).where(observations.c.host_id=='ru1'))}
+        assert {'native-receipt','snapshot'}<=markers
+        assert json.loads(system.store.host('ru1')['observation'])['testMarker']=='snapshot'
+    finally:
+        release_agent.set()
+        try:
+            if engine is not None and event.contains(engine,'before_cursor_execute',pause_receipt):event.remove(engine,'before_cursor_execute',pause_receipt)
+            fixture.close()
+        finally:
+            with admin.begin() as c:c.exec_driver_sql('DROP SCHEMA '+schema+' CASCADE')
+            admin.dispose()
