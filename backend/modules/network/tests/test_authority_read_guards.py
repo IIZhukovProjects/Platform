@@ -44,6 +44,22 @@ def reader(system,kind):
     if kind in ('controller-configuration','application-configuration'):
         workload,_=system.identity('ru1','svc-vpn')
         call=(lambda:system.service.controller_configuration(workload)) if kind.startswith('controller-') else (lambda:system.service.application_configuration(workload))
+    elif kind.startswith('node-'):
+        from .test_node_operations import queued
+        _,workload,job=queued(system)
+        if kind.endswith('authorize'):call=lambda:system.service.authorize_node_job(job)
+        elif kind.endswith('status'):call=lambda:system.service.node_operation(workload,job['id'])
+        else:
+            system.service.node_dispatch(job)
+            call=lambda:system.service.node_dispatch(job)
+    elif kind.startswith('session-'):
+        from .test_wg_sessions import queued
+        _,workload,broker,job=queued(system)
+        if kind.endswith('authorize'):call=lambda:broker.authorize_job(job)
+        elif kind.endswith('status'):call=lambda:broker.operation(workload,job['id'])
+        else:
+            broker.dispatch(job)
+            call=lambda:broker.dispatch(job)
     elif kind.startswith('transport-'):
         from platform_backend.modules.network.transport_controller import ControllerTransports
         _,allocation=transport_setup(system)
@@ -67,6 +83,8 @@ def reader(system,kind):
 
 READERS=['transport-inventory','transport-status','relay-inventory','relay-status',
          'forward-inventory','forward-status','forward-authorize',
+         'node-authorize','node-status','node-dispatch-cache',
+         'session-authorize','session-status','session-dispatch-cache',
          'controller-configuration','application-configuration']
 
 
@@ -84,7 +102,7 @@ def test_controller_readers_share_rows_and_do_not_mutate(system,kind):
     try:call()
     finally:event.remove(system.store.engine,'before_execute',before)
     assert queries and all(locks)
-    if kind not in ('controller-configuration','application-configuration'):assert locks
+    if kind.startswith(('transport-','relay-','forward-')):assert locks
 
 
 @pytest.mark.parametrize('kind',READERS)

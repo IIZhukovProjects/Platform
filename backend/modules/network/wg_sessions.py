@@ -78,12 +78,12 @@ class SessionOperations:
         payload=json.loads(job['input']);request=ReadRequest.model_validate(payload['request'])
         if (job.get('actor_user_id')!='service:internet:'+payload['workloadId'] or job['host_id']!=request.nodeId):
             raise DomainError('forbidden','WG session operation has no trusted controller provenance')
-        with self.service.repository.transaction() as records:
+        with self.service.repository.transaction(read_authority=True) as records:
             self.authorize(records,{'id':payload['workloadId']},request)
         return request,payload['workloadId']
 
     def operation(self,workload,identity):
-        with self.service.repository.transaction() as records:
+        with self.service.repository.transaction(read_authority=True) as records:
             job=records.connection.execute(select(jobs).where(jobs.c.id==identity)).mappings().first()
             if not job or job['kind']!=KIND:raise DomainError('not_found','WG session operation not found')
             request=ReadRequest.model_validate(json.loads(job['input'])['request'])
@@ -95,7 +95,7 @@ class SessionOperations:
 
     def dispatch(self,job):
         request,workload=self.authorize_job(job)
-        with self.service.repository.transaction() as records:saved=records.dispatch(job['id'])
+        with self.service.repository.transaction(read_authority=True) as records:saved=records.dispatch(job['id'])
         if saved is not None:return saved
         authority=self.service.controller_configuration({'id':workload},verification_proxy_ids=[])
         envelope={'nodeId':request.nodeId,'controllerView':authority,**request.model_dump(mode='json',exclude={'nodeId','revision','generation'})}

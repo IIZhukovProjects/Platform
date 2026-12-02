@@ -4,6 +4,8 @@ import hashlib
 import json
 import ipaddress
 import time
+from collections import OrderedDict
+from threading import Lock
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -34,6 +36,8 @@ class InternetEgressService:
     def __init__(self, repository, catalog, store, secrets, workloads, *, clock=time.time):
         self.repository, self.catalog, self.store = repository, catalog, store
         self.secrets, self.workloads, self.clock = secrets, workloads, clock
+        self._verification_keys = OrderedDict()
+        self._verification_keys_lock = Lock()
 
     @staticmethod
     def verification_key(private_pem):
@@ -69,6 +73,19 @@ class InternetEgressService:
             credential(records.connection,proxy.signingSecretRef,proxy.signingSecretVersion,PROXY_SIGNING)
         self.verification_key(value)
         return value
+
+    def proxy_verification_key(self,proxy):
+        # Cache only immutable public cryptographic material. Callers must still
+        # validate the current secret version/purpose and controller authority
+        # before returning it; no positive authorization is cached here.
+        identity=(proxy.signingSecretRef,proxy.signingSecretVersion)
+        with self._verification_keys_lock:
+            if identity not in self._verification_keys:
+                self._verification_keys[identity]=self.verification_key(self.proxy_signing_key(proxy))
+            self._verification_keys.move_to_end(identity)
+            result=self._verification_keys[identity]
+            while len(self._verification_keys)>512:self._verification_keys.popitem(last=False)
+            return result
 
     def _catalog_scope(self, scope, connection=None):
         app = self.catalog.one("applications", scope.applicationId, connection=connection)
@@ -269,8 +286,7 @@ class InternetEgressService:
         requested={p.vpsId for p in config.proxies} if verification_proxy_ids is None else set(verification_proxy_ids)
         if not requested<={p.vpsId for p in config.proxies}:raise DomainError('forbidden','Unassigned relay signing peer')
         key_proxies=[p for p in config.proxies if p.vpsId in requested]
-        verification_keys = {proxy.vpsId: self.verification_key(
-            self.proxy_signing_key(proxy)) for proxy in key_proxies}
+        verification_keys = {proxy.vpsId: self.proxy_verification_key(proxy) for proxy in key_proxies}
         with self.repository.transaction(read_authority=True) as records:
             # Secret-store reads above use an independent audited transaction.
             # Revalidate authority and revision after it, before returning data.
@@ -431,7 +447,7 @@ class InternetEgressService:
         return {"operationId": job["id"], "status": job["status"], "revision": request.revision, "result": None}
 
     def node_operation(self, workload, identity):
-        with self.repository.transaction() as records:
+        with self.repository.transaction(read_authority=True) as records:
             job = records.connection.execute(select(jobs).where(jobs.c.id == identity)).mappings().first()
             if not job or job["kind"] != "internet.node.apply":
                 raise DomainError("not_found", "Node operation not found")
@@ -453,13 +469,13 @@ class InternetEgressService:
         if job.get("actor_user_id") != "service:internet:" + payload["workloadId"]:
             raise DomainError("forbidden", "Node operation has no trusted controller provenance")
         request = NodeApplyRequest.model_validate(payload["request"])
-        with self.repository.transaction() as records:
+        with self.repository.transaction(read_authority=True) as records:
             self._node_authority(records, {"id": payload["workloadId"]}, request)
         return request, payload["workloadId"]
 
     def node_dispatch(self, job):
         request, workload_id = self.authorize_node_job(job)
-        with self.repository.transaction() as records:
+        with self.repository.transaction(read_authority=True) as records:
             saved = records.dispatch(job["id"])
         if saved is not None:
             return saved

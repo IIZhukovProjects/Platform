@@ -38,3 +38,24 @@ Live acceptance must still measure operation latency and stable WG/HTTP traffic
 after API/VPS-worker replacement. Local tests and a green build are not evidence
 that the external client route is fixed. Keep the prior image, preserve advanced
 permission floors and perform the same bounded rollout/watchdog procedure.
+
+## Follow-up: node/session reads and public verification keys
+
+The December 2 follow-up moves immutable node and WG session job authorization,
+status, and cached dispatch reads into the same shared authority scope. Submission,
+first dispatch persistence, private key delivery, audit writes and final receipt
+acknowledgements retain their exclusive transactions.
+
+Controller configuration previously derived public verification keys by revealing
+and auditing the same private signing key on every refresh. A bounded process-local
+LRU now retains only the public PEM, keyed by secret reference and immutable
+version. Concurrent misses derive it once. Each configuration response still
+revalidates controller authority, configuration revision, active credential status,
+empty user bindings, reserved purpose and current version after key lookup.
+Revocation or version changes therefore deny a response even with a warm cache.
+Private signing material and positive permissions are never cached by this change.
+
+Additional regression cases cover six node/session readers under concurrent
+PostgreSQL authority locks, cached reads after workload revocation, concurrent
+public-key derivation, and denial for archived, rebound, superseded or incorrectly
+purposed credentials. Live traffic acceptance remains a separate release gate.
