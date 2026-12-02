@@ -55,10 +55,41 @@ The grouped run completed with source hashes unchanged and cleanup confirmed.
 Real PostgreSQL opt-in tests were not run in this validation; no SQL or lock-order
 change is introduced. Local TLS socket fixtures were allowed.
 
-Source is local Platform only; no public push or production API activation has
-been performed. A future guarded rollout must update only Core API, retain live
-VPS worker93f6d69/native0.2.7 and the direct DB endpoint, preserve GR1 and old217
-WG/ICMP, and use current runtime baselines plus fresh operator-owned maintenance.
+Source remains local Platform only; no public push was performed. API-only rollout
+4dcefa64971041928e447a2565f2c848 deployed f0c42ba. Actual API22 module hashes,
+native0.2.7 archive, worker93f6d69 source and unchanged non-target identities,
+direct DB10.77.0.5:28600, production PostgreSQL pool1 reads, a new observation
+operation, both public TLS edges and assigned VPN runtime route inventory passed.
+Audited commit succeeded; watchdog is inactive; the exact owned maintenance lease
+was removed and ordinary controller ownership reacquired. No permission/fence
+journal was restored. On217, legacy WG remains active with8peers and unchanged
+c32a5b9 configuration hash;3 tunnel pings succeeded with0loss. GR1 was not accessed.
+
+## Instrumented R4 actual client check
+
+AI26973a7/SDKdev16 was normally deployed again as deploy_cde26ad30f9c495689edd540e5c14165.
+Five actual module hashes, SDK hash, assigned discovery settings and readiness
+were verified. After both existing paths had10s remaining, the generated client
+completed HTTPS200 from2.27.192.94 through217. Discovery took3.957s and the
+received descriptor had4.952s remaining. Only its client-owned TCP gate was cut;
+EgressRequestError(outcomeUnknown=true) was surfaced without replaying an origin
+request. The subsequent discovery took5.747s and returned a strictly valid200
+for the SAME route session and foreign exit, excluding217 and selecting Core.
+It had0.817s remaining at receipt. The following origin operation raised
+EgressRequestError; no successful post-switch HTTPS response/public IP was proved.
+
+This establishes route/session/exit preservation at discovery, not completed
+traffic failover. Short remaining admission is a candidate explanation, not a
+proven cause: R4 did not record the underlying httpx error classification or
+CONNECT response. Native relays recheck admission both before and after creating
+the upstream connection, so a descriptor valid at receipt alone cannot establish
+successful admission. Do not extend health or permission TTLs to mask this.
+Prepared R5 harness records transport error classification and numeric CONNECT
+status only, without exception text, credentials, headers or request contents.
+It has not issued live requests. R4 gate closed with0remaining handlers and0paid
+requests. AI was explicitly rolled back through
+rollback_c49b5f2042ae44a09fdf52dc3f3bfbae; runtime verification is retained separately.
+The full goal, same-exit traffic failover and AI managed integration remain open.
 
 Redacted artifacts are retained in the Platform workspace:
 `vpn-ai-sdk16-failover-live-r3-20261202.json`,
