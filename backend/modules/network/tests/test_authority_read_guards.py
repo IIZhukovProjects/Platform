@@ -41,7 +41,11 @@ def test_full_authorization_uses_shared_rows_only_for_non_mutating_read(system,k
 
 
 def reader(system,kind):
-    if kind in ('controller-configuration','application-configuration'):
+    if kind=='http-route-inventory':
+        from platform_backend.modules.network.route_inventory import ControllerRoutes
+        workload,_=system.identity('ru1','svc-vpn')
+        call=lambda:ControllerRoutes(system.service).inventory(workload)
+    elif kind in ('controller-configuration','application-configuration'):
         workload,_=system.identity('ru1','svc-vpn')
         call=(lambda:system.service.controller_configuration(workload)) if kind.startswith('controller-') else (lambda:system.service.application_configuration(workload))
     elif kind.startswith('node-'):
@@ -85,7 +89,7 @@ READERS=['transport-inventory','transport-status','relay-inventory','relay-statu
          'forward-inventory','forward-status','forward-authorize',
          'node-authorize','node-status','node-dispatch-cache',
          'session-authorize','session-status','session-dispatch-cache',
-         'controller-configuration','application-configuration']
+         'controller-configuration','application-configuration','http-route-inventory']
 
 
 @pytest.mark.parametrize('kind',READERS)

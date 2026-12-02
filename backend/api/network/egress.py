@@ -9,6 +9,7 @@ from platform_backend.modules.network.egress_contracts import (
     InternetConfiguration, NodeObservation, ResolveRoute, RouteDescriptor,
     ConfigurationView, ConfigurationOperation, ProxyVerificationKey,
     ControllerConfiguration, ObservationReceipt, ApplicationConfiguration, NodeApplyRequest, NodeOperation, CatalogSnapshot,
+    HttpRouteInventory,
 )
 from platform_backend.modules.network.egress_service import (
     RUNTIME_ROUTE, RUNTIME_REPORT, CONTROLLER_CONFIG, APPLICATION_CONFIG, NODE_OPERATIONS,
@@ -86,6 +87,15 @@ def create_router(service):
     transport=TransportDelivery(service.store,service.secrets,clock=service.clock)
     from platform_backend.modules.network.transport_controller import ControllerTransports,PATH
     controller=ControllerTransports(service)
+    from platform_backend.modules.network.route_inventory import ControllerRoutes, PATH as ROUTES_PATH
+    routes=ControllerRoutes(service)
+
+    @router.get(ROUTES_PATH, response_model=HttpRouteInventory)
+    def controller_routes(request:Request,response:Response,
+                          cursor:Annotated[str|None,Query(max_length=38)]=None,
+                          limit:Annotated[int,Query(ge=1,le=100)]=20):
+        response.headers['Cache-Control']='no-store'
+        return routes.inventory(request.state.observability_workload,cursor=cursor,limit=limit)
 
     @router.get("/api/v1/network/internet/configuration", response_model=ConfigurationView)
     def configuration(request: Request, response: Response):

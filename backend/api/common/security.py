@@ -197,6 +197,7 @@ def install_security(app, identity, store, settings, control_token):
             ("GET", EGRESS_APP_CONFIG),
             ("GET", "/api/v1/network/internet/application/metrics"),
             ("GET", "/api/v1/network/internet/controller/transports"),
+            ("GET", "/api/v1/network/internet/controller/routes"),
             ("GET", "/api/v1/network/internet/controller/wg-forwards"),
             ("POST", "/api/v1/network/internet/controller/wg-forwards/policies"),
             ("POST", "/api/v1/network/internet/controller/wg-forwards/deliveries"),

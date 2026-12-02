@@ -499,3 +499,23 @@ class NodeOperation(Model):
     status: str
     revision: int
     result: NodeApplyReceipt | None = None
+
+
+class RecordedHttpRoute(Scope):
+    id: str = Field(pattern=r'^route_[a-f0-9]{32}$')
+    bindingId: str = Field(min_length=1, max_length=256)
+    bindingName: str = Field(min_length=1, max_length=63)
+    destinationProfileId: str = Field(min_length=1, max_length=256)
+    proxyId: str = Field(min_length=1, max_length=256)
+    exitId: str = Field(min_length=1, max_length=256)
+    sessionValidUntil: float
+
+
+class HttpRouteInventory(Model):
+    """Recorded logical pins, not connection/health/credential authority."""
+    revision: int = Field(ge=1)
+    generation: int = Field(ge=1)
+    issuedAt: float
+    validUntil: float
+    items: list[RecordedHttpRoute] = Field(max_length=100)
+    nextCursor: str | None = Field(default=None, pattern=r'^route_[a-f0-9]{32}$')
