@@ -16,7 +16,37 @@ class AgentEndpointResolver:
         self.control_lookup=control_lookup
         self._route_meta={}
         self._lock, self._tunnels = threading.RLock(), {}
+        self._endpoint_locks = {}
         self._closed = False
+
+    def _ensure_open(self):
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("Agent endpoint resolver is closed")
+
+    def _endpoint_lock(self, key):
+        # Never retain the metadata lock while waiting for an endpoint lock or
+        # performing credential lookup, SSH connection, or identity verification.
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("Agent endpoint resolver is closed")
+            return self._endpoint_locks.setdefault(key, threading.RLock())
+
+    def _connect_tunnel(self, credentials, state_dir, target):
+        self._ensure_open()
+        client, _ = self.connector(credentials, state_dir)
+        tunnel = None
+        try:
+            self._ensure_open()
+            tunnel = Tunnel(client, target)
+            self._ensure_open()
+            return tunnel
+        except BaseException:
+            if tunnel is not None:
+                tunnel.close()
+            else:
+                client.close()
+            raise
 
     def allows(self,url=None):
         return bool(self.enabled or url and self.control_lookup and self.control_lookup.configured(url))
@@ -43,18 +73,18 @@ class AgentEndpointResolver:
                     if fresh:
                         if tunnel:tunnel.close()
                         self._tunnels.pop(key,None);self._route_meta.pop(key,None)
-                        client,_=self.connector(plan.credentials,plan.state_dir)
-                        try:tunnel=Tunnel(client,plan.target)
-                        except Exception:client.close();raise
+                        tunnel=self._connect_tunnel(plan.credentials,plan.state_dir,plan.target)
                         self._tunnels[key]=tunnel
                     endpoint=urlunsplit(("http","127.0.0.1:"+str(tunnel.server.server_address[1]),parsed.path,"",""))
                     if fresh or plan.valid_until<=time.time():plan.verify(endpoint)
                     checkpoint()
+                    self._ensure_open()
                     self._route_meta[key]={"fingerprint":plan.fingerprint,"mode":plan.mode}
                     return endpoint
                 except Exception:
                     if tunnel:tunnel.close()
                     self._tunnels.pop(key,None);self._route_meta.pop(key,None)
+                    self._ensure_open()
             raise RuntimeError("No verified assigned agent control gateway is reachable")
         except BaseException:
             tunnel=self._tunnels.pop(key,None)
@@ -75,9 +105,8 @@ class AgentEndpointResolver:
         ):
             raise ValueError("Only enrolled private HTTP endpoints can use SSH relay")
         key = (parsed.hostname, parsed.port or 80)
-        with self._lock:
-            if self._closed:
-                raise RuntimeError("Agent endpoint resolver is closed")
+        with self._endpoint_lock(key):
+            self._ensure_open()
             if self.control_lookup and self.control_lookup.configured(url):
                 return self.resolve_control(url,key,parsed)
             if not self.enabled:raise RuntimeError("SSH fallback is not configured for this agent")
@@ -86,13 +115,9 @@ class AgentEndpointResolver:
                 if tunnel:
                     tunnel.close()
                 credentials, state_dir = self.lookup(url)
-                client, _ = self.connector(credentials, state_dir)
-                try:
-                    tunnel = Tunnel(client, key)
-                except Exception:
-                    client.close()
-                    raise
+                tunnel = self._connect_tunnel(credentials, state_dir, key)
                 self._tunnels[key] = tunnel
+            self._ensure_open()
             return urlunsplit(
                 (
                     "http",
@@ -103,22 +128,30 @@ class AgentEndpointResolver:
                 )
             )
 
+    def _discard(self, key):
+        self._route_meta.pop(key, None)
+        tunnel = self._tunnels.pop(key, None)
+        if tunnel:
+            tunnel.close()
+
     def invalidate(self, url):
         parsed = urlsplit(url)
+        key = (parsed.hostname, parsed.port or 80)
         with self._lock:
-            key=(parsed.hostname,parsed.port or 80)
-            self._route_meta.pop(key,None)
-            tunnel = self._tunnels.pop(key, None)
-            if tunnel:
-                tunnel.close()
+            lock = self._endpoint_locks.get(key)
+        if lock is not None:
+            with lock:
+                self._discard(key)
 
     def close(self):
         with self._lock:
             self._closed = True
-            for tunnel in self._tunnels.values():
-                tunnel.close()
-            self._tunnels.clear()
-            self._route_meta.clear()
+            locks = tuple(self._endpoint_locks.items())
+        # In-flight connects observe _closed and dispose unpublished clients;
+        # published tunnels are removed after the endpoint operation releases.
+        for key, lock in locks:
+            with lock:
+                self._discard(key)
 
 
 _resolver = ContextVar("agent_endpoint_resolver", default=None)
