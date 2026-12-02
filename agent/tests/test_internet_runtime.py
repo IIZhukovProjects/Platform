@@ -295,6 +295,27 @@ def test_forward_bad_scope_fence_capability_and_receipts_fail_closed(runtime,mon
     with pytest.raises(ValueError,match='not installed'):internet.apply_forward(runtime,runtime.root,body)
 
 
+def test_forward_duplicate_while_running_executes_once_and_rejects_changed_payload(runtime,monkeypatch):
+    monkeypatch.setattr(internet,'forward_available',lambda:True)
+    started=threading.Event();release=threading.Event();calls=[];body=forward_payload()
+    def run(*args,**kwargs):
+        calls.append(True);started.set();assert release.wait(3)
+        return json.dumps({**internet.forward_authority(body),'status':'configured','installedTuples':0}).encode()
+    monkeypatch.setattr(runtime,'run',run)
+    task=DataTask(taskId='forward-retry',instanceId=internet.forward_instance(body),
+        fence=internet.forward_fence(body),action='internet-wg-forward',payload=json.dumps(body))
+    try:
+        runtime.submit(task);assert started.wait(2)
+        assert runtime.submit(task)['status']=='running'
+        changed=DataTask(taskId=task.taskId,instanceId=task.instanceId,fence=task.fence,
+            action=task.action,payload=json.dumps(forward_payload(sequence=2)))
+        with pytest.raises(HTTPException) as error:runtime.submit(changed)
+        assert error.value.status_code==409
+    finally:release.set()
+    assert wait(runtime,task.taskId)['status']=='succeeded'
+    assert runtime.submit(task)['status']=='succeeded' and len(calls)==1
+
+
 def test_relay_origin_receipt_is_bounded_public_and_exit_only(runtime,monkeypatch):
     monkeypatch.setattr(internet,'relay_available',lambda:True);body=relay_payload('inspect');body['grant']['role']='exit'
     now=time.time();health=dict(protocol='tls-origin-v1',issuedAt=now,validUntil=now+15,

@@ -1,4 +1,4 @@
-"""Read-before-replay native WG forwarding dispatch with current guards and final ACK."""
+"""Immutable deduplicated WG dispatch with current guards and a final scoped ACK."""
 import hashlib
 import json
 import time
@@ -22,18 +22,20 @@ def dispatch_forward(store,job,*,service=None,client_factory=None,timeout=180,pa
     def send(method,path,body=None):
         return checked_agent_request(client,authorize,method,path,body)
     try:
-        features=send('GET','/v1/data/capabilities')
-        if features.get('version')!=1 or 'internet-wg-forward-v1' not in features.get('features',[]):
-            raise DomainError('unavailable','Checked internet-wg-forward-v1 capability is required')
-        try:status=send('GET','/v1/data/tasks/'+identity)
-        except Exception as error:
-            if getattr(error,'status_code',None)!=404:raise
-            fresh=authorize()
-            if fresh.command['operation']=='configure' and fresh.command['configuration']['controllerView']['validUntil']<=service.clock():
-                raise DomainError('conflict','WG forward dispatch view expired; issue a fresh sequence')
+        # The native task API atomically binds this ID to the exact payload and
+        # returns its durable receipt on resubmission. The typed native action
+        # checks its installed capability, instance and fence before execution.
+        # Avoid multiple preflight round trips consuming the60-second view.
+        if first.command['operation']=='configure' and first.command['configuration']['controllerView']['validUntil']<=service.clock():
+            # Recover a historical result, but never submit an expired NEW task.
+            try:status=send('GET','/v1/data/tasks/'+identity)
+            except Exception as error:
+                if getattr(error,'status_code',None)!=404:raise
+                raise DomainError('conflict','WG forward dispatch view expired; issue a fresh sequence') from None
+        else:
             task={'taskId':identity,'instanceId':instance,'fence':(authority['revision']<<32)+authority['sequence'],
-                'action':'internet-wg-forward','payload':json.dumps(fresh.command,ensure_ascii=False,separators=(',',':'))}
-            status=send('POST','/v1/data/tasks',task)
+                'action':'internet-wg-forward','payload':json.dumps(first.command,ensure_ascii=False,separators=(',',':'))}
+            status=send('POST','/v1/data/tasks?waitSeconds=5',task)
         deadline=time.monotonic()+timeout
         while True:
             if not isinstance(status,dict) or status.get('taskId')!=identity:

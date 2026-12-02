@@ -27,13 +27,19 @@ def setup(system):
 
 class Missing(Exception):status_code=404
 class Native:
-    def __init__(self,*,unknown=False,after=None,complete=False):self.tasks={};self.posts=[];self.unknown=unknown;self.after=after;self.complete=complete
+    def __init__(self,*,unknown=False,after=None,complete=False):self.tasks={};self.posts=[];self.submissions=[];self.payloads={};self.unknown=unknown;self.after=after;self.complete=complete
     def factory(self,node):
         parent=self
         class Client:
             def request(self,method,path,body=None):
                 if path.endswith('/capabilities'):return {'version':1,'features':['internet-wg-forward-v1']}
                 if method=='POST':
+                    parent.submissions.append(deepcopy(body))
+                    key=(node,body['taskId'])
+                    if key in parent.tasks:
+                        assert parent.payloads[key]==body,'Native task IDs bind an exact immutable payload'
+                        return deepcopy(parent.tasks[key])
+                    parent.payloads[key]=deepcopy(body)
                     parent.posts.append(deepcopy(body));command=json.loads(body['payload'])
                     value=dict(taskId=body['taskId'],status='succeeded',result={**authority(command['grant']),
                         'status':'configured' if command['operation']=='configure' else 'denied',
@@ -71,10 +77,10 @@ def test_policy_and_selector_only_outbox_bind_current_scope_and_do_not_reveal_an
     assert 'healthyUntil' not in observed # Configure is not readiness proof.
 
 
-def test_lost_response_reads_same_task_before_any_replay(system):
+def test_lost_response_resubmits_same_id_without_native_execution_replay(system):
     service,w,_,body,policy,a=setup(system);value=issue(service,w,policy);native=Native(unknown=True)
     with pytest.raises(ReceiptWaitExpired):run(system,service,value,native)
-    run(system,service,value,native);assert len(native.posts)==1 and service.get(w,value['id'])['confirmed']
+    run(system,service,value,native);assert len(native.posts)==1 and len(native.submissions)==2 and native.submissions[0]==native.submissions[1] and service.get(w,value['id'])['confirmed']
 
 
 @pytest.mark.parametrize('change',['controller','target','pin','peer','config','new-policy','new-intent'])
@@ -226,3 +232,14 @@ def test_postgres_policy_and_node_cas_and_final_ack_serialize_revocation(tmp_pat
         release.set();fixture.close()
         with admin.begin() as c:c.exec_driver_sql('DROP SCHEMA '+schema+' CASCADE')
         admin.dispose()
+
+
+def test_expired_view_recovers_existing_receipt_but_cannot_submit_a_new_task(system):
+    service,w,_,body,policy,a=setup(system);value=issue(service,w,policy);native=Native(unknown=True)
+    with pytest.raises(ReceiptWaitExpired):run(system,service,value,native)
+    now=service.clock();service.clock=lambda:now+61
+    run(system,service,value,native)
+    assert len(native.posts)==len(native.submissions)==1 and service.get(w,value['id'])['confirmed']
+    untouched=Native()
+    with pytest.raises(DomainError,match='dispatch view expired'):run(system,service,value,untouched)
+    assert not untouched.posts and not untouched.submissions
