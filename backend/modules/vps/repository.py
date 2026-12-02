@@ -113,17 +113,22 @@ def separate_network_change(reader, writer, dialect):
     if dialect == "postgresql":
         from sqlalchemy.dialects.postgresql import JSONB
         value = cast(writer.c.input, JSONB)
-        probe, delivery, batch = (value[key].astext for key in ("probeId", "deliveryId", "batchId"))
+        probe, delivery, batch, workload = (value[key].astext for key in ("probeId", "deliveryId", "batchId", "workloadId"))
+        requested_node = value["request"]["nodeId"].astext
     else:
-        probe, delivery, batch = (func.json_extract(writer.c.input, "$." + key)
-                                  for key in ("probeId", "deliveryId", "batchId"))
+        probe, delivery, batch, workload = (func.json_extract(writer.c.input, "$." + key)
+                                  for key in ("probeId", "deliveryId", "batchId", "workloadId"))
+        requested_node = func.json_extract(writer.c.input, "$.request.nodeId")
     relay_change = and_(writer.c.kind == "internet.relay.dispatch", probe.is_(None),
         func.length(delivery) == 42, delivery.startswith("rdelivery_", autoescape=True))
     transport_change = and_(writer.c.kind == "internet.transport.dispatch", probe.is_(None),
         func.length(batch) == 39, batch.startswith("tbatch_", autoescape=True))
     forward_change = and_(writer.c.kind == "internet.wg-forward.dispatch",
         func.length(delivery) == 43, delivery.startswith("wgdelivery_", autoescape=True))
-    return func.coalesce(or_(forward_change,
+    wireguard_change = and_(writer.c.kind.in_(("internet.node.apply", "internet.wg-sessions.read")),
+        func.length(workload) == 35, workload.startswith("ow_", autoescape=True),
+        requested_node == writer.c.host_id)
+    return func.coalesce(or_(forward_change, wireguard_change,
         and_(reader.c.kind == "internet.transport.dispatch", relay_change),
         and_(reader.c.kind == "internet.relay.dispatch", transport_change)), False)
 

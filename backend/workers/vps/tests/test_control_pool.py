@@ -94,6 +94,10 @@ def test_new_probes_cannot_starve_an_older_configuration_change(store):
     ('internet.relay.dispatch','internet.transport.dispatch',{'batchId':'tbatch_'+'a'*32,'nodeId':'vps_one','probeId':None}),
     ('internet.transport.dispatch','internet.wg-forward.dispatch',{'deliveryId':'wgdelivery_'+'a'*32}),
     ('internet.relay.dispatch','internet.wg-forward.dispatch',{'deliveryId':'wgdelivery_'+'a'*32}),
+    ('internet.transport.dispatch','internet.node.apply',{'workloadId':'ow_'+'a'*32,'request':{'nodeId':'vps_one'}}),
+    ('internet.relay.dispatch','internet.node.apply',{'workloadId':'ow_'+'a'*32,'request':{'nodeId':'vps_one'}}),
+    ('internet.transport.dispatch','internet.wg-sessions.read',{'workloadId':'ow_'+'a'*32,'request':{'nodeId':'vps_one'}}),
+    ('internet.relay.dispatch','internet.wg-sessions.read',{'workloadId':'ow_'+'a'*32,'request':{'nodeId':'vps_one'}}),
 ])
 def test_immutable_inspection_progresses_behind_unrelated_typed_writer(store,reader_kind,writer_kind,body):
     writer=store.enqueue('vps_one',writer_kind,body,'active-network-writer')
@@ -119,6 +123,9 @@ def test_immutable_inspection_progresses_behind_unrelated_typed_writer(store,rea
     ('agent.upgrade',{'version':'0.2.7'},'internet.transport.dispatch'),
     ('vps.command',{'argv':['true'],'deliveryId':'wgdelivery_'+'a'*32},'internet.transport.dispatch'),
     ('internet.relay.dispatch',{'deliveryId':'rdelivery_bad','probeId':None},'internet.transport.dispatch'),
+    ('internet.node.apply',{'workloadId':'wrong','request':{'nodeId':'vps_one'}},'internet.transport.dispatch'),
+    ('internet.wg-sessions.read',{'workloadId':'ow_'+'a'*32,'request':{'nodeId':'vps_other'}},'internet.transport.dispatch'),
+    ('internet.node.apply',{'workloadId':'ow_'+'a'*32},'internet.relay.dispatch'),
 ])
 def test_same_module_or_untyped_mutation_still_excludes_inspection(store,kind,body,probe_kind):
     mutation=store.enqueue('vps_one',kind,body,'exclusive-change')
@@ -128,7 +135,12 @@ def test_same_module_or_untyped_mutation_still_excludes_inspection(store,kind,bo
     assert store.claim('r',lane='control') is None
 
 
-def test_concurrent_inspection_admission_behind_writer_on_postgres(tmp_path,store):
+@pytest.mark.parametrize('writer_kind,writer_body',[
+    ('internet.relay.dispatch',{'deliveryId':'rdelivery_'+'a'*32,'probeId':None}),
+    ('internet.node.apply',{'workloadId':'ow_'+'a'*32,'request':{'nodeId':'vps_one'}}),
+    ('internet.wg-sessions.read',{'workloadId':'ow_'+'a'*32,'request':{'nodeId':'vps_one'}}),
+])
+def test_concurrent_inspection_admission_behind_writer_on_postgres(tmp_path,store,writer_kind,writer_body):
     import os
     from concurrent.futures import ThreadPoolExecutor
     from uuid import uuid4
@@ -143,7 +155,7 @@ def test_concurrent_inspection_admission_behind_writer_on_postgres(tmp_path,stor
         target=Store(admin.url.update_query_dict({'options':'-csearch_path='+schema}),key=Fernet.generate_key(),state_dir=tmp_path/'pg')
         with store.engine.connect() as c:host=dict(c.execute(select(hosts).where(hosts.c.id=='vps_one')).mappings().one())
         with target.engine.begin() as c:c.execute(insert(hosts).values(**host))
-        change=target.enqueue('vps_one','internet.relay.dispatch',{'deliveryId':'rdelivery_'+'a'*32,'probeId':None},'typed-change')
+        change=target.enqueue('vps_one',writer_kind,writer_body,'typed-change')
         for i in range(3):target.enqueue('vps_one','internet.transport.dispatch',{'probeId':'tprobe_'+str(i)*32},'probe-'+str(i))
         target.enqueue('vps_one','vps.command',{'argv':['true']},'generic-next-writer')
         mutation=target.claim('writer',lane='control');assert mutation['id']==change['id']
