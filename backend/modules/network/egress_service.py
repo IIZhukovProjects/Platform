@@ -674,6 +674,11 @@ class InternetEgressService:
             credential(records.connection,proxy.signingSecretRef,proxy.signingSecretVersion,PROXY_SIGNING)
             claims['admitUntil']=int(expiry)
             token = jwt.encode(claims, key, algorithm="EdDSA")
+        # Signing, protected-credential reads and commit can outlive the final
+        # in-transaction check. Never emit an already-expired admission token;
+        # callers can retry the explicit503 before any origin request exists.
+        if int(expiry)<=self.clock():
+            raise DomainError('unavailable','Route proof expired during discovery')
         return {"routeSessionId": ident, "proxyId": choice.proxy_id, "exitId": choice.exit_id,
                 "proxyUrl": proxy.url, "credential": token, "proxyTrust":proxy_trust, "validUntil": int(expiry),
                 "revision": revision}
