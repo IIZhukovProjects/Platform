@@ -482,6 +482,14 @@ def persist_observation_receipt(store, host, job, result):
 
 
 def write_snapshot(store, connection, host, result):
+    # VPN/enrollment authority locks the host before its agent. Observations
+    # must follow the same order: agent-first followed by UPDATE hosts forms
+    # a real deadlock with a reader holding the host and waiting for the agent.
+    # Lock only; keep every stale-identity/generation/revocation/CAS guard below
+    # before writing either record.
+    connection.execute(
+        select(hosts.c.id).where(hosts.c.id == host["id"]).with_for_update()
+    ).scalar_one()
     current = (
         connection.execute(
             select(state.agents)

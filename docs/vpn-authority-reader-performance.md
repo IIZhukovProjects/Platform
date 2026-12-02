@@ -101,3 +101,36 @@ modules verified by hash. Its owned temporary containers/network were removed;
 production databases and existing services were unchanged. A normal audited
 runtime rollout and a new cadence/route test remain separate gates. The active
 deployment remains Core6f/VPN18e until that rollout.
+
+## Observation writer lock-order inversion
+
+The3518ea2 rollout was committed for API/VPS, with direct DB preserved and its
+maintenance lease released. A subsequent302-second complete HTTP path check
+still failed: at least one path existed in16/61 samples, both in6/61. Recent
+transport pairs included `OperationalError`; the control PostgreSQL log had23
+deadlock events in20minutes. Sanitized wait graphs identified a row-lock cycle
+between `control_hosts` and `vps_agents`, rather than merely advisory-lock delay.
+
+Full transport/relay authority locks host→agent. `queries.write_snapshot` locked
+agent→host when recording routine VPS observations. A reader holding the host
+could wait for the agent while that observation writer held the agent and waited
+to update the host. This aborts a check or observation and contributes to missing
+paired proofs and stale node observations.
+
+The candidate acquires the single target host row before the agent in
+`write_snapshot`, matching the existing authority/enrollment order. It retains
+all obsolete-generation/revocation checks and the credential/previous-observation
+compare-and-swap before writing. It does not broaden a lock to unrelated hosts.
+
+Two real PostgreSQL regressions pause complete transport/relay authority at its
+agent lock after it holds the host, start the actual observation writer, confirm
+that writer is blocked using `pg_blocking_pids`, and then release the reader.
+Both reproduced `psycopg.errors.DeadlockDetected` against3518 before the fix.
+The first harness attempt had a fixture API error and is not deadlock evidence;
+the corrected baseline reproduced the actual cycle. Each isolated database and
+owned container/network was removed after testing. The fixed candidate passed
+both previously failing cases and all50 selected real-PostgreSQL authority,
+revocation and observation tests;108 local tests also passed (19 optional PG
+skips). A normal bounded VPS-worker-only rollout and a new complete-route/deadlock
+measurement remain required before claiming a live fix. API code paths do not
+call `write_snapshot`; the existing API container need not be restarted.
