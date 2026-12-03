@@ -70,7 +70,11 @@ _AUTHORITY_READ = "platform_authority_read"
 
 
 def authority_is_read(connection):
-    """Only explicitly scoped, non-mutating authorization may share locks."""
+    """Authorization checks share locks only in explicitly selected scopes.
+
+    Pure reads roll back; a network receipt scope separately locks its one write
+    target and commits the ACK without mutating the checked authority records.
+    """
     return connection.info.get(_AUTHORITY_READ) is True
 
 

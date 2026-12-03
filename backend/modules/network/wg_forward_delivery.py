@@ -14,6 +14,7 @@ from .egress_contracts import InternetConfiguration
 from .transport_controller import current_scope,validate_scope,controller_service
 from .relay_delivery import RelayDelivery,preserved
 from .wg_forward_policy import validate_policy,project_forward,digest,authority
+from .receipt_transaction import receipt_transaction
 
 PATH='/api/v1/network/internet/controller/wg-forwards'
 KIND='internet.wg-forward.dispatch'
@@ -222,7 +223,9 @@ class WGForwardDelivery:
         with transaction(self.store,read_authority=True) as c:
             row,command=self.authorize(c,job);return AuthorizedForward(authority(command['grant']),command)
     def acknowledge(self,job,value):
-        with transaction(self.store) as c:
+        body=json.loads(job['input'])
+        if set(body)!={'deliveryId'}:raise DomainError('forbidden','Exact WG forward reference required')
+        with receipt_transaction(self.store,intents,body['deliveryId'],user_owned=bool(job.get('actor_user_id'))) as c:
             state.authorize_queued_command(self.store,job);row,command=self.authorize(c,job);exact_receipt(command,value);checkpoint(c)
             previous=json.loads(row['ack'])
             if previous and previous['receipt']!=value:raise DomainError('conflict','WG immutable ACK differs')

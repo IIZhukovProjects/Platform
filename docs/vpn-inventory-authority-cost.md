@@ -24,6 +24,28 @@ network authority lock. Inventory timings must distinguish SQL work from waiting
 for that lock; lower query counts alone do not prove lower end-to-end latency.
 Validate queue/receipt latency and actual HTTP routing before claiming recovery.
 
+## Independent receipt writes
+
+Transport, relay and WG-forward ACKs use a separate receipt transaction. They
+take the shared network authority lock and shared row/credential checks, while
+locking the exact receipt row `FOR UPDATE` **before** reading its prior JSON.
+That transaction commits its one receipt update. It never uses the pure-read
+rollback path, issues permissions, changes configuration, or reveals keys.
+
+Grant issue/withdrawal/configuration keep their exclusive network lock. Agent,
+host, workload and account changes must still wait on the checked shared row
+locks. A user-owned transport ACK also holds the shared identity lock, excluding
+logout and role/session changes through commit. Lease checks and exact native
+receipt validation remain inside the transaction.
+
+Independent receipt rows can now be checked and committed concurrently without
+excluding all inventory readers. Two endpoints updating one transport receipt
+serialize their JSON merge, as do repeated/conflicting ACKs of one job. Real
+PostgreSQL regression tests exercise overlap, revocation after either/both ACKs,
+paired JSON updates, conflicting immutable receipts and concurrent logout.
+Readers of the exact locked receipt may still wait for its commit; this change
+does not promise zero contention or transfer live TCP state between proxies.
+
 Regression coverage includes no private-key reveal, one current pair check,
 wrong/boolean incarnation, agent revocation, archived/rebound/replaced
 credentials, expiry, an unconfirmed superseding pair, and missing endpoint

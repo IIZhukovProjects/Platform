@@ -20,6 +20,7 @@ from platform_backend.modules.vps import service as state
 from platform_backend.modules.vps.state_repository import agents
 from platform_backend.modules.vps.control_routes import transaction
 from .transport_credentials import TransportCredentials,SYSTEM,canonical,deliveries as credential_intents
+from .receipt_transaction import receipt_transaction
 
 KIND='internet.transport.dispatch'
 NATIVE_FAILURE_CODE='INTERNET_TRANSPORT_NATIVE_FAILED'
@@ -202,10 +203,12 @@ class TransportDelivery:
             return self.authorize(connection,job,read_keys=read_keys)[0]
 
     def acknowledge(self,job,receipt):
-        with transaction(self.store) as connection:
-            if connection.dialect.name=='postgresql':
-                # Identity mutations use this lock too; ACK cannot cross a logout/role revoke.
-                connection.exec_driver_sql('SELECT pg_advisory_xact_lock(721410)')
+        body=json.loads(job['input'])
+        if set(body) not in ({'batchId','nodeId','probeId'},{'batchId','nodeId','probeId','controller'}):
+            raise DomainError('forbidden','Transport job scope mismatch')
+        target_table=probes if body['probeId'] is not None else batches
+        target_id=body['probeId'] if body['probeId'] is not None else body['batchId']
+        with receipt_transaction(self.store,target_table,target_id,user_owned=bool(job.get('actor_user_id'))) as connection:
             state.authorize_queued_command(self.store,job)
             authorized,row,probe=self.authorize(connection,job)
             value=exact_receipt(authorized.operation,authorized.authority,receipt,self.clock,probe=probe)

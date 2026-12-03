@@ -19,6 +19,7 @@ from .relay_credentials import RelayTLSCredentials
 from .transport_credentials import SYSTEM,canonical,deliveries as transport_intents
 from .transport_delivery import TransportDelivery,batches
 from .transport_controller import current_scope,validate_scope
+from .receipt_transaction import receipt_transaction
 
 KIND='internet.relay.dispatch'
 HEALTH_SECONDS=30
@@ -280,7 +281,11 @@ class RelayDelivery:
         with transaction(self.store,read_authority=read_keys is False) as c:return self.authorize(c,job,read_keys=read_keys)[0]
 
     def acknowledge(self,job,value):
-        with transaction(self.store) as c:
+        body=json.loads(job['input'])
+        if set(body)!={'deliveryId','probeId'}:raise DomainError('forbidden','Exact relay operation reference required')
+        target_table=probes if body['probeId'] is not None else intents
+        target_id=body['probeId'] if body['probeId'] is not None else body['deliveryId']
+        with receipt_transaction(self.store,target_table,target_id,user_owned=bool(job.get('actor_user_id'))) as c:
             state.authorize_queued_command(self.store,job)
             authorized,row,probe=self.authorize(c,job)
             exact_receipt(authorized.operation,authorized.authority,value,self.clock,probe,public_plan(row).configuration)
