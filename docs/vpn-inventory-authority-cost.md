@@ -87,3 +87,22 @@ Real PostgreSQL tests hold the shared catalog authority lock while all five idle
 polls complete. They also verify that actual project claims wait for that lock
 and that an unknown infrastructure outcome continues to block later work for
 the same cluster without being rewritten or replayed.
+
+## Reusing locked public pair metadata within relay inventory
+
+A PostgreSQL relay inventory may reuse one fully checked public pair context
+within its existing pure authority transaction. Its network advisory lock fences
+configuration, allocation, credential preparation and new intents. The first
+complete check holds both host/agent row locks and the secret advisory lock,
+so endpoint identity changes and credential changes cannot cross reuse. The
+context contains public peer identity only. Each lookup checks the original
+transport expiration against the current clock and returns a deep copy.
+
+The resolver is bound to the exact connection and transaction object and rejects
+reuse after either changes. It never caches caller/controller scope, health
+receipts, final readiness, failed checks or any result between HTTP requests.
+SQLite retains the original path. Write/ACK paths continue their complete checks.
+Real PostgreSQL tests verify that agent revocation, secret archiving and a new
+transport intent wait for these existing barriers, and that the next read sees
+the mutation. Expiry, boolean incarnations, result mutation and transaction
+boundaries have separate coverage.

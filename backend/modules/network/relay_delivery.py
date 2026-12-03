@@ -78,6 +78,35 @@ def exact_receipt(operation,grant,value,clock,probe=None,configuration=None):
     return value
 
 
+class _ReadLinkContexts:
+    """Public pair metadata, reusable only inside this one locked pure read.
+
+    Network changes need the held network advisory lock, host/agent changes
+    need the pair's row locks, and credential changes need the held secret
+    advisory lock. No health receipt, caller scope or deadline is renewed here.
+    """
+    def __init__(self,delivery,connection):
+        if connection.dialect.name!='postgresql' or not authority_is_read(connection):
+            raise ValueError('Locked PostgreSQL authority read required')
+        self.delivery=delivery;self.connection=connection
+        self.transaction=connection.get_transaction();self.values={}
+        if self.transaction is None:raise ValueError('Active authority transaction required')
+
+    def __call__(self,connection,link,incarnation):
+        if (connection is not self.connection or connection.get_transaction() is not self.transaction
+                or not authority_is_read(connection)):
+            raise ValueError('Pair metadata cannot outlive its locked authority read')
+        if type(incarnation) is not int or incarnation<1:
+            raise DomainError('invalid_input','Exact data transport incarnation required')
+        key=(link,incarnation)
+        if key not in self.values:
+            self.values[key]=self.delivery._checked_link_context(connection,link,incarnation)
+        context,until=self.values[key]
+        if self.delivery.clock()>=until:
+            raise DomainError('conflict','Data transport permission expired during inventory')
+        return deepcopy(context)
+
+
 class RelayDelivery:
     def __init__(self,service):
         self.service=service;self.store=service.store;self.secrets=service.secrets;self.clock=service.clock
@@ -110,6 +139,9 @@ class RelayDelivery:
         return {'address':numeric(host),'sshPin':pin,'nativeIdentity':agent['remote_identity']}
 
     def link_context(self,c,link,incarnation):
+        return self._checked_link_context(c,link,incarnation)[0]
+
+    def _checked_link_context(self,c,link,incarnation):
         _,raw=Records(c).config()
         if not raw:raise DomainError('conflict','Internet assignments are not configured')
         config=InternetConfiguration.model_validate(raw)
@@ -120,7 +152,8 @@ class RelayDelivery:
             raise DomainError('conflict','Relay requires configured paired native transport')
         # Public authority checks the complete configured pair, including the
         # foreign host identity/credentials, regardless of requested endpoint.
-        return self.transport.credentials.checked_context(SYSTEM,latest['id'],link,incarnation,connection=c)
+        context=self.transport.credentials.checked_context(SYSTEM,latest['id'],link,incarnation,connection=c)
+        return context,json.loads(latest['intent'])['expiresAt']
 
     def refreshed_view(self,c,view):
         value=deepcopy(view);records=Records(c);revision,raw=records.config()
@@ -147,7 +180,7 @@ class RelayDelivery:
         value['disabledBindingIds']=sorted(disabled)
         return value
 
-    def validate_plan(self,c,row):
+    def validate_plan(self,c,row,*,link_context=None):
         plan=public_plan(row);scope=json.loads(row['controller'])
         if self.latest(c,row['component_id'],row['generation'])['id']!=row['id']:
             raise DomainError('conflict','Relay delivery was superseded')
@@ -157,7 +190,7 @@ class RelayDelivery:
         if self.clock()>=plan.grant['expiresAt']:raise DomainError('conflict','Relay permission expired')
         refs=plan.configuration['linkIncarnations']
         for link,inc in refs.items():
-            if self.link_context(c,link,inc)!=contexts['links'][link]:raise DomainError('conflict','Relay peer identity changed')
+            if (link_context or self.link_context)(c,link,inc)!=contexts['links'][link]:raise DomainError('conflict','Relay peer identity changed')
         config=InternetConfiguration.model_validate(json.loads(row['view'])['configuration'])
         for proxy in config.proxies:
             if proxy.vpsId in plan.configuration['spec']['snapshot']['proxyKeys']:
@@ -377,11 +410,11 @@ class RelayDelivery:
             if status not in ('queued','running','retrying','pending','cancel_requested'):return None
         return None
 
-    def view(self,c,row):
+    def view(self,c,row,*,link_context=None):
         plan=public_plan(row);probe=c.execute(select(probes).where(probes.c.delivery_id==row['id']).order_by(probes.c.sequence.desc()).limit(1)).mappings().first()
         healthy=None;current=False
         try:
-            validate_scope(self.store,c,json.loads(row['controller']),service=self.service);self.validate_plan(c,row)
+            validate_scope(self.store,c,json.loads(row['controller']),service=self.service);self.validate_plan(c,row,link_context=link_context)
             current=True;healthy=self.current_health_until(c,row)
         except DomainError:pass
         return {'id':row['id'],'componentId':row['component_id'],'nodeId':row['node_id'],'operation':row['operation'],
@@ -422,10 +455,11 @@ class RelayDelivery:
             for row in self.retired_components(c,tuple(components)):
                 plan=public_plan(row);components[row['component_id']]={'nodeId':row['node_id'],'role':plan.grant['role'],'dataLinkId':plan.configuration['dataLinkId'],'desired':False}
             # Public availability is derived here, never from app-ready flags.
+            link_context=_ReadLinkContexts(self,c) if c.dialect.name=='postgresql' else self.link_context
             available={}
             for a in Records(c).allocations():
                 if not a['active'] or a['gatewayVpsId'] not in proxy_ids:continue
-                try:self.link_context(c,a['id'],a['incarnation'])
+                try:link_context(c,a['id'],a['incarnation'])
                 except DomainError:continue
                 available.setdefault(a['gatewayVpsId'],[]).append(a['id'])
             result=[]
@@ -435,5 +469,5 @@ class RelayDelivery:
                 links=sorted(available.get(component['nodeId'],[])) if component['role']=='proxy' else (
                     [component['dataLinkId']] if any(component['dataLinkId'] in ids for ids in available.values()) else [])
                 result.append({**component,'componentId':ident,'sequence':row['sequence'] if row else 0,'denied':denied,
-                    'availableDataLinkIds':links,'delivery':self.view(c,row) if own else None})
+                    'availableDataLinkIds':links,'delivery':self.view(c,row,link_context=link_context) if own else None})
             return {'issuedAt':self.clock(),'validUntil':self.clock()+30,'revision':scope['revision'],'generation':scope['generation'],'components':result}
