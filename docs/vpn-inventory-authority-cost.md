@@ -106,3 +106,10 @@ Real PostgreSQL tests verify that agent revocation, secret archiving and a new
 transport intent wait for these existing barriers, and that the next read sees
 the mutation. Expiry, boolean incarnations, result mutation and transaction
 boundaries have separate coverage.
+
+The infrastructure precheck also treats a queued operation as non-actionable
+when its cluster already has a running or unresolved operation. Any expired
+running lease remains actionable cleanup and enters the original writer path.
+The precheck never resolves unknown outcomes, replays a native action or claims
+a job; a positive result only enters the original transaction and rechecks.
+Actual work and expiry cleanup still retain catalog writer exclusion.

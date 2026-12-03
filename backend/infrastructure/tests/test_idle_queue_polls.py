@@ -78,7 +78,57 @@ def test_unknown_infrastructure_result_remains_a_durable_cluster_barrier(queue_e
         finally:reader.rollback()
     with engine.begin() as c:
         c.execute(insert(infra_jobs).values(id='queued',cluster_id='cluster',status='queued',payload=json.dumps(queued)))
-    assert repository.claim('blocked-by-unknown') is None
+    with engine.connect() as reader,ThreadPoolExecutor(max_workers=1) as pool:
+        reader.exec_driver_sql('SELECT pg_advisory_xact_lock_shared(721411)')
+        future=pool.submit(repository.claim,'blocked-by-unknown')
+        try:assert future.result(1) is None
+        finally:reader.rollback()
     with engine.connect() as c:
         saved={row.id:json.loads(row.payload) for row in c.execute(select(infra_jobs.c.id,infra_jobs.c.payload))}
     assert saved=={'unknown':unknown,'queued':queued}
+
+
+def test_active_infra_cluster_is_idle_but_expired_work_keeps_writer_fencing(queue_engine):
+    from sqlalchemy import update
+    engine=queue_engine;repository=InfrastructureRepository(engine);now=time.time()
+    running={'id':'running','clusterId':'cluster','status':'running','requestedAt':now,
+             'action':'apply','lease':now+120,'owner':'original','fence':1}
+    queued={'id':'queued','clusterId':'cluster','status':'queued','requestedAt':now+1,'action':'apply'}
+    with engine.begin() as c:
+        c.execute(insert(clusters).values(id='cluster',payload='{}'))
+        for job in (running,queued):c.execute(insert(infra_jobs).values(id=job['id'],cluster_id='cluster',status=job['status'],payload=json.dumps(job)))
+    with engine.connect() as reader,ThreadPoolExecutor(max_workers=1) as pool:
+        reader.exec_driver_sql('SELECT pg_advisory_xact_lock_shared(721411)')
+        future=pool.submit(repository.claim,'idle-active')
+        try:assert future.result(1) is None
+        finally:reader.rollback()
+    # Expiry cleanup is real work and must keep the original exclusive path.
+    running['lease']=now-1
+    with engine.begin() as c:c.execute(update(infra_jobs).where(infra_jobs.c.id=='running').values(payload=json.dumps(running)))
+    with engine.connect() as reader,ThreadPoolExecutor(max_workers=1) as pool:
+        reader.exec_driver_sql('SELECT pg_advisory_xact_lock_shared(721411)')
+        future=pool.submit(repository.claim,'expired-worker')
+        try:
+            with pytest.raises(TimeoutError):future.result(.2)
+        finally:reader.rollback()
+        assert future.result(5) is None
+    with engine.connect() as c:
+        saved={row.id:json.loads(row.payload) for row in c.execute(select(infra_jobs.c.id,infra_jobs.c.payload))}
+    assert saved['running']['status']=='outcome-unknown' and saved['queued']==queued
+
+
+def test_runnable_infra_job_still_waits_for_catalog_writer_exclusion(queue_engine):
+    engine=queue_engine;repository=InfrastructureRepository(engine)
+    job={'id':'ready','clusterId':'cluster','status':'queued','requestedAt':time.time(),'action':'apply'}
+    with engine.begin() as c:
+        c.execute(insert(clusters).values(id='cluster',payload='{}'))
+        c.execute(insert(infra_jobs).values(id='ready',cluster_id='cluster',status='queued',payload=json.dumps(job)))
+    with engine.connect() as reader,ThreadPoolExecutor(max_workers=1) as pool:
+        reader.exec_driver_sql('SELECT pg_advisory_xact_lock_shared(721411)')
+        future=pool.submit(repository.claim,'real-infra')
+        try:
+            with pytest.raises(TimeoutError):future.result(.2)
+        finally:reader.rollback()
+        claimed=future.result(5)
+    assert claimed['id']=='ready' and claimed['owner']=='real-infra' and claimed['fence']==1
+    assert repository.claim('competing-worker') is None

@@ -173,13 +173,20 @@ class InfrastructureRepository:
             yield InfrastructureRecords(records)
 
     def claim(self, owner):
-        # An outcome-unknown job alone needs operator action, not an exclusive
-        # no-op poll. If any real work appears, the original transaction below
-        # still reads unknown outcomes and preserves their per-cluster barrier.
+        # A queued job may still be fenced by a live/unknown operation for its
+        # cluster. Check only for possible work before excluding catalog readers;
+        # the writer transaction below always repeats the authoritative decision.
         with self.engine.connect() as c:
-            if c.execute(select(infra_jobs.c.id).where(
-                    infra_jobs.c.status.in_(("queued", "running"))).limit(1)).first() is None:
-                return None
+            pending=[json.loads(payload) for payload in c.execute(
+                select(infra_jobs.c.payload).where(infra_jobs.c.status.in_(
+                    ("queued", "running", "outcome-unknown")))).scalars()]
+        expired=any(job['status']=='running' and job.get('lease',0)<time.time()
+                    for job in pending)
+        blocked={job['clusterId'] for job in pending
+                 if job['status'] in ('running','outcome-unknown')}
+        eligible=any(job['status']=='queued' and job['clusterId'] not in blocked
+                     for job in pending)
+        if not expired and not eligible:return None
         with self.transaction() as records:
             jobs = sorted(
                 records.jobs(statuses=("queued", "running", "outcome-unknown")),
