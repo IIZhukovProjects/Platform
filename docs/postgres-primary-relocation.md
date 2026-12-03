@@ -102,6 +102,20 @@ not establish real SSH authentication or Docker mount behavior. Normal native
 apply compatibility is separately checked with Compose execution mocked. The
 complete host-coordinator integration and production acceptance remain required.
 
+`cli/tests/integration/postgres_socket_host.py` is an opt-in assigned-host
+transport rehearsal. It creates one uniquely labelled, resource-limited PG17
+container with no networking or published ports and synthetic data only. It
+tests the actual Docker socket bind and the actual pinned SSH relay, including
+fresh connections and retained rows after a container restart. The native host
+socket path exceeds 108 characters, exercising the relay's relative connection.
+It checks existing containers' image, running state and start time unchanged.
+Marker/label checks restrict cleanup to its own container and instance root;
+prepare, restart and cleanup share a lock so cleanup cannot overtake an action
+after a lost SSH observation. A transient five-minute timer schedules fallback
+cleanup. The successful assigned-host run verified that container and native
+root were absent afterward. This proves admin transport, not production
+promotion, managed catalog adoption or a complete database relocation.
+
 The opt-in native integration tests use `PLATFORM_QA_PG_BIN` to create two owned
 disposable loopback clusters. They verify client rejection, transaction rollback,
 physical replication reconnect and WAL replay, and refusal to drain the wrong
