@@ -93,14 +93,22 @@ class ControllerTransports:
             return self.delivery.issue(SYSTEM,link,incarnation,expected,idempotency,operation=operation,
                 ttl=ttl,connection=connection,_controller=scope)
 
+    def _status(self,connection,scope,ident,probe_key,accepted_only):
+        row=self.delivery.row(connection,ident)
+        if self.delivery.batch_controller(connection,row)!=scope:
+            raise DomainError('forbidden','Transport batch belongs to another controller instance')
+        if probe_key is not None:
+            return self.delivery.probe(SYSTEM,ident,probe_key,connection=connection,_controller=scope,
+                accepted_only=accepted_only)
+        return self.delivery.view(connection,row)
+
     def status(self,workload,ident,*,probe_key=None,accepted_only=False):
         from platform_backend.modules.vps.control_routes import transaction
-        with transaction(self.service.store,read_authority=probe_key is None) as connection:
-            scope=current_scope(self.service,connection,workload)
-            row=self.delivery.row(connection,ident)
-            if self.delivery.batch_controller(connection,row)!=scope:
-                raise DomainError('forbidden','Transport batch belongs to another controller instance')
-            if probe_key is not None:
-                return self.delivery.probe(SYSTEM,ident,probe_key,connection=connection,_controller=scope,
-                    accepted_only=accepted_only)
-            return self.delivery.view(connection,row)
+        if probe_key is not None:
+            from .probe_transaction import probe_transaction
+            from .transport_delivery import batches
+            with probe_transaction(self.service.store, batches, ident,
+                    authorize=lambda c:current_scope(self.service,c,workload)) as (connection,scope):
+                return self._status(connection,scope,ident,probe_key,accepted_only)
+        with transaction(self.service.store,read_authority=True) as connection:
+            return self._status(connection,current_scope(self.service,connection,workload),ident,None,accepted_only)

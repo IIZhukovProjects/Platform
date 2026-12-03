@@ -330,8 +330,9 @@ class RelayDelivery:
             return {'receipt':value}
 
     def probe(self,w,ident,idempotency,*,accepted_only=False):
-        with transaction(self.store) as c:
-            self.scope(c,w);row=self.row(c,ident);scope=self.scoped(c,w,row);self.validate_plan(c,row)
+        from .probe_transaction import probe_transaction
+        with probe_transaction(self.store, intents, ident, authorize=lambda c:self.scope(c,w)) as (c,_scope):
+            row=self.row(c,ident);scope=self.scoped(c,w,row);self.validate_plan(c,row)
             if row['operation']!='configure' or not self.confirmed(row):raise DomainError('conflict','Configured relay required for readiness probe')
             self.request_keys(scope,row['component_id'],idempotency,['inspect',ident])
             idem=digest([scope,ident,idempotency],sorted_keys=True)

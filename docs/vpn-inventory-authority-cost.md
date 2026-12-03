@@ -171,3 +171,14 @@ path continues through the complete current proof, credential, policy and final
 issuance checks; no health deadline or permission is extended. Tests cover missing
 exit/family/target/proxy/link, absent session precedence, and observed candidates
 with absent native transport or relay proof.
+
+Native probe creation now shares network authority while locking only its parent
+transport batch or relay delivery before choosing the next probe sequence and
+idempotency result. Controller scope is checked before looking up that parent.
+The transaction also holds catalog/secret shared authority and live identity,
+host and agent row locks. It appends immutable inspection jobs and pending probe
+rows only; it neither reveals keys nor creates positive health or traffic grants.
+Configuration, withdrawal and grant issuance keep their exclusive network path.
+Real PostgreSQL checks cover independent parents/readers, same-parent concurrent
+idempotency and sequence integrity, and blocked-then-effective workload, config,
+agent and secret revocation. Probe TTL and measurement age are unchanged.
