@@ -118,9 +118,32 @@ def main(p):
         state=json.loads(cmd('docker','inspect','--format','{{json .State}}',primary));assert not state['Running']
         until(lambda:sql(standby,"SELECT pg_last_wal_replay_lsn()>='"+target+"'::pg_lsn"),lambda x:x=='t')
         assert sql(standby,'SELECT count(*) FROM acceptance')=='200';checks['allCommittedRowsReplayedBeforePromotion']=True
-        phase='promote';assert sql(standby,'SELECT pg_promote(true,10)')=='t'
+        phase='promote-with-lost-reply'
+        sys.path.insert(0,str(root))
+        from platform_cli.postgres_promotion import PromotionBarrier,PromotionError
+        private=root/'journal';private.mkdir(mode=0o700)
+        plan_hash=hashlib.sha256(json.dumps({'owner':owner,'source':primary,'target':active},sort_keys=True).encode()).hexdigest()
+        journal_args=dict(plan_hash=plan_hash,system_identifier=system,source_timeline=1)
+        barrier=PromotionBarrier(private/'promotion.json',**journal_args)
+        def lost_reply():
+            assert json.loads((private/'promotion.json').read_text())['phase']=='requested'
+            assert sql(standby,'SELECT pg_promote(true,10)')=='t'
+            raise TimeoutError('Injected lost response after real PostgreSQL promotion')
+        try:barrier.request(lost_reply)
+        except TimeoutError:checks['realPromotionReplyLossInjected']=True
+        else:raise AssertionError('Expected injected reply loss')
+        reopened=PromotionBarrier(private/'promotion.json',**journal_args);attempts=[]
+        for action in (reopened.request,reopened.restore_source):
+            try:action(lambda:attempts.append('unsafe-replay-or-restore'))
+            except PromotionError:pass
+            else:raise AssertionError('Unsafe repeat accepted')
+        assert not attempts and reopened.state()['phase']=='requested'
+        checks['unknownOutcomeDoesNotReplayOrRestoreSource']=True
         sql(standby,'CHECKPOINT;')
         timeline=int(sql(standby,'SELECT timeline_id FROM pg_control_checkpoint()'));assert timeline==2
+        reopened.confirm(system_identifier=system,in_recovery=sql(standby,'SELECT pg_is_in_recovery()')=='t',timeline=timeline)
+        assert reopened.state()['phase']=='promoted'
+        checks['promotionRecoveredByFreshInspection']=True
         assert sql(standby,'SELECT system_identifier::text FROM pg_control_system()')==system
         cmd('docker','stop','-t','15',standby)
         phase='reject-identity';reject('wrong-system',replica,bundle(str(int(system)+1),2),'retained-volume-identity-mismatch')
