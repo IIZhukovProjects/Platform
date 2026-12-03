@@ -103,9 +103,12 @@ class TransportCredentials:
                 or (allocation['gatewayVpsId'], allocation['exitVpsId']) not in
                     {(item.source_vps_id, item.exit_vps_id) for item in compiled.links}):
             raise DomainError('conflict', 'Data transport allocation was withdrawn or superseded')
+        # Stable host IDs need NO KEY UPDATE for private operations: metadata
+        # changes stay frozen while native observation FK checks may proceed.
+        # Full UPDATE locks invert host/agent order with those receipt inserts.
         nodes = sorted((allocation['gatewayVpsId'], allocation['exitVpsId']))
         locked = {row['id']: dict(row) for row in connection.execute(select(repository.hosts).where(
-            repository.hosts.c.id.in_(nodes)).order_by(repository.hosts.c.id).with_for_update(read=authority_is_read(connection))).mappings()}
+            repository.hosts.c.id.in_(nodes)).order_by(repository.hosts.c.id).with_for_update(read=authority_is_read(connection), key_share=not authority_is_read(connection))).mappings()}
         hosts.update(locked)
         labels = {key: json.loads(host['public']).get('labels', {}) for key, host in hosts.items()}
         try:
@@ -314,7 +317,7 @@ class TransportCredentials:
             return envelope
 
     def negative_context(self, connection, node):
-        host = connection.execute(select(repository.hosts).where(repository.hosts.c.id==node).with_for_update(read=authority_is_read(connection))).mappings().first()
+        host = connection.execute(select(repository.hosts).where(repository.hosts.c.id==node).with_for_update(read=authority_is_read(connection), key_share=not authority_is_read(connection))).mappings().first()
         state = connection.execute(select(agents).where(agents.c.host_id==node).with_for_update(read=authority_is_read(connection))).mappings().first()
         if not host or not state or not state['remote_identity']:
             raise DomainError('conflict','Native identity is unavailable for transport withdrawal')

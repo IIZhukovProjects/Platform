@@ -85,3 +85,13 @@ Configuration changes, credential issuance, withdrawals and transactional ACKs
 keep the default exclusive locks. Shared readers therefore overlap, while a
 revocation must wait for their current snapshot and is checked again at the next
 network boundary. The connection-scoped read flag is restored on every exit.
+
+
+Private VPN transport/relay authorization freezes stable VPS rows with PostgreSQL
+`FOR NO KEY UPDATE`; public authority reads retain `FOR SHARE`. Credential and
+status updates, deletion and detach remain excluded until the transaction ends.
+Native agent observations can concurrently acquire the host's foreign-key
+`KEY SHARE` lock while holding their agent row. Full host `FOR UPDATE` previously
+formed a host→agent / agent→host-FK deadlock during private command delivery.
+The concurrency regression tests execute both sides on real PostgreSQL and also
+verify that host status and credential changes still wait for authorization.

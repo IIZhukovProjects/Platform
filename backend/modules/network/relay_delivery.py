@@ -128,7 +128,7 @@ class RelayDelivery:
         return scope
 
     def target(self,c,node):
-        host=c.execute(select(repository.hosts).where(repository.hosts.c.id==node).with_for_update(read=authority_is_read(c))).mappings().first()
+        host=c.execute(select(repository.hosts).where(repository.hosts.c.id==node).with_for_update(read=authority_is_read(c), key_share=not authority_is_read(c))).mappings().first()
         agent=c.execute(select(agents).where(agents.c.host_id==node).with_for_update(read=authority_is_read(c))).mappings().first()
         if (not host or host['status']!='ready' or not agent or agent['status']!='ready' or agent['desired_status']=='revoked'
                 or not agent['remote_identity'] or agent['observed_version']!=agent['desired_version']):
@@ -160,7 +160,7 @@ class RelayDelivery:
         if revision!=view['revision'] or raw!=view['configuration']:raise DomainError('revision_mismatch','Relay configuration changed')
         # Lock inventory and subjects before deriving current authorization; final ACK
         # cannot cross a source detach or consumer revoke after this snapshot.
-        rows={r['id']:r for r in c.execute(select(repository.hosts).order_by(repository.hosts.c.id).with_for_update(read=authority_is_read(c))).mappings()}
+        rows={r['id']:r for r in c.execute(select(repository.hosts).order_by(repository.hosts.c.id).with_for_update(read=authority_is_read(c), key_share=not authority_is_read(c))).mappings()}
         list(c.execute(select(workload_identities.c.id).order_by(workload_identities.c.id).with_for_update(read=authority_is_read(c))))
         nodes=[]
         for old in view['nodes']:

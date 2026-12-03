@@ -266,7 +266,7 @@ class InternetEgressService:
             raise DomainError("forbidden", "A live instance-bound workload is required")
         if lock:
             from platform_backend.modules.vps.repository import hosts
-            host=records.connection.execute(select(hosts).where(hosts.c.id==location['host_id']).with_for_update(read=authority_is_read(records.connection))).mappings().first()
+            host=records.connection.execute(select(hosts).where(hosts.c.id==location['host_id']).with_for_update(read=authority_is_read(records.connection), key_share=not authority_is_read(records.connection))).mappings().first()
         else:
             host = self.store.host(location["host_id"], connection=records.connection)
         if not host or host["status"] == "detached":

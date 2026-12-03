@@ -63,7 +63,7 @@ class RelayTLSCredentials:
             raise DomainError('conflict','Exact current relay configuration required')
         config=InternetConfiguration.model_validate(raw)
         hosts={row['id']:dict(row) for row in connection.execute(select(repository.hosts)).mappings()}
-        host=connection.execute(select(repository.hosts).where(repository.hosts.c.id==node).with_for_update(read=authority_is_read(connection))).mappings().first()
+        host=connection.execute(select(repository.hosts).where(repository.hosts.c.id==node).with_for_update(read=authority_is_read(connection), key_share=not authority_is_read(connection))).mappings().first()
         state=connection.execute(select(agents).where(agents.c.host_id==node).with_for_update(read=authority_is_read(connection))).mappings().first()
         if (not host or host['status']!='ready' or not state or state['status']!='ready' or state['desired_status']=='revoked'
                 or not state['remote_identity'] or state['observed_version']!=state['desired_version']):

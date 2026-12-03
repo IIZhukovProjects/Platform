@@ -167,7 +167,7 @@ class TransportDelivery:
         stored=connection.execute(select(repository.jobs).where(repository.jobs.c.id==job['id']).with_for_update(read=authority_is_read(connection))).mappings().first()
         if not stored or any(stored[key]!=job.get(key) for key in ('kind','host_id','input','actor_user_id','actor_session_id')):
             raise DomainError('forbidden','Transport operation identity differs from stored job')
-        target=connection.execute(select(repository.hosts).where(repository.hosts.c.id==job['host_id']).with_for_update(read=authority_is_read(connection))).mappings().first()
+        target=connection.execute(select(repository.hosts).where(repository.hosts.c.id==job['host_id']).with_for_update(read=authority_is_read(connection), key_share=not authority_is_read(connection))).mappings().first()
         agent=connection.execute(select(agents).where(agents.c.host_id==job['host_id']).with_for_update(read=authority_is_read(connection))).mappings().first()
         if not target or target['status']=='detached' or not agent or agent['status']=='revoked' or agent['desired_status']=='revoked':
             raise DomainError('forbidden','Native transport target is detached or revoked')

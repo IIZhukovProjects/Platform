@@ -34,7 +34,7 @@ def current_scope(service,connection,workload):
         workload_identities.c.id==workload['id']).with_for_update(read=authority_is_read(connection))).mappings().first()
     if not identity or identity['revoked']:raise DomainError('forbidden','A live controller workload is required')
     current,location=service._workload(records,workload)
-    host=connection.execute(select(hosts).where(hosts.c.id==location['host_id']).with_for_update(read=authority_is_read(connection))).mappings().first()
+    host=connection.execute(select(hosts).where(hosts.c.id==location['host_id']).with_for_update(read=authority_is_read(connection), key_share=not authority_is_read(connection))).mappings().first()
     if not host or host['status']=='detached':raise DomainError('forbidden','Controller VPS is unavailable')
     revision,raw=records.config()
     if not raw:raise DomainError('unavailable','Internet configuration is not installed')
