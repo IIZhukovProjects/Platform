@@ -130,3 +130,18 @@ are unchanged. A claim still performs no native work, and heartbeat still checks
 owner, fence, running state and unexpired lease. Real PostgreSQL tests cover six
 simultaneous claims under a shared catalog reader, one winner, accepted current
 heartbeat, rejected stale fence, and exclusion by an exclusive catalog writer.
+
+## Assigned management route discovery reads existing enrollment
+
+AgentControlRoutes reads the existing target/gateway enrollment using SELECT.
+It no longer calls ensure_agent, whose FOR UPDATE serialized these metadata
+reads against the shared agent-row locks of native authorization. Neither old
+nor new discovery retains its enrollment read lock after the lookup returns.
+Current request guards, fresh route/credential fingerprints, native identity
+verification and record_verified rechecks remain unchanged. Missing enrollment
+is rejected instead of being initialized as a side effect of discovery.
+
+A real PostgreSQL regression holds shared locks on both agent rows while route
+discovery completes. Additional checks reject initialization/mutation attempts
+and verify that the discovery query set contains no row write locks. Existing
+withdrawal, credential-rotation and wrong-identity scenarios remain required.

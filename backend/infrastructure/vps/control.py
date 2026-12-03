@@ -13,6 +13,7 @@ from sqlalchemy import select
 
 from platform_backend.modules.vps import repository
 from platform_backend.modules.vps import control_routes
+from platform_backend.modules.vps.state_repository import agents
 
 
 @dataclass(frozen=True)
@@ -55,10 +56,20 @@ class AgentControlRoutes:
         host=self.host(url)
         return bool(host and control_routes.configured(self.store,host["id"]))
 
+    def _agent(self,host_id):
+        # Discovery reads existing enrollment; it must not initialize an agent
+        # or queue FOR UPDATE behind the shared locks of native authorization.
+        # The former ensure_agent transaction released its lock before returning
+        # too; request guards and identity-proof commit still recheck authority.
+        with self.store.engine.connect() as connection:
+            row=connection.execute(select(agents).where(agents.c.host_id==host_id)).mappings().first()
+        if row is None:raise ValueError('Native agent enrollment is missing')
+        return dict(row)
+
     def routes(self,url):
         host=self.host(url)
         if not host:raise ValueError("No enrolled agent endpoint for control route")
-        agent=repository.ensure_agent(self.store,host["id"])
+        agent=self._agent(host["id"])
         if agent["status"]=="revoked" or agent["desired_status"]=="revoked":raise ValueError("Agent is revoked")
         foreign=self.store.decrypt(host["credential"])
         if not foreign.get("agent_token"):raise ValueError("Target agent credential missing")
@@ -67,7 +78,7 @@ class AgentControlRoutes:
             gateway=self.store.host(row["gateway"])
             public=json.loads(gateway["public"])
             pin=public.get("hostKeyFingerprint")
-            state=repository.ensure_agent(self.store,gateway["id"])
+            state=self._agent(gateway["id"])
             if (not pin or state["status"]=="revoked" or state["desired_status"]=="revoked"):continue
             credentials=self.store.decrypt(gateway["credential"])
             credentials.update(ssh_host=public["sshHost"],ssh_port=public.get("sshPort",22),ssh_user=public.get("sshUser","root"))

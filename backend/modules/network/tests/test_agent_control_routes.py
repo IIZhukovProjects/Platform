@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from sqlalchemy import update,select
+from sqlalchemy import update,select,func
 from platform_backend.common.errors import DomainError
 from platform_backend.modules.identity.permissions import Principal
 from platform_backend.modules.vps import repository
@@ -242,3 +242,45 @@ def test_schema31_upgrade_adds_control_registry_without_losing_workload_identity
         assert [dict(row) for row in connection.execute(select(workload_identities)).mappings()]==old
         assert connection.scalar(select(versions.c.version).where(versions.c.version==32))==32
         assert connection.execute(select(routes)).all()==[]
+
+
+from .test_receipt_transactions import postgres_system
+
+
+def test_control_discovery_is_read_only_without_agent_initialization(postgres_system,monkeypatch):
+    from sqlalchemy import event
+    system=postgres_system;url=seed(system)
+    configure_pool(system.store,ADMIN,'de',{'gatewayVpsIds':['ru1']},0)
+    monkeypatch.setattr(repository,'ensure_agent',lambda *a,**k:pytest.fail('Read discovery attempted agent initialization'))
+    statements=[]
+    def capture(c,cursor,statement,parameters,context,many):statements.append(statement)
+    event.listen(system.store.engine,'before_cursor_execute',capture)
+    try:
+        plans=AgentControlRoutes(system.store).routes(url)
+        assert len(plans)==1
+        assert statements and all(s.lstrip().upper().startswith('SELECT') for s in statements)
+        assert not any('FOR UPDATE' in s.upper() for s in statements)
+    finally:event.remove(system.store.engine,'before_cursor_execute',capture)
+
+
+def test_control_discovery_does_not_wait_for_shared_native_authority(postgres_system):
+    from concurrent.futures import ThreadPoolExecutor
+    from platform_backend.modules.vps.state_repository import agents
+    system=postgres_system;url=seed(system)
+    configure_pool(system.store,ADMIN,'de',{'gatewayVpsIds':['ru1']},0)
+    provider=AgentControlRoutes(system.store)
+    with system.store.engine.connect() as reader,ThreadPoolExecutor(max_workers=1) as pool:
+        list(reader.execute(select(agents).where(agents.c.host_id.in_(('de','ru1')))
+            .order_by(agents.c.host_id).with_for_update(read=True)))
+        pending=pool.submit(provider.routes,url)
+        try:assert len(pending.result(2))==1
+        finally:reader.rollback()
+        assert len(pending.result(5))==1
+
+
+def test_missing_native_enrollment_is_rejected_without_creating_state(postgres_system):
+    from platform_backend.modules.vps.state_repository import agents
+    system=postgres_system;seed(system);provider=AgentControlRoutes(system.store)
+    with system.store.engine.connect() as c:before=c.scalar(select(func.count()).select_from(agents))
+    with pytest.raises(ValueError,match='enrollment is missing'):provider._agent('never-enrolled')
+    with system.store.engine.connect() as c:assert c.scalar(select(func.count()).select_from(agents))==before
