@@ -5,7 +5,7 @@ from uuid import uuid4
 from contextlib import contextmanager
 
 from sqlalchemy import Column, Float, Integer, String, Table, Text, UniqueConstraint, insert, select, update
-from platform_backend.infrastructure.database import metadata, authority_transaction, authority_advisory_lock
+from platform_backend.infrastructure.database import metadata, authority_transaction, authority_advisory_lock, authority_read_scope
 from .egress_contracts import FIXED_TRANSPORT_PORTS
 
 
@@ -206,3 +206,21 @@ class EgressRepository:
             if self.engine.dialect.name == "sqlite":
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
             yield Records(connection)
+
+    @contextmanager
+    def observation_transaction(self):
+        """Serialize reports without excluding unrelated authority readers.
+
+        Reports update evidence only. Freeze configuration/catalog mutations
+        with shared authority locks, then serialize report floors under their
+        own writer lock. Commit the evidence; this is not a read rollback scope.
+        """
+        with self.engine.begin() as connection:
+            if self.engine.dialect.name == "sqlite":
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+            with authority_read_scope(connection, True):
+                authority_advisory_lock(connection, 721430)
+                authority_advisory_lock(connection, 721411)
+                if self.engine.dialect.name == "postgresql":
+                    connection.exec_driver_sql("SELECT pg_advisory_xact_lock(721471)")
+                yield Records(connection)

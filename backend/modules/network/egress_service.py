@@ -253,10 +253,11 @@ class InternetEgressService:
                 records.bind_location(workload_id, instance_id, host_id, release_id)
 
     def _workload(self, records, workload, *, lock=False):
+        from platform_backend.infrastructure.database import authority_is_read
         if lock:
             from platform_backend.modules.observability.repository import workload_identities
             row=records.connection.execute(select(workload_identities).where(
-                workload_identities.c.id==workload['id']).with_for_update()).mappings().first()
+                workload_identities.c.id==workload['id']).with_for_update(read=authority_is_read(records.connection))).mappings().first()
             current=dict(row) if row else None
         else:
             current = self.workloads.repository.get(workload["id"], connection=records.connection)
@@ -265,7 +266,7 @@ class InternetEgressService:
             raise DomainError("forbidden", "A live instance-bound workload is required")
         if lock:
             from platform_backend.modules.vps.repository import hosts
-            host=records.connection.execute(select(hosts).where(hosts.c.id==location['host_id']).with_for_update()).mappings().first()
+            host=records.connection.execute(select(hosts).where(hosts.c.id==location['host_id']).with_for_update(read=authority_is_read(records.connection))).mappings().first()
         else:
             host = self.store.host(location["host_id"], connection=records.connection)
         if not host or host["status"] == "detached":
@@ -502,13 +503,13 @@ class InternetEgressService:
 
     def report(self, observations, *, actor=None, workload=None):
         now = self.clock()
-        with self.repository.transaction() as records:
+        with self.repository.observation_transaction() as records:
             revision, raw = records.config()
             if not raw:
                 raise DomainError("unavailable", "Internet configuration is not installed")
             config = InternetConfiguration.model_validate(raw)
             if workload:
-                current, location = self._workload(records, workload)
+                current, location = self._workload(records, workload, lock=True)
                 if (not config.controller or not config.controller.matches_workload(current)
                         or config.controller.vpsId != location["host_id"]):
                     raise DomainError("forbidden", "Workload cannot report VPN observations")
