@@ -116,8 +116,21 @@ def test_promoted_standby_is_archived_without_changing_bootstrap_or_vpn_storage(
 
 
 @pytest.mark.parametrize('override', [{'standby_hash': None}, {'standby_hash': '0' * 64},
-                                      {'target_vps_address': '95.81.115.56'}, {'target_port': 28032},
+                                      {'target_vps_address': '95.81.115.56'},
                                       {'cluster_id': 'dc_wrong'}, {'source_port': 28000}])
 def test_storage_or_standby_drift_prevents_plan(override):
     with pytest.raises(EndpointError):
         move(state(), **override)
+
+
+def test_managed_port_can_differ_from_the_explicitly_archived_standby_port():
+    after = json.loads(move(state(), target_port=28032).content)
+    assert after['databaseStorage']['control']['port'] == 28032
+    assert after['databaseStandbyHistory'][0]['descriptor']['port'] == 28000
+
+
+def test_untyped_standby_port_is_not_archived_even_with_matching_hash():
+    original = state()
+    original['databaseStandby']['port'] = '28000'
+    with pytest.raises(EndpointError):
+        move(original)

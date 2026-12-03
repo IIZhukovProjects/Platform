@@ -148,7 +148,7 @@ def fleet_state(raw, *, cluster_id, source_vps_address, source_mesh_address,
             actual_hash = sha256(json.dumps(standby, sort_keys=True,
                                            separators=(',', ':')).encode()).hexdigest()
             if (standby_hash != actual_hash or standby['standby'] != target_vps_address
-                    or type(standby['port']) is not int or standby['port'] != target_port):
+                    or type(standby['port']) is not int or not 1024 <= standby['port'] <= 65535):
                 raise ValueError()
             history = state.setdefault('databaseStandbyHistory', [])
             if not isinstance(history, list):
