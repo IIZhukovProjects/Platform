@@ -29,6 +29,29 @@ Keep originals private and compare original hashes again under the maintenance
 lock before installing replacements. The source endpoint must match exactly;
 duplicate or ambiguous URL hosts require review.
 
+`postgres_source.network_fence_content()` prepares TCP rejection rules without
+changing local administration or adding trust. PostgreSQL's [HBA database
+selectors](https://www.postgresql.org/docs/17/auth-pg-hba-conf.html) distinguish
+ordinary database connections from physical replication. Keep the existing
+replication authentication rules. Configuration reload alone does not drain
+existing sessions.
+
+`postgres_source.quiesce_source()` requires the installed file's exact hash, a
+dedicated pre-established administrator connection and a fresh TCP rejection
+probe. It checks system identity, timeline, HBA parsing, absence of prepared
+transactions and logical subscriptions, and the assigned streaming replication
+peer before terminating ordinary client sessions. Its WAL result is a writer
+bound, not the final shutdown checkpoint. It neither stops the source nor fences
+native-runtime tasks. The replication peer address is the address observed by
+PostgreSQL: it can be a compatibility proxy rather than the standby itself.
+Authenticate and verify the actual standby independently.
+
+The opt-in native integration tests use `PLATFORM_QA_PG_BIN` to create two owned
+disposable loopback clusters. They verify client rejection, transaction rollback,
+physical replication reconnect and WAL replay, and refusal to drain the wrong
+system or a source with prepared transactions. The available local PostgreSQL 14
+test is component evidence; repeat on PostgreSQL 17 before production cutover.
+
 ## Ordered cutover
 
 1. Acquire exclusive installation maintenance ownership and create a private,
@@ -38,7 +61,9 @@ duplicate or ambiguous URL hosts require review.
 2. Stop only the captured, originally running writer containers by their full
    IDs. Do not use a blanket Compose recreation: deployed services can have
    different image versions. Preserve originally inactive services.
-3. Fence new source database logins, terminate old writer sessions, reconcile
+3. Keep the target's ordinary application logins fenced through promotion and
+   adoption, independently of its outbound physical replication. Fence new
+   source database logins, terminate old writer sessions, reconcile
    privileged or unknown writers and record the final committed WAL position.
    Verify standby replay through that position. Cleanly stop the old primary,
    disable its automatic restart and fence stale native-runtime work. Keep its
@@ -66,7 +91,9 @@ duplicate or ambiguous URL hosts require review.
 8. Update `databaseStorage.control` in installer state. Preserve the bootstrap
    `database` topology and `databaseStorage.vpn`. Archive the explicitly matched
    promoted standby descriptor rather than retaining it as an active standby.
-9. Enable intended application logins on the new primary, start the captured
+9. Remove only the new primary's explicitly matched maintenance fence after
+   promotion, adoption and endpoint reconciliation. Keep the old source fenced.
+   Enable intended application logins on the new primary, start the captured
    writer IDs and verify their configuration hashes. Verify the preserved
    services' identity and lifecycle. Release maintenance ownership only after
    API, workers and authoritative data placement agree.
