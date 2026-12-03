@@ -46,11 +46,30 @@ native-runtime tasks. The replication peer address is the address observed by
 PostgreSQL: it can be a compatibility proxy rather than the standby itself.
 Authenticate and verify the actual standby independently.
 
+`postgres_runtime.source_runtime_fence()` shares the native agent's existing
+instance lock and reserves the first fence of the next cluster generation.
+It durably records the plan before advancing that fence. The source must have
+no future-generation work or old-generation lease counter reaching one million;
+verify these conditions from the drained job inventory. Hold its context while
+disabling container restart and verifying a clean shutdown. Delayed old tasks
+are then rejected; later properly assigned generations remain usable. This is
+not a Docker restart-policy change and it does not stop the source itself.
+Never lower the fence as part of rollback. Reconcile only the same durable plan;
+an unrelated native-fence advance or a different plan aborts the operation.
+
 The opt-in native integration tests use `PLATFORM_QA_PG_BIN` to create two owned
 disposable loopback clusters. They verify client rejection, transaction rollback,
 physical replication reconnect and WAL replay, and refusal to drain the wrong
-system or a source with prepared transactions. The available local PostgreSQL 14
-test is component evidence; repeat on PostgreSQL 17 before production cutover.
+system or a source with prepared transactions. The component rehearsal has
+passed on isolated local PostgreSQL 14.18 and 17.12. The latter matches the
+deployed server release, using a private build from the official PostgreSQL
+source archive with its published SHA-256 checked. This is native macOS
+evidence, not proof of the complete Debian/Docker rollout.
+The combined rehearsal also verifies replay through the stopped source's final
+checkpoint, actual target promotion with a simulated lost response, rejection
+of duplicate promotion and old-writer restoration, delayed native-task fencing,
+and persistence after a target restart. It leaves target application access
+fenced. It does not adopt managed placement or exercise Docker's restart policy.
 
 ## Ordered cutover
 
