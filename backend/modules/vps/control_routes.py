@@ -125,10 +125,17 @@ def candidates(store,target):
 
 def record_verified(store,row,identity,credential_stamp,gateway_credential,gateway_pin,*,clock=time.time):
     # Identity proof is performed only by the private backend transport probe.
-    with transaction(store) as connection:
+    from platform_backend.modules.network.receipt_transaction import receipt_transaction
+    # This commits only one identity-proof receipt. Pool/configuration changes
+    # retain exclusive network authority; independent receipts/readers may share
+    # it while the exact route row serializes this proof's update.
+    with receipt_transaction(store,routes,row['id']) as connection:
         current=connection.execute(select(routes).where(routes.c.id==row["id"])).mappings().first()
         pool=connection.scalar(select(pools.c.revision).where(pools.c.target==row["target"]))
-        host=store.host(row["target"], connection=connection)
+        locked_hosts={h['id']:h for h in connection.execute(select(repository.hosts).where(
+            repository.hosts.c.id.in_((row['target'],row['gateway']))).order_by(
+                repository.hosts.c.id).with_for_update(read=True)).mappings()}
+        host=locked_hosts.get(row['target'])
         if (not current or not current["active"] or current["revision"]!=row["revision"] or pool!=row["revision"]
                 or current["incarnation"]!=row["incarnation"] or not host or host["credential"]!=credential_stamp):
             raise DomainError("conflict","Agent control authority changed during probe")
@@ -140,7 +147,8 @@ def record_verified(store,row,identity,credential_stamp,gateway_credential,gatew
             raise DomainError("forbidden","Control assignment or gateway credential was withdrawn")
         from .state_repository import agents
         states={a["host_id"]:a for a in connection.execute(select(agents).where(
-            agents.c.host_id.in_((row["target"],row["gateway"])))).mappings()}
+            agents.c.host_id.in_((row["target"],row["gateway"]))).order_by(
+                agents.c.host_id).with_for_update(read=True)).mappings()}
         if len(states)!=2 or any(a["status"]=="revoked" or a["desired_status"]=="revoked" for a in states.values()):
             raise DomainError("forbidden","Agent was revoked during control probe")
         target_state=states[row["target"]]

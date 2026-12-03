@@ -145,3 +145,20 @@ A real PostgreSQL regression holds shared locks on both agent rows while route
 discovery completes. Additional checks reject initialization/mutation attempts
 and verify that the discovery query set contains no row write locks. Existing
 withdrawal, credential-rotation and wrong-identity scenarios remain required.
+
+## Assigned management identity proof commits
+
+record_verified changes only one route's verified identity/generation/deadline.
+It therefore shares network authority and locks that exact route row before
+reading/updating it, using the existing receipt transaction. Configuration/pool
+mutations still hold exclusive network authority. Target/gateway host rows and
+agent rows are locked FOR SHARE in sorted order before the final checks, so
+credential rotation and native-agent revocation cannot cross proof commit.
+No private key is revealed/audited inside this scope, and verification expiry
+retains its existing bound.
+
+Real PostgreSQL tests cover concurrent authority readers, two independent route
+receipts, serialization on one route, pool withdrawal, target/gateway credential
+rotation and agent revoke. Old proofs cannot update the deadline after any
+relevant mutation. This reduces an unrelated global writer dependency; actual
+HTTP/WG traffic still requires separate end-to-end acceptance.

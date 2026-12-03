@@ -284,3 +284,108 @@ def test_missing_native_enrollment_is_rejected_without_creating_state(postgres_s
     with system.store.engine.connect() as c:before=c.scalar(select(func.count()).select_from(agents))
     with pytest.raises(ValueError,match='enrollment is missing'):provider._agent('never-enrolled')
     with system.store.engine.connect() as c:assert c.scalar(select(func.count()).select_from(agents))==before
+
+
+
+def test_control_identity_receipt_commits_alongside_network_authority_reader(postgres_system):
+    from concurrent.futures import ThreadPoolExecutor
+    from platform_backend.modules.vps.control_routes import record_verified
+    system=postgres_system;seed(system)
+    configure_pool(system.store,ADMIN,'de',{'gatewayVpsIds':['ru1']},0)
+    with system.store.engine.connect() as c:row=dict(c.execute(select(routes)).mappings().one())
+    target=system.store.host('de');gateway=system.store.host('ru1');pin=json.loads(gateway['public'])['hostKeyFingerprint']
+    with system.store.engine.connect() as reader,ThreadPoolExecutor(max_workers=1) as pool:
+        reader.exec_driver_sql('SELECT pg_advisory_xact_lock_shared(721430)')
+        future=pool.submit(record_verified,system.store,row,IDENTITY,target['credential'],gateway['credential'],pin)
+        try:future.result(2)
+        finally:reader.rollback()
+    assert public_pool(system.store,'de')['routes'][0]['status']=='verified'
+
+
+def test_control_identity_receipts_serialize_one_route_without_blocking_another(postgres_system,monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor,TimeoutError
+    from threading import Event,current_thread
+    from sqlalchemy import event
+    from platform_backend.modules.vps.control_routes import record_verified
+    system=postgres_system;seed(system)
+    configure_pool(system.store,ADMIN,'de',{'gatewayVpsIds':['ru1','ru2']},0)
+    with system.store.engine.connect() as c:rows={r['gateway']:dict(r) for r in c.execute(select(routes)).mappings()}
+    target=system.store.host('de');gateways={g:system.store.host(g) for g in rows};entered=Event();release=Event()
+    def held(c,cursor,statement,parameters,context,many):
+        if current_thread().name.startswith('held-proof') and statement.startswith('UPDATE vps_agent_control_routes'):
+            entered.set();assert release.wait(5)
+    event.listen(system.store.engine,'before_cursor_execute',held)
+    def prove(gateway):
+        host=gateways[gateway]
+        return record_verified(system.store,rows[gateway],IDENTITY,target['credential'],host['credential'],json.loads(host['public'])['hostKeyFingerprint'])
+    try:
+        with ThreadPoolExecutor(max_workers=1,thread_name_prefix='held-proof') as first,ThreadPoolExecutor(max_workers=2) as others:
+            one=first.submit(prove,'ru1')
+            try:
+                assert entered.wait(3)
+                same=others.submit(prove,'ru1');different=others.submit(prove,'ru2')
+                different.result(2)
+                with pytest.raises(TimeoutError):same.result(.2)
+            finally:release.set()
+            one.result(5);same.result(5)
+    finally:release.set();event.remove(system.store.engine,'before_cursor_execute',held)
+    assert all(r['status']=='verified' for r in public_pool(system.store,'de')['routes'])
+
+
+def test_control_identity_receipt_fences_pool_revocation_until_commit(postgres_system,monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor,TimeoutError
+    from threading import Event,current_thread
+    from sqlalchemy import event
+    from platform_backend.modules.vps.control_routes import record_verified
+    system=postgres_system;seed(system)
+    configure_pool(system.store,ADMIN,'de',{'gatewayVpsIds':['ru1']},0)
+    with system.store.engine.connect() as c:row=dict(c.execute(select(routes)).mappings().one())
+    target=system.store.host('de');gateway=system.store.host('ru1');pin=json.loads(gateway['public'])['hostKeyFingerprint'];entered=Event();release=Event()
+    def held(c,cursor,statement,parameters,context,many):
+        if current_thread().name.startswith('held-proof') and statement.startswith('UPDATE vps_agent_control_routes'):
+            entered.set();assert release.wait(5)
+    event.listen(system.store.engine,'before_cursor_execute',held)
+    try:
+        with ThreadPoolExecutor(max_workers=1,thread_name_prefix='held-proof') as proof,ThreadPoolExecutor(max_workers=1) as changes:
+            done=proof.submit(record_verified,system.store,row,IDENTITY,target['credential'],gateway['credential'],pin)
+            try:
+                assert entered.wait(3)
+                revoked=changes.submit(configure_pool,system.store,ADMIN,'de',{'gatewayVpsIds':[]},1)
+                with pytest.raises(TimeoutError):revoked.result(.2)
+            finally:release.set()
+            done.result(5);revoked.result(5)
+    finally:release.set();event.remove(system.store.engine,'before_cursor_execute',held)
+    with pytest.raises(DomainError):record_verified(system.store,row,IDENTITY,target['credential'],gateway['credential'],pin)
+    assert not any(r['active'] for r in public_pool(system.store,'de')['routes'])
+
+
+@pytest.mark.parametrize('change',['target-credential','gateway-credential','agent-revoke'])
+def test_control_identity_receipt_holds_identity_until_credential_or_agent_change(postgres_system,change):
+    from concurrent.futures import ThreadPoolExecutor,TimeoutError
+    from threading import Event,current_thread
+    from sqlalchemy import event
+    from platform_backend.modules.vps.control_routes import record_verified
+    system=postgres_system;seed(system)
+    configure_pool(system.store,ADMIN,'de',{'gatewayVpsIds':['ru1']},0)
+    with system.store.engine.connect() as c:row=dict(c.execute(select(routes)).mappings().one())
+    target=system.store.host('de');gateway=system.store.host('ru1');pin=json.loads(gateway['public'])['hostKeyFingerprint'];entered=Event();release=Event()
+    def held(c,cursor,statement,parameters,context,many):
+        if current_thread().name.startswith('held-proof') and statement.startswith('UPDATE vps_agent_control_routes'):
+            entered.set();assert release.wait(5)
+    def mutate():
+        if change=='agent-revoke':repository.update_agent(system.store,'de',desired_status='revoked')
+        else:system.store.save_host('de' if change=='target-credential' else 'ru1',credential=system.store.encrypt({'agent_token':'rotated-token'}))
+    event.listen(system.store.engine,'before_cursor_execute',held)
+    try:
+        with ThreadPoolExecutor(max_workers=1,thread_name_prefix='held-proof') as proof,ThreadPoolExecutor(max_workers=1) as changes:
+            done=proof.submit(record_verified,system.store,row,IDENTITY,target['credential'],gateway['credential'],pin)
+            try:
+                assert entered.wait(3)
+                mutation=changes.submit(mutate)
+                with pytest.raises(TimeoutError):mutation.result(.2)
+            finally:release.set()
+            done.result(5);mutation.result(5)
+    finally:release.set();event.remove(system.store.engine,'before_cursor_execute',held)
+    with system.store.engine.connect() as c:until=c.scalar(select(routes.c.verified_until).where(routes.c.id==row['id']))
+    with pytest.raises(DomainError):record_verified(system.store,row,IDENTITY,target['credential'],gateway['credential'],pin)
+    with system.store.engine.connect() as c:assert c.scalar(select(routes.c.verified_until).where(routes.c.id==row['id']))==until
