@@ -57,6 +57,32 @@ not a Docker restart-policy change and it does not stop the source itself.
 Never lower the fence as part of rollback. Reconcile only the same durable plan;
 an unrelated native-fence advance or a different plan aborts the operation.
 
+`postgres_volume.adopt_retained_volume()` transfers the stopped promoted PG17
+directory from the former standby runtime root into a new managed runtime root
+on the same filesystem. It takes both native locks and records intent before
+renaming the directory. It verifies the captured device/inode/owner, control-file
+hash and a fresh offline system/timeline/shutdown proof. It rejects active or
+unpromoted data, external WAL paths or tablespaces, and unrelated existing
+targets. The directory is not copied, initialized or replaced with empty data.
+
+The former data path receives a nonempty tombstone, preventing the old standby
+script from creating another base backup there. The former container must still
+have restart disabled and its native tasks fenced; a tombstone does not replace
+those controls. A lost rename response is reconciled only against the same
+owned plan and original data inode. No automatic rename-back is attempted. An
+existing target root without the ownership receipt requires manual inspection.
+Once the new database has started, observe that live instance instead of trying
+to replay offline adoption. Credential files and the guarded managed bundle are
+installed separately by the normal runtime apply step.
+
+Plan administrator access across target shutdown and restart explicitly. A TCP
+administrator connection opened before the maintenance fence will be lost on
+restart; it cannot be reused for catalog adoption afterward. The coordinator
+needs either a private Unix-socket maintenance path or a narrowly scoped,
+password-authenticated administrator exception while ordinary application
+logins stay blocked. This access path remains host-coordinator integration work;
+do not reopen all application connections merely to run the adoption step.
+
 The opt-in native integration tests use `PLATFORM_QA_PG_BIN` to create two owned
 disposable loopback clusters. They verify client rejection, transaction rollback,
 physical replication reconnect and WAL replay, and refusal to drain the wrong
@@ -70,6 +96,10 @@ checkpoint, actual target promotion with a simulated lost response, rejection
 of duplicate promotion and old-writer restoration, delayed native-task fencing,
 and persistence after a target restart. It leaves target application access
 fenced. It does not adopt managed placement or exercise Docker's restart policy.
+The PG17 volume rehearsal additionally transfers the real promoted directory,
+runs the generated managed startup guard, and checks data after restart with
+the original directory inode preserved. It keeps application TCP access fenced.
+It executes native PostgreSQL, not the rendered Docker image or catalog adoption.
 
 ## Ordered cutover
 

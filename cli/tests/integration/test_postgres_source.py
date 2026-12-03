@@ -5,9 +5,11 @@ running local or remote PostgreSQL service, and never modifies a system config.
 """
 
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import re
+import shlex
 import socket
 import subprocess
 import tempfile
@@ -18,6 +20,8 @@ import pytest
 from platform_cli.postgres_source import SourceFenceError, network_fence_content, quiesce_source
 from platform_cli.postgres_promotion import PromotionBarrier, PromotionError
 from platform_cli.postgres_runtime import source_runtime_fence
+from platform_cli.postgres_volume import adopt_retained_volume
+from platform_cli.postgres_primary import promoted_primary_bundle
 
 
 pytestmark = pytest.mark.skipif(not os.environ.get('PLATFORM_QA_PG_BIN'), reason='explicit disposable PostgreSQL opt-in required')
@@ -43,7 +47,8 @@ def clusters():
         root = Path(directory)
         primary = root / 'data-runtime' / 'instances' / 'source' / 'data'
         primary.parent.mkdir(parents=True, mode=0o700)
-        standby = root / 'standby'
+        standby = root / 'data-runtime' / 'instances' / 'standby' / 'data'
+        standby.parent.mkdir(parents=True, mode=0o700)
         port, replica_port = free_port(), free_port()
         while replica_port == port:
             replica_port = free_port()
@@ -93,7 +98,7 @@ def clusters():
             yield dict(admin=admin, application=application, rejected=rejected, primary=primary,
                        port=port, replica_port=replica_port, clients=clients,
                        system_identifier=identity[0], source_timeline=identity[1],
-                       root=root, standby=standby, run=run)
+                       root=root, standby=standby, run=run, started=started, binary=binary)
         finally:
             for client in clients:
                 client.close()
@@ -253,3 +258,93 @@ def test_fenced_source_final_wal_and_lost_promotion_reply_remain_safe_on_restart
     with pytest.raises(psycopg.OperationalError, match='pg_hba.conf rejects connection'):
         psycopg.connect(host='127.0.0.1', port=c['replica_port'], user='platform', dbname='postgres', connect_timeout=2)
     assert not (c['primary'] / 'postmaster.pid').exists()
+
+
+def test_retained_pg17_directory_is_adopted_and_runs_the_actual_managed_start_guard(clusters):
+    import psycopg
+
+    c = clusters
+    if not c['run']('postgres', '--version').startswith('postgres (PostgreSQL) 17.'):
+        pytest.skip('Managed retained-volume startup explicitly requires PG17')
+    c['application']().execute('INSERT INTO acceptance VALUES (1)')
+    bound = fence(c)
+    source_root = c['primary'].parent
+    (source_root / 'fence').write_text('41000003')
+    (source_root / 'fence').chmod(0o600)
+    with source_runtime_fence(source_root, plan_hash='a' * 64, cluster_generation=41, expected_fence=41000003):
+        c['run']('pg_ctl', '-D', c['primary'], '-m', 'fast', '-w', '-t', '15', 'stop')
+    final = re.search(r'^Latest checkpoint location:\s+([0-9A-F]+/[0-9A-F]+)$',
+                      c['run']('pg_controldata', '-D', c['primary']), re.M)[1]
+    barrier = PromotionBarrier(c['root'] / 'adoption-promotion.json', plan_hash='a' * 64,
+                               system_identifier=c['system_identifier'], source_timeline=1)
+    with psycopg.connect(host=str(c['root']), port=c['replica_port'], user='postgres',
+                        dbname='postgres', autocommit=True, connect_timeout=2) as target:
+        hba = c['standby'] / 'pg_hba.conf'
+        hba.write_bytes(network_fence_content(hba.read_bytes(), plan_hash='a' * 64))
+        assert target.execute('SELECT pg_reload_conf()').fetchone()[0]
+        end = time.monotonic() + 10
+        while not target.execute('SELECT pg_last_wal_replay_lsn()>=%s::pg_lsn', (final,)).fetchone()[0]:
+            assert time.monotonic() < end
+            time.sleep(.05)
+        assert target.execute('SELECT %s::pg_lsn>=%s::pg_lsn', (final, bound['writerFenceFlushLsn'])).fetchone()[0]
+        assert barrier.request(lambda: target.execute('SELECT pg_promote(true,10)').fetchone()[0])
+        target.execute('CHECKPOINT')
+        barrier.confirm(system_identifier=c['system_identifier'], in_recovery=False,
+                        timeline=target.execute('SELECT timeline_id FROM pg_control_checkpoint()').fetchone()[0])
+    former = c['standby'].parent
+    (former / 'fence').write_text('2000')
+    (former / 'fence').chmod(0o600)
+    with source_runtime_fence(former, plan_hash='a' * 64, cluster_generation=41, expected_fence=2000):
+        c['run']('pg_ctl', '-D', c['standby'], '-m', 'fast', '-w', '-t', '15', 'stop')
+    control_hash = sha256((c['standby'] / 'global/pg_control').read_bytes()).hexdigest()
+    info = c['standby'].stat()
+
+    def control(data):
+        output = c['run']('pg_controldata', '-D', data)
+        return dict(systemIdentifier=re.search(r'^Database system identifier:\s+(\d+)$', output, re.M)[1],
+                    timeline=int(re.search(r"^Latest checkpoint's TimeLineID:\s+(\d+)$", output, re.M)[1]),
+                    state=re.search(r'^Database cluster state:\s+(.+)$', output, re.M)[1])
+
+    managed = former.parent / 'managed'
+    result = adopt_retained_volume(former, managed, plan_hash='a' * 64,
+        system_identifier=c['system_identifier'], promoted_timeline=2, control_hash=control_hash,
+        device=info.st_dev, inode=info.st_ino, data_uid=info.st_uid, verify_control=control)
+    assert result['adopted'] and (managed / 'data').stat().st_ino == info.st_ino
+    assert not (c['standby'] / 'PG_VERSION').exists()
+    # This is the old standby.sh's emptiness precondition before pg_basebackup.
+    seed = subprocess.run(['/bin/sh', '-eu', '-c', 'test -z "$(ls -A "$1")"', 'qa', str(c['standby'])],
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=2)
+    assert seed.returncode != 0
+    # The immutable-image field is rendered but no Docker image is executed in
+    # this native test. The actual generated shell guard runs with PG17.12.
+    files = {'compose.json': json.dumps({'services': {'postgres': {
+        'image': 'sha256:' + '4' * 64, 'command': ['postgres', '-c', 'port=5432'],
+        'ports': ['10.77.0.4:28000:5432'], 'cpus': 1, 'mem_limit': 1024**3,
+        'volumes': ['@ROOT@/data:/var/lib/postgresql/data', '@ROOT@/snapshots:/snapshots',
+                    '@ROOT@/postgres.pass:/config/postgres.pass:ro', '@ROOT@/pgpass:/config/pgpass:ro']}}}),
+        'postgres.pass': 'qa-only', 'pgpass': '*:*:*:postgres:qa-only\n'}
+    bundle = promoted_primary_bundle(files=files, system_identifier=c['system_identifier'],
+                                     source_timeline=1, promoted_timeline=2)
+    guard = c['root'] / 'promoted-primary.sh'
+    guard.write_text(bundle['promoted-primary.sh'])
+    launcher = c['root'] / 'managed-postgres.sh'
+    launcher.write_text('#!/bin/sh\nset -eu\nexport PATH=' + shlex.quote(str(c['binary'])) + ':"$PATH"\n'
+                        'export PGDATA=' + shlex.quote(str(managed / 'data')) + '\n'
+                        'exec /bin/sh ' + shlex.quote(str(guard)) + ' ' + shlex.quote(str(c['binary'] / 'postgres')) + ' "$@"\n')
+    launcher.chmod(0o700)
+    c['started'].append(managed / 'data')
+    c['run']('pg_ctl', '-D', managed / 'data', '-p', launcher, '-l', c['root'] / 'managed.log',
+             '-o', f"-p {c['replica_port']}", '-w', '-t', '15', 'start')
+    with psycopg.connect(host=str(c['root']), port=c['replica_port'], user='postgres', dbname='postgres',
+                        autocommit=True, connect_timeout=2) as live:
+        assert live.execute('SELECT pg_is_in_recovery()').fetchone() == (False,)
+        assert live.execute('SELECT * FROM acceptance').fetchall() == [(1,)]
+        live.execute('INSERT INTO acceptance VALUES (3)')
+    c['run']('pg_ctl', '-D', managed / 'data', '-p', launcher, '-l', c['root'] / 'managed.log',
+             '-m', 'fast', '-w', '-t', '15', 'restart')
+    with psycopg.connect(host=str(c['root']), port=c['replica_port'], user='postgres', dbname='postgres',
+                        autocommit=True, connect_timeout=2) as live:
+        assert live.execute('SELECT * FROM acceptance ORDER BY id').fetchall() == [(1,), (3,)]
+    assert (managed / 'data').stat().st_ino == info.st_ino
+    with pytest.raises(psycopg.OperationalError, match='pg_hba.conf rejects connection'):
+        psycopg.connect(host='127.0.0.1', port=c['replica_port'], user='platform', dbname='postgres', connect_timeout=2)
