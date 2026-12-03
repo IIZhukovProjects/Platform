@@ -598,19 +598,12 @@ class InternetEgressService:
             nodes = {n["vpsId"]: NodeObservation.model_validate(n) for n in records.nodes()
                      if n["revision"] == revision and n["generation"] == config.ownerGeneration
                      and n["validUntil"] > now}
-            transport_health = self.transport_health(records)
-            relay_health = self.relay_health(records)
             exits = tuple(Exit(ident, ExitState(nodes[ident].state), nodes[ident].score)
                           for ident in pool.exits if ident in nodes and nodes[ident].ready
                           and binding.ipFamily in nodes[ident].ipFamilies
                           and (nodes[ident].targetFamilies is None or now<(nodes[ident].originValidUntil or 0))
                           and (destination.allowUnknownHealth or destination.id in nodes[ident].readyTargets
                               and (nodes[ident].targetFamilies is None or binding.ipFamily in nodes[ident].targetFamilies.get(destination.id,[]))))
-            proxies = tuple(Proxy(ident, frozenset(exit_id for exit_id in nodes[ident].readyExits
-                                if transport_health.get((ident,exit_id),0)>now and (ident,exit_id) in relay_health
-                                and relay_health[ident,exit_id].until>now), True, nodes[ident].score)
-                            for ident in permitted_proxies if ident in nodes and nodes[ident].ready
-                            and nodes[ident].state=='ready')
             affinity = hashlib.sha256((request.affinityKey or "default").encode()).hexdigest()
             subject = current["id"]
             if request.affinityKey is not None:
@@ -626,6 +619,23 @@ class InternetEgressService:
                 raise DomainError("forbidden", "Route session belongs to another binding")
             session = RouteSession(saved["id"], binding.id, saved["exit_id"], saved["proxy_id"],
                                    saved["valid_until"]) if saved else None
+            # A missing observed path cannot be made eligible by native proofs.
+            # Keep workload/binding/session checks above this negative shortcut;
+            # grant issuance below still verifies every current transport/relay.
+            eligible_exits = {exit.id for exit in exits}
+            if not eligible_exits or not any(
+                ident in nodes and nodes[ident].ready and nodes[ident].state == 'ready'
+                and eligible_exits.intersection(nodes[ident].readyExits)
+                for ident in permitted_proxies
+            ):
+                raise DomainError("unavailable", "No permitted internet route is available")
+            transport_health = self.transport_health(records)
+            relay_health = self.relay_health(records)
+            proxies = tuple(Proxy(ident, frozenset(exit_id for exit_id in nodes[ident].readyExits
+                                if transport_health.get((ident,exit_id),0)>now and (ident,exit_id) in relay_health
+                                and relay_health[ident,exit_id].until>now), True, nodes[ident].score)
+                            for ident in permitted_proxies if ident in nodes and nodes[ident].ready
+                            and nodes[ident].state=='ready')
             try:
                 choice = select_route(RoutePolicy(binding.id, frozenset(pool.exits), frozenset(permitted_proxies),
                     binding.allowExitChangeOnPathLoss, binding.allowRotation), exits, proxies,

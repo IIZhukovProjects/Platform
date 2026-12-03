@@ -736,3 +736,35 @@ def test_runtime_configuration_works_with_one_database_connection(system):
         assert engine.pool.checkedout() == 0
     finally:
         limited.dispose()
+
+
+@pytest.mark.parametrize('missing', ['exit', 'family', 'target', 'proxy', 'link'])
+def test_negative_discovery_does_not_read_native_proofs_without_observed_path(system, missing):
+    values = system.observations(2)
+    for value in values:
+        if value['vpsId'] in ('de', 'nl'):
+            if missing == 'exit': value['ready'] = False
+            if missing == 'family': value['ipFamilies'] = []
+            if missing == 'target': value['readyTargets'] = []
+        else:
+            if missing == 'proxy': value['ready'] = False
+            if missing == 'link': value['readyExits'] = []
+    system.service.report(values, actor=ADMIN)
+    def forbidden_read(records):
+        pytest.fail('A route with no observed candidate must not read native credentials/proofs')
+    system.service.transport_health = forbidden_read
+    system.service.relay_health = forbidden_read
+    assert_error('unavailable', lambda: resolve(system))
+    assert_error('not_found', lambda: resolve(system, routeSessionId='route_missing'))
+    with system.store.engine.connect() as connection:
+        assert connection.execute(select(sessions)).first() is None
+
+
+def test_observed_route_still_requires_native_transport_proof(system):
+    system.service.transport_health = lambda records: {}
+    assert_error('unavailable', lambda: resolve(system))
+
+
+def test_observed_route_still_requires_native_relay_proof(system):
+    system.service.relay_health = lambda records: {}
+    assert_error('unavailable', lambda: resolve(system))

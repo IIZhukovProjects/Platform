@@ -162,3 +162,12 @@ receipts, serialization on one route, pool withdrawal, target/gateway credential
 rotation and agent revoke. Old proofs cannot update the deadline after any
 relevant mutation. This reduces an unrelated global writer dependency; actual
 HTTP/WG traffic still requires separate end-to-end acceptance.
+
+Discovery now checks observed candidate exits and assigned proxy-to-exit paths
+before loading native transport and HTTP relay proofs. This is a negative-only
+shortcut inside the existing network writer transaction. Workload, catalog,
+binding and saved-session ownership checks still run first. A possible observed
+path continues through the complete current proof, credential, policy and final
+issuance checks; no health deadline or permission is extended. Tests cover missing
+exit/family/target/proxy/link, absent session precedence, and observed candidates
+with absent native transport or relay proof.
