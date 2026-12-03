@@ -72,3 +72,28 @@ exec "$@"
         'test':['CMD-SHELL','[ "$(psql -U postgres -d postgres -Atqc "SELECT NOT pg_is_in_recovery()")" = t ]']}
     result['compose.json']=json.dumps(compose)
     return result
+
+
+def maintenance_primary_payload(**kwargs):
+    """Guarded retained PG17 plus a private, host-mounted admin Unix socket.
+
+    The normal native runtime creates volume-pg-maintenance as 999:999/0700.
+    A coordinator's one-off admin container can mount only that directory and
+    run as UID 999 without networking. Existing local PG authentication remains
+    unchanged; no TCP exception or new trust rule is installed here.
+    """
+    files = promoted_primary_bundle(**kwargs)
+    compose = json.loads(files['compose.json'])
+    service = compose['services']['postgres']
+    try:
+        for mount in service['volumes']:
+            target = mount.split(':')[1] if isinstance(mount, str) else mount['target']
+            if target == '/var/run/postgresql':
+                raise ValueError()
+    except (ValueError, KeyError, TypeError, IndexError):
+        raise ClientError('Existing Unix socket mounts require explicit reconciliation') from None
+    service['volumes'].append('@ROOT@/volume-pg-maintenance:/var/run/postgresql')
+    service['command'] += ['-c', 'unix_socket_directories=/var/run/postgresql',
+                           '-c', 'unix_socket_permissions=0700']
+    files['compose.json'] = json.dumps(compose)
+    return {'files': files, 'directories': ['volume-pg-maintenance']}

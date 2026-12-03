@@ -1,7 +1,7 @@
 import json
 import pytest
 from platform_cli.client import ClientError
-from platform_cli.postgres_primary import promoted_primary_bundle
+from platform_cli.postgres_primary import promoted_primary_bundle, maintenance_primary_payload
 
 
 def files():
@@ -49,3 +49,55 @@ def test_managed_backup_credentials_labels_resources_and_postgres_arguments_are_
     for key in ('command','image','ports','labels','logging','cpus','mem_limit'):assert after[key]==before[key]
     assert all(v in after['volumes'] for v in before['volumes'])
     assert after['user']=='999:999' and after['healthcheck']['interval']=='5s'
+
+
+def test_private_admin_socket_preserves_network_backup_and_credentials():
+    original = files()
+    payload = maintenance_primary_payload(files=original, system_identifier='7708026981054193700',
+                                          source_timeline=1, promoted_timeline=2)
+    before = json.loads(original['compose.json'])['services']['postgres']
+    after = json.loads(payload['files']['compose.json'])['services']['postgres']
+    assert payload['directories'] == ['volume-pg-maintenance']
+    assert '@ROOT@/volume-pg-maintenance:/var/run/postgresql' in after['volumes']
+    assert after['command'] == before['command'] + ['-c', 'unix_socket_directories=/var/run/postgresql',
+                                                   '-c', 'unix_socket_permissions=0700']
+    for key in ('ports', 'image', 'cpus', 'mem_limit', 'labels', 'logging'):
+        assert after[key] == before[key]
+    for key in ('postgres.pass', 'pgpass'):
+        assert payload['files'][key] == original[key]
+    assert original == files()
+
+
+def test_unknown_existing_socket_mount_is_not_replaced():
+    original = files()
+    body = json.loads(original['compose.json'])
+    body['services']['postgres']['volumes'].append('/unrelated:/var/run/postgresql')
+    original['compose.json'] = json.dumps(body)
+    with pytest.raises(ClientError, match='explicit reconciliation'):
+        maintenance_primary_payload(files=original, system_identifier='7708026981054193700',
+                                    source_timeline=1, promoted_timeline=2)
+
+
+def test_native_apply_accepts_and_privately_creates_maintenance_volume(tmp_path, monkeypatch):
+    import os
+    import stat
+    from types import SimpleNamespace
+    from agent.src.tasks.data_runtime import DataRuntime
+
+    root = tmp_path / 'managed'
+    root.mkdir(mode=0o700)
+    payload = maintenance_primary_payload(files=files(), system_identifier='7708026981054193700',
+                                          source_timeline=1, promoted_timeline=2)
+    runtime = object.__new__(DataRuntime)
+    runtime.settings = SimpleNamespace(token='synthetic-native-test-token')
+    commands, ownership = [], []
+    runtime.compose = lambda p, *args: commands.append(args) or b''
+    monkeypatch.setattr(os, 'chown', lambda path, uid, gid: ownership.append((path, uid, gid)))
+    assert runtime.perform(root, 'apply', payload)['applied']
+    socket_dir = root / 'volume-pg-maintenance'
+    assert stat.S_IMODE(socket_dir.stat().st_mode) == 0o700
+    assert (socket_dir, 999, 999) in ownership
+    actual = json.loads((root / 'compose.json').read_text())['services']['postgres']
+    assert str(socket_dir) + ':/var/run/postgresql' in actual['volumes']
+    assert commands[0] == ('config', '--quiet')
+    assert 'up' in commands[1]

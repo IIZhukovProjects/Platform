@@ -12,6 +12,7 @@ import re
 import shlex
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -21,7 +22,8 @@ from platform_cli.postgres_source import SourceFenceError, network_fence_content
 from platform_cli.postgres_promotion import PromotionBarrier, PromotionError
 from platform_cli.postgres_runtime import source_runtime_fence
 from platform_cli.postgres_volume import adopt_retained_volume
-from platform_cli.postgres_primary import promoted_primary_bundle
+from platform_cli.postgres_primary import maintenance_primary_payload
+from platform_cli.postgres_socket import forward_admin_socket
 
 
 pytestmark = pytest.mark.skipif(not os.environ.get('PLATFORM_QA_PG_BIN'), reason='explicit disposable PostgreSQL opt-in required')
@@ -323,8 +325,11 @@ def test_retained_pg17_directory_is_adopted_and_runs_the_actual_managed_start_gu
         'volumes': ['@ROOT@/data:/var/lib/postgresql/data', '@ROOT@/snapshots:/snapshots',
                     '@ROOT@/postgres.pass:/config/postgres.pass:ro', '@ROOT@/pgpass:/config/pgpass:ro']}}}),
         'postgres.pass': 'qa-only', 'pgpass': '*:*:*:postgres:qa-only\n'}
-    bundle = promoted_primary_bundle(files=files, system_identifier=c['system_identifier'],
-                                     source_timeline=1, promoted_timeline=2)
+    payload = maintenance_primary_payload(files=files, system_identifier=c['system_identifier'],
+                                          source_timeline=1, promoted_timeline=2)
+    bundle = payload['files']
+    socket_dir = managed / payload['directories'][0]
+    socket_dir.mkdir(mode=0o700)
     guard = c['root'] / 'promoted-primary.sh'
     guard.write_text(bundle['promoted-primary.sh'])
     launcher = c['root'] / 'managed-postgres.sh'
@@ -333,18 +338,88 @@ def test_retained_pg17_directory_is_adopted_and_runs_the_actual_managed_start_gu
                         'exec /bin/sh ' + shlex.quote(str(guard)) + ' ' + shlex.quote(str(c['binary'] / 'postgres')) + ' "$@"\n')
     launcher.chmod(0o700)
     c['started'].append(managed / 'data')
+    native_options = (f"-p {c['replica_port']} -c unix_socket_directories={socket_dir} "
+                      '-c unix_socket_permissions=0700')
     c['run']('pg_ctl', '-D', managed / 'data', '-p', launcher, '-l', c['root'] / 'managed.log',
-             '-o', f"-p {c['replica_port']}", '-w', '-t', '15', 'start')
-    with psycopg.connect(host=str(c['root']), port=c['replica_port'], user='postgres', dbname='postgres',
+             '-o', native_options, '-w', '-t', '15', 'start')
+    with psycopg.connect(host=str(socket_dir), port=c['replica_port'], user='postgres', dbname='postgres',
                         autocommit=True, connect_timeout=2) as live:
         assert live.execute('SELECT pg_is_in_recovery()').fetchone() == (False,)
+        assert live.execute('SELECT inet_server_addr() IS NULL').fetchone() == (True,)
+        assert live.execute('SHOW unix_socket_permissions').fetchone() == ('0700',)
         assert live.execute('SELECT * FROM acceptance').fetchall() == [(1,)]
         live.execute('INSERT INTO acceptance VALUES (3)')
     c['run']('pg_ctl', '-D', managed / 'data', '-p', launcher, '-l', c['root'] / 'managed.log',
              '-m', 'fast', '-w', '-t', '15', 'restart')
-    with psycopg.connect(host=str(c['root']), port=c['replica_port'], user='postgres', dbname='postgres',
+    with psycopg.connect(host=str(socket_dir), port=c['replica_port'], user='postgres', dbname='postgres',
                         autocommit=True, connect_timeout=2) as live:
         assert live.execute('SELECT * FROM acceptance ORDER BY id').fetchall() == [(1,), (3,)]
     assert (managed / 'data').stat().st_ino == info.st_ino
+    # Execute the exact remote relay program locally through an SSH-channel
+    # adapter. This verifies PG wire traffic and cleanup, not real SSH login.
+    class ExecChannel:
+        def __init__(self):
+            self.process = None
+
+        def settimeout(self, seconds):
+            assert seconds == 10
+
+        def exec_command(self, command):
+            args = shlex.split(command)
+            assert args[:3] == ['python3', '-u', '-c']
+            assert args[4] == '/var/lib/platform-agent/data-runtime/instances/managed/volume-pg-maintenance'
+            args[0], args[4] = sys.executable, str(socket_dir)
+            self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                            stderr=subprocess.DEVNULL)
+
+        def fileno(self):
+            return self.process.stdout.fileno()
+
+        def recv(self, size):
+            return os.read(self.process.stdout.fileno(), size)
+
+        def sendall(self, block):
+            self.process.stdin.write(block)
+            self.process.stdin.flush()
+
+        def shutdown_write(self):
+            if self.process is not None and not self.process.stdin.closed:
+                self.process.stdin.close()
+
+        def close(self):
+            if self.process is None:
+                return
+            self.shutdown_write()
+            try:
+                self.process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait(timeout=2)
+            self.process.stdout.close()
+
+    class Transport:
+        def __init__(self):
+            self.channels = []
+
+        def open_session(self, timeout):
+            channel = ExecChannel()
+            self.channels.append(channel)
+            return channel
+
+    transport = Transport()
+    from types import SimpleNamespace
+    remote = SimpleNamespace(client=SimpleNamespace(get_transport=lambda: transport))
+    with forward_admin_socket(remote, instance_id='managed', remote_port=c['replica_port'],
+                              data_uid=os.getuid()) as local:
+        assert os.stat(local).st_mode & 0o777 == 0o700
+        assert os.stat(Path(local) / '.s.PGSQL.5432').st_mode & 0o777 == 0o600
+        for _ in range(2):
+            with psycopg.connect(host=local, port=5432, user='postgres', dbname='postgres',
+                                autocommit=True, connect_timeout=3) as live:
+                assert live.execute('SELECT inet_server_addr() IS NULL').fetchone() == (True,)
+                assert live.execute('SELECT * FROM acceptance ORDER BY id').fetchall() == [(1,), (3,)]
+    assert not Path(local).exists()
+    assert len(transport.channels) == 2
+    assert all(c.process.poll() is not None for c in transport.channels)
     with pytest.raises(psycopg.OperationalError, match='pg_hba.conf rejects connection'):
         psycopg.connect(host='127.0.0.1', port=c['replica_port'], user='platform', dbname='postgres', connect_timeout=2)

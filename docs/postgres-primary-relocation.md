@@ -77,11 +77,30 @@ installed separately by the normal runtime apply step.
 
 Plan administrator access across target shutdown and restart explicitly. A TCP
 administrator connection opened before the maintenance fence will be lost on
-restart; it cannot be reused for catalog adoption afterward. The coordinator
-needs either a private Unix-socket maintenance path or a narrowly scoped,
-password-authenticated administrator exception while ordinary application
-logins stay blocked. This access path remains host-coordinator integration work;
-do not reopen all application connections merely to run the adoption step.
+restart; it cannot be reused for catalog adoption afterward.
+`postgres_primary.maintenance_primary_payload()` adds a private host-mounted
+Unix-socket directory, created by normal native apply as UID/GID 999, mode 0700.
+It also restricts the server socket itself to mode 0700. Existing local
+authentication, credentials, data/backup mounts and network bindings remain
+unchanged. No new HBA trust rule or TCP exception is installed.
+
+`postgres_socket.forward_admin_socket()` exposes a temporary local Unix socket
+inside an owned 0700 directory, through an already authenticated, host-key-pinned
+SSH Remote. It creates no local TCP listener and sends no control encryption key
+to the database host. Its remote relay connects relative to the socket directory
+to support native-runtime host paths longer than the Unix socket address limit.
+The relay verifies the directory and socket's owner and permissions. Use a new
+local SQLAlchemy engine pointed at that socket to perform the authorized catalog
+transaction; dispose it before exiting the tunnel. Target identity, current
+database, timeline and permissions are still verified by `adopt()` itself.
+Tunnel cleanup closes active channels and removes its temporary local socket.
+
+Native PG17 tests establish fresh administrator connections after restart through
+the private socket while ordinary TCP logins remain blocked. They execute the
+exact relay program through a subprocess-backed SSH-channel adapter; this does
+not establish real SSH authentication or Docker mount behavior. Normal native
+apply compatibility is separately checked with Compose execution mocked. The
+complete host-coordinator integration and production acceptance remain required.
 
 The opt-in native integration tests use `PLATFORM_QA_PG_BIN` to create two owned
 disposable loopback clusters. They verify client rejection, transaction rollback,
