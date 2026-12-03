@@ -340,6 +340,10 @@ class DataRepository:
             ) from None
 
     def claim(self, owner):
+        with self.engine.connect() as c:
+            if c.execute(select(jobs.c.id).where(
+                    jobs.c.status.in_(["queued", "running", "cancel-requested"])).limit(1)).first() is None:
+                return None
         with self.transaction() as records:
             rows = (
                 records.connection.execute(

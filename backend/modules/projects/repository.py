@@ -235,6 +235,12 @@ class ProjectRepository:
             return Records(current).one(kind, identity)
 
     def schedule(self, interval):
+        # A negative poll does not change catalog/secret availability. Release
+        # this connection before taking the existing writer path for real work.
+        with self.engine.connect() as c:
+            if c.execute(select(repositories.c.id).where(
+                    repositories.c.next_sync_at <= time.time()).limit(1)).first() is None:
+                return 0
         with self.transaction() as records:
             ids = (
                 records.connection.execute(
@@ -255,6 +261,11 @@ class ProjectRepository:
         return len(ids)
 
     def claim(self, owner, lease=90):
+        with self.engine.connect() as c:
+            if c.execute(select(jobs.c.id).where(
+                    (jobs.c.status == "queued") | ((jobs.c.status == "running")
+                    & (jobs.c.lease_until < time.time()))).limit(1)).first() is None:
+                return None
         with self.transaction() as records:
             row = (
                 records.connection.execute(

@@ -70,3 +70,20 @@ and preservation of the final shared status lock. Unconfirmed/configured-only,
 expired and failed proofs require no full authority/key lookup to reject them.
 Runtime timings must still be measured separately from lock waiting; a faster
 negative decision is not evidence that an HTTP route is available.
+
+## Idle catalog queues
+
+Project scheduling and project, data-access, infrastructure and documentation
+claims first perform a read-only existence check. A definitely empty queue returns
+without requesting the exclusive catalog/secret advisory lock. The existence
+connection closes before entering the original writer transaction. Positive
+checks still enter that transaction and repeat the original selection, lease,
+fencing and resource exclusion logic; a positive precheck never grants a claim.
+Work committed just after an empty check is picked up by the next ordinary poll.
+An unresolved infrastructure outcome alone is left untouched; when queued work
+appears, the original per-cluster unknown-outcome barrier still applies.
+
+Real PostgreSQL tests hold the shared catalog authority lock while all five idle
+polls complete. They also verify that actual project claims wait for that lock
+and that an unknown infrastructure outcome continues to block later work for
+the same cluster without being rewritten or replayed.

@@ -173,6 +173,13 @@ class InfrastructureRepository:
             yield InfrastructureRecords(records)
 
     def claim(self, owner):
+        # An outcome-unknown job alone needs operator action, not an exclusive
+        # no-op poll. If any real work appears, the original transaction below
+        # still reads unknown outcomes and preserves their per-cluster barrier.
+        with self.engine.connect() as c:
+            if c.execute(select(infra_jobs.c.id).where(
+                    infra_jobs.c.status.in_(("queued", "running"))).limit(1)).first() is None:
+                return None
         with self.transaction() as records:
             jobs = sorted(
                 records.jobs(statuses=("queued", "running", "outcome-unknown")),

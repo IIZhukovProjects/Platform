@@ -207,6 +207,11 @@ class DocumentationRepository:
             c.execute(delete(sources).where(sources.c.id == identity))
 
     def claim(self, owner):
+        with self.engine.connect() as c:
+            if c.execute(select(builds.c.id).where(
+                    (builds.c.status == "queued") | ((builds.c.status == "running")
+                    & (builds.c.lease < time.time()))).limit(1)).first() is None:
+                return None
         with self.transaction() as c:
             rows = (
                 c.execute(

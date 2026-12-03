@@ -38,6 +38,9 @@ def test_migration_to_6_and_parallel_claims(old_version):
             for table in reversed(CONFIG_TABLES):
                 table.drop(connection)
             # Remove newer modules before their catalog FK targets when simulating an old schema.
+            from platform_backend.modules.observability.alert_repository import TABLES as ALERT_TABLES
+            for table in reversed(ALERT_TABLES):
+                table.drop(connection)
             from platform_backend.modules.documentation.repository import TABLES as DOCUMENTATION_TABLES
             for table in reversed(DOCUMENTATION_TABLES):
                 table.drop(connection)
