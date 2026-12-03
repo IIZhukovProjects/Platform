@@ -97,13 +97,18 @@ def _execute(store, job, resolver):
             store.finish(job, "succeeded", result)
         except LeaseLost:
             return True
-        except ReceiptWaitExpired:
-            store.finish(
-                job,
-                "needs_attention",
-                {"commandId": job["id"], "remoteMayBeRunning": True},
-                error="RECEIPT_WAIT_EXPIRED",
-            )
+        except ReceiptWaitExpired as exc:
+            from .control import control_retry_delay
+            delay=control_retry_delay(store,job,exc)
+            if delay is not None:
+                store.retry(job,delay,'CONTROL_RECEIPT_RETRY')
+            else:
+                store.finish(
+                    job,
+                    "needs_attention",
+                    {"commandId": job["id"], "remoteMayBeRunning": True},
+                    error="RECEIPT_WAIT_EXPIRED",
+                )
         except AgentTaskFailure as exc:
             store.finish(job, "needs_attention", error=exc.error_code)
         except AgentCommandFailure as exc:
@@ -113,7 +118,9 @@ def _execute(store, job, resolver):
         except Exception as exc:
             import paramiko
             import httpx
+            from .control import control_retry_delay
 
+            delay=control_retry_delay(store,job,exc)
             retryable = isinstance(
                 exc,
                 (
@@ -123,7 +130,9 @@ def _execute(store, job, resolver):
                     httpx.ConnectError,
                 ),
             )
-            if retryable and job["fence"] < 3:
+            if delay is not None:
+                store.retry(job,delay,'CONTROL_CHANNEL_RETRY')
+            elif retryable and job["fence"] < 3:
                 store.retry(job, min(30, 2 ** job["fence"]), type(exc).__name__)
             else:
                 store.finish(job, "needs_attention", error=type(exc).__name__)

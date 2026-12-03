@@ -155,6 +155,32 @@ def test_control_worker_keeps_immutable_task_id_and_never_replays_unknown_post(s
     assert apply_control(system.store,job,service=service,client_factory=lambda _:Existing())=={'receipt':receipt}
 
 
+@pytest.mark.parametrize('lost_receipt',[False,True])
+def test_worker_requeues_current_control_but_not_expired_authority(system,monkeypatch,lost_receipt):
+    from platform_backend.infrastructure.vps.endpoints import AgentControlUnavailable
+    from platform_vps_worker import worker,control
+    service,route=setup(system)
+    issued=service.issue(CONTROL,'de',route,{},0,'retry-live')
+    monkeypatch.setattr(control,'service_for_store',lambda store:service)
+    monkeypatch.setattr(worker.state,'ensure_agent',lambda *args:None)
+    error=ReceiptWaitExpired('lost native reply') if lost_receipt else AgentControlUnavailable('hop down')
+    def unavailable(*args):raise error
+    monkeypatch.setattr(worker,'run_job',unavailable)
+    job=system.store.claim('first',lane='control')
+    original=system.store.get_job(job['id'])
+    assert worker._execute(system.store,job,None)
+    retried=system.store.get_job(job['id'])
+    assert retried['status']=='queued' and retried['owner'] is None
+    assert retried['input']==original['input'] and retried['input_hash']==original['input_hash']
+    assert time.time()<retried['lease_until']<issued['expiresAt']
+    # The other endpoint's queued command has the same expiring authority.
+    service.clock=lambda:issued['expiresAt']+1
+    expired=system.store.claim('second',lane='control')
+    assert worker._execute(system.store,expired,None)
+    assert system.store.get_job(expired['id'])['status']=='needs_attention'
+    assert service.get(CONTROL,'de',route)['expiresAt']==issued['expiresAt']
+
+
 def test_schema32_upgrade_retains_control_owners(system):
     from platform_backend.modules.vps.schema import initialize,versions
     service,route=setup(system)

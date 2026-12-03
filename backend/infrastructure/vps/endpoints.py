@@ -10,6 +10,10 @@ from platform_backend.infrastructure.ssh import connect_ssh
 from platform_backend.infrastructure.execution import checkpoint
 
 
+class AgentControlUnavailable(RuntimeError):
+    """No assigned management hop could be verified; no credential disclosure."""
+
+
 class AgentEndpointResolver:
     def __init__(self, lookup, *, enabled=False, connector=connect_ssh, control_lookup=None):
         self.lookup, self.enabled, self.connector = lookup, enabled, connector
@@ -85,7 +89,7 @@ class AgentEndpointResolver:
                     if tunnel:tunnel.close()
                     self._tunnels.pop(key,None);self._route_meta.pop(key,None)
                     self._ensure_open()
-            raise RuntimeError("No verified assigned agent control gateway is reachable")
+            raise AgentControlUnavailable("No verified assigned agent control gateway is reachable")
         except BaseException:
             tunnel=self._tunnels.pop(key,None)
             if tunnel:tunnel.close()

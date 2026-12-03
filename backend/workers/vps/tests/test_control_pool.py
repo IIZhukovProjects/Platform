@@ -32,6 +32,25 @@ def test_control_pool_can_retain_single_consumer_and_has_bounded_default():
     assert Settings.load({'PLATFORM_CONTROL_WORKERS':'1'}).control_workers==1
 
 
+def test_management_renewal_precedes_queued_data_but_keeps_host_exclusion(store):
+    older=store.enqueue('vps_one','internet.transport.dispatch',{},'older-data')
+    root=store.enqueue('vps_one','agent.control.apply',{},'management-renewal')
+    first=store.claim('root-worker',lane='control')
+    assert first['id']==root['id']
+    assert store.claim('data-worker',lane='control') is None
+    assert store.finish(first,'succeeded')
+    assert store.claim('data-worker',lane='control')['id']==older['id']
+
+
+def test_management_renewal_does_not_interrupt_an_active_data_writer(store):
+    older=store.enqueue('vps_one','internet.transport.dispatch',{},'active-data')
+    active=store.claim('data-worker',lane='control');assert active['id']==older['id']
+    root=store.enqueue('vps_one','agent.control.apply',{},'queued-management')
+    assert store.claim('root-worker',lane='control') is None
+    assert store.finish(active,'succeeded')
+    assert store.claim('root-worker',lane='control')['id']==root['id']
+
+
 
 def test_two_inspect_jobs_share_host_but_mutation_waits_for_both(store):
     first=store.enqueue('vps_one','internet.transport.dispatch',{'probeId':'tprobe_'+'a'*32},'probe-a')

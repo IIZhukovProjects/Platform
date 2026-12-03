@@ -1,14 +1,38 @@
 """Deliver the paired root intent through the existing native task protocol."""
 import hashlib
 import json
+import math
 import time
 import httpx
 
 from platform_backend.common.errors import DomainError
 from platform_backend.infrastructure.execution import checkpoint,ReceiptWaitExpired
+from platform_backend.infrastructure.vps.endpoints import AgentControlUnavailable
 from platform_backend.infrastructure.vps.client import agent_authority_scope
 from platform_backend.modules.vps.control_delivery import service_for_store
 from platform_backend.modules.vps import service as state
+
+
+def control_retry_delay(store,job,error,*,service=None,clock=time.time):
+    """Retry the same still-authorized task, without renewing its permission.
+
+    apply_control reads the immutable native ID before any POST. A lost reply
+    therefore resumes receipt observation; a 404 alone allows submission with
+    the same ID/hash. Superseded, revoked and expired grants fail the normal
+    authorizer and cannot be revived by this retry policy.
+    """
+    if job['kind']!='agent.control.apply' or not isinstance(error,
+            (ReceiptWaitExpired,AgentControlUnavailable,httpx.TransportError)):
+        return None
+    try:
+        request=(service or service_for_store(store)).authorize_job(job)
+    except DomainError:
+        return None
+    expiry=request.get('expiresAt')
+    if type(expiry) not in (int,float) or not math.isfinite(expiry):return None
+    remaining=expiry-clock()
+    if remaining<=15:return None
+    return min(30,2**min(max(0,job['fence']),5),remaining-15)
 
 
 def apply_control(store,job,*,service=None,client_factory=None,timeout=180,pause=time.sleep):

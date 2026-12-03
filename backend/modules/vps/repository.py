@@ -28,6 +28,7 @@ from sqlalchemy import (
     or_,
     func,
     cast,
+    case,
     select,
     update,
     insert,
@@ -382,6 +383,12 @@ class Store:
                     )
                 )
                 if lane == "control":
+                    # The assigned management carrier is needed to dispatch
+                    # every other foreign-node operation. Renew it before
+                    # queued data work, preserving active-host exclusion below.
+                    query=query.order_by(None).order_by(
+                        case((jobs.c.kind=='agent.control.apply',0),else_=1),
+                        jobs.c.created_at,jobs.c.id)
                     # Two immutable inspections may overlap a typed writer for
                     # another network module. Writers remain mutually exclusive;
                     # generic operations and same-module changes exclude readers.
