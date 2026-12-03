@@ -125,7 +125,15 @@ def quiesce_source(connection, *, system_identifier, source_timeline,
     identity()
     prerequisites()
     verify_file()
-    connection.execute('CHECKPOINT')
+    # Checkpoint flushes dirty pages and syncs relation files. On the slow
+    # source disk that motivates a move, the ordinary five-second SQL budget
+    # can cancel a healthy flush. Keep a separate bounded maintenance budget;
+    # restore the short query budget even when PostgreSQL cancels the command.
+    connection.execute("SET statement_timeout='120s'")
+    try:
+        connection.execute('CHECKPOINT')
+    finally:
+        connection.execute("SET statement_timeout='5s'")
     bound = one('SELECT pg_current_wal_flush_lsn()::text')[0]
     if not isinstance(bound, str) or not re.fullmatch(r'[0-9A-F]+/[0-9A-F]+', bound):
         raise SourceFenceError('Invalid source WAL bound')

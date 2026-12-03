@@ -158,6 +158,48 @@ def test_fences_network_drains_old_writers_and_keeps_physical_replication(cluste
         assert standby.execute('SELECT * FROM acceptance').fetchall() == [(1,)]
 
 
+@pytest.mark.parametrize('cancel_checkpoint', [False, True])
+def test_slow_checkpoint_has_maintenance_budget_and_restores_query_timeout(clusters, cancel_checkpoint):
+    import psycopg
+
+    c = clusters
+    raw = c['admin']
+
+    class SlowCheckpoint:
+        autocommit = True
+        calls = 0
+
+        def execute(self, sql, *args):
+            if sql == 'CHECKPOINT':
+                self.calls += 1
+                if cancel_checkpoint:
+                    # A real server-side cancellation still propagates; there
+                    # is no hidden checkpoint retry or promotion after failure.
+                    raw.execute("SET statement_timeout='5ms'")
+                    raw.execute('SELECT pg_sleep(.05)')
+                else:
+                    # Exercise the server's actual timeout across the old 5s
+                    # failure boundary without needing a slow physical disk.
+                    raw.execute('SELECT pg_sleep(5.1)')
+            return raw.execute(sql, *args)
+
+    wrapped = SlowCheckpoint()
+    c['admin'] = wrapped
+    try:
+        if cancel_checkpoint:
+            with pytest.raises(psycopg.errors.QueryCanceled):
+                fence(c)
+        else:
+            proof = fence(c)
+            assert proof['networkFenceVerified'] is True
+        assert wrapped.calls == 1
+        assert raw.execute('SHOW statement_timeout').fetchone()[0] == '5s'
+        assert raw.execute('SELECT pg_is_in_recovery()').fetchone()[0] is False
+        assert c['rejected']()
+    finally:
+        c['admin'] = raw
+
+
 def test_prepared_transaction_refuses_drain(clusters):
     c = clusters
     writer = c['application']()
