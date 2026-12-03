@@ -24,6 +24,7 @@ from platform_cli.postgres_runtime import source_runtime_fence
 from platform_cli.postgres_volume import adopt_retained_volume
 from platform_cli.postgres_primary import maintenance_primary_payload
 from platform_cli.postgres_socket import forward_admin_socket
+from platform_cli.postgres_cutover import CutoverJournal, STEPS
 
 
 pytestmark = pytest.mark.skipif(not os.environ.get('PLATFORM_QA_PG_BIN'), reason='explicit disposable PostgreSQL opt-in required')
@@ -268,38 +269,65 @@ def test_retained_pg17_directory_is_adopted_and_runs_the_actual_managed_start_gu
     c = clusters
     if not c['run']('postgres', '--version').startswith('postgres (PostgreSQL) 17.'):
         pytest.skip('Managed retained-volume startup explicitly requires PG17')
-    c['application']().execute('INSERT INTO acceptance VALUES (1)')
-    bound = fence(c)
+    journal = CutoverJournal(c['root'] / 'host-cutover.json', plan_hash='a' * 64,
+                            system_identifier=c['system_identifier'], source_timeline=1)
+    writer = c['application']()
+    writer.execute('INSERT INTO acceptance VALUES (1)')
+
+    def drained():
+        end = time.monotonic() + 2
+        while c['admin'].execute("SELECT count(*) FROM pg_stat_activity WHERE usename='platform'").fetchone()[0]:
+            assert time.monotonic() < end
+            time.sleep(.02)
+        return {'verified': True}
+
+    journal.advance('writers-quiesced', lambda key: writer.close(), drained)
+    values = {}
+    journal.advance('source-fenced', lambda key: values.update(bound=fence(c)),
+                    lambda: {'verified': c['rejected']()})
+    bound = values['bound']
     source_root = c['primary'].parent
     (source_root / 'fence').write_text('41000003')
     (source_root / 'fence').chmod(0o600)
-    with source_runtime_fence(source_root, plan_hash='a' * 64, cluster_generation=41, expected_fence=41000003):
-        c['run']('pg_ctl', '-D', c['primary'], '-m', 'fast', '-w', '-t', '15', 'stop')
+
+    def stop_source(key):
+        with source_runtime_fence(source_root, plan_hash='a' * 64, cluster_generation=41, expected_fence=41000003):
+            c['run']('pg_ctl', '-D', c['primary'], '-m', 'fast', '-w', '-t', '15', 'stop')
+
+    journal.advance('source-stopped', stop_source,
+                    lambda: {'verified': not (c['primary'] / 'postmaster.pid').exists()
+                             and (source_root / 'fence').read_text() == '42000000'})
     final = re.search(r'^Latest checkpoint location:\s+([0-9A-F]+/[0-9A-F]+)$',
                       c['run']('pg_controldata', '-D', c['primary']), re.M)[1]
-    barrier = PromotionBarrier(c['root'] / 'adoption-promotion.json', plan_hash='a' * 64,
-                               system_identifier=c['system_identifier'], source_timeline=1)
     with psycopg.connect(host=str(c['root']), port=c['replica_port'], user='postgres',
                         dbname='postgres', autocommit=True, connect_timeout=2) as target:
-        hba = c['standby'] / 'pg_hba.conf'
-        hba.write_bytes(network_fence_content(hba.read_bytes(), plan_hash='a' * 64))
-        assert target.execute('SELECT pg_reload_conf()').fetchone()[0]
-        end = time.monotonic() + 10
-        while not target.execute('SELECT pg_last_wal_replay_lsn()>=%s::pg_lsn', (final,)).fetchone()[0]:
-            assert time.monotonic() < end
-            time.sleep(.05)
-        assert target.execute('SELECT %s::pg_lsn>=%s::pg_lsn', (final, bound['writerFenceFlushLsn'])).fetchone()[0]
-        assert barrier.request(lambda: target.execute('SELECT pg_promote(true,10)').fetchone()[0])
-        target.execute('CHECKPOINT')
-        barrier.confirm(system_identifier=c['system_identifier'], in_recovery=False,
-                        timeline=target.execute('SELECT timeline_id FROM pg_control_checkpoint()').fetchone()[0])
+        def fence_target(key):
+            hba = c['standby'] / 'pg_hba.conf'
+            hba.write_bytes(network_fence_content(hba.read_bytes(), plan_hash='a' * 64))
+            assert target.execute('SELECT pg_reload_conf()').fetchone()[0]
+
+        def replayed():
+            end = time.monotonic() + 10
+            while not target.execute('SELECT pg_last_wal_replay_lsn()>=%s::pg_lsn', (final,)).fetchone()[0]:
+                assert time.monotonic() < end
+                time.sleep(.05)
+            return {'verified': target.execute('SELECT %s::pg_lsn>=%s::pg_lsn',
+                                                (final, bound['writerFenceFlushLsn'])).fetchone()[0]}
+
+        journal.advance('wal-replayed', fence_target, replayed)
+
+        def promote(key):
+            assert target.execute('SELECT pg_promote(true,10)').fetchone()[0]
+            target.execute('CHECKPOINT')
+
+        def promoted():
+            ident, recovery, timeline = target.execute('SELECT system_identifier::text,pg_is_in_recovery(),timeline_id '
+                                                       'FROM pg_control_system(),pg_control_checkpoint()').fetchone()
+            return dict(verified=ident == c['system_identifier'] and recovery is False and timeline == 2,
+                        systemIdentifier=ident, inRecovery=recovery, timeline=timeline)
+
+        journal.advance('target-promoted', promote, promoted)
     former = c['standby'].parent
-    (former / 'fence').write_text('2000')
-    (former / 'fence').chmod(0o600)
-    with source_runtime_fence(former, plan_hash='a' * 64, cluster_generation=41, expected_fence=2000):
-        c['run']('pg_ctl', '-D', c['standby'], '-m', 'fast', '-w', '-t', '15', 'stop')
-    control_hash = sha256((c['standby'] / 'global/pg_control').read_bytes()).hexdigest()
-    info = c['standby'].stat()
 
     def control(data):
         output = c['run']('pg_controldata', '-D', data)
@@ -308,9 +336,23 @@ def test_retained_pg17_directory_is_adopted_and_runs_the_actual_managed_start_gu
                     state=re.search(r'^Database cluster state:\s+(.+)$', output, re.M)[1])
 
     managed = former.parent / 'managed'
-    result = adopt_retained_volume(former, managed, plan_hash='a' * 64,
-        system_identifier=c['system_identifier'], promoted_timeline=2, control_hash=control_hash,
-        device=info.st_dev, inode=info.st_ino, data_uid=info.st_uid, verify_control=control)
+
+    def transfer(key):
+        (former / 'fence').write_text('2000')
+        (former / 'fence').chmod(0o600)
+        with source_runtime_fence(former, plan_hash='a' * 64, cluster_generation=41, expected_fence=2000):
+            c['run']('pg_ctl', '-D', c['standby'], '-m', 'fast', '-w', '-t', '15', 'stop')
+        control_hash = sha256((c['standby'] / 'global/pg_control').read_bytes()).hexdigest()
+        info = c['standby'].stat()
+        values['info'] = info
+        values['result'] = adopt_retained_volume(former, managed, plan_hash='a' * 64,
+            system_identifier=c['system_identifier'], promoted_timeline=2, control_hash=control_hash,
+            device=info.st_dev, inode=info.st_ino, data_uid=info.st_uid, verify_control=control)
+
+    journal.advance('volume-adopted', transfer,
+                    lambda: {'verified': control(managed / 'data') == dict(
+                        systemIdentifier=c['system_identifier'], timeline=2, state='shut down')})
+    result, info = values['result'], values['info']
     assert result['adopted'] and (managed / 'data').stat().st_ino == info.st_ino
     assert not (c['standby'] / 'PG_VERSION').exists()
     # This is the old standby.sh's emptiness precondition before pg_basebackup.
@@ -340,8 +382,17 @@ def test_retained_pg17_directory_is_adopted_and_runs_the_actual_managed_start_gu
     c['started'].append(managed / 'data')
     native_options = (f"-p {c['replica_port']} -c unix_socket_directories={socket_dir} "
                       '-c unix_socket_permissions=0700')
-    c['run']('pg_ctl', '-D', managed / 'data', '-p', launcher, '-l', c['root'] / 'managed.log',
-             '-o', native_options, '-w', '-t', '15', 'start')
+    def managed_live():
+        with psycopg.connect(host=str(socket_dir), port=c['replica_port'], user='postgres', dbname='postgres',
+                            autocommit=True, connect_timeout=2) as live:
+            row = live.execute('SELECT system_identifier::text,pg_is_in_recovery() FROM pg_control_system()').fetchone()
+            return {'verified': row == (c['system_identifier'], False)}
+
+    journal.advance('managed-primary-running',
+                    lambda key: c['run']('pg_ctl', '-D', managed / 'data', '-p', launcher,
+                                        '-l', c['root'] / 'managed.log', '-o', native_options,
+                                        '-w', '-t', '15', 'start'), managed_live)
+    assert [item['step'] for item in journal.state()['completed']] == list(STEPS[:7])
     with psycopg.connect(host=str(socket_dir), port=c['replica_port'], user='postgres', dbname='postgres',
                         autocommit=True, connect_timeout=2) as live:
         assert live.execute('SELECT pg_is_in_recovery()').fetchone() == (False,)

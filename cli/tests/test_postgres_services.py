@@ -21,7 +21,8 @@ class Docker:
     def __init__(self,*rows):self.rows={r['Id']:r for r in rows};self.calls=[];self.fail_after=None
     def __call__(self,*args):
         self.calls.append(args)
-        if args[:2]==('docker','ps'):return '\n'.join(self.rows)
+        if args[:2]==('docker','ps'):
+            return '\n'.join(self.rows if '--no-trunc' in args else [ident[:12] for ident in self.rows])
         if args[:2]==('docker','inspect'):
             if args[-1] not in self.rows:raise ServiceStateError('missing')
             return json.dumps([self.rows[args[-1]]])
@@ -39,7 +40,7 @@ def test_quiesce_resume_uses_exact_ids_and_preserves_gateway_and_inactive_servic
     assert len(snapshot['writers'])==1 and len(snapshot['preserved'])==2 and len(snapshot['inactive'])==1
     api=snapshot['writers'][0];service.stop(api);service.stop(api);service.check_preserved(snapshot['preserved'])
     service.resume(api);service.resume(api);service.check_preserved(snapshot['preserved'])
-    assert [c for c in docker.calls if c[1] in ('stop','start')]==[('docker','stop','--time','90','a'*64),('docker','start','a'*64)]
+    assert [c for c in docker.calls if c[1] in ('stop','start')]==[('docker','stop','--time','-1','a'*64),('docker','start','a'*64)]
     for item in snapshot['inactive']+snapshot['preserved']:
         with pytest.raises(ServiceStateError):service.resume(item)
         with pytest.raises(ServiceStateError):service.stop(item)
@@ -83,3 +84,32 @@ def test_preserved_gateway_restart_is_detected():
     docker=Docker(container('vpn'));service=DockerServices(PROJECT,docker);items=service.capture()['preserved']
     docker.rows['a'*64]['State']['StartedAt']='unexpected-restart'
     with pytest.raises(ServiceStateError):service.check_preserved(items)
+
+
+def test_busy_writer_stop_timeout_never_forces_kill_or_restarts_it():
+    docker = Docker(container('api'))
+    service = DockerServices(PROJECT, docker)
+    item = service.capture()['writers'][0]
+    calls = []
+
+    def pending(*args):
+        calls.append(args)
+        if args[:2] == ('docker', 'stop'):
+            raise ServiceStateError('Docker stop is still waiting for the worker')
+        return docker(*args)
+
+    service.runner = pending
+    with pytest.raises(ServiceStateError):
+        service.stop(item)
+    assert docker.rows['a' * 64]['State']['Running']
+    assert [c for c in calls if c[1] != 'inspect'] == [('docker', 'stop', '--time', '-1', 'a' * 64)]
+
+
+def test_same_container_with_new_process_requires_a_fresh_drain_snapshot():
+    docker = Docker(container('api'))
+    service = DockerServices(PROJECT, docker)
+    item = service.capture()['writers'][0]
+    docker.rows['a' * 64]['State']['StartedAt'] = 'external-restart'
+    with pytest.raises(ServiceStateError, match='restarted'):
+        service.stop(item)
+    assert not any(c[1] == 'stop' for c in docker.calls)

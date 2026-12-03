@@ -4,6 +4,24 @@ Status: preparation components, not an executable cutover command. An operator
 must not promote a standby using these components independently. The complete
 host coordinator and its end-to-end recovery acceptance remain required.
 
+`postgres_cutover.CutoverJournal` now orders twelve internal stages for the sequence below and
+integrates the durable promotion/abort barrier. It records action intent before
+dispatch, verifies a fresh observer result afterward and stores its hash. An
+acknowledgement alone is insufficient. Lost responses remain pending until
+observed. Explicit recovery is available only for stages whose drivers already
+provide idempotency, with the same stable operation key; promotion is never
+resent. Entering promotion intent permanently forbids automatic old-writer
+restoration. A pre-promotion abort is reserved durably before its callback;
+lost restoration replies are observed without replaying restoration.
+
+The journal is not a host driver or an authorization mechanism. Callers must
+implement authenticated host actions, genuine domain observations and each
+stage's documented CAS/native-task/inode/catalog idempotency. The local PG17
+rehearsal currently runs its first seven stages through actual source fencing,
+shutdown, final WAL replay, promotion, retained-directory transfer and guarded
+primary startup. Catalog adoption, endpoint reconciliation, login reopening,
+service resumption and final acceptance remain host-driver integration work.
+
 The move retains the existing database system, credentials, logical managed
 instance, backup policies and resource bindings. It changes the primary's host
 and endpoint. The separate VPN application database is outside this move.
@@ -22,6 +40,12 @@ captures identities and configuration hashes without logging environment
 credentials. Preserve the UI and management VPN daemon. Include other database
 writers outside this Compose project in the maintenance plan; stopping these
 workers alone does not establish a write fence.
+Container IDs are captured without truncation. A process restart between the
+drain snapshot and a stop request invalidates that snapshot. Worker stopping
+uses Docker's [indefinite daemon grace period](https://docs.docker.com/reference/cli/docker/container/stop/#stop-container-with-timeout--t---timeout)
+to avoid a timeout-triggered SIGKILL. The client observation remains bounded;
+if a stop is still pending, observe that same container and do not proceed with
+promotion or automatically restore services.
 
 `postgres_endpoints` prepares content changes without writing files. Its
 `ContentChange` carries original and replacement hashes; its repr omits content.

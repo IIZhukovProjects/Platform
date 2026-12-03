@@ -69,7 +69,7 @@ class DockerServices:
             'paused':state['Paused'],'restarting':state['Restarting'],'startedAt':state['StartedAt']}
 
     def capture(self):
-        ids=self.runner('docker','ps','-aq','--filter','label=com.docker.compose.project='+self.project).splitlines()
+        ids=self.runner('docker','ps','-aq','--no-trunc','--filter','label=com.docker.compose.project='+self.project).splitlines()
         groups={'writers':[],'preserved':[],'inactive':[]}
         for ident in ids:
             row=self._inspect(ident);snap=self._snapshot(row);role=snap['service'];cmd=row['Config'].get('Cmd') or []
@@ -102,7 +102,12 @@ class DockerServices:
             raise ServiceStateError('Only a captured running writer may be quiesced')
         current=self._current(snapshot)
         if not current['running']:return {'id':snapshot['id'],'stopped':True,'alreadyStopped':True}
-        try:self.runner('docker','stop','--time','90',snapshot['id'])
+        if current['startedAt']!=snapshot['startedAt']:
+            raise ServiceStateError('Writer process restarted since the drain snapshot')
+        # Docker's daemon must not SIGKILL a busy worker when the client's
+        # bounded observation expires. A timeout is an unresolved stop, never
+        # permission to force-kill, restore or proceed with promotion.
+        try:self.runner('docker','stop','--time','-1',snapshot['id'])
         except ServiceStateError:
             # A timeout is not terminal. Reconcile this exact immutable ID once;
             # never start/recreate a service as a side effect of observation.
