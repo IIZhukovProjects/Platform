@@ -20,7 +20,7 @@ import pytest
 
 from platform_cli.postgres_source import SourceFenceError, network_fence_content, quiesce_source
 from platform_cli.postgres_promotion import PromotionBarrier, PromotionError
-from platform_cli.postgres_runtime import source_runtime_fence
+from platform_cli.postgres_runtime import source_runtime_fence, retired_standby_fence
 from platform_cli.postgres_volume import adopt_retained_volume
 from platform_cli.postgres_primary import maintenance_primary_payload
 from platform_cli.postgres_socket import forward_admin_socket
@@ -50,7 +50,7 @@ def clusters():
         root = Path(directory)
         primary = root / 'data-runtime' / 'instances' / 'source' / 'data'
         primary.parent.mkdir(parents=True, mode=0o700)
-        standby = root / 'data-runtime' / 'instances' / 'standby' / 'data'
+        standby = root / 'data-runtime' / 'instances' / 'qa-postgres-standby' / 'data'
         standby.parent.mkdir(parents=True, mode=0o700)
         port, replica_port = free_port(), free_port()
         while replica_port == port:
@@ -338,9 +338,9 @@ def test_retained_pg17_directory_is_adopted_and_runs_the_actual_managed_start_gu
     managed = former.parent / 'managed'
 
     def transfer(key):
-        (former / 'fence').write_text('2000')
+        (former / 'fence').write_text('1794765527000001')
         (former / 'fence').chmod(0o600)
-        with source_runtime_fence(former, plan_hash='a' * 64, cluster_generation=41, expected_fence=2000):
+        with retired_standby_fence(former, plan_hash='a' * 64, expected_fence=1794765527000001):
             c['run']('pg_ctl', '-D', c['standby'], '-m', 'fast', '-w', '-t', '15', 'stop')
         control_hash = sha256((c['standby'] / 'global/pg_control').read_bytes()).hexdigest()
         info = c['standby'].stat()

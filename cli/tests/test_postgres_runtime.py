@@ -3,7 +3,7 @@ import json
 import os
 import pytest
 
-from platform_cli.postgres_runtime import RuntimeFenceError, source_runtime_fence
+from platform_cli.postgres_runtime import RuntimeFenceError, source_runtime_fence, retired_standby_fence
 
 
 def source(tmp_path):
@@ -133,3 +133,26 @@ def test_invalid_or_future_generation_scope_cannot_fence(tmp_path, overrides):
         with reserve(root, **overrides):
             pass
     assert (root / 'fence').read_text() == '41000003'
+
+
+def test_legacy_standby_epoch_is_not_transplanted_to_new_managed_instance(tmp_path):
+    from agent.src.tasks.data_runtime import DataRuntime
+
+    runtime = object.__new__(DataRuntime)
+    runtime.root = tmp_path
+    (tmp_path / 'instances').mkdir()
+    root = tmp_path / 'instances/install-postgres-standby'
+    root.mkdir(mode=0o700)
+    (root / 'fence').write_text('1794765527000001')
+    (root / 'fence').chmod(0o600)
+    with retired_standby_fence(root, plan_hash='a' * 64, expected_fence=1794765527000001) as barrier:
+        assert barrier == 1794765528000000
+    with pytest.raises(ValueError, match='Stale operation fence'):
+        with runtime.instance(root.name, 1794765527000002):
+            pytest.fail('Old CLI epoch entered the retired standby')
+    with runtime.instance('managed', 42000001):
+        pass
+    assert (runtime.root / 'instances/managed/fence').read_text() == '42000001'
+    with pytest.raises(RuntimeFenceError, match='legacy standby'):
+        with retired_standby_fence(runtime.root / 'instances/managed', plan_hash='a' * 64, expected_fence=42000001):
+            pass

@@ -116,3 +116,21 @@ def source_runtime_fence(root, *, plan_hash, cluster_generation, expected_fence,
         yield barrier
     finally:
         os.close(fd)
+
+
+@contextmanager
+def retired_standby_fence(root, *, plan_hash, expected_fence, timeout=15):
+    """Fence only a legacy CLI standby's separate instance/epoch namespace.
+
+    CLI standby generations can be Unix-second installation epochs, much larger
+    than managed cluster generations. Advance its own family, never transplant
+    that barrier onto the active managed instance. The caller must retire this
+    standby, disable its container restart and install the nonempty data-path
+    tombstone; higher future CLI generations are not blocked by this alone.
+    """
+    root = Path(root)
+    if not root.name.endswith('-postgres-standby') or type(expected_fence) is not int or expected_fence <= 0:
+        raise RuntimeFenceError('Only a captured legacy standby instance may use its own epoch fence')
+    with source_runtime_fence(root, plan_hash=plan_hash, cluster_generation=expected_fence // 1_000_000,
+                              expected_fence=expected_fence, timeout=timeout) as barrier:
+        yield barrier

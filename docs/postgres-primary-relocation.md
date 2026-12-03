@@ -80,6 +80,12 @@ are then rejected; later properly assigned generations remain usable. This is
 not a Docker restart-policy change and it does not stop the source itself.
 Never lower the fence as part of rollback. Reconcile only the same durable plan;
 an unrelated native-fence advance or a different plan aborts the operation.
+Legacy CLI standby tasks use a separate installation-epoch generation family.
+`retired_standby_fence()` advances that captured family's next generation only
+on a named `*-postgres-standby` runtime root. Do not copy its much larger fence
+onto the new managed runtime: managed tasks use the normal cluster generation.
+The retired standby still needs restart disabled and the nonempty tombstone;
+its fence alone does not block a future CLI request with a newer epoch.
 
 `postgres_volume.adopt_retained_volume()` transfers the stopped promoted PG17
 directory from the former standby runtime root into a new managed runtime root
