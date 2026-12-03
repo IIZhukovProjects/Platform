@@ -15,9 +15,9 @@ from sqlalchemy import (
     delete,
 )
 from platform_backend.infrastructure.trace_jobs import remember
-from platform_backend.infrastructure.database import metadata
+from platform_backend.infrastructure.database import metadata, authority_read_scope, authority_advisory_lock
 from platform_backend.common.errors import DomainError
-from .repository import DataRepository, infra_jobs, now
+from .repository import DataRepository, Records as DataRecords, infra_jobs, now
 from .models import (
     NodeAssignment,
     DeploymentPlan,
@@ -172,6 +172,24 @@ class InfrastructureRepository:
         with self.catalog.transaction() as records:
             yield InfrastructureRecords(records)
 
+    @contextmanager
+    def _lease_transaction(self):
+        """Commit queue bookkeeping only; keep cluster/catalog mutations fenced.
+
+        Shared catalog authority lets metadata readers progress. Its exclusive
+        writers still exclude these claims/heartbeats. The private queue mutex
+        serializes all lease selection and JSON updates; other infrastructure
+        mutations retain their existing exclusive catalog transaction.
+        """
+        with self.engine.begin() as connection:
+            with authority_read_scope(connection, True):
+                if connection.dialect.name=='sqlite':
+                    connection.exec_driver_sql('BEGIN IMMEDIATE')
+                authority_advisory_lock(connection,721411)
+                if connection.dialect.name=='postgresql':
+                    connection.exec_driver_sql('SELECT pg_advisory_xact_lock(721470)')
+                yield InfrastructureRecords(DataRecords(connection))
+
     def claim(self, owner):
         # A queued job may still be fenced by a live/unknown operation for its
         # cluster. Check only for possible work before excluding catalog readers;
@@ -187,7 +205,7 @@ class InfrastructureRepository:
         eligible=any(job['status']=='queued' and job['clusterId'] not in blocked
                      for job in pending)
         if not expired and not eligible:return None
-        with self.transaction() as records:
+        with self._lease_transaction() as records:
             jobs = sorted(
                 records.jobs(statuses=("queued", "running", "outcome-unknown")),
                 key=lambda j: j["requestedAt"],
@@ -222,7 +240,7 @@ class InfrastructureRepository:
         return None
 
     def heartbeat(self, claim):
-        with self.transaction() as records:
+        with self._lease_transaction() as records:
             job = records.job(claim["id"])
             if (
                 job.get("owner") != claim["owner"]

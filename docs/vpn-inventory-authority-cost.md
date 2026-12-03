@@ -113,3 +113,20 @@ running lease remains actionable cleanup and enters the original writer path.
 The precheck never resolves unknown outcomes, replays a native action or claims
 a job; a positive result only enters the original transaction and rechecks.
 Actual work and expiry cleanup still retain catalog writer exclusion.
+
+## Infrastructure claim and heartbeat bookkeeping
+
+Infrastructure claim/heartbeat transactions commit only their queue-row updates
+while holding shared catalog authority (721411) and an exclusive queue mutex
+(721470). Concurrent claims and JSON lease updates therefore remain serialized,
+while existing catalog readers can progress. Every existing exclusive catalog
+mutation still excludes these operations; other infrastructure operations,
+including checkpoints, finish, cluster changes and audit, keep their original
+exclusive transaction. SQLite retains BEGIN IMMEDIATE. The read-authority marker
+is scoped to the bookkeeping transaction and is restored on completion.
+
+The full claim decision, lease-expiry classification and unknown-outcome barrier
+are unchanged. A claim still performs no native work, and heartbeat still checks
+owner, fence, running state and unexpired lease. Real PostgreSQL tests cover six
+simultaneous claims under a shared catalog reader, one winner, accepted current
+heartbeat, rejected stale fence, and exclusion by an exclusive catalog writer.

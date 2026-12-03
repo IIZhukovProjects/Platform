@@ -102,11 +102,11 @@ def test_active_infra_cluster_is_idle_but_expired_work_keeps_writer_fencing(queu
         future=pool.submit(repository.claim,'idle-active')
         try:assert future.result(1) is None
         finally:reader.rollback()
-    # Expiry cleanup is real work and must keep the original exclusive path.
+    # Expiry cleanup is serialized queue work and remains excluded by catalog mutations.
     running['lease']=now-1
     with engine.begin() as c:c.execute(update(infra_jobs).where(infra_jobs.c.id=='running').values(payload=json.dumps(running)))
     with engine.connect() as reader,ThreadPoolExecutor(max_workers=1) as pool:
-        reader.exec_driver_sql('SELECT pg_advisory_xact_lock_shared(721411)')
+        reader.exec_driver_sql('SELECT pg_advisory_xact_lock(721411)')
         future=pool.submit(repository.claim,'expired-worker')
         try:
             with pytest.raises(TimeoutError):future.result(.2)
@@ -124,7 +124,7 @@ def test_runnable_infra_job_still_waits_for_catalog_writer_exclusion(queue_engin
         c.execute(insert(clusters).values(id='cluster',payload='{}'))
         c.execute(insert(infra_jobs).values(id='ready',cluster_id='cluster',status='queued',payload=json.dumps(job)))
     with engine.connect() as reader,ThreadPoolExecutor(max_workers=1) as pool:
-        reader.exec_driver_sql('SELECT pg_advisory_xact_lock_shared(721411)')
+        reader.exec_driver_sql('SELECT pg_advisory_xact_lock(721411)')
         future=pool.submit(repository.claim,'real-infra')
         try:
             with pytest.raises(TimeoutError):future.result(.2)
@@ -132,3 +132,42 @@ def test_runnable_infra_job_still_waits_for_catalog_writer_exclusion(queue_engin
         claimed=future.result(5)
     assert claimed['id']=='ready' and claimed['owner']=='real-infra' and claimed['fence']==1
     assert repository.claim('competing-worker') is None
+
+
+def test_infra_claim_and_heartbeat_progress_alongside_catalog_readers(queue_engine):
+    engine=queue_engine;repository=InfrastructureRepository(engine)
+    job={'id':'ready','clusterId':'cluster','status':'queued','requestedAt':time.time(),'action':'apply'}
+    with engine.begin() as c:
+        c.execute(insert(clusters).values(id='cluster',payload='{}'))
+        c.execute(insert(infra_jobs).values(id='ready',cluster_id='cluster',status='queued',payload=json.dumps(job)))
+    with engine.connect() as reader,ThreadPoolExecutor(max_workers=6) as pool:
+        reader.exec_driver_sql('SELECT pg_advisory_xact_lock_shared(721411)')
+        futures=[pool.submit(repository.claim,'worker-'+str(i)) for i in range(6)]
+        try:
+            claims=[f.result(3) for f in futures]
+            winners=[c for c in claims if c is not None];assert len(winners)==1
+            winner=winners[0];assert winner['fence']==1
+            assert pool.submit(repository.heartbeat,winner).result(3) is True
+            assert pool.submit(repository.heartbeat,{**winner,'fence':0}).result(3) is False
+        finally:reader.rollback()
+    with engine.connect() as c:
+        saved=json.loads(c.scalar(select(infra_jobs.c.payload).where(infra_jobs.c.id=='ready')))
+    assert saved['status']=='running' and saved['owner']==winner['owner'] and saved['fence']==1
+
+
+def test_infra_heartbeat_retains_catalog_mutation_barrier_and_does_not_leak_read_scope(queue_engine):
+    from platform_backend.infrastructure.database import authority_is_read
+    engine=queue_engine;repository=InfrastructureRepository(engine)
+    job={'id':'running','clusterId':'cluster','status':'running','requestedAt':time.time(),
+         'action':'observe','lease':time.time()+120,'owner':'worker','fence':1}
+    with engine.begin() as c:
+        c.execute(insert(clusters).values(id='cluster',payload='{}'))
+        c.execute(insert(infra_jobs).values(id='running',cluster_id='cluster',status='running',payload=json.dumps(job)))
+    with engine.connect() as writer,ThreadPoolExecutor(max_workers=1) as pool:
+        writer.exec_driver_sql('SELECT pg_advisory_xact_lock(721411)')
+        future=pool.submit(repository.heartbeat,job)
+        try:
+            with pytest.raises(TimeoutError):future.result(.2)
+        finally:writer.rollback()
+        assert future.result(5) is True
+    with engine.connect() as c:assert not authority_is_read(c)
