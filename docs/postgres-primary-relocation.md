@@ -1,0 +1,100 @@
+# Relocating the internal PostgreSQL primary
+
+Status: preparation components, not an executable cutover command. An operator
+must not promote a standby using these components independently. The complete
+host coordinator and its end-to-end recovery acceptance remain required.
+
+The move retains the existing database system, credentials, logical managed
+instance, backup policies and resource bindings. It changes the primary's host
+and endpoint. The separate VPN application database is outside this move.
+
+## Before the maintenance window
+
+Confirm an approved fresh backup and a verified restore, the assigned physical
+standby's system identifier, streaming state and timeline, target capacity and
+the complete reserved data-port block. Pin host identities and immutable image
+digests. Keep an independent SSH path: the management VPN daemon fails closed
+when its control-database reads fail, even while its container remains running.
+
+Capture and hash canonical configuration, compatibility forwarding, installer
+state and the exact running containers. `postgres_services.DockerServices`
+captures identities and configuration hashes without logging environment
+credentials. Preserve the UI and management VPN daemon. Include other database
+writers outside this Compose project in the maintenance plan; stopping these
+workers alone does not establish a write fence.
+
+`postgres_endpoints` prepares content changes without writing files. Its
+`ContentChange` carries original and replacement hashes; its repr omits content.
+Keep originals private and compare original hashes again under the maintenance
+lock before installing replacements. The source endpoint must match exactly;
+duplicate or ambiguous URL hosts require review.
+
+## Ordered cutover
+
+1. Acquire exclusive installation maintenance ownership and create a private,
+   durable action journal. Drain mutations and delivery work. Refresh cluster,
+   node and connection revisions after the drain, rather than reusing a stale
+   preflight snapshot.
+2. Stop only the captured, originally running writer containers by their full
+   IDs. Do not use a blanket Compose recreation: deployed services can have
+   different image versions. Preserve originally inactive services.
+3. Fence new source database logins, terminate old writer sessions, reconcile
+   privileged or unknown writers and record the final committed WAL position.
+   Verify standby replay through that position. Cleanly stop the old primary,
+   disable its automatic restart and fence stale native-runtime work. Keep its
+   data intact. Neither a container stop nor a SQL login fence alone establishes
+   the complete source fence.
+4. Persist `postgres_promotion.PromotionBarrier.request()` intent before sending
+   the promotion request to the assigned target. After any lost response, inspect
+   that same target; do not resend promotion or restart the old writer. Confirm
+   the actual target system identifier, recovery state and new timeline.
+5. Adopt the retained promoted data into the managed instance without initdb or
+   replacement volumes. `postgres_primary.promoted_primary_bundle()` guards
+   startup against missing data, recovery signals, a wrong system identifier or
+   a wrong timeline. Preserve sizing, credentials, image and backup mounts.
+6. On the promoted database, call
+   `platform_backend.modules.data.postgres_relocation.adopt()` using an authorized
+   principal. Its single SQL transaction verifies the actual connected internal
+   control database, revisions, placement, capacity and pending jobs, then
+   records placement, connection changes, fencing and an audit receipt. It
+   performs no host actions. This transaction does not replace host fencing.
+7. Install the compatibility listener at the former primary endpoint after
+   verifying that the old primary cannot start. Retarget the Hub control-DB
+   upstream, preserving every separate VPN-DB stream. Update canonical URLs for
+   future rollouts. Current containers keep their original URLs and images and
+   reach the new primary through the compatibility listener.
+8. Update `databaseStorage.control` in installer state. Preserve the bootstrap
+   `database` topology and `databaseStorage.vpn`. Archive the explicitly matched
+   promoted standby descriptor rather than retaining it as an active standby.
+9. Enable intended application logins on the new primary, start the captured
+   writer IDs and verify their configuration hashes. Verify the preserved
+   services' identity and lifecycle. Release maintenance ownership only after
+   API, workers and authoritative data placement agree.
+
+## Failure handling
+
+Before a durable promotion request, source restoration requires the
+`PromotionBarrier.restore_source()` reservation plus independent verification of
+the source fence and restore inputs. The reservation prevents a later promotion
+under the same plan. A lost restoration reply requires observation rather than
+an automatic repeat.
+
+After promotion intent has been persisted, automatic restoration of the old
+writer is forbidden. Reconcile the assigned target and finish forward from the
+recorded state. Retained old data is not permission to start a second primary.
+Starting an old copy after the new primary accepts writes would lose or fork
+data. Exact-container stop/start helpers do not themselves authorize recovery.
+
+## Acceptance
+
+Check actual PostgreSQL durability and restart behavior, a single writable
+primary, stale-job rejection, managed placement and both former endpoints.
+Check backup/restore on the new placement, API latency, management-access
+recovery, user WireGuard forwarding and a real generated AI Gateway HTTP client.
+Repeat the YouTube metadata and media test through an authorization renewal;
+a short successful download does not establish continuous VPN availability.
+
+Local component tests and isolated PostgreSQL promotion proofs do not establish
+that the complete production move has succeeded. Record the actual rollout,
+recovery and business-path evidence separately without credentials or request
+contents.
