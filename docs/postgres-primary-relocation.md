@@ -78,6 +78,42 @@ Keep originals private and compare original hashes again under the maintenance
 lock before installing replacements. The source endpoint must match exactly;
 duplicate or ambiguous URL hosts require review.
 
+`postgres_endpoint_host.replace_existing()` records the private original and
+plan-scoped intent on the same host before updating an existing file. Canonical
+configuration uses atomic replacement. A single-file Docker bind instead needs
+an explicit inode-preserving update: replacing its host pathname would leave the
+running container attached to the old inode. Capture both device and inode,
+preserve ownership/mode, fsync before reload and verify the bytes seen inside the
+container. A partially written file is an unknown outcome requiring inspection;
+it is never accepted or overwritten automatically. A lost completed response
+reconciles from the same owned original/intent and fsyncs before acknowledgement.
+
+`reload_bound_nginx()` checks the exact container, mounted bytes and syntax,
+records intent before HUP, and observes a fresh worker without restarting its
+master/container. Reopening its intent never sends another automatic signal.
+Its result deliberately has no `verified` flag. A worker can also respawn from
+an old master configuration, so the coordinator must authenticate through the
+listener and verify the actual promoted PG system/timeline. While that probe is
+open, `nginx_upstream_observed()` checks established socket metadata owned by the
+captured fresh worker. This distinguishes the direct assigned upstream from a
+functional old compatibility hop. It reads no socket/request/SQL contents or
+unrelated endpoint values. Keep the separate VPN database stream unchanged.
+
+`postgres_compatibility.SourceForwarder` retains the old private source endpoint
+for unchanged service environments. Before binding it, it verifies the exact old
+PG is cleanly stopped, restart-disabled and has this move's native fence. It
+uses only a cached pinned nginx image, bounded CPU/memory, UID 999, read-only
+root, dropped capabilities and one configuration bind. It mounts neither PG data
+nor credentials, creates no public listener and changes no WG/network ACL.
+Creation with a lost reply reconciles the same owned name/configuration.
+
+An assigned-host synthetic Docker rehearsal has exercised the real single-file
+bind update, HUP, direct upstream socket observation and preservation of two
+existing streams. It also created a disposable PG17, cleanly fenced/stopped it,
+and exercised the actual source forwarder. Its own containers and PG data were
+removed and existing containers checked unchanged. This establishes component
+behavior, not acceptance of the full production cutover or VPN failover.
+
 `postgres_source.network_fence_content()` prepares TCP rejection rules without
 changing local administration or adding trust. PostgreSQL's [HBA database
 selectors](https://www.postgresql.org/docs/17/auth-pg-hba-conf.html) distinguish
