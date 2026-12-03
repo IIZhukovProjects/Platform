@@ -20,6 +20,47 @@ def setup(system):
     return RelayDelivery(system.service),a,w
 
 
+def test_link_context_checks_current_pair_once_without_revealing_keys(system,monkeypatch):
+    service,a,_=setup(system)
+    original=service.transport.credentials.current;calls=[]
+    def counted(*args,**kwargs):
+        calls.append((args[1],args[2]));return original(*args,**kwargs)
+    monkeypatch.setattr(service.transport.credentials,'current',counted)
+    monkeypatch.setattr(service.secrets,'reveal',lambda *a,**k:pytest.fail('Context read a private key'))
+    from platform_backend.modules.vps.control_routes import transaction
+    with transaction(system.store,read_authority=True) as c:
+        context=service.link_context(c,a['id'],a['incarnation'])
+    assert set(context)=={a['gatewayVpsId'],a['exitVpsId']}
+    assert calls==[(a['id'],a['incarnation'])]
+
+
+@pytest.mark.parametrize('change',['incarnation','boolean-incarnation','revoked','secret-archive','secret-bind','secret-version','expired','superseded'])
+def test_single_context_check_retains_all_current_authority_guards(system,monkeypatch,change):
+    service,a,_=setup(system);incarnation=a['incarnation']
+    from platform_backend.modules.network.transport_credentials import link_credentials
+    from platform_backend.modules.secrets.repository import SecretRecords
+    if change=='incarnation':incarnation+=1
+    elif change=='boolean-incarnation':incarnation=True
+    elif change=='revoked':repository.update_agent(system.store,'de',desired_status='revoked')
+    elif change.startswith('secret-'):
+        with system.store.engine.begin() as c:
+            row=c.execute(select(link_credentials).where(link_credentials.c.link_id==a['id'])).mappings().one()
+            records=SecretRecords(c);secret=records.one(row['client_id'])
+            if change=='secret-archive':secret=secret.model_copy(update={'status':'archived'})
+            elif change=='secret-version':secret=secret.model_copy(update={'currentVersion':secret.currentVersion+1})
+            else:
+                from platform_backend.modules.secrets.models import Availability
+                secret=secret.model_copy(update={'bindings':[Availability(projectId='project')]})
+            records.save(secret)
+    elif change=='expired':
+        service.transport.credentials.clock=lambda:time.time()+7200
+    else:service.transport.issue(CONTROL,a['id'],a['incarnation'],1,'new-unconfirmed-pair')
+    monkeypatch.setattr(service.secrets,'reveal',lambda *a,**k:pytest.fail('Invalid context read a private key'))
+    from platform_backend.modules.vps.control_routes import transaction
+    with transaction(system.store,read_authority=True) as c,pytest.raises(DomainError):
+        service.link_context(c,a['id'],incarnation)
+
+
 class Missing(Exception):status_code=404
 class Native:
     def __init__(self,service,*,unknown=False,after=None):self.service=service;self.unknown=unknown;self.after=after;self.tasks={};self.posts=[];self.closed=[]

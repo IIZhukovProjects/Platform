@@ -83,6 +83,12 @@ def test_same_foreign_host_identity_is_shared_but_link_secrets_are_distinct(syst
         assert connection.scalar(select(func.count()).select_from(host_credentials))==1
 
 
+def test_missing_endpoint_identity_cannot_select_private_exit_keys(system):
+    service,allocations=broker(system);a=allocations['ru1','de']
+    prepare(service,a)
+    with pytest.raises(DomainError):endpoint(service,a,None)
+
+
 @pytest.mark.parametrize('change',['revoked','unobserved','version','pin','address','identity','label'])
 def test_data_credentials_cannot_be_issued_after_host_authority_changes(system,change):
     service, allocations=broker(system);a=allocations['ru1','de'];prepare(service,a)

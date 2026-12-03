@@ -109,7 +109,9 @@ class RelayDelivery:
         return {'address':numeric(host),'sshPin':pin,'nativeIdentity':agent['remote_identity']}
 
     def link_context(self,c,link,incarnation):
-        revision,config,allocation,context=self.transport.credentials.current(c,link,incarnation)
+        _,raw=Records(c).config()
+        if not raw:raise DomainError('conflict','Internet assignments are not configured')
+        config=InternetConfiguration.model_validate(raw)
         latest=c.execute(select(transport_intents).where(transport_intents.c.link_id==link,
             transport_intents.c.generation==config.ownerGeneration).order_by(transport_intents.c.sequence.desc()).limit(1)).mappings().first()
         batch=c.execute(select(batches).where(batches.c.credential_id==latest['id'])).mappings().first() if latest else None
@@ -117,8 +119,7 @@ class RelayDelivery:
             raise DomainError('conflict','Relay requires configured paired native transport')
         # Public authority checks the complete configured pair, including the
         # foreign host identity/credentials, regardless of requested endpoint.
-        self.transport.authority(c,batch,allocation['gatewayVpsId'])
-        return context
+        return self.transport.credentials.checked_context(SYSTEM,latest['id'],link,incarnation,connection=c)
 
     def refreshed_view(self,c,view):
         value=deepcopy(view);records=Records(c);revision,raw=records.config()

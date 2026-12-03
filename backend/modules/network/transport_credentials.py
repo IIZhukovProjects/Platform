@@ -27,6 +27,7 @@ from .egress_repository import Records
 from .egress_topology import compile_topology
 
 SYSTEM = Principal('service:internet-transport-credentials', True)
+_PAIR_CONTEXT = object()
 host_credentials = Table('internet_transport_host_credentials', metadata,
     Column('node_id', String, primary_key=True), Column('generation', Integer, primary_key=True),
     Column('context', Text, nullable=False), Column('secret_id', String, nullable=False),
@@ -245,28 +246,44 @@ class TransportCredentials:
         return {key: value for key, value in intent.items() if key != 'context'} | {
             'deliveryId': row['id'], 'status': 'prepared'}
 
+    def checked_delivery(self, connection, delivery_id, *, node_id=_PAIR_CONTEXT):
+        """One current pair check; callers retain the same authority transaction."""
+        row = connection.execute(select(deliveries).where(deliveries.c.id == delivery_id)).mappings().first()
+        if not row:
+            raise DomainError('not_found', 'Data transport delivery not found')
+        intent = json.loads(row['intent'])
+        if intent.get('operation','configure') != 'configure':
+            raise DomainError('conflict','Data transport delivery is withdrawn')
+        revision, config, allocation, context = self.current(connection, intent['linkId'], intent['incarnation'])
+        if (config.ownerGeneration != intent['generation'] or revision != intent['revision']
+                or context != intent['context'] or not intent['issuedAt'] <= self.clock()+1
+                or not self.clock() < intent['expiresAt']):
+            raise DomainError('conflict', 'Data transport delivery is expired or superseded')
+        latest = connection.scalar(select(deliveries.c.sequence).where(deliveries.c.link_id == allocation['id'],
+            deliveries.c.generation == config.ownerGeneration).order_by(deliveries.c.sequence.desc()).limit(1))
+        if latest != row['sequence']:
+            raise DomainError('conflict', 'Data transport delivery has a newer sequence')
+        if node_id is not _PAIR_CONTEXT and node_id not in (allocation['gatewayVpsId'], allocation['exitVpsId']):
+            raise DomainError('forbidden', 'Node does not own this data transport endpoint')
+        link, host = self.prepared(connection, config, allocation, context)
+        return intent, revision, config, allocation, context, link, host
+
+    def checked_context(self, actor, delivery_id, link_id, incarnation, *, connection):
+        """Return public peer identities after one complete live pair validation."""
+        self.require(actor)
+        if type(incarnation) is not int or incarnation < 1:
+            raise DomainError('invalid_input', 'Exact data transport incarnation required')
+        _, _, _, allocation, context, _, _ = self.checked_delivery(connection, delivery_id)
+        if allocation['id'] != link_id or allocation['incarnation'] != incarnation:
+            raise DomainError('conflict', 'Data transport context belongs to another allocation')
+        return context
+
     def for_node(self, actor, delivery_id, node_id, *, connection=None, read_keys=True):
         """Revalidate and reveal only this immutable endpoint's required secrets."""
         self.require(actor)
         with (nullcontext(connection) if connection is not None else transaction(self.store)) as connection:
-            row = connection.execute(select(deliveries).where(deliveries.c.id == delivery_id)).mappings().first()
-            if not row:
-                raise DomainError('not_found', 'Data transport delivery not found')
-            intent = json.loads(row['intent'])
-            if intent.get('operation','configure') != 'configure':
-                raise DomainError('conflict','Data transport delivery is withdrawn')
-            revision, config, allocation, context = self.current(connection, intent['linkId'], intent['incarnation'])
-            if (config.ownerGeneration != intent['generation'] or revision != intent['revision']
-                    or context != intent['context'] or not intent['issuedAt'] <= self.clock()+1
-                    or not self.clock() < intent['expiresAt']):
-                raise DomainError('conflict', 'Data transport delivery is expired or superseded')
-            latest = connection.scalar(select(deliveries.c.sequence).where(deliveries.c.link_id == allocation['id'],
-                deliveries.c.generation == config.ownerGeneration).order_by(deliveries.c.sequence.desc()).limit(1))
-            if latest != row['sequence']:
-                raise DomainError('conflict', 'Data transport delivery has a newer sequence')
-            if node_id not in (allocation['gatewayVpsId'], allocation['exitVpsId']):
-                raise DomainError('forbidden', 'Node does not own this data transport endpoint')
-            link, host = self.prepared(connection, config, allocation, context)
+            intent, revision, config, allocation, context, link, host = self.checked_delivery(
+                connection, delivery_id, node_id=node_id)
             if read_keys is False:
                 return RootTransportEnvelope({'nodeId':node_id,'generation':config.ownerGeneration,'revision':revision,
                     'sequence':intent['sequence'],'issuedAt':intent['issuedAt'],'expiresAt':intent['expiresAt'],
