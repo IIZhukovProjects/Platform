@@ -182,3 +182,13 @@ Configuration, withdrawal and grant issuance keep their exclusive network path.
 Real PostgreSQL checks cover independent parents/readers, same-parent concurrent
 idempotency and sequence integrity, and blocked-then-effective workload, config,
 agent and secret revocation. Probe TTL and measurement age are unchanged.
+
+Privileged maintenance may resume the same immutable transport configure jobs
+only with fresh absence evidence from each canonical running-agent journal.
+Recovery freezes current network/catalog authority, locks all selected jobs in
+sorted order, and revalidates current controller, targets, secrets and intent
+lifetime on that same connection. It rejects ambiguous native outcomes, stale
+snapshots, changed queue ownership/fences, applied authority and expired intents.
+It only returns eligible preflight failures to the ordinary queue, retaining task
+IDs and emitting per-operation audit records. It never writes a native ACK or a
+new grant, and unrelated infrastructure jobs are outside this recovery path.
