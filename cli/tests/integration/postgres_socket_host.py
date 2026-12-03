@@ -6,6 +6,7 @@ removed. A transient systemd timer schedules cleanup if the client exits.
 """
 
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import traceback
 
 
 def command(*args, check=True):
@@ -87,6 +89,7 @@ exec postgres -D "$PGDATA" -c listen_addresses= -c unix_socket_directories=/var/
         assert command('systemctl', 'is-active', owner + '.timer').stdout.strip() == 'active'
         ident = command('docker', 'run', '-d', '--pull=never', '--name', owner,
             '--label', 'platform.postgres.qa=' + owner, '--network=none', '--read-only',
+            '--restart=unless-stopped',
             '--memory=192m', '--cpus=.35', '--pids-limit=128', '--cap-drop=ALL',
             '--security-opt=no-new-privileges', '--user=999:999',
             '--env', 'PGDATA=/var/lib/postgresql/data', '--tmpfs', '/tmp:rw,mode=1777,size=32m',
@@ -101,6 +104,31 @@ exec postgres -D "$PGDATA" -c listen_addresses= -c unix_socket_directories=/var/
         print(json.dumps(dict(prepared=True, owner=owner, containerId=ident,
             protectedCount=len(before), publishedPorts=False,
             hostSocketPathLength=len(str(root / 'volume-pg-maintenance/.s.PGSQL.5432')))), flush=True)
+    elif action == 'fence-stop':
+        from platform_cli.postgres_host import capture_container, checked_hba_replace, fence_stop_postgres
+        from platform_cli.postgres_source import network_fence_content
+        row = inspect()
+        assert row and row['id'] == (work / 'container-id').read_text()
+        expected = capture_container(row['id'])
+        (work / 'captured-postgres.json').write_text(json.dumps(expected))
+        sql = "SELECT system_identifier::text FROM pg_control_system()"
+        system = command('docker', 'exec', row['id'], 'psql', '-X', '-U', 'postgres', '-d', 'postgres', '-Atqc', sql).stdout.strip()
+        plan_hash = hashlib.sha256(owner.encode()).hexdigest()
+        hba = root / 'data/pg_hba.conf'
+        original = hba.read_bytes()
+        desired = network_fence_content(original, plan_hash=plan_hash)
+        result = checked_hba_replace(root, expected_hash=hashlib.sha256(original).hexdigest(), desired=desired)
+        assert not result['alreadyMatched']
+        assert checked_hba_replace(root, expected_hash=hashlib.sha256(original).hexdigest(), desired=desired)['alreadyMatched']
+        assert command('docker', 'exec', row['id'], 'psql', '-X', '-U', 'postgres', '-d', 'postgres', '-Atqc', 'SELECT pg_reload_conf()').stdout.strip() == 't'
+        (root / 'fence').write_text('41000003')
+        (root / 'fence').chmod(0o600)
+        proof = fence_stop_postgres(root, expected, plan_hash=plan_hash,
+            operation_key=hashlib.sha256((owner+':stop').encode()).hexdigest(), cluster_generation=41,
+            expected_fence=41000003, system_identifier=system, expected_timeline=1, qa_owner=owner)
+        assert proof['nativeFence'] == 42000000 and proof['restartDisabled'] and not inspect()['running']
+        assert hba.stat().st_uid == 999 and hba.stat().st_mode & 0o777 == 0o600
+        print(json.dumps(dict(fenceStopVerified=True, hbaCasVerified=True, proof=proof)), flush=True)
     elif action == 'restart':
         assert (work / 'request.json').read_text() == scope
         row = inspect()
@@ -119,6 +147,15 @@ exec postgres -D "$PGDATA" -c listen_addresses= -c unix_socket_directories=/var/
                 assert not known.exists() or known.read_text() == row['id']
                 command('docker', 'rm', '-f', row['id'])
             assert inspect() is None
+            # Includes only this run's labelled, read-only control inspectors.
+            helpers = command('docker', 'ps', '-aq', '--no-trunc', '--filter', 'label=platform.postgres.qa='+owner).stdout.split()
+            for ident in helpers:
+                value = json.loads(command('docker', 'inspect', '--type', 'container', ident).stdout)[0]
+                assert value['Config']['Labels']['platform.postgres.qa'] == owner and value['Image'] == image
+                assert value['Config']['Labels']['platform.postgres.move'] == hashlib.sha256(owner.encode()).hexdigest()
+                assert value['Config']['Entrypoint'] == ['pg_controldata'] and value['HostConfig']['ReadonlyRootfs']
+                command('docker', 'rm', '-f', '-v', ident)
+            assert not command('docker', 'ps', '-aq', '--filter', 'label=platform.postgres.qa='+owner).stdout.strip()
             if root.exists():
                 assert root.resolve() == root and root.stat().st_uid == 0
                 assert (root / '.qa-owner').read_text() == owner
@@ -144,4 +181,12 @@ if __name__ == '__main__':
     # observation timeout. Every action, including the timer, uses this lock.
     with (Path('/var/tmp') / params['owner'] / 'action.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        main(sys.argv[1], params)
+        try:
+            main(sys.argv[1], params)
+        except Exception as error:
+            safe_message = str(error) if type(error).__name__ in ('HostActionError', 'RuntimeFenceError') else 'Owned QA action failed'
+            report = dict(action=sys.argv[1], errorType=type(error).__name__, message=safe_message,
+                          stack=[dict(file=Path(f.filename).name, function=f.name, line=f.lineno)
+                                 for f in traceback.extract_tb(error.__traceback__)])
+            (Path('/var/tmp') / params['owner'] / 'action-error.json').write_text(json.dumps(report))
+            raise

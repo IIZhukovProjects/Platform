@@ -47,6 +47,31 @@ to avoid a timeout-triggered SIGKILL. The client observation remains bounded;
 if a stop is still pending, observe that same container and do not proceed with
 promotion or automatically restore services.
 
+`postgres_host` provides the actual privileged host primitives used by the move
+driver. HBA replacement is an atomic byte-level compare-and-swap preserving
+ownership and permissions; file replacement does not itself prove a reload.
+Container checks use full IDs and complete configuration hashes, including an
+order-independent hash of effective mounts with unique destinations. Environment
+ordering remains significant. This also supports a legacy source whose actual
+Compose project differs from the native agent's convention, without recreating
+that running source merely to repair its labels.
+
+`fence_stop_postgres()` advances the proper native fence, disables automatic
+container restart and waits for a clean stop without a forced-kill timeout. It
+then checks offline PG17 identity, timeline, shutdown state and final checkpoint
+through a pinned-image, networkless, read-only control inspector. That inspector
+has a deterministic owned name and is reconciled after an unknown response;
+its original data mount stays read-only and no production environment or table
+data is exported. A pending stop cannot produce a final-WAL proof. These
+primitives require prior SQL writer fencing and caller authorization; they are
+not a standalone safe cutover command.
+
+The assigned-host synthetic rehearsal has exercised HBA CAS, restart-policy
+disabling, native fencing, clean shutdown/control inspection and subsequent
+restart through real Docker and pinned SSH. Its own labelled helpers and data
+were removed, with existing containers checked unchanged. This establishes host
+primitive behavior, not completion of the production move or whole host driver.
+
 `postgres_endpoints` prepares content changes without writing files. Its
 `ContentChange` carries original and replacement hashes; its repr omits content.
 Keep originals private and compare original hashes again under the maintenance

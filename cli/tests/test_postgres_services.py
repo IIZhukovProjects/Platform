@@ -113,3 +113,13 @@ def test_same_container_with_new_process_requires_a_fresh_drain_snapshot():
     with pytest.raises(ServiceStateError, match='restarted'):
         service.stop(item)
     assert not any(c[1] == 'stop' for c in docker.calls)
+
+
+def test_effective_mount_order_does_not_invalidate_an_unchanged_container():
+    row = container('api')
+    row['Mounts'].append({'Source': '/fixture/registry', 'Destination': '/registry'})
+    docker = Docker(row)
+    service = DockerServices(PROJECT, docker)
+    item = service.capture()['writers'][0]
+    row['Mounts'].reverse()
+    assert service.stop(item)['stopped']

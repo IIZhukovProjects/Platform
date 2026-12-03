@@ -44,6 +44,17 @@ def digest(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':')).encode()).hexdigest()
 
 
+def mounts_digest(mounts):
+    # Docker's effective mount list may be emitted in a different order by
+    # consecutive inspect calls. Destinations are unique; their full records,
+    # including source and RW mode, still participate in the hash.
+    if (not isinstance(mounts, list) or any(not isinstance(m, dict) for m in mounts)
+            or any(not isinstance(m.get('Destination'), str) or not m['Destination'] for m in mounts)
+            or len({m['Destination'] for m in mounts}) != len(mounts)):
+        raise ServiceStateError('Unexpected effective mount list')
+    return digest(sorted(mounts, key=lambda m: m['Destination']))
+
+
 class DockerServices:
     def __init__(self,project,runner=command):
         if not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,95}',project):raise ServiceStateError('Invalid control project')
@@ -65,7 +76,7 @@ class DockerServices:
         return {'id':row['Id'],'name':row['Name'],'service':labels['com.docker.compose.service'],
             'imageId':row['Image'],'createdAt':row['Created'],
             'configHash':digest(config),'hostConfigHash':digest(row['HostConfig']),
-            'mountsHash':digest(row['Mounts']),'running':state['Running'],
+            'mountsHash':mounts_digest(row['Mounts']),'running':state['Running'],
             'paused':state['Paused'],'restarting':state['Restarting'],'startedAt':state['StartedAt']}
 
     def capture(self):
