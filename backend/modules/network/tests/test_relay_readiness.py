@@ -17,6 +17,7 @@ from .test_transport_credentials import system,broker
 from .test_transport_delivery import CONTROL,Native as DataNative,apply_all
 from .test_relay_delivery import Native,run
 from .test_egress_discovery import ADMIN
+from .test_receipt_transactions import postgres_system
 
 
 def strict(system):
@@ -53,6 +54,71 @@ def path_ready(system,data,relay,w,a,key='path'):
     proxy,pnative=relay_ready(system,relay,w,a['gatewayVpsId'],'proxy',None,key+'-proxy')
     exit,enative=relay_ready(system,relay,w,a['exitVpsId'],'exit',a['id'],key+'-exit')
     return proxy,exit,pnative,enative
+
+
+@pytest.mark.parametrize('state',['unconfirmed','configured-only','expired-proof','failed-proof'])
+def test_unusable_proxy_skips_expensive_authority_checks_and_unreachable_exit(system,monkeypatch,state):
+    data,relay,w,a,clock=strict(system);allocation=a['ru1','de']
+    data_ready(system,data,allocation,'negative-data')
+    proxy=relay.issue(w,'ru1','proxy',None,0,'negative-proxy');native=Native(relay)
+    if state!='unconfirmed':run(system,relay,proxy,native)
+    if state in ('expired-proof','failed-proof'):
+        probe=relay.probe(w,proxy['id'],'negative-probe');run(system,relay,probe,native,probe=True)
+        if state=='expired-proof':clock[0]+=31
+        else:
+            with system.store.engine.begin() as c:
+                c.execute(update(repository.jobs).where(repository.jobs.c.id==probe['probe']['operationId']).values(status='failed'))
+    # Even a proven exit cannot form a route without the proxy. Its full
+    # metadata checks must not lengthen this guaranteed-negative decision.
+    relay_ready(system,relay,w,'de','exit',allocation['id'],'negative-exit')
+    monkeypatch.setattr(RelayDelivery,'validate_plan',lambda *a,**k:pytest.fail('Unusable path loaded full authority graph'))
+    monkeypatch.setattr(system.service.secrets,'reveal',lambda *a,**k:pytest.fail('Negative hint revealed a key'))
+    with system.service.repository.transaction(read_authority=True) as records:
+        assert system.service.relay_health(records)=={}
+
+
+@pytest.mark.parametrize('change',['expiry','controller','tls','probe-failure'])
+def test_positive_preflight_cannot_bypass_later_expiry_or_authority_change(postgres_system,monkeypatch,change):
+    # SQLite's BEGIN IMMEDIATE deliberately excludes a second writer here;
+    # exercise the actual PostgreSQL interleaving before scope/secret locks.
+    system=postgres_system
+    data,relay,w,a,clock=strict(system);proxy,_,_,_=path_ready(system,data,relay,w,a['ru1','de'])
+    original=RelayDelivery.has_health_candidate;changed=[]
+    def hint(self,c,row):
+        value=original(self,c,row)
+        if value and not changed:
+            changed.append(True)
+            if change=='expiry':clock[0]+=31
+            elif change=='controller':system.workloads.repository.revoke(w['id'])
+            elif change=='tls':
+                ref=public_plan(row).tls['credentialRef'];secret=self.secrets.get(ADMIN,ref)
+                self.secrets.archive(ADMIN,ref,secret.revision)
+            else:
+                ident=c.scalar(select(probes.c.job_id).where(probes.c.delivery_id==proxy['id']))
+                # Job completion may change outside the network authority lock.
+                c.execute(update(repository.jobs).where(repository.jobs.c.id==ident).values(status='failed'))
+        return value
+    monkeypatch.setattr(RelayDelivery,'has_health_candidate',hint)
+    with system.service.repository.transaction(read_authority=True) as records:
+        assert system.service.relay_health(records)=={}
+    assert changed
+
+
+def test_health_preflight_takes_no_job_locks_but_final_health_keeps_them(postgres_system,monkeypatch):
+    from sqlalchemy import event
+    system=postgres_system
+    data,relay,w,a,clock=strict(system);proxy,_,_,_=path_ready(system,data,relay,w,a['ru1','de'])
+    statements=[]
+    def captured(c,cursor,statement,parameters,context,many):statements.append(statement)
+    event.listen(system.store.engine,'before_cursor_execute',captured)
+    try:
+        with system.service.repository.transaction(read_authority=True) as records:
+            row=relay.row(records.connection,proxy['id']);statements.clear()
+            assert relay.has_health_candidate(records.connection,row)
+            assert not any('FOR SHARE' in s or 'FOR UPDATE' in s for s in statements)
+            statements.clear();assert relay.current_health_until(records.connection,row)>clock[0]
+            assert any('FOR SHARE' in s for s in statements)
+    finally:event.remove(system.store.engine,'before_cursor_execute',captured)
 
 
 def test_transport_and_reported_health_never_replace_both_fresh_http_components(system,monkeypatch):

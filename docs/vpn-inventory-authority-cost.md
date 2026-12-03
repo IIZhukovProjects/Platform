@@ -50,3 +50,23 @@ Regression coverage includes no private-key reveal, one current pair check,
 wrong/boolean incarnation, agent revocation, archived/rebound/replaced
 credentials, expiry, an unconfirmed superseding pair, and missing endpoint
 identity. Existing real PostgreSQL cases retain final-ACK/revocation exclusion.
+
+## Negative relay readiness preflight
+
+Route readiness can reject a component before reading its full authority graph
+when its latest grant is expired or has no usable configured/health receipt.
+`has_health_candidate` is a negative-only hint. It reads probe/job status without
+job locks, so it cannot invert the existing scope/host/credential/job lock order.
+It returns no deadline, token, permission or reusable positive evidence.
+
+A positive hint still runs the original scope and complete plan checks, followed
+by the original locked health read and current clock checks. Expiry, revocation,
+TLS retirement and a newly failed probe between the hint and those checks deny
+the path. No previous intent or proof is resurrected. An unusable proxy also
+skips the exit component which cannot complete that path.
+
+PostgreSQL tests verify these interleavings, absence of job locks in the hint,
+and preservation of the final shared status lock. Unconfirmed/configured-only,
+expired and failed proofs require no full authority/key lookup to reject them.
+Runtime timings must still be measured separately from lock waiting; a faster
+negative decision is not evidence that an HTTP route is available.

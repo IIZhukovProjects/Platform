@@ -38,7 +38,8 @@ def ready_paths(service,records):
         if not row or row['operation']!='configure':return None
         try:
             plan=public_plan(row)
-            if plan.grant['revision']!=revision:return None
+            if (plan.grant['revision']!=revision or plan.grant['expiresAt']<=service.clock()
+                    or not broker.has_health_candidate(c,row)):return None
             validate_scope(service.store,c,json.loads(row['controller']),service=service)
             broker.validate_plan(c,row)
             until=broker.current_health_until(c,row)
@@ -48,8 +49,9 @@ def ready_paths(service,records):
     result={}
     for a in allocations:
         proxy=component(a['gatewayVpsId'],'proxy',None)
+        if not proxy:continue
         exit=component(a['exitVpsId'],'exit',a['id'])
-        if not proxy or not exit:continue
+        if not exit:continue
         prow,pplan,puntil=proxy;erow,eplan,euntil=exit
         if (prow['controller']!=erow['controller'] or not pplan.tls or
                 pplan.configuration['linkIncarnations'].get(a['id'])!=a['incarnation'] or

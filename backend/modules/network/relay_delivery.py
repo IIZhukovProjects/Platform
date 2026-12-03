@@ -325,11 +325,26 @@ class RelayDelivery:
     def current_health_until(self,c,row):
         # Only callers which revalidated this exact current intent may use the
         # result. An in-flight probe cannot extend the previous proof's TTL.
+        return self._health_until(c,row,lock_status=True)
+
+    def has_health_candidate(self,c,row):
+        """Negative-only preflight; never evidence authorizing a route.
+
+        Avoid taking job locks before scope/host/credential locks. A true hint
+        must be followed by the original complete authorization and locked
+        health read; concurrent failure, expiry or revocation still wins there.
+        """
+        until=self._health_until(c,row,lock_status=False)
+        return until is not None and until>self.clock()
+
+    def _health_until(self,c,row,*,lock_status):
         if row['operation']!='configure' or not self.confirmed(row):return None
         plan=public_plan(row)
         for probe in c.execute(select(probes).where(probes.c.delivery_id==row['id'],
                 probes.c.expires_at>self.clock()).order_by(probes.c.sequence.desc())).mappings():
-            status=c.scalar(select(repository.jobs.c.status).where(repository.jobs.c.id==probe['job_id']).with_for_update(read=authority_is_read(c)))
+            query=select(repository.jobs.c.status).where(repository.jobs.c.id==probe['job_id'])
+            if lock_status:query=query.with_for_update(read=authority_is_read(c))
+            status=c.scalar(query)
             if status in ('failed','cancelled','outcome-unknown'):return None
             ack=json.loads(probe['ack'])
             if ack:
