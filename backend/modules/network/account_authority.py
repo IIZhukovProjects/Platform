@@ -4,7 +4,7 @@ from pydantic import Field,field_validator,model_validator
 from sqlalchemy import select
 from platform_backend.common.errors import DomainError
 from platform_backend.modules.identity.repository import users
-from .egress_contracts import Model,InternetConfiguration
+from .egress_contracts import Model
 
 PATH='/api/v1/network/internet/controller/account-states'
 LIFETIME=15
@@ -56,20 +56,18 @@ def active_accounts(connection,subjects,*,lock=False):
 
 
 def states(service,workload,request):
-    request=AccountStatesRequest.model_validate(request);issued=service.clock()
+    from .transport_controller import current_scope
+    request=AccountStatesRequest.model_validate(request)
     with service.repository.transaction(read_authority=True) as records:
-        current,location=service._workload(records,workload)
-        _,raw=records.config()
-        if not raw:raise DomainError('unavailable','Internet configuration is not installed')
-        config=InternetConfiguration.model_validate(raw)
-        if (not config.controller or not config.controller.matches_workload(current)
-                or config.controller.vpsId!=location['host_id']):
-            raise DomainError('forbidden','Workload is not the assigned controller instance')
-        service._catalog_scope(config.controller,records.connection)
-        active=active_accounts(records.connection,request.subjects)
-    # The sample is anchored before authority/DB work, not renewed after I/O.
+        # Freeze the live controller/host and current configuration, then lock
+        # positive accounts. A concurrent disable cannot cross sample issuance.
+        scope=current_scope(service,records.connection,workload)
+        active=active_accounts(records.connection,request.subjects,lock=True)
+        issued=service.clock()
+    # Start a NEW sample at its locked authorization point, never after lock
+    # release, response I/O or retry. Existing samples retain their deadlines.
     if issued+LIFETIME<=service.clock():raise DomainError('unavailable','Account sample expired during lookup')
-    return AccountStates(issuedAt=issued,validUntil=issued+LIFETIME,generation=config.ownerGeneration,
+    return AccountStates(issuedAt=issued,validUntil=issued+LIFETIME,generation=scope['generation'],
         items=[AccountState(subject=value,active=value in active) for value in request.subjects])
 
 

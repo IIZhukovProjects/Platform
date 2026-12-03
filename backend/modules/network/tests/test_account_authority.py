@@ -255,6 +255,8 @@ def test_postgres_owner_authorization_linearizes_with_account_disable():
     'test_frozen_node_envelope_never_contains_owner_metadata_and_replay_rechecks_account',
     'test_forward_policy_also_requires_current_account_and_hides_owner_metadata_from_native',
     'test_negative_forward_policy_is_available_without_active_owner',
+    'test_new_sample_is_issued_after_locked_account_read_not_before_authority_wait',
+    'test_account_change_before_final_locked_read_is_not_reported_active',
 ])
 def test_postgres_full_owner_guard_flows(tmp_path,monkeypatch,scenario):
     import os,importlib
@@ -269,8 +271,36 @@ def test_postgres_full_owner_guard_flows(tmp_path,monkeypatch,scenario):
     fixture=module.system.__wrapped__(tmp_path)
     try:
         value=next(fixture)
-        globals()[scenario](value)
+        if scenario.startswith(('test_new_sample_','test_account_change_')):globals()[scenario](value,monkeypatch)
+        else:globals()[scenario](value)
     finally:
         fixture.close()
         with admin.begin() as c:c.exec_driver_sql('DROP SCHEMA '+schema+' CASCADE')
         admin.dispose()
+
+
+def test_new_sample_is_issued_after_locked_account_read_not_before_authority_wait(system,monkeypatch):
+    import platform_backend.modules.network.account_authority as module
+    account(system);controller,_=system.identity('ru1','svc-vpn');clock=[system.service.clock()];origin=clock[0]
+    system.service.clock=lambda:clock[0];original=module.active_accounts;seen=[]
+    def delayed(connection,subjects,*,lock=False):
+        seen.append(lock);result=original(connection,subjects,lock=lock)
+        clock[0]+=20 # Current account row remains locked through this wait.
+        return result
+    monkeypatch.setattr(module,'active_accounts',delayed)
+    value=states(system.service,controller,{'subjects':['owner','unknown']})
+    assert seen==[True] and value.issuedAt==origin+20 and value.validUntil==origin+35
+    assert [(v.subject,v.active) for v in value.items]==[('owner',True),('unknown',False)]
+
+
+def test_account_change_before_final_locked_read_is_not_reported_active(system,monkeypatch):
+    import platform_backend.modules.network.account_authority as module
+    if system.store.engine.dialect.name!='postgresql':pytest.skip('Concurrent committed read requires PostgreSQL MVCC')
+    account(system,'independent-account');controller,_=system.identity('ru1','svc-vpn');original=module.active_accounts
+    def disable_before_read(connection,subjects,*,lock=False):
+        # Simulate the concurrently committed status visible to the final read.
+        with system.store.engine.begin() as writer:writer.execute(update(users).where(users.c.id=='independent-account').values(status='disabled'))
+        return original(connection,subjects,lock=lock)
+    monkeypatch.setattr(module,'active_accounts',disable_before_read)
+    value=states(system.service,controller,{'subjects':['independent-account']})
+    assert value.items[0].active is False and value.validUntil-value.issuedAt==15
