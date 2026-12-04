@@ -117,3 +117,20 @@ before and after I/O. Queued/running replies remain internal; the next poll is
 fully checked. Failed/unknown/malformed replies cannot publish positive health.
 The phase is passed per check invocation, so I/O initiated by an outer response
 guard still runs all pre-request checks. No grants or freshness windows change.
+
+Queue-only infrastructure completion
+
+Infrastructure `checkpoint` and completion that does not change cluster phase
+use shared catalog authority plus the existing private queue mutex. Exact-job
+reads and writes additionally take a deterministic per-job advisory barrier in
+the positive bigint range beginning at 2^62. A metadata lease check freezes its
+job through the end of that scope; completion cannot cross it. This is not a
+cached lease or permission, and collisions only serialize unrelated jobs.
+
+A failed apply/restore still requires exclusive catalog authority. Its stored
+action is checked in the first scope, that scope closes, and the complete
+owner/fence/status/deadline check repeats in the exclusive transaction before
+changing cluster phase. Claim hints cannot choose the weaker path. No queue
+status, unknown job, lease duration, grant TTL or cluster placement is changed
+by this source fix. This reduces catalog writer acquisition for queue-only
+checkpoint/completion; it does not prove stable production VPN availability.

@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 import json
+import hashlib
 import time
 from sqlalchemy import (
     Table,
@@ -82,6 +83,20 @@ def public_job(data):
     )
 
 
+def _job_authority(connection, identifier, *, write=False):
+    """Freeze one queue record without excluding unrelated catalog readers.
+
+    Shared catalog scopes can check a lease while queue-only writes run. The
+    exact job stays frozen until that check ends. A distinct bigint namespace
+    avoids the small global authority keys; hash collisions only serialize work.
+    Catalog writers retain their existing outer exclusive barrier.
+    """
+    key = (1 << 62) | (int.from_bytes(
+        hashlib.sha256(('data-infra-job:'+identifier).encode()).digest()[:8], 'big') & ((1 << 62)-1))
+    with authority_read_scope(connection, not write):
+        authority_advisory_lock(connection, key)
+
+
 class InfrastructureRecords:
     def __init__(self, records):
         self.catalog = records
@@ -143,6 +158,7 @@ class InfrastructureRecords:
         return json.loads(payload) if payload else None
 
     def job(self, id):
+        _job_authority(self.connection, id)
         p = self.connection.execute(
             select(infra_jobs.c.payload).where(infra_jobs.c.id == id)
         ).scalar_one_or_none()
@@ -151,6 +167,7 @@ class InfrastructureRecords:
         return json.loads(p)
 
     def save_job(self, data, new=False):
+        _job_authority(self.connection, data["id"], write=True)
         values = {"payload": json.dumps(data), "status": data["status"]}
         stmt = (
             insert(infra_jobs).values(id=data["id"], cluster_id=data["clusterId"])
@@ -300,7 +317,7 @@ class InfrastructureRepository:
             return True
 
     def checkpoint(self, claim, encrypted):
-        with self.transaction() as records:
+        with self._lease_transaction() as records:
             job = records.job(claim["id"])
             if (
                 job.get("owner") != claim["owner"]
@@ -313,34 +330,43 @@ class InfrastructureRepository:
             records.save_job(job)
 
     def finish(self, claim, status, error=None):
-        with self.transaction() as records:
-            job = records.job(claim["id"])
-            if (
-                job.get("owner") != claim["owner"]
-                or job.get("fence") != claim["fence"]
-                or job["status"] != "running"
-                or job.get("lease", 0) < time.time()
-            ):
-                return False
-            if status != "succeeded" and job["action"] in ("apply", "restore"):
-                cluster = records.catalog.one("clusters", job["clusterId"])
-                records.catalog.save(
-                    "clusters",
-                    cluster.model_copy(update={"phase": "failed", "updatedAt": now()}),
+        # Success and non-placement failure only update the queue record. A
+        # failed apply/restore also changes cluster phase: inspect its STORED
+        # action, then close the read scope and revalidate under catalog writer
+        # authority. Never upgrade shared catalog locks or trust a claim hint.
+        for catalog_writer in (False, True):
+            scope = self.transaction if catalog_writer else self._lease_transaction
+            with scope() as records:
+                job = records.job(claim["id"])
+                if (
+                    job.get("owner") != claim["owner"]
+                    or job.get("fence") != claim["fence"]
+                    or job["status"] != "running"
+                    or job.get("lease", 0) < time.time()
+                ):
+                    return False
+                failed_placement = status != "succeeded" and job["action"] in ("apply", "restore")
+                if failed_placement and not catalog_writer:
+                    continue
+                if failed_placement:
+                    cluster = records.catalog.one("clusters", job["clusterId"])
+                    records.catalog.save(
+                        "clusters",
+                        cluster.model_copy(update={"phase": "failed", "updatedAt": now()}),
+                    )
+                job.update(
+                    status=status,
+                    error=error,
+                    finishedAt=now().isoformat(),
+                    owner=None,
+                    lease=0,
                 )
-            job.update(
-                status=status,
-                error=error,
-                finishedAt=now().isoformat(),
-                owner=None,
-                lease=0,
-            )
-            records.save_job(job)
-            if job["actorId"] != "service:observe":
-                records.catalog.event(
-                    job["actorId"], job["clusterId"], "infra." + status, job["id"]
-                )
-            return True
+                records.save_job(job)
+                if job["actorId"] != "service:observe":
+                    records.catalog.event(
+                        job["actorId"], job["clusterId"], "infra." + status, job["id"]
+                    )
+                return True
 
     def cleanup_observations(self):
         from datetime import timedelta
