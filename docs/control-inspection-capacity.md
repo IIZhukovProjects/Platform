@@ -134,3 +134,26 @@ changing cluster phase. Claim hints cannot choose the weaker path. No queue
 status, unknown job, lease duration, grant TTL or cluster placement is changed
 by this source fix. This reduces catalog writer acquisition for queue-only
 checkpoint/completion; it does not prove stable production VPN availability.
+
+Inspection preparation and the actual I/O boundary
+
+Transport/relay inspection dispatch projects an internal `InspectionReference`
+from the exact stored job, parent, probe ownership, current controller and target.
+It contains only the stored JSON grant. Its type explicitly does not mean that
+credentials, topology, latest sequence or permission deadlines are current. Its
+views are detached from one immutable JSON value; callers cannot mutate the
+command through a dictionary alias. Configure/withdraw keep full initial checks.
+
+Every HTTP/SSH boundary still calls the complete typed authorizer. The resulting
+operation, grant and public command must exactly match the prepared reference
+before the action can run. The guard is also active during connection construction
+for resolvers that perform guarded SSH setup. Every poll/fallback/nested I/O keeps
+its pre-I/O check, outer response access guards remain active, and publication
+still requires complete authority validation inside the atomic ACK. No permission
+is cached, deadline extended or health reconstructed by this optimization.
+
+Controlled immediate inspection requires two complete checks (actual RPC and ACK)
+instead of three (initial preparation, RPC and ACK). A queued reply followed by
+one poll requires three instead of four. These are check counts, not a production
+latency or availability result. Production acceptance still requires real HTTP,
+streaming, same-exit failover and the remaining end-to-end gates.

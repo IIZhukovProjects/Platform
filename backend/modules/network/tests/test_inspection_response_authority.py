@@ -69,7 +69,7 @@ def test_inspection_keeps_full_pre_io_guard_and_one_atomic_ack_check(postgres_sy
  with client.agent_authority_scope(lambda:outer.append(True)):
   dispatch(system.store,job,service=service,client_factory=factory,pause=lambda _:None)
  rpc=2 if queued else 1
- assert len(calls)==1+rpc # initial reference projection plus one full typed check per actual I/O
+ assert len(calls)==rpc # public preparation is not a full check; every actual I/O remains guarded
  assert len(acks)==1 and len(outer)==2*rpc
 
 

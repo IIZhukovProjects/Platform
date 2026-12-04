@@ -21,6 +21,7 @@ from platform_backend.modules.vps.state_repository import agents
 from platform_backend.modules.vps.control_routes import transaction
 from .transport_credentials import TransportCredentials,SYSTEM,canonical,deliveries as credential_intents
 from .receipt_transaction import receipt_transaction
+from .inspection_reference import InspectionReference
 from . import inspection_window
 
 KIND='internet.transport.dispatch'
@@ -163,7 +164,7 @@ class TransportDelivery:
             return self.credentials.withdrawal_for_node(SYSTEM,row['credential_id'],node,connection=connection).payload
         return self.credentials.for_node(SYSTEM,row['credential_id'],node,connection=connection,read_keys=False).payload
 
-    def authorize(self,connection,job,*,read_keys=False):
+    def job_reference(self,connection,job):
         if job['kind']!=KIND:raise DomainError('forbidden','Not a transport operation')
         stored=connection.execute(select(repository.jobs).where(repository.jobs.c.id==job['id']).with_for_update(read=authority_is_read(connection))).mappings().first()
         if not stored or any(stored[key]!=job.get(key) for key in ('kind','host_id','input','actor_user_id','actor_session_id')):
@@ -188,6 +189,29 @@ class TransportDelivery:
             operations=json.loads(probe['operations']);operation='inspect'
         if {'nodeId':body['nodeId'],'operationId':job['id']} not in operations:
             raise DomainError('forbidden','Operation does not own this transport dispatch')
+        return body,row,dict(probe) if probe else None,operation
+
+    def inspection_reference(self,job):
+        """Project a bound public grant; full live authority is required before I/O.
+
+        Stored job/probe/controller/target provenance is checked here. Current
+        pair, credential, latest-sequence and deadline checks are deliberately
+        NOT represented by this type; authorize_job must repeat them at every
+        actual boundary and acknowledge must repeat them before publishing.
+        """
+        state.authorize_queued_command(self.store,job)
+        with transaction(self.store,read_authority=True) as connection:
+            body,row,probe,operation=self.job_reference(connection,job)
+            if operation!='inspect':raise DomainError('forbidden','An inspection job reference is required')
+            intent=self.intent(connection,row)
+            if (intent.get('operation','configure')!='configure'
+                    or body['nodeId'] not in (intent['allocation']['gatewayVpsId'],intent['allocation']['exitVpsId'])):
+                raise DomainError('forbidden','Inspection reference differs from configured transport')
+            return InspectionReference({'nodeId':body['nodeId'],
+                **{k:intent[k] for k in ('generation','revision','sequence','issuedAt','expiresAt','allocation')}})
+
+    def authorize(self,connection,job,*,read_keys=False):
+        body,row,probe,operation=self.job_reference(connection,job)
         authority=self.authority(connection,row,body['nodeId'])
         command=None
         if operation=='configure' and read_keys:

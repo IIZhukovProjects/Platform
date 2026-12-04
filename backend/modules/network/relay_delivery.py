@@ -20,6 +20,7 @@ from .transport_credentials import SYSTEM,canonical,deliveries as transport_inte
 from .transport_delivery import TransportDelivery,batches
 from .transport_controller import current_scope,validate_scope
 from .receipt_transaction import receipt_transaction
+from .inspection_reference import InspectionReference
 from . import inspection_window
 
 KIND='internet.relay.dispatch'
@@ -287,7 +288,7 @@ class RelayDelivery:
             row['job_id']=self.enqueue(c,scope,row);c.execute(insert(intents).values(**row));self.audit(c,scope,row)
             return self.view(c,row)
 
-    def authorize(self,c,job,*,read_keys=False):
+    def job_reference(self,c,job):
         if job['kind']!=KIND:raise DomainError('forbidden','Not a relay operation')
         stored=c.execute(select(repository.jobs).where(repository.jobs.c.id==job['id']).with_for_update(read=authority_is_read(c))).mappings().first()
         if not stored or any(stored[k]!=job.get(k) for k in ('kind','host_id','input','actor_user_id','actor_session_id')):
@@ -296,7 +297,7 @@ class RelayDelivery:
         if set(body)!={'deliveryId','probeId'}:raise DomainError('forbidden','Exact relay operation reference required')
         row=self.row(c,body['deliveryId']);validate_scope(self.store,c,json.loads(row['controller']),service=self.service)
         if job['host_id']!=row['node_id']:raise DomainError('forbidden','Relay target differs from operation')
-        plan=self.validate_plan(c,row);operation=row['operation'];probe=None
+        operation=row['operation'];probe=None
         if body['probeId'] is not None:
             probe=c.execute(select(probes).where(probes.c.id==body['probeId'],probes.c.delivery_id==row['id']).with_for_update(read=authority_is_read(c))).mappings().first()
             if not probe or probe['job_id']!=job['id'] or row['operation']!='configure' or self.clock()>=probe['expires_at']:
@@ -304,6 +305,20 @@ class RelayDelivery:
             inspection_window.authorize(c,probes,probes.c.delivery_id,row['id'],probe['id'],self.clock())
             operation='inspect'
         elif row['job_id']!=job['id']:raise DomainError('forbidden','Relay job does not own delivery')
+        return row,probe,operation
+
+    def inspection_reference(self,job):
+        """Public stored command reference, never a current relay permission."""
+        state.authorize_queued_command(self.store,job)
+        with transaction(self.store,read_authority=True) as c:
+            row,probe,operation=self.job_reference(c,job)
+            if operation!='inspect':raise DomainError('forbidden','An inspection job reference is required')
+            self.target(c,row['node_id'])
+            return InspectionReference(public_plan(row).grant)
+
+    def authorize(self,c,job,*,read_keys=False):
+        row,probe,operation=self.job_reference(c,job)
+        plan=self.validate_plan(c,row)
         command=None
         if operation=='configure' and read_keys:
             bundle=self.tls.for_node(c,row['node_id'],plan.grant['revision'],plan.grant['generation'],plan.tls['credentialRef'],plan.tls['credentialVersion'],read=True).payload if plan.tls else None

@@ -1,6 +1,8 @@
 """Complete typed guards may share metadata reads; secret delivery stays exclusive."""
 import pytest
 from sqlalchemy import event
+from sqlalchemy.sql import visitors
+from platform_backend.modules.secrets.repository import audit as secret_audit
 from platform_backend.infrastructure.database import authority_is_read
 from .test_egress_discovery import system
 from .test_transport_delivery import setup as transport_setup,CONTROL
@@ -18,11 +20,15 @@ def test_full_authorization_uses_shared_rows_only_for_non_mutating_read(system,k
         service,a,w=relay_setup(system)
         value=service.issue(w,'ru1','proxy',None,0,'shared-guard')
         job=system.store.get_job(value['operationId'])
-    locks=[];reads=[];writes=[]
+    locks=[];reads=[];writes=[];private_reads=[]
     def before(connection,statement,multiparams,params,execution_options):
         lock=getattr(statement,'_for_update_arg',None)
         if lock is not None:
             locks.append((authority_is_read(connection),lock.read))
+        private=any(getattr(node,'name',None)=='managed_secret_versions' for node in visitors.iterate(statement))
+        if private:
+            private_reads.append(statement)
+            assert not authority_is_read(connection), 'Private TLS delivery crossed into public metadata scope'
         if authority_is_read(connection):
             reads.append(statement)
             assert not (getattr(statement,'is_insert',False) or getattr(statement,'is_update',False) or getattr(statement,'is_delete',False))
@@ -33,8 +39,11 @@ def test_full_authorization_uses_shared_rows_only_for_non_mutating_read(system,k
     assert authorized.operation=='configure' and len(locks)>=4
     assert all(mode==shared for mode,shared in locks)
     if read_keys:
-        assert not reads and writes # Audited private delivery remains exclusive.
-        assert all(not shared for _,shared in locks)
+        assert writes and private_reads # Audited private delivery remains exclusive.
+        if kind=='relay':assert reads # Fully validated public preflight precedes the private recheck.
+        else:assert not reads
+        modes=[shared for _,shared in locks]
+        assert False in modes and not any(modes[modes.index(False):])
     else:
         assert reads and not writes and authorized.command is None
         assert all(shared for _,shared in locks)
@@ -94,11 +103,14 @@ READERS=['transport-inventory','transport-status','relay-inventory','relay-statu
 
 @pytest.mark.parametrize('kind',READERS)
 def test_controller_readers_share_rows_and_do_not_mutate(system,kind):
-    _,call=reader(system,kind);locks=[];queries=[]
+    _,call=reader(system,kind);locks=[];queries=[];audits=[]
     def before(connection,statement,*args):
         # Loading the durable job reference is separate from authorization.
         if not authority_is_read(connection):return
         queries.append(statement)
+        if kind=='controller-configuration' and getattr(statement,'is_insert',False) and getattr(statement,'table',None) is secret_audit:
+            audits.append(statement) # Normal signing-key reveal appends its mandatory audit in the shared read.
+            return
         assert not any(getattr(statement,flag,False) for flag in ('is_insert','is_update','is_delete'))
         lock=getattr(statement,'_for_update_arg',None)
         if lock is not None:locks.append(lock.read)
@@ -106,6 +118,8 @@ def test_controller_readers_share_rows_and_do_not_mutate(system,kind):
     try:call()
     finally:event.remove(system.store.engine,'before_execute',before)
     assert queries and all(locks)
+    if kind=='controller-configuration':assert audits
+    else:assert not audits
     if kind.startswith(('transport-','relay-','forward-')):assert locks
 
 

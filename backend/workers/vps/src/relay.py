@@ -5,20 +5,35 @@ import time
 import httpx
 from platform_backend.common.errors import DomainError
 from platform_backend.infrastructure.execution import checkpoint,ReceiptWaitExpired
-from platform_backend.infrastructure.vps.client import checked_agent_request
+from platform_backend.infrastructure.vps.client import checked_agent_request,agent_authority_scope
 from platform_backend.modules.network.relay_delivery import service_for_store
+from platform_backend.modules.network.inspection_reference import InspectionReference
 from platform_backend.modules.vps import service as state
 
 
 def dispatch_relay(store,job,*,service=None,client_factory=None,timeout=180,pause=time.sleep):
     service=service or service_for_store(store)
+    reference=None
     def authorize(*,read_keys=False):
         checkpoint()
-        return service.authorize_job(job,read_keys=read_keys)
-    first=authorize();authority=first.authority
+        authorized=service.authorize_job(job,read_keys=read_keys)
+        if reference is not None and not reference.matches(authorized):
+            raise DomainError('conflict','Inspection command differs from current full authority')
+        return authorized
+    checkpoint()
+    # This branch selects preparation only. A forged hint cannot authorize I/O:
+    # the service binds it to the stored job, and every actual boundary performs
+    # complete current validation and compares the immutable public command.
+    project=getattr(service,'inspection_reference',None)
+    first=project(job) if project and json.loads(job['input']).get('probeId') is not None else authorize()
+    if isinstance(first,InspectionReference):reference=first
+    authority=first.authority
     identity='irelay_'+hashlib.sha256(job['id'].encode()).hexdigest()[:48]
     instance='internet-relay-'+hashlib.sha256(json.dumps([authority['nodeId'],authority['componentId'],authority['generation']],separators=(',',':')).encode()).hexdigest()[:48]
-    client=client_factory(authority['nodeId']) if client_factory else state.agent_client(store,store.host(authority['nodeId']))
+    # Stock construction is local only. Keep the same full guard active even
+    # if a connection factory/resolver performs guarded SSH work during setup.
+    with agent_authority_scope(authorize,check_response=first.operation!='inspect'):
+        client=client_factory(authority['nodeId']) if client_factory else state.agent_client(store,store.host(authority['nodeId']))
     def send(method,path,body=None):
         # Inspections expose no private result. The atomic ACK below repeats
         # complete typed authority before publishing a positive receipt. Keep
