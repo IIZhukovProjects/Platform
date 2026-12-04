@@ -64,6 +64,13 @@ explicit checks. The final ACK independently revalidates complete authority and
 worker fencing inside its database transaction; redundant checks outside these
 boundaries are unnecessary.
 
+For managed control routes, cached route discovery performs local metadata
+reads. Its payload is still checked immediately before sending and after
+receiving. A fresh SSH connection has its own check after credential/route
+lookup, immediately before the connector uses those credentials; native
+identity verification keeps its own request guard. Unknown resolver adapters
+and overrides retain a conservative check before resolution.
+
 Read-only transport/relay inspection submits its immutable native task directly.
 Native task-ID/digest deduplication returns an existing result after an ambiguous
 response and never reexecutes it or refreshes its measurement time. Native typed

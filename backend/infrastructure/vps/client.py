@@ -14,6 +14,16 @@ from .endpoints import (
 from platform_backend.infrastructure.execution import checkpoint
 
 
+_BOUNDARY_GUARDED_ENDPOINT_RESOLUTION = resolve_agent_endpoint
+
+def _resolve_endpoint(url):
+    # The stock resolver guards actual SSH connects. Injected resolvers retain
+    # the conservative outer guard before executing their unknown code.
+    if resolve_agent_endpoint is not _BOUNDARY_GUARDED_ENDPOINT_RESOLUTION:
+        before_agent_request()
+    return resolve_agent_endpoint(url)
+
+
 from contextvars import ContextVar
 from contextlib import contextmanager
 
@@ -53,18 +63,16 @@ class AgentClient:
         def send():
             try:
                 if self.transport!="wireguard" or assigned_control_enabled(self.url):
-                    # Resolution can open an SSH control hop, so it has its own
-                    # guard. Direct HTTP needs only its before/after guards.
-                    before_agent_request()
-                    self.endpoint=resolve_agent_endpoint(self.url)
+                    # Cached metadata lookup performs no remote I/O. The
+                    # resolver guards SSH creation at its actual boundary.
+                    self.endpoint=_resolve_endpoint(self.url)
                     self.transport=agent_endpoint_mode(self.url)
                 before_agent_request()
                 return self.client.request(method, self.endpoint + path, json=data)
             except (httpx.ConnectTimeout, httpx.ConnectError):
                 if not fallback_enabled(self.url) or self.transport != "wireguard":
                     raise
-                before_agent_request()
-                self.endpoint = resolve_agent_endpoint(self.url)
+                self.endpoint = _resolve_endpoint(self.url)
                 self.transport = agent_endpoint_mode(self.url)
                 before_agent_request()
                 return self.client.request(method, self.endpoint + path, json=data)
@@ -74,10 +82,9 @@ class AgentClient:
         except (httpx.TransportError,):
             if method.upper() not in ("GET", "HEAD"):
                 raise
-            before_agent_request()
             if self.transport != "wireguard":
                 invalidate_agent_endpoint(self.url)
-                self.endpoint = resolve_agent_endpoint(self.url)
+                self.endpoint = _resolve_endpoint(self.url)
                 self.transport=agent_endpoint_mode(self.url)
             before_agent_request()
             response = self.client.request(method, self.endpoint + path, json=data)

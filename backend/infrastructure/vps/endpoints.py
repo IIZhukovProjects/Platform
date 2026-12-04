@@ -38,6 +38,9 @@ class AgentEndpointResolver:
 
     def _connect_tunnel(self, credentials, state_dir, target):
         self._ensure_open()
+        from .client import before_agent_request
+        before_agent_request()
+        self._ensure_open()
         client, _ = self.connector(credentials, state_dir)
         tunnel = None
         try:
@@ -158,6 +161,10 @@ class AgentEndpointResolver:
                 self._discard(key)
 
 
+_BOUNDARY_GUARDED_RESOLVE = AgentEndpointResolver.resolve
+_BOUNDARY_GUARDED_CONNECT = AgentEndpointResolver._connect_tunnel
+_BOUNDARY_GUARDED_CONTROL_RESOLVE = AgentEndpointResolver.resolve_control
+
 _resolver = ContextVar("agent_endpoint_resolver", default=None)
 
 
@@ -184,6 +191,13 @@ def resolve_agent_endpoint(url):
     resolver = _resolver.get()
     if resolver is None or not resolver.allows(url):
         raise RuntimeError("SSH fallback is not configured")
+    stock = (type(resolver) is AgentEndpointResolver
+        and getattr(resolver.resolve, "__func__", None) is _BOUNDARY_GUARDED_RESOLVE
+        and getattr(resolver._connect_tunnel, "__func__", None) is _BOUNDARY_GUARDED_CONNECT
+        and getattr(resolver.resolve_control, "__func__", None) is _BOUNDARY_GUARDED_CONTROL_RESOLVE)
+    if not stock:
+        from .client import before_agent_request
+        before_agent_request()
     return resolver.resolve(url)
 
 
