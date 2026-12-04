@@ -96,3 +96,12 @@ intent/negative floors, both native endpoints, original receipt deadlines,
 controller/host/agent/credential validity, full proxy-plan peer context, origin,
 negative observations, session ownership and protected signing key still apply.
 No proof is carried across transactions and no deadline is extended.
+
+
+Within a PostgreSQL frozen readiness read, proxy and exit validation reuse one
+public pair-context check for each exact link/incarnation. The cache is private
+to that connection/root transaction, retains original expiry and existing
+network/catalog/host/agent/credential barriers, and is destroyed on return.
+Component ownership, controller scope and fresh health/origin receipts are not
+cached. The final discovery phase creates a new cache after the key-read gap.
+SQLite and writer-authority callers retain uncached validation.

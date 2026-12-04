@@ -7,7 +7,8 @@ from dataclasses import dataclass
 import json
 from sqlalchemy import select,func
 from platform_backend.common.errors import DomainError
-from .relay_delivery import RelayDelivery,intents,public_plan
+from platform_backend.infrastructure.database import authority_is_read
+from .relay_delivery import RelayDelivery,intents,public_plan,_ReadLinkContexts
 from .relay_policy import digest
 from .transport_controller import validate_scope
 
@@ -35,6 +36,11 @@ def ready_paths(service,records,*,pairs=None):
         (intents.c.component_id==floors.c.component_id)&(intents.c.sequence==floors.c.sequence)).where(
         intents.c.generation==generation)).mappings()}
     broker=RelayDelivery(service);cache={}
+    # Proxy and exit validate the same immutable pair. Reuse public metadata
+    # only while this exact frozen authority transaction and its row barriers
+    # remain held. Health receipts and controller checks are still read afresh.
+    link_context=(_ReadLinkContexts(broker,c)
+        if c.dialect.name=='postgresql' and authority_is_read(c) else None)
     def component(node,role,link):
         ident=digest([node,role,link],sorted_keys=True)[:24]
         if ident in cache:return cache[ident]
@@ -45,7 +51,7 @@ def ready_paths(service,records,*,pairs=None):
             if (plan.grant['revision']!=revision or plan.grant['expiresAt']<=service.clock()
                     or not broker.has_health_candidate(c,row)):return None
             validate_scope(service.store,c,json.loads(row['controller']),service=service)
-            broker.validate_plan(c,row)
+            broker.validate_plan(c,row,link_context=link_context)
             until=broker.current_health_until(c,row)
             if until is not None and until>service.clock():cache[ident]=(row,plan,until)
         except (DomainError,KeyError,TypeError,ValueError):pass
