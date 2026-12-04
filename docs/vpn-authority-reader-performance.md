@@ -237,3 +237,20 @@ the same exception class, verify payload suppression, fresh checks by the next
 caller, cancellation after identity verification, stale/new tunnel disposal, and
 context reset across nested scopes and threads.
 
+## Typed delivery startup through the real operation registry
+
+Transport, relay and WG-forward deliveries require existing enrollment. Neither
+worker preparation nor the generic operation registry may bootstrap an agent for
+these jobs. The registry retains its detached/revoked-agent preflight, using a
+non-mutating existing-row read; the typed handler still checks exact stored job
+provenance and current scope under ordered locks at every external boundary and
+at final acknowledgement. Configure retains exclusive key delivery/audit locks.
+Other operation definitions keep their existing bootstrap behavior.
+
+The original inspection startup regression replaced `worker.run_job` and therefore
+missed the second `ensure_agent` in `JobDispatcher.execute`. It now executes the
+real registry, substituting only native transport in the typed handler. Before the
+fix all eight inspection cases failed: six waited behind an agent shared reader,
+and two recreated a deleted enrollment. All eight pass after the change. Additional
+full-registry configure cases cover all three delivery families, valid delivery,
+missing/revoked enrollment, and forged input. No missing enrollment is recreated.

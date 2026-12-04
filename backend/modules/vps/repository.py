@@ -561,6 +561,12 @@ def ensure_agent(store, host_id):
     return implementation(store, host_id)
 
 
+def existing_agent(store, host_id):
+    from .state_repository import existing_agent as implementation
+
+    return implementation(store, host_id)
+
+
 def get_agent(store, host_id):
     from .state_repository import get_agent as implementation
 

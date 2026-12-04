@@ -5,6 +5,7 @@ from .projections import sanitize, public_spec, public_agent, configuration_proj
 from .repository import (
     initialize,
     ensure_agent,
+    existing_agent,
     get_agent,
     set_desired,
     persist_spec,

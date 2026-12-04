@@ -36,6 +36,7 @@ class JobDefinition:
     handler: JobHandler
     check_access: bool = True
     allow_detached: bool = False
+    bootstrap_agent: bool = True
 
 
 class JobDispatcher:
@@ -48,7 +49,10 @@ class JobDispatcher:
             raise ValueError("Unknown control operation")
         if definition.check_access:
             host = store.host(job["host_id"])
-            agent = state.ensure_agent(store, host["id"])
+            agent = (state.ensure_agent(store, host["id"]) if definition.bootstrap_agent
+                     else state.existing_agent(store, host["id"]))
+            if agent is None:
+                raise ValueError("An existing enrolled agent is required")
             if agent["status"] == "revoked" or agent.get("desired_status") == "revoked":
                 raise ValueError("Agent is revoked; explicit re-enrollment is required")
             if host["status"] == "detached" and not definition.allow_detached:
@@ -63,9 +67,9 @@ def create_dispatcher(client_factory):
             "internet.node.apply": JobDefinition(apply_node),
             "internet.wg-sessions.read": JobDefinition(read_sessions),
             "agent.control.apply": JobDefinition(apply_control),
-            "internet.transport.dispatch": JobDefinition(dispatch_transport),
-            "internet.relay.dispatch": JobDefinition(dispatch_relay),
-            "internet.wg-forward.dispatch": JobDefinition(dispatch_forward),
+            "internet.transport.dispatch": JobDefinition(dispatch_transport, bootstrap_agent=False),
+            "internet.relay.dispatch": JobDefinition(dispatch_relay, bootstrap_agent=False),
+            "internet.wg-forward.dispatch": JobDefinition(dispatch_forward, bootstrap_agent=False),
             "traffic.observe": JobDefinition(observe_proxy, check_access=False),
             "traffic.apply": JobDefinition(apply_proxy),
             "traffic.certificates": JobDefinition(issue_certificates),

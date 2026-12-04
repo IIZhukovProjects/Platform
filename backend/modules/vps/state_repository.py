@@ -153,6 +153,17 @@ def ensure_agent(store, host_id):
         return dict(row)
 
 
+def existing_agent(store, host_id):
+    """Read enrollment without creating a row or acquiring a writer lock.
+
+    This is only a startup preflight. Typed dispatchers must still validate
+    current enrollment and all authority under their ordered transaction locks.
+    """
+    with store.engine.connect() as c:
+        row = c.execute(select(agents).where(agents.c.host_id == host_id)).mappings().first()
+        return dict(row) if row is not None else None
+
+
 def get_agent(store, host_id):
     return ensure_agent(store, host_id)
 
