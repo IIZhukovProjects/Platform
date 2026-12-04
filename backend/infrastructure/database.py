@@ -1,6 +1,7 @@
 """Shared database connection configuration; no VPS tables or repository methods."""
 
 import re
+import weakref
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -115,5 +116,25 @@ def authority_advisory_lock(connection, key):
     if type(key) is not int or not 0 < key < 2**63:
         raise ValueError("An exact positive advisory authority key is required")
     if connection.dialect.name == "postgresql":
-        function = "pg_advisory_xact_lock_shared" if authority_is_read(connection) else "pg_advisory_xact_lock"
+        exclusive = not authority_is_read(connection)
+        # A transaction-level lock is already held until this root transaction
+        # ends. Re-requesting it adds a DB roundtrip but no authority. Retain only
+        # a weak root reference: Connection.info survives pool recheckout.
+        # Savepoint acquisitions/upgrades are deliberately uncached, since a
+        # rollback can release them while the root transaction remains active.
+        root = connection.get_transaction() if hasattr(connection, "get_transaction") else None
+        nested = connection.get_nested_transaction() if hasattr(connection, "get_nested_transaction") else None
+        cached = connection.info.get("platform_authority_locks")
+        if (root is not None and root.is_active and nested is None and cached
+                and cached[0]() is root and key in cached[1]
+                and (cached[1][key] or not exclusive)):
+            return
+        function = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
         connection.exec_driver_sql("SELECT " + function + "(" + str(key) + ")")
+        # The first SQL statement may have started the transaction implicitly.
+        root = connection.get_transaction() if hasattr(connection, "get_transaction") else None
+        if root is not None and root.is_active and nested is None:
+            if not cached or cached[0]() is not root:
+                cached = (weakref.ref(root), {})
+                connection.info["platform_authority_locks"] = cached
+            cached[1][key] = cached[1].get(key, False) or exclusive

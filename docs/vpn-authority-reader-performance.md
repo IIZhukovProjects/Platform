@@ -148,3 +148,22 @@ reproduced DeadlockDetected before this refinement. The refined candidate passed
 all51 real-PostgreSQL tests together, including all three reproduced concurrency
 cases, plus108 local tests (19 optional PG skips). Its owned QA containers/network
 were removed. The final image and worker-only rollout still need live validation.
+# Repeated transaction-level authority locks
+
+`authority_advisory_lock` remembers successful acquisitions within the exact
+SQLAlchemy root transaction. Repeating the same shared lock, or requesting a
+shared lock already covered by an exclusive lock, needs no additional database
+roundtrip. A shared-to-exclusive upgrade still executes in PostgreSQL. All locks
+remain transaction-level; authorization rows and current revocation state are
+still read on each guard invocation.
+
+The cache holds only a weak reference to the root transaction and cannot carry
+authority across commit, rollback or connection-pool recheckout. Acquisitions
+and upgrades inside SQLAlchemy savepoints are not cached, since rolling back a
+savepoint can release them while its root remains active. Failed acquisitions
+are never recorded. As before, authority operations require transactional
+connections, not autocommit or manually managed SQL transaction/savepoint commands.
+
+Real PostgreSQL checks cover repeated acquisition, writer exclusion until
+completion, upgrades, savepoint rollback, lock timeout and pool recheckout.
+

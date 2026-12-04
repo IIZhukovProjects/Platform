@@ -114,3 +114,85 @@ def test_postgres_ack_default_remains_exclusive_and_transaction_scope_cleans_poo
     with pytest.raises(ValueError):
         with transaction(store,read_authority=True):raise ValueError('failed authorization')
     with transaction(store) as c:assert not authority_is_read(c)
+
+
+def test_postgres_repeated_lock_avoids_roundtrips_but_holds_until_completion(postgres):
+    from sqlalchemy import event
+    engine,_,key=postgres;queries=[]
+    def before(c,cursor,statement,*args):
+        if statement.startswith('SELECT pg_advisory_xact_lock'):queries.append(statement)
+    with engine.connect() as c,engine.connect() as other:
+        event.listen(c,'before_cursor_execute',before)
+        with authority_read_scope(c,True):
+            for _ in range(6):authority_advisory_lock(c,key)
+            assert len(queries)==1
+            assert not other.exec_driver_sql(f'SELECT pg_try_advisory_xact_lock({key})').scalar_one()
+            other.rollback();c.rollback()
+            authority_advisory_lock(c,key)
+            assert len(queries)==2 # New transaction must reacquire.
+        c.commit()
+        assert other.exec_driver_sql(f'SELECT pg_try_advisory_xact_lock({key})').scalar_one()
+
+
+def test_postgres_shared_lock_still_upgrades_and_exclusive_covers_shared(postgres):
+    from sqlalchemy import event
+    engine,_,key=postgres;queries=[]
+    with engine.connect() as c,engine.connect() as other:
+        event.listen(c,'before_cursor_execute',lambda c,cur,s,*a:queries.append(s) if s.startswith('SELECT pg_advisory_xact_lock') else None)
+        with authority_read_scope(c,True):authority_advisory_lock(c,key)
+        authority_advisory_lock(c,key)
+        with authority_read_scope(c,True):authority_advisory_lock(c,key)
+        authority_advisory_lock(c,key)
+        assert queries==[f'SELECT pg_advisory_xact_lock_shared({key})',f'SELECT pg_advisory_xact_lock({key})']
+        assert not other.exec_driver_sql(f'SELECT pg_try_advisory_xact_lock_shared({key})').scalar_one()
+        other.rollback();c.rollback()
+
+
+def test_postgres_savepoint_rollback_cannot_leave_false_lock_proof(postgres):
+    engine,_,key=postgres
+    with engine.connect() as c,engine.connect() as other:
+        with c.begin():
+            nested=c.begin_nested();authority_advisory_lock(c,key);nested.rollback()
+            assert other.exec_driver_sql(f'SELECT pg_try_advisory_xact_lock({key})').scalar_one()
+            other.rollback()
+            authority_advisory_lock(c,key)
+            assert not other.exec_driver_sql(f'SELECT pg_try_advisory_xact_lock({key})').scalar_one()
+            other.rollback()
+
+
+def test_postgres_savepoint_upgrade_rollback_retains_only_outer_shared_lock(postgres):
+    engine,_,key=postgres
+    with engine.connect() as c,engine.connect() as other:
+        with authority_read_scope(c,True):authority_advisory_lock(c,key)
+        nested=c.begin_nested();authority_advisory_lock(c,key);nested.rollback()
+        assert other.exec_driver_sql(f'SELECT pg_try_advisory_xact_lock_shared({key})').scalar_one()
+        other.rollback()
+        authority_advisory_lock(c,key) # Must upgrade again after rollback.
+        assert not other.exec_driver_sql(f'SELECT pg_try_advisory_xact_lock_shared({key})').scalar_one()
+        other.rollback();c.rollback()
+
+
+def test_postgres_failed_acquisition_is_never_cached(postgres):
+    engine,_,key=postgres
+    with engine.connect() as c,engine.connect() as blocker:
+        authority_advisory_lock(blocker,key)
+        c.exec_driver_sql("SET LOCAL lock_timeout='50ms'")
+        with pytest.raises(DBAPIError):authority_advisory_lock(c,key)
+        c.rollback();blocker.rollback()
+        authority_advisory_lock(c,key)
+        assert not blocker.exec_driver_sql(f'SELECT pg_try_advisory_xact_lock_shared({key})').scalar_one()
+        blocker.rollback();c.rollback()
+
+
+def test_postgres_pool_recheckout_reacquires_previous_transaction_lock(postgres):
+    from sqlalchemy import event
+    engine,_,key=postgres;queries=[]
+    def before(c,cursor,statement,*args):
+        if statement==f'SELECT pg_advisory_xact_lock({key})':queries.append(statement)
+    event.listen(engine,'before_cursor_execute',before)
+    try:
+        for _ in range(3):
+            with engine.connect() as c:
+                authority_advisory_lock(c,key);authority_advisory_lock(c,key)
+        assert len(queries)==3
+    finally:event.remove(engine,'before_cursor_execute',before)
