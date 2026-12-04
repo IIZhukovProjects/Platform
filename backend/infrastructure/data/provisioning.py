@@ -47,7 +47,7 @@ class ClusterProvisioner:
             return value
 
     def context(self, ctx):
-        with ctx.transaction() as records:
+        with ctx.read_transaction() as records:
             cluster = records.catalog.one("clusters", ctx.job["clusterId"])
             nodes = [n for n in records.all("nodes") if n.clusterId == cluster.id]
         return cluster, sorted(nodes, key=lambda n: n.instanceId)
@@ -318,7 +318,7 @@ class ClusterProvisioner:
             )
 
     def _administration(self, cluster):
-        with self.repository.transaction() as records:
+        with self.repository.authorization_transaction() as records:
             if not cluster.adminConnectionId:
                 raise DomainError("conflict", "Administration connection required")
             connection = records.catalog.one("connections", cluster.adminConnectionId)
@@ -339,7 +339,7 @@ class ClusterProvisioner:
         for resource in resources:
             if not resource.readConnectionId:
                 return {"healthy": False, "nodes": {}}
-            with ctx.transaction() as records:
+            with ctx.read_transaction() as records:
                 connection = records.catalog.one(
                     "connections", resource.readConnectionId
                 )
@@ -365,7 +365,7 @@ class ClusterProvisioner:
         return {"healthy": True, "nodes": {}}
 
     def _catalog_resources(self, cluster_id):
-        with self.repository.transaction() as records:
+        with self.repository.authorization_transaction() as records:
             return [
                 r
                 for r in records.catalog.all("resources")

@@ -22,18 +22,34 @@ class Context:
         if self.cancelled.is_set():
             raise DomainError("conflict", "Infrastructure lease lost")
 
+    def require_lease(self, records):
+        current = records.job(self.job["id"])
+        if (
+            current.get("owner") != self.job["owner"]
+            or current.get("fence") != self.job["fence"]
+            or current["status"] != "running"
+            or current.get("lease", 0) < time.time()
+        ):
+            raise DomainError("conflict", "Infrastructure lease lost")
+
     @contextmanager
     def transaction(self):
         self.check()
         with self.service.repository.transaction() as records:
-            current = records.job(self.job["id"])
-            if (
-                current.get("owner") != self.job["owner"]
-                or current.get("fence") != self.job["fence"]
-                or current["status"] != "running"
-                or current.get("lease", 0) < time.time()
-            ):
-                raise DomainError("conflict", "Infrastructure lease lost")
+            self.require_lease(records)
+            yield records
+
+    @contextmanager
+    def read_transaction(self):
+        """Lease-checked public metadata only; no secrets, native I/O or writes.
+
+        Shared catalog authority freezes cluster/node configuration while queue
+        heartbeats can still progress. Later effects must use their own existing
+        fenced transaction; this snapshot never grants permission to mutate.
+        """
+        self.check()
+        with self.service.repository.authorization_transaction() as records:
+            self.require_lease(records)
             yield records
 
     def save(self):

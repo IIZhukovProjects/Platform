@@ -38,3 +38,12 @@ the private-read audit is committed. Never upgrade a held shared lock, trust an
 unvalidated role hint, or carry a public preflight result into the private phase.
 This changes metadata locking only, not native writer exclusion, permissions,
 receipt freshness, revocation, retries or fail-closed routing.
+
+Infrastructure health observation also shares this catalog with VPN authority.
+Provisioner context, public administration connection and resource inventory
+reads use shared, database-enforced read-only catalog transactions. Context
+reads validate the current job owner, fence, status, lease and cancellation.
+They close before private credential reads or native health I/O. Subsequent
+effects must revalidate their own fenced write transaction; a read snapshot
+does not authorize a later effect. Observation publication, job completion and
+other mutations keep their existing exclusive catalog barrier.
