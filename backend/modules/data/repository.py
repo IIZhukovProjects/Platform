@@ -446,6 +446,14 @@ class DataRepository:
             return True
 
     def cleanup(self):
+        # A negative retention poll changes no catalog authority. Close this
+        # read before the existing writer path, which rechecks current expiry
+        # after waiting and remains the only place that erases retained data.
+        with self.engine.connect() as connection:
+            if connection.execute(select(jobs.c.id).where(
+                    jobs.c.expires < time.time(), jobs.c.result.is_not(None)
+            ).limit(1)).first() is None:
+                return
         with self.transaction() as records:
             for row in (
                 records.connection.execute(

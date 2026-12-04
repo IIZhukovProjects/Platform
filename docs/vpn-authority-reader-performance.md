@@ -203,3 +203,17 @@ endpoint under an existing shared agent-row lock. Revoked or absent agents and
 forged probe references send no native request; inspection cannot create a missing
 agent record.
 
+## Idle access-result retention
+
+Every data-access worker tick performs result cleanup before claiming work. A
+plain metadata query now checks for an expired non-null result before entering
+the catalog writer transaction. The read connection closes before that writer
+path, whose original expiry predicate is evaluated again under exclusion.
+
+Idle ticks, cleared results and unexpired results no longer acquire an exclusive
+catalog lock. Actual erasure retains the same input/result removal and
+`resultAvailable` change, without changing job status or retention policy.
+PostgreSQL regressions cover the complete idle worker tick, exclusion during
+actual cleanup, repeated idle cleanup, and a concurrent extension of expiry
+between the preliminary query and the writer recheck.
+
