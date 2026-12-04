@@ -121,7 +121,7 @@ class InfrastructureWorker:
                 "create-grant": "data.grants.manage",
                 "revoke-grant": "data.grants.manage",
             }[job["action"]]
-            with self.repository.transaction() as records:
+            with self.repository.authorization_transaction() as records:
                 cluster = records.catalog.one("clusters", job["clusterId"])
                 self.service.data._require(actor, permission, cluster)
             ctx = Context(self.service, job, cancelled)

@@ -310,3 +310,14 @@ separate final checks of workload, catalog, session, revision, current path,
 credential and expiry before returning a signed admission. Concurrent changes
 can run after the atomic key read; they must still prevent admission when the
 final guard observes a revoked or expired permission.
+
+## Infrastructure worker permission preflight
+
+The cluster lookup and `DataService._require` in the infrastructure worker use
+a dedicated shared catalog transaction. PostgreSQL marks this transaction read
+only; it contains no job updates, secret reveals or native I/O. Concurrent
+catalog mutations still require exclusive authority and wait for this read.
+
+Job claims, checkpoints, mutations, observation updates, completion and their
+existing fences retain their original transaction paths. This change only
+removes an unnecessary exclusive waiter from the preliminary permission check.

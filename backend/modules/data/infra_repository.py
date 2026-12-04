@@ -172,6 +172,22 @@ class InfrastructureRepository:
         with self.catalog.transaction() as records:
             yield InfrastructureRecords(records)
 
+    @contextmanager
+    def authorization_transaction(self):
+        """Metadata-only worker preflight; catalog writers still exclude it.
+
+        Do not use for job/catalog updates, private reveals or native I/O.
+        PostgreSQL also rejects accidental DML in this transaction.
+        """
+        with self.engine.begin() as connection:
+            if connection.dialect.name == "postgresql":
+                connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+            elif connection.dialect.name == "sqlite":
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+            with authority_read_scope(connection, True):
+                authority_advisory_lock(connection, 721411)
+                yield InfrastructureRecords(DataRecords(connection))
+
     def schedule_pending(self):
         """Negative-only hint; close before the authoritative writer recheck.
 
