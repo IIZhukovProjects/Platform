@@ -80,11 +80,11 @@ def exact_receipt(operation,grant,value,clock,probe=None,configuration=None):
 
 
 class _ReadLinkContexts:
-    """Public pair metadata, reusable only inside this one locked pure read.
+    """Public pair metadata local to one transaction and original deadline.
 
-    Network changes need the held network advisory lock, host/agent changes
-    need the pair's row locks, and credential changes need the held secret
-    advisory lock. No health receipt, caller scope or deadline is renewed here.
+    Permission checks retain frozen authority and row barriers. Inventory hints
+    instead use one repeatable-read, read-only snapshot, followed by a separate
+    live controller check. Neither form caches health or grants across calls.
     """
     def __init__(self,delivery,connection):
         if connection.dialect.name!='postgresql' or not authority_is_read(connection):
@@ -460,8 +460,9 @@ class RelayDelivery:
             .join(ranked,intents.c.id==ranked.c.id).where(ranked.c.ordinal==1)).mappings()
 
     def inventory(self,w):
-        with transaction(self.store,read_authority=True) as c:
-            scope=self.scope(c,w);_,raw=Records(c).config();config=InternetConfiguration.model_validate(raw)
+        from .inventory_projection import controller_inventory
+        def build(c,scope):
+            _,raw=Records(c).config();config=InternetConfiguration.model_validate(raw)
             proxy_ids={g.vpsId for g in config.topology.gateways if 'proxy' in g.roles}
             components={digest([node,'proxy',None],sorted_keys=True)[:24]:{'nodeId':node,'role':'proxy','dataLinkId':None,'desired':True} for node in proxy_ids}
             for a in Records(c).allocations():
@@ -486,3 +487,4 @@ class RelayDelivery:
                 result.append({**component,'componentId':ident,'sequence':row['sequence'] if row else 0,'denied':denied,
                     'availableDataLinkIds':links,'delivery':self.view(c,row,link_context=link_context) if own else None})
             return {'issuedAt':self.clock(),'validUntil':self.clock()+30,'revision':scope['revision'],'generation':scope['generation'],'components':result,'inspectionWindow':inspection_window.capability()}
+        return controller_inventory(self.service,w,build)

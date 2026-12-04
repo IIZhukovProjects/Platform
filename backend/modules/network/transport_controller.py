@@ -63,11 +63,10 @@ class ControllerTransports:
         self.delivery=TransportDelivery(service.store,service.secrets,clock=service.clock,controller_service=service)
 
     def inventory(self,workload):
-        from platform_backend.modules.vps.control_routes import transaction
+        from .inventory_projection import controller_inventory
         from .transport_credentials import deliveries
         from .transport_delivery import batches
-        with transaction(self.service.store,read_authority=True) as connection:
-            scope=current_scope(self.service,connection,workload)
+        def build(connection,scope):
             links=[]
             for allocation in Records(connection).allocations():
                 if not allocation['active']:continue
@@ -84,6 +83,7 @@ class ControllerTransports:
             now=self.service.clock()
             return {'issuedAt':now,'validUntil':now+30,'revision':scope['revision'],
                 'generation':scope['generation'],'links':links,'inspectionWindow':inspection_window.capability()}
+        return controller_inventory(self.service,workload,build)
 
     def issue(self,workload,link,incarnation,expected,idempotency,revision,generation,*,operation='configure',ttl=3600):
         from platform_backend.modules.vps.control_routes import transaction

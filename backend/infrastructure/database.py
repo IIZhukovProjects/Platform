@@ -112,9 +112,76 @@ def authority_transaction(engine, *, read_authority=False):
                 current.rollback()
 
 
+_INVENTORY_PROJECTION = "platform_inventory_projection"
+_INVENTORY_PROJECTION_TOKEN = object()
+
+
+def inventory_projection_active(connection):
+    return connection.info.get(_INVENTORY_PROJECTION) is _INVENTORY_PROJECTION_TOKEN
+
+
+@contextmanager
+def inventory_projection(engine):
+    """Consistent PostgreSQL metadata hints, never a permission-issuing scope.
+
+    Callers must authorize before/after this separate snapshot. It cannot write,
+    read private secret versions or acquire advisory/row locks. Normal authority
+    paths and their compiled statements remain unchanged after pool recheckout.
+    This is for trusted metadata builders, not externally supplied SQL.
+    """
+    from sqlalchemy.sql import visitors
+    if engine.dialect.name != "postgresql":
+        raise ValueError("PostgreSQL metadata projection required")
+    def clone_read(node):
+        lock = getattr(node, "_for_update_arg", None)
+        if lock is not None:
+            if not lock.read:
+                raise ValueError("Inventory projection cannot request a writer lock")
+            # SQLAlchemy Select uses this generative field for FOR SHARE/KEY
+            # SHARE. cloned_traverse copies every Select before changing it;
+            # never mutate the original or its normal compiled-cache identity.
+            node._for_update_arg = None
+    def readonly_statement(connection, statement, multiparams, params, options):
+        for node in visitors.iterate(statement):
+            if getattr(node, "is_dml", False):
+                raise ValueError("Inventory projection cannot write")
+            if getattr(node, "name", None) == "managed_secret_versions":
+                raise ValueError("Inventory projection cannot read private values")
+        return visitors.cloned_traverse(statement, {}, {"select": clone_read}), multiparams, params
+    def readonly_sql(connection, cursor, statement, parameters, context, many):
+        lowered = statement.lower()
+        if (not re.match(r"\s*(SELECT|WITH|SHOW)\b", statement, re.I)
+                or re.search(r"\bpg_(?:try_)?advisory", lowered)
+                or re.search(r"\bfor\s+(?:no\s+key\s+update|key\s+share|update|share)\b", lowered)
+                or "managed_secret_versions" in lowered):
+            raise ValueError("Inventory projection accepts only unlocked public reads")
+    with engine.connect().execution_options(isolation_level="REPEATABLE READ") as connection:
+        with connection.begin() as current:
+            connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+            previous = connection.info.get(_INVENTORY_PROJECTION)
+            connection.info[_INVENTORY_PROJECTION] = _INVENTORY_PROJECTION_TOKEN
+            with authority_read_scope(connection, True):
+                event.listen(connection, "before_execute", readonly_statement, retval=True)
+                event.listen(connection, "before_cursor_execute", readonly_sql)
+                try:
+                    yield connection
+                finally:
+                    event.remove(connection, "before_execute", readonly_statement)
+                    event.remove(connection, "before_cursor_execute", readonly_sql)
+                    if previous is None:
+                        connection.info.pop(_INVENTORY_PROJECTION, None)
+                    else:
+                        connection.info[_INVENTORY_PROJECTION] = previous
+                    current.rollback()
+
+
 def authority_advisory_lock(connection, key):
     if type(key) is not int or not 0 < key < 2**63:
         raise ValueError("An exact positive advisory authority key is required")
+    if inventory_projection_active(connection):
+        if not authority_is_read(connection):
+            raise ValueError("Inventory projection cannot enter writer authority")
+        return
     if connection.dialect.name == "postgresql":
         exclusive = not authority_is_read(connection)
         # A transaction-level lock is already held until this root transaction

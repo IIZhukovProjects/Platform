@@ -66,3 +66,23 @@ projection and metadata-writer barrier, uses PostgreSQL READ ONLY, and rolls bac
 without a secret audit or private value read. Archive/version/binding mutations
 and private audited reads keep their separate transaction contracts; no positive
 authorization is cached between calls.
+
+
+Controller transport/relay/WG inventories are non-authoritative status snapshots.
+A long inventory formerly held NET/CAT shared barriers while projecting every
+path; a queued legitimate catalog observation then blocked all later readers.
+PostgreSQL inventories now authorize the controller under short frozen scopes
+before and after a separate REPEATABLE READ, READ ONLY snapshot. Revocation or
+controller generation/revision/location changes before the final check deny the
+response. SQLite retains the prior transaction path.
+
+Only this private projection scope suppresses shared row/advisory locks. It
+clones SQLAlchemy Select trees rather than changing original statements, rejects
+writer locks/DML/private secret-version reads/raw advisory SQL, and restores
+connection flags/listeners/isolation after rollback. Command issue, native I/O,
+ACKs, policy changes, discovery and route signing retain their normal frozen
+authority checks. A snapshot can describe an old positive status after a key or
+agent change; it cannot grant traffic, and a fresh command authorization must
+reject that change immediately. Original probe/origin/grant deadlines are never
+extended. Inventory status fields and per-request public metadata reuse remain
+compatible with an unchanged world.

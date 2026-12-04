@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor,TimeoutError
 import threading
 import pytest
 from sqlalchemy import select
+from platform_backend.common.errors import DomainError
 from platform_backend.modules.vps import repository
 from platform_backend.modules.network.transport_credentials import link_credentials
 from .test_receipt_transactions import postgres_system
@@ -32,7 +33,7 @@ def test_wg_inventory_checks_shared_pair_once_but_each_new_authorization_is_fres
 
 
 @pytest.mark.parametrize('change',['agent','secret','new-intent'])
-def test_wg_inventory_reuse_holds_mutations_and_next_request_sees_change(postgres_system,monkeypatch,change):
+def test_wg_hint_snapshot_allows_mutations_but_fresh_authorization_and_next_read_reject_them(postgres_system,monkeypatch,change):
     service,w,a,jobs=prepared(postgres_system)
     if change=='secret':
         with postgres_system.store.engine.connect() as c:ref=c.scalar(select(link_credentials.c.client_id).where(link_credentials.c.link_id==a['id']))
@@ -52,10 +53,12 @@ def test_wg_inventory_reuse_holds_mutations_and_next_request_sees_change(postgre
         read=pool.submit(service.inventory,w)
         try:
             assert first.wait(5);negative=pool.submit(mutate)
-            with pytest.raises(TimeoutError):negative.result(.2)
+            negative.result(2)
+            # A consistent old hint is not current permission. Even while the
+            # snapshot is paused, actual command authorization must see revoke.
+            with pytest.raises(DomainError):service.authorize_job(jobs[0])
             release.set();result=read.result(5)
             assert len([n for n in result['nodes'] if n['delivery'] and n['delivery']['current']])==2
-            negative.result(5)
         finally:release.set()
     result=service.inventory(w)
     assert all(not n['delivery']['current'] for n in result['nodes'] if n['delivery'])

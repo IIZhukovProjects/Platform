@@ -277,11 +277,12 @@ class WGForwardDelivery:
     def get(self,w,ident):
         with transaction(self.store,read_authority=True) as c:self.scope(c,w);row=self.row(c,ident);self.own(c,w,row);return self.view(c,row)
     def inventory(self,w):
-        with transaction(self.store,read_authority=True) as c:
-            scope=self.scope(c,w);policy=latest_policy(c,scope['generation']);own_policy=policy and json.loads(policy['controller'])==scope
+        from .inventory_projection import controller_inventory
+        def build(c,scope):
+            policy=latest_policy(c,scope['generation']);own_policy=policy and json.loads(policy['controller'])==scope
             desired=self.targets(c);nodes=set(desired)|set(c.execute(select(intents.c.node_id)).scalars());result=[]
-            # Reuse only public pair metadata whose existing network, secret
-            # and endpoint mutation barriers remain held by this exact read.
+            # Reuse public pair metadata only inside this consistent snapshot;
+            # actual job authorization independently freezes current authority.
             # Dispatch/configure/ACK use the default uncached authorization.
             link_context=_ReadLinkContexts(self.meta,c) if c.dialect.name=='postgresql' else self.meta.link_context
             for node in sorted(nodes):
@@ -290,3 +291,4 @@ class WGForwardDelivery:
                 result.append(dict(nodeId=node,desired=node in desired,sequence=row['sequence'] if row else 0,denied=denied,delivery=self.view(c,row,link_context=link_context) if own else None))
             return dict(issuedAt=self.clock(),validUntil=self.clock()+30,revision=scope['revision'],generation=scope['generation'],
                 policySequence=policy['sequence'] if policy else 0,policy=self.policy_view(policy) if own_policy else None,nodes=result)
+        return controller_inventory(self.service,w,build)
