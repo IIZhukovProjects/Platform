@@ -39,6 +39,7 @@ class Settings:
     command_wait_seconds: int = 900
     worker_poll_seconds: float = 1.0
     control_workers: int = 4
+    control_inspections_per_host: int = 2
     heartbeat_seconds: float = 20
     agent_source: str | None = None
     github_app_id: str | None = None
@@ -142,6 +143,7 @@ class Settings:
             command_wait_seconds=int(e.get("PLATFORM_COMMAND_WAIT_SECONDS", 900)),
             worker_poll_seconds=float(e.get("PLATFORM_WORKER_POLL_SECONDS", 1)),
             control_workers=int(e.get("PLATFORM_CONTROL_WORKERS", 4)),
+            control_inspections_per_host=int(e.get("PLATFORM_CONTROL_INSPECTIONS_PER_HOST", 2)),
             heartbeat_seconds=float(e.get("PLATFORM_HEARTBEAT_SECONDS", 20)),
             agent_source=e.get("PLATFORM_AGENT_SOURCE"),
             github_app_id=e.get("PLATFORM_GITHUB_APP_ID") or None,
@@ -163,6 +165,8 @@ class Settings:
             raise ValueError("Invalid worker intervals")
         if not 1 <= settings.control_workers <= 16:
             raise ValueError("Control worker count must be between 1 and 16")
+        if not 1 <= settings.control_inspections_per_host <= 8:
+            raise ValueError("Inspection capacity must be between 1 and 8")
         if settings.project_sync_seconds <= 0:
             raise ValueError("Project sync interval must be positive")
         if any(value is not None and (not value.isdigit() or int(value) <= 0)

@@ -389,7 +389,7 @@ class Store:
                     query=query.order_by(None).order_by(
                         case((jobs.c.kind=='agent.control.apply',0),else_=1),
                         jobs.c.created_at,jobs.c.id)
-                    # Two immutable inspections may overlap a typed writer for
+                    # Bounded immutable inspections may overlap a typed writer for
                     # another network module. Writers remain mutually exclusive;
                     # generic operations and same-module changes exclude readers.
                     # Native instance/fence/root locks remain authoritative.
@@ -401,7 +401,7 @@ class Store:
                     mutations = select(busy.c.host_id).where(busy_active, ~busy_probe,
                         ~separate_network_change(jobs, busy, self.engine.dialect.name)).correlate(jobs)
                     full = select(busy.c.host_id).where(busy_active, busy_probe).group_by(
-                        busy.c.host_id).having(func.count() >= 2)
+                        busy.c.host_id).having(func.count() >= self.config.control_inspections_per_host)
                     waiting = jobs.alias("waiting_mutation")
                     older_mutation = select(waiting.c.id).where(
                         waiting.c.host_id == jobs.c.host_id,
