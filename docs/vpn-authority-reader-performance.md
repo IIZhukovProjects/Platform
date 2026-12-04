@@ -295,3 +295,18 @@ route/agent/key authority and exact paired native receipts. Expired permission i
 never revived. PostgreSQL cases cover concurrent readers during idle/expired ticks,
 real renewal exclusion, revocation or expiry between hint and writer, two replicas
 creating only one renewal, and a one-connection pool.
+
+## Atomic private signing-key reads
+
+Discovery reads the proxy signing credential and records the private read in
+one exclusive secret-catalog transaction. Both purpose/version checks and the
+existing reveal audit share the same explicit connection. This avoids separate
+writer-lock reacquisitions and a nested pool checkout. It does not cache private
+material or turn a private read into shared authority.
+
+Crypto validation runs after this transaction commits, so a successfully
+decrypted but invalid key still has a durable read audit. Discovery retains its
+separate final checks of workload, catalog, session, revision, current path,
+credential and expiry before returning a signed admission. Concurrent changes
+can run after the atomic key read; they must still prevent admission when the
+final guard observes a revoked or expired permission.

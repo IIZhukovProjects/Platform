@@ -96,12 +96,13 @@ def test_current_negative_origin_proof_blocks_a_previous_positive_publication(sy
 
 
 def test_late_negative_report_during_signing_key_read_cannot_issue_token(system,monkeypatch):
-    _,_,_,clock,*_=prepared(system);original=system.service.secrets.reveal;signed=[]
+    _,_,_,clock,*_=prepared(system);original=system.service.proxy_signing_key;signed=[]
+    # Inject after the atomic key-read commit, before final route validation.
     def reveal(*args,**kwargs):
         value=original(*args,**kwargs)
         publish(system,clock,3,lambda rows:next(r for r in rows if r['vpsId']=='ru1').update(ready=False,state='down'))
         return value
-    monkeypatch.setattr(system.service.secrets,'reveal',reveal)
+    monkeypatch.setattr(system.service,'proxy_signing_key',reveal)
     monkeypatch.setattr('platform_backend.modules.network.egress_service.jwt.encode',lambda *a,**k:signed.append(True))
     unavailable(system);assert not signed
 

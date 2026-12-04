@@ -507,25 +507,25 @@ def test_controller_receives_revocations_for_revoked_deleted_and_detached_source
 
 def test_controller_rechecks_identity_after_signing_key_read(system, monkeypatch):
     controller, _ = system.identity(host="ru1", service_id="svc-vpn")
-    reveal = system.service.secrets.reveal
+    reveal = system.service.proxy_signing_key
     def revoke_during_reveal(*args, **kwargs):
         result = reveal(*args, **kwargs)
         system.workloads.repository.revoke(controller["id"])
         return result
-    monkeypatch.setattr(system.service.secrets, "reveal", revoke_during_reveal)
+    monkeypatch.setattr(system.service, "proxy_signing_key", revoke_during_reveal)
     assert_error("forbidden", lambda: system.service.controller_configuration(controller))
 
 
 def test_controller_rejects_mixed_revision_during_signing_key_read(system, monkeypatch):
     controller, _ = system.identity(host="ru1", service_id="svc-vpn")
-    reveal = system.service.secrets.reveal
+    reveal = system.service.proxy_signing_key
     def change_during_reveal(*args, **kwargs):
         result = reveal(*args, **kwargs)
         with system.service.repository.transaction() as records:
             revision, raw = records.config()
             records.save_config(revision + 1, raw)
         return result
-    monkeypatch.setattr(system.service.secrets, "reveal", change_during_reveal)
+    monkeypatch.setattr(system.service, "proxy_signing_key", change_during_reveal)
     assert_error("revision_mismatch", lambda: system.service.controller_configuration(controller))
 
 

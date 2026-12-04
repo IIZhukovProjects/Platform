@@ -128,13 +128,14 @@ def test_session_change_between_key_read_and_signing_is_not_returned(postgres_sy
     from sqlalchemy import select
     from platform_backend.modules.network.egress_repository import sessions
     import platform_backend.modules.network.egress_service as module
-    system=postgres_system;original=system.service.secrets.reveal;signed=[]
+    system=postgres_system;original=system.service.proxy_signing_key;signed=[]
+    # Inject after the atomic key-read commit, before final route validation.
     def reveal(*args,**kwargs):
         value=original(*args,**kwargs)
         with system.service.repository.transaction() as records:
             row=dict(records.connection.execute(select(sessions)).mappings().one());row['exit_id']='nl';records.save_session(row)
         return value
-    monkeypatch.setattr(system.service.secrets,'reveal',reveal)
+    monkeypatch.setattr(system.service,'proxy_signing_key',reveal)
     monkeypatch.setattr(module.jwt,'encode',lambda *a,**k:signed.append(True))
     with pytest.raises(DomainError,match='Route session changed during discovery'):resolve(system)
     assert not signed
@@ -142,13 +143,14 @@ def test_session_change_between_key_read_and_signing_is_not_returned(postgres_sy
 
 def test_client_catalog_removal_during_key_read_cannot_issue_token(postgres_system,monkeypatch):
     import platform_backend.modules.network.egress_service as module
-    system=postgres_system;removed=[];signed=[];original_one=system.service.catalog.one;original_reveal=system.service.secrets.reveal
+    system=postgres_system;removed=[];signed=[];original_one=system.service.catalog.one;original_reveal=system.service.proxy_signing_key
     def one(kind,ident,**kwargs):
         if removed and kind=='services' and ident=='svc-ai':raise DomainError('not_found','Catalog object not found')
         return original_one(kind,ident,**kwargs)
+    # Inject after the atomic key-read commit, before final route validation.
     def reveal(*args,**kwargs):
         value=original_reveal(*args,**kwargs);removed.append(True);return value
-    monkeypatch.setattr(system.service.catalog,'one',one);monkeypatch.setattr(system.service.secrets,'reveal',reveal)
+    monkeypatch.setattr(system.service.catalog,'one',one);monkeypatch.setattr(system.service,'proxy_signing_key',reveal)
     monkeypatch.setattr(module.jwt,'encode',lambda *a,**k:signed.append(True))
     with pytest.raises(DomainError):resolve(system)
     assert removed and not signed

@@ -68,9 +68,11 @@ class InternetEgressService:
         from platform_backend.modules.secrets.protected_credentials import credential,PROXY_SIGNING
         with self.secrets.repository.transaction() as records:
             credential(records.connection,proxy.signingSecretRef,proxy.signingSecretVersion,PROXY_SIGNING)
-        value=self.secrets.reveal(SYSTEM,proxy.signingSecretRef,proxy.signingSecretVersion)['value']
-        with self.secrets.repository.transaction() as records:
+            value=self.secrets.reveal(SYSTEM,proxy.signingSecretRef,proxy.signingSecretVersion,
+                connection=records.connection)['value']
             credential(records.connection,proxy.signingSecretRef,proxy.signingSecretVersion,PROXY_SIGNING)
+        # A successfully decrypted read stays audited even if crypto validation
+        # fails. Keep this outside the committed private-read transaction.
         self.verification_key(value)
         return value
 

@@ -110,8 +110,9 @@ def test_proxy_replacement_requires_own_paired_proof_and_preserves_foreign_exit(
 def test_secret_read_gap_is_rechecked_before_any_token_is_signed(system,monkeypatch,late_change):
     delivery,a,clock=strict(system);allocation=a['ru1','de']
     healthy(system,delivery,allocation)
-    original=system.service.secrets.reveal
+    original=system.service.proxy_signing_key
     signed=[]
+    # Inject after the atomic key-read commit, before final route validation.
     def reveal(*args,**kw):
         value=original(*args,**kw)
         if late_change=='expire':clock[0]+=31
@@ -121,7 +122,7 @@ def test_secret_read_gap_is_rechecked_before_any_token_is_signed(system,monkeypa
             next(item for item in observations if item['vpsId']=='ru1').update(ready=False,state='down')
             system.service.report(observations,actor=ADMIN)
         return value
-    monkeypatch.setattr(system.service.secrets,'reveal',reveal)
+    monkeypatch.setattr(system.service,'proxy_signing_key',reveal)
     monkeypatch.setattr('platform_backend.modules.network.egress_service.jwt.encode',lambda *args,**kw:signed.append(True))
     unavailable(system);assert signed==[]
 
