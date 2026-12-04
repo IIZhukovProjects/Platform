@@ -186,3 +186,20 @@ blocked by that same lock, concurrent scheduling, and cluster/policy changes
 between the hint and the locked recheck. They also cover due policies on inactive
 clusters, which must still advance their schedule without issuing a backup.
 
+## Inspection worker startup
+
+Transport and relay inspection jobs reference an existing immutable grant and
+enrollment. Worker startup skips `ensure_agent` for those probe references;
+calling it on an existing agent otherwise requests `FOR UPDATE` before the
+typed dispatcher's shared authorization checks. Ordinary jobs and transport/relay
+configuration jobs retain their existing preparation path. The global
+`ensure_agent`/`get_agent` behavior is unchanged.
+
+The probe marker only selects whether to attempt initialization. It grants no
+authority: dispatch still validates the exact stored job, probe, current agent,
+scope, credentials, lease and deadline before I/O and before ACK. Real PostgreSQL
+tests execute the complete worker/typed dispatcher with a simulated native
+endpoint under an existing shared agent-row lock. Revoked or absent agents and
+forged probe references send no native request; inspection cannot create a missing
+agent record.
+

@@ -3,6 +3,7 @@
 from platform_backend.infrastructure.vps.control import AgentControlRoutes
 
 import threading
+import json
 from contextlib import contextmanager
 from uuid import uuid4
 from platform_backend.modules.vps.repository import Store
@@ -83,12 +84,28 @@ def once(store, owner, lane=None, *, resolver=None):
         return _execute(store, job, resolver)
 
 
+def prepare_agent_for_job(store, job):
+    if job['kind'] == 'internet.reconcile':
+        return
+    if job['kind'] in ('internet.transport.dispatch', 'internet.relay.dispatch'):
+        try:
+            body = json.loads(job['input'])
+        except (ValueError, TypeError):
+            body = None
+        if isinstance(body, dict) and body.get('probeId') is not None:
+            # Inspection cannot enroll an agent. Its typed dispatcher still
+            # validates exact stored input and current existing enrollment at
+            # every I/O boundary. Avoid taking an otherwise redundant agent
+            # FOR UPDATE before those shared authority checks.
+            return
+    state.ensure_agent(store, job['host_id'])
+
+
 def _execute(store, job, resolver):
     with lease_heartbeat(store, job) as execution:
         try:
             with guarded(execution), resolver_scope(resolver):
-                if job["kind"] != "internet.reconcile":
-                    state.ensure_agent(store, job["host_id"])
+                prepare_agent_for_job(store, job)
                 state.step(
                     store, job["id"], job["kind"], "running", attempt=job["fence"]
                 )
