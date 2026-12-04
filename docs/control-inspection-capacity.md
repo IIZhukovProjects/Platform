@@ -86,3 +86,13 @@ agent change; it cannot grant traffic, and a fresh command authorization must
 reject that change immediately. Original probe/origin/grant deadlines are never
 extended. Inventory status fields and per-request public metadata reuse remain
 compatible with an unchanged world.
+
+
+HTTP discovery projects readiness only for observed candidate pairs allowed to
+the caller. After the private signing-key audit, the final frozen authority
+transaction recomputes transport and relay proof only for the selected pair.
+This skips unrelated component projections, not any selected-path check: latest
+intent/negative floors, both native endpoints, original receipt deadlines,
+controller/host/agent/credential validity, full proxy-plan peer context, origin,
+negative observations, session ownership and protected signing key still apply.
+No proof is carried across transactions and no deadline is extended.

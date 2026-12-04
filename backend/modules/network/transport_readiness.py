@@ -9,11 +9,13 @@ from .transport_credentials import deliveries
 from .transport_delivery import TransportDelivery,batches
 
 
-def ready_links(service,records):
+def ready_links(service,records,*,pairs=None):
     revision,raw=records.config()
     if not raw:return {}
     generation=raw['ownerGeneration']
-    allocations={a['id']:a for a in records.allocations() if a['active']}
+    allocations={a['id']:a for a in records.allocations() if a['active']
+        and (pairs is None or (a['gatewayVpsId'],a['exitVpsId']) in pairs)}
+    if not allocations:return {}
     broker=TransportDelivery(service.store,service.secrets,clock=service.clock,controller_service=service)
     # Pick the latest intent BEFORE joining a batch: a newer SSH-exported intent
     # or negative without a health batch must not fall back to historical proof.

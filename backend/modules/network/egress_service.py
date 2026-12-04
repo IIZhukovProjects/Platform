@@ -548,21 +548,21 @@ class InternetEgressService:
                     records.acknowledge_retirement(node.vpsId, node.revision)
         return {"revision": revision, "accepted": len(parsed)}
 
-    def transport_health(self,records):
+    def transport_health(self,records,*,pairs=None):
         from .transport_readiness import ready_links
-        return ready_links(self,records)
+        return ready_links(self,records,pairs=pairs)
 
-    def relay_health(self,records):
+    def relay_health(self,records,*,pairs=None):
         from .relay_readiness import ready_paths
-        return ready_paths(self,records)
+        return ready_paths(self,records,pairs=pairs)
 
     def _path_deadline(self,records,config,revision,proxy_id,exit_id,binding,destination,*,health=None,relays=None):
         now=self.clock()
-        health=self.transport_health(records) if health is None else health
+        health=self.transport_health(records,pairs={(proxy_id,exit_id)}) if health is None else health
         until=health.get((proxy_id,exit_id))
         if until is None or until<=now:
             raise DomainError('unavailable','Current paired transport proof is required')
-        relays=self.relay_health(records) if relays is None else relays
+        relays=self.relay_health(records,pairs={(proxy_id,exit_id)}) if relays is None else relays
         relay=relays.get((proxy_id,exit_id))
         if relay is None or relay.until<=now:
             raise DomainError('unavailable','Current paired HTTP relay proof is required')
@@ -660,8 +660,11 @@ class InternetEgressService:
                 for ident in permitted_proxies
             ):
                 raise DomainError("unavailable", "No permitted internet route is available")
-            transport_health = self.transport_health(records)
-            relay_health = self.relay_health(records)
+            candidate_pairs={(ident,exit_id) for ident in permitted_proxies
+                if ident in nodes and nodes[ident].ready and nodes[ident].state=='ready'
+                for exit_id in eligible_exits.intersection(nodes[ident].readyExits)}
+            transport_health = self.transport_health(records,pairs=candidate_pairs)
+            relay_health = self.relay_health(records,pairs=candidate_pairs)
             ready_pairs=set()
             for ident in permitted_proxies:
                 if ident not in nodes or not nodes[ident].ready or nodes[ident].state!='ready':continue
@@ -723,7 +726,7 @@ class InternetEgressService:
             if (not current_session or current_session['subject']!=subject or current_session['binding']!=binding.id
                     or current_session['exit_id']!=choice.exit_id or current_session['proxy_id']!=choice.proxy_id):
                 raise DomainError('unavailable','Route session changed during discovery')
-            current_relays=self.relay_health(records)
+            current_relays=self.relay_health(records,pairs={(choice.proxy_id,choice.exit_id)})
             expiry=min(expiry,self._path_deadline(records,config,revision,choice.proxy_id,choice.exit_id,binding,destination,relays=current_relays))
             if current_relays[choice.proxy_id,choice.exit_id].proxy_trust!=proxy_trust:
                 raise DomainError('unavailable','Proxy trust changed during discovery')

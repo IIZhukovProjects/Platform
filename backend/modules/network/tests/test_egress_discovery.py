@@ -69,8 +69,8 @@ def system(tmp_path):
     service = InternetEgressService(EgressRepository(store.engine), catalog, store, secret_service, workloads)
     # Policy/auth unit fixture: explicit substitutes for transport and HTTP
     # evidence. Dedicated readiness tests remove the appropriate substitutes.
-    def policy_transport_health(records):
-        return {(a['gatewayVpsId'],a['exitVpsId']):service.clock()+60 for a in records.allocations() if a['active']}
+    def policy_transport_health(records,*,pairs=None):
+        return {(a['gatewayVpsId'],a['exitVpsId']):service.clock()+60 for a in records.allocations() if a['active'] and (pairs is None or (a['gatewayVpsId'],a['exitVpsId']) in pairs)}
     service.transport_health=policy_transport_health
     # A valid public CA keeps API shape tests independent from relay provisioning.
     from platform_backend.modules.network.relay_readiness import RelayPath
@@ -81,8 +81,8 @@ def system(tmp_path):
         .serial_number(x509.random_serial_number()).not_valid_before(now-timedelta(minutes=1)).not_valid_after(now+timedelta(days=1))
         .add_extension(x509.BasicConstraints(ca=True,path_length=0),critical=True).sign(private,None))
     trust={'caCertificate':certificate.public_bytes(serialization.Encoding.PEM).decode(),'caFingerprint':certificate.fingerprint(hashes.SHA256()).hex()}
-    def policy_relay_health(records):
-        return {(a['gatewayVpsId'],a['exitVpsId']):RelayPath(service.clock()+60,trust) for a in records.allocations() if a['active']}
+    def policy_relay_health(records,*,pairs=None):
+        return {(a['gatewayVpsId'],a['exitVpsId']):RelayPath(service.clock()+60,trust) for a in records.allocations() if a['active'] and (pairs is None or (a['gatewayVpsId'],a['exitVpsId']) in pairs)}
     service.relay_health=policy_relay_health
     scope = {"projectId": "project", "applicationId": "app", "environmentId": "prod", "serviceId": "svc-ai"}
     config = {
@@ -761,10 +761,10 @@ def test_negative_discovery_does_not_read_native_proofs_without_observed_path(sy
 
 
 def test_observed_route_still_requires_native_transport_proof(system):
-    system.service.transport_health = lambda records: {}
+    system.service.transport_health = lambda records,**kw: {}
     assert_error('unavailable', lambda: resolve(system))
 
 
 def test_observed_route_still_requires_native_relay_proof(system):
-    system.service.relay_health = lambda records: {}
+    system.service.relay_health = lambda records,**kw: {}
     assert_error('unavailable', lambda: resolve(system))

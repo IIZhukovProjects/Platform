@@ -18,15 +18,19 @@ class RelayPath:
     proxy_trust:dict
 
 
-def ready_paths(service,records):
+def ready_paths(service,records,*,pairs=None):
     revision,raw=records.config()
     if not raw:return {}
     generation=raw['ownerGeneration'];c=records.connection
-    allocations=[a for a in records.allocations() if a['active']]
+    allocations=[a for a in records.allocations() if a['active']
+        and (pairs is None or (a['gatewayVpsId'],a['exitVpsId']) in pairs)]
+    if not allocations:return {}
+    components={digest([a['gatewayVpsId'],'proxy',None],sorted_keys=True)[:24] for a in allocations}
+    components.update(digest([a['exitVpsId'],'exit',a['id']],sorted_keys=True)[:24] for a in allocations)
     # Choose latest BEFORE checking ACK or operation. Never resurrect a previous
     # configured component after an unacknowledged positive or negative intent.
     floors=select(intents.c.component_id,func.max(intents.c.sequence).label('sequence')).where(
-        intents.c.generation==generation).group_by(intents.c.component_id).subquery()
+        intents.c.generation==generation,intents.c.component_id.in_(components)).group_by(intents.c.component_id).subquery()
     latest={r['component_id']:r for r in c.execute(select(intents).join(floors,
         (intents.c.component_id==floors.c.component_id)&(intents.c.sequence==floors.c.sequence)).where(
         intents.c.generation==generation)).mappings()}
