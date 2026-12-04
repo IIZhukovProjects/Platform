@@ -68,36 +68,46 @@ class AgentEndpointResolver:
         return self._route_meta.get((parsed.hostname,parsed.port or 80),{}).get("mode","ssh-tunnel")
 
     def resolve_control(self,url,key,parsed):
-        try:
-            plans=self.control_lookup.routes(url)
-            cached=self._route_meta.get(key,{})
-            plans=sorted(plans,key=lambda p:p.fingerprint!=cached.get("fingerprint"))
-            for plan in plans[:3]:
-                checkpoint()
-                tunnel=self._tunnels.get(key)
-                fresh=tunnel is None or not tunnel.active() or cached.get("fingerprint")!=plan.fingerprint
-                try:
-                    if fresh:
+        from .client import (agent_authority_failure_scope,is_agent_authority_failure,
+                             agent_execution_checkpoint)
+        original=self._tunnels.get(key)
+        original_meta=dict(self._route_meta.get(key,{}))
+        with agent_authority_failure_scope() as rejected:
+            try:
+                plans=self.control_lookup.routes(url)
+                cached=self._route_meta.get(key,{})
+                plans=sorted(plans,key=lambda p:p.fingerprint!=cached.get("fingerprint"))
+                for plan in plans[:3]:
+                    agent_execution_checkpoint()
+                    tunnel=self._tunnels.get(key)
+                    fresh=tunnel is None or not tunnel.active() or cached.get("fingerprint")!=plan.fingerprint
+                    try:
+                        if fresh:
+                            if tunnel:tunnel.close()
+                            self._tunnels.pop(key,None);self._route_meta.pop(key,None)
+                            tunnel=self._connect_tunnel(plan.credentials,plan.state_dir,plan.target)
+                            self._tunnels[key]=tunnel
+                        endpoint=urlunsplit(("http","127.0.0.1:"+str(tunnel.server.server_address[1]),parsed.path,"",""))
+                        if fresh or plan.valid_until<=time.time():plan.verify(endpoint)
+                        agent_execution_checkpoint()
+                        self._ensure_open()
+                        self._route_meta[key]={"fingerprint":plan.fingerprint,"mode":plan.mode}
+                        return endpoint
+                    except Exception as error:
+                        if is_agent_authority_failure(error,rejected):raise
                         if tunnel:tunnel.close()
                         self._tunnels.pop(key,None);self._route_meta.pop(key,None)
-                        tunnel=self._connect_tunnel(plan.credentials,plan.state_dir,plan.target)
-                        self._tunnels[key]=tunnel
-                    endpoint=urlunsplit(("http","127.0.0.1:"+str(tunnel.server.server_address[1]),parsed.path,"",""))
-                    if fresh or plan.valid_until<=time.time():plan.verify(endpoint)
-                    checkpoint()
-                    self._ensure_open()
-                    self._route_meta[key]={"fingerprint":plan.fingerprint,"mode":plan.mode}
-                    return endpoint
-                except Exception:
-                    if tunnel:tunnel.close()
-                    self._tunnels.pop(key,None);self._route_meta.pop(key,None)
-                    self._ensure_open()
-            raise AgentControlUnavailable("No verified assigned agent control gateway is reachable")
-        except BaseException:
-            tunnel=self._tunnels.pop(key,None)
-            if tunnel:tunnel.close()
-            self._route_meta.pop(key,None)
-            raise
+                        self._ensure_open()
+                raise AgentControlUnavailable("No verified assigned agent control gateway is reachable")
+            except BaseException as error:
+                caller_failure=is_agent_authority_failure(error,rejected)
+                preserve=(caller_failure and original is not None
+                    and self._tunnels.get(key) is original and original.active()
+                    and 'fingerprint' in original_meta and self._route_meta.get(key)==original_meta)
+                if not preserve:
+                    try:self._discard(key)
+                    except Exception as cleanup_error:raise error from cleanup_error
+                raise
 
     def resolve(self, url):
         checkpoint()

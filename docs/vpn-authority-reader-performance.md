@@ -217,3 +217,23 @@ PostgreSQL regressions cover the complete idle worker tick, exclusion during
 actual cleanup, repeated idle cleanup, and a concurrent extension of expiry
 between the preliminary query and the writer recheck.
 
+## Caller failure versus management-route failure
+
+Agent request authority failures are classified by the exact exception raised
+inside the current checkpoint/authority callback. Context-local capture is reset
+after each request and nested resolution; exception classes and exception objects
+are never permanently marked. A transport-shaped exception from an authority
+callback must not trigger network retries or alternate management gateways.
+
+A denied caller may retain the same active, previously verified physical SSH
+tunnel. This preserves neither permission nor an expired identity proof: the next
+caller still resolves current assignments/fingerprints, verifies expired identity
+evidence, and runs all existing before-I/O, post-response and ACK guards. New
+unverified tunnels are disposed on denial. Changed routes, actual identity or
+network failures, and revoked management assignments still invalidate the cache.
+
+Tests distinguish genuine route failures from caller failures even when both use
+the same exception class, verify payload suppression, fresh checks by the next
+caller, cancellation after identity verification, stale/new tunnel disposal, and
+context reset across nested scopes and threads.
+

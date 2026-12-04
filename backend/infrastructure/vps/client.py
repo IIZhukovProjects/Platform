@@ -41,9 +41,41 @@ def agent_authority_scope(check):
     finally:_authority.reset(token)
 
 
+_authority_failures=ContextVar("agent_authority_failure_scopes",default=())
+
+
+@contextmanager
+def agent_authority_failure_scope():
+    """Classify this caller's failures without marking shared exceptions/routes."""
+    failures=[]
+    token=_authority_failures.set((*_authority_failures.get(),failures))
+    try:yield failures
+    finally:_authority_failures.reset(token)
+
+
+def _record_authority_failure(error):
+    for failures in _authority_failures.get():failures.append(error)
+
+
+def is_agent_authority_failure(error,failures):
+    return any(prior is error for prior in failures)
+
+
+def agent_execution_checkpoint():
+    # Metadata checkpoints check only the execution lease, not full authority.
+    try:checkpoint()
+    except BaseException as error:
+        _record_authority_failure(error)
+        raise
+
+
 def before_agent_request():
-    checkpoint()
-    if check:=_authority.get():check()
+    try:
+        checkpoint()
+        if check:=_authority.get():check()
+    except BaseException as error:
+        _record_authority_failure(error)
+        raise
 
 
 class AgentHTTPError(RuntimeError):
@@ -60,44 +92,46 @@ class AgentClient:
         self.client = create_http_client(headers={"Authorization": "Bearer " + token})
 
     def request(self, method, path, data=None):
-        def send():
+        with agent_authority_failure_scope() as rejected:
+            def send():
+                try:
+                    if self.transport!="wireguard" or assigned_control_enabled(self.url):
+                        # Cached metadata lookup performs no remote I/O. The
+                        # resolver guards SSH creation at its actual boundary.
+                        self.endpoint=_resolve_endpoint(self.url)
+                        self.transport=agent_endpoint_mode(self.url)
+                    before_agent_request()
+                    return self.client.request(method, self.endpoint + path, json=data)
+                except (httpx.ConnectTimeout, httpx.ConnectError) as error:
+                    if is_agent_authority_failure(error,rejected) or not fallback_enabled(self.url) or self.transport != "wireguard":
+                        raise
+                    self.endpoint = _resolve_endpoint(self.url)
+                    self.transport = agent_endpoint_mode(self.url)
+                    before_agent_request()
+                    return self.client.request(method, self.endpoint + path, json=data)
+
             try:
-                if self.transport!="wireguard" or assigned_control_enabled(self.url):
-                    # Cached metadata lookup performs no remote I/O. The
-                    # resolver guards SSH creation at its actual boundary.
-                    self.endpoint=_resolve_endpoint(self.url)
+                response = send()
+            except (httpx.TransportError,) as error:
+                if is_agent_authority_failure(error,rejected):raise
+                if method.upper() not in ("GET", "HEAD"):
+                    raise
+                if self.transport != "wireguard":
+                    invalidate_agent_endpoint(self.url)
+                    self.endpoint = _resolve_endpoint(self.url)
                     self.transport=agent_endpoint_mode(self.url)
                 before_agent_request()
-                return self.client.request(method, self.endpoint + path, json=data)
-            except (httpx.ConnectTimeout, httpx.ConnectError):
-                if not fallback_enabled(self.url) or self.transport != "wireguard":
-                    raise
-                self.endpoint = _resolve_endpoint(self.url)
-                self.transport = agent_endpoint_mode(self.url)
-                before_agent_request()
-                return self.client.request(method, self.endpoint + path, json=data)
-
-        try:
-            response = send()
-        except (httpx.TransportError,):
-            if method.upper() not in ("GET", "HEAD"):
-                raise
-            if self.transport != "wireguard":
-                invalidate_agent_endpoint(self.url)
-                self.endpoint = _resolve_endpoint(self.url)
-                self.transport=agent_endpoint_mode(self.url)
+                response = self.client.request(method, self.endpoint + path, json=data)
             before_agent_request()
-            response = self.client.request(method, self.endpoint + path, json=data)
-        before_agent_request()
-        if response.status_code >= 400:
-            raise AgentHTTPError(response.status_code)
-        result = response.json()
-        if isinstance(result, dict):
-            result["_transport"] = {
-                "mode": self.transport,
-                "degraded": self.transport != "wireguard",
-            }
-        return result
+            if response.status_code >= 400:
+                raise AgentHTTPError(response.status_code)
+            result = response.json()
+            if isinstance(result, dict):
+                result["_transport"] = {
+                    "mode": self.transport,
+                    "degraded": self.transport != "wireguard",
+                }
+            return result
 
     def close(self):
         self.client.close()
