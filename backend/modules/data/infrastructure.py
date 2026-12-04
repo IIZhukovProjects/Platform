@@ -649,6 +649,8 @@ class InfrastructureService:
             return job
 
     def schedule(self):
+        if not self.repository.schedule_pending():
+            return
         with self.repository.transaction() as records:
             for policy in records.all("policies"):
                 if not policy.enabled or policy.nextRunAt > now():

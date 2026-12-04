@@ -172,6 +172,36 @@ class InfrastructureRepository:
         with self.catalog.transaction() as records:
             yield InfrastructureRecords(records)
 
+    def schedule_pending(self):
+        """Negative-only hint; close before the authoritative writer recheck.
+
+        An idle scheduler neither changes catalog availability nor issues work.
+        A concurrent new policy/observation can wait until the next tick. A
+        positive hint must still run the original complete locked scheduler.
+        """
+        stamp = now()
+        with self.engine.connect() as connection:
+            records = InfrastructureRecords(DataRecords(connection))
+            if any(policy.enabled and policy.nextRunAt <= stamp
+                   for policy in records.all("policies")):
+                return True
+            blocked = {job["clusterId"] for job in records.jobs(
+                statuses=("queued", "running", "outcome-unknown"))}
+            connected = None
+            for cluster in records.catalog.all("clusters"):
+                if (cluster.phase not in ("ready", "degraded", "registered")
+                        or cluster.id in blocked
+                        or cluster.lastObservedAt is not None
+                        and (stamp - cluster.lastObservedAt).total_seconds() < 30):
+                    continue
+                if cluster.management == "external":
+                    if connected is None:
+                        connected = {c.clusterId for c in records.catalog.all("connections")}
+                    if cluster.id not in connected:
+                        continue
+                return True
+        return False
+
     @contextmanager
     def _lease_transaction(self):
         """Commit queue bookkeeping only; keep cluster/catalog mutations fenced.

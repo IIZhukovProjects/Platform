@@ -167,3 +167,22 @@ connections, not autocommit or manually managed SQL transaction/savepoint comman
 Real PostgreSQL checks cover repeated acquisition, writer exclusion until
 completion, upgrades, savepoint rollback, lock timeout and pool recheckout.
 
+## Idle infrastructure scheduling
+
+Infrastructure worker ticks call `schedule()` before claiming queue work. The
+claim/heartbeat optimizations do not cover that call. `schedule_pending()` now
+performs a metadata-only negative preflight outside the catalog writer lock. It
+recognizes due enabled backup policies and eligible stale cluster observations,
+including active/unknown-operation barriers and external connection availability.
+
+A negative hint can defer concurrently appearing work until the next tick. A
+positive hint closes its read connection and runs the existing complete
+exclusive scheduler transaction unchanged. Backup policy advancement, cluster
+generation changes, idempotency and concurrent enqueue serialization remain on
+that authoritative path. No execution permission comes from the hint.
+
+PostgreSQL regressions cover idle cases under a shared catalog lock, real work
+blocked by that same lock, concurrent scheduling, and cluster/policy changes
+between the hint and the locked recheck. They also cover due policies on inactive
+clusters, which must still advance their schedule without issuing a backup.
+
