@@ -13,7 +13,7 @@ from sqlalchemy import (
     update,
     event,
 )
-from platform_backend.infrastructure.database import metadata, authority_read_scope, authority_advisory_lock
+from platform_backend.infrastructure.database import metadata, authority_read_scope, authority_advisory_lock, authority_transaction
 from sqlalchemy.sql import visitors
 from sqlalchemy.sql.elements import TextClause
 from platform_backend.common.errors import DomainError
@@ -121,6 +121,21 @@ class SecretRecords:
 class SecretRepository:
     def __init__(self, engine):
         self.engine = engine
+
+    @contextmanager
+    def read_transaction(self):
+        """Freeze public metadata with readers, without committing or auditing.
+
+        Secret/catalog writers still take the exclusive catalog barrier. This
+        scope never reveals a value or caches an authorization decision.
+        """
+        with authority_transaction(self.engine, read_authority=True) as connection:
+            if connection.dialect.name == "postgresql":
+                connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+            elif connection.dialect.name == "sqlite":
+                connection.exec_driver_sql("BEGIN")
+            authority_advisory_lock(connection, 721411)
+            yield SecretRecords(connection)
 
     @contextmanager
     def audited_read_transaction(self):

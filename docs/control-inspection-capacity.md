@@ -56,3 +56,13 @@ audit updates/deletes and raw or nested textual/DML statements; it cannot be
 used as a general writer. This avoids turning every key read into an exclusive
 catalog writer while keeping the key and final route-session transactions
 separate. Receipt lifetimes, revocation and route selection are unchanged.
+
+
+Public secret metadata lookup uses a separate shared catalog read transaction.
+Cluster health observation consults that lookup even when its decrypted admin
+credential is already cached, so treating it as an exclusive secret mutation
+queues unrelated network inspections. The lookup retains its existing permission
+projection and metadata-writer barrier, uses PostgreSQL READ ONLY, and rolls back
+without a secret audit or private value read. Archive/version/binding mutations
+and private audited reads keep their separate transaction contracts; no positive
+authorization is cached between calls.

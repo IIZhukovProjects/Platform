@@ -95,7 +95,7 @@ class SecretService:
             ]
 
     def get(self, principal, ident):
-        with self.repository.transaction() as records:
+        with self.repository.read_transaction() as records:
             secret = records.one(ident)
             self._authorize(principal, secret, "secret.read")
             return self._visible(principal, secret)

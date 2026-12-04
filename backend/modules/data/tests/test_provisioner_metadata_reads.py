@@ -126,3 +126,51 @@ def test_secret_and_native_reads_start_after_metadata_scope_closes(prepared, adm
     provisioner.health = SimpleNamespace(inspect=native, browser=SimpleNamespace(execute=native))
     assert provisioner.inspect_health(ctx)['healthy']
     assert phases == ['secret', 'native']
+
+
+
+def real_secret_cache(prepared,postgres_system):
+    from collections import OrderedDict
+    import threading
+    service,cluster,store,ctx,provisioner,connection=prepared
+    secrets=postgres_system.service.secrets
+    ident=postgres_system.config['proxies'][0]['signingSecretRef']
+    metadata=secrets.get(ADMIN_METADATA,ident)
+    provisioner.secrets=secrets;provisioner.cache=OrderedDict();provisioner.cache_lock=threading.RLock()
+    provisioner.secret=ClusterProvisioner.secret.__get__(provisioner,ClusterProvisioner)
+    connection=connection.model_copy(update={'credentialRef':ident})
+    cluster=cluster.model_copy(update={'adminConnectionId':connection.id})
+    with service.repository.transaction() as records:
+        records.catalog.save('connections',connection);records.catalog.save('clusters',cluster)
+    return provisioner,cluster,ident,metadata.currentVersion
+
+
+from platform_backend.modules.identity.permissions import Principal
+ADMIN_METADATA=Principal('metadata-test',True)
+
+
+def test_actual_cached_admin_credential_path_never_excludes_catalog_reader(prepared,postgres_system):
+    provisioner,cluster,ident,version=real_secret_cache(prepared,postgres_system)
+    provisioner.cache[(ident,version)]='cached-test-credential'
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with postgres_system.store.engine.connect() as blocker:
+            blocker.exec_driver_sql('SELECT pg_advisory_xact_lock_shared(721411)')
+            task=pool.submit(provisioner._administration,cluster)
+            try:
+                connection,value=task.result(2)
+                assert value=='cached-test-credential' and connection.credentialRef==ident
+            finally:blocker.rollback()
+
+
+def test_cold_admin_credential_still_requires_private_audit_writer(prepared,postgres_system):
+    provisioner,cluster,ident,version=real_secret_cache(prepared,postgres_system)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with postgres_system.store.engine.connect() as blocker:
+            blocker.exec_driver_sql('SELECT pg_advisory_xact_lock_shared(721411)')
+            task=pool.submit(provisioner._administration,cluster)
+            try:
+                with pytest.raises(TimeoutError):task.result(.2)
+            finally:blocker.rollback()
+        connection,value=task.result(3)
+        assert connection.credentialRef==ident and value==postgres_system.key
+        assert provisioner.cache[(ident,version)]==value
