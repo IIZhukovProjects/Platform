@@ -51,12 +51,13 @@ def dispatch_fixture(system,plane):
 
 @pytest.mark.parametrize('plane',['transport','relay'])
 @pytest.mark.parametrize('queued',[False,True])
-def test_inspection_keeps_full_pre_io_guard_and_one_atomic_ack_check(postgres_system,monkeypatch,plane,queued):
+def test_inspection_keeps_current_diagnostic_guard_and_one_atomic_ack_check(postgres_system,monkeypatch,plane,queued):
  system=postgres_system;service,w,accepted,job,Native,dispatch=dispatch_fixture(system,plane)
- calls=[];acks=[];outer=[];original=service.authorize_job;ack=service.acknowledge
+ calls=[];acks=[];outer=[];references=[];original=service.authorize_job;ack=service.acknowledge;project=service.inspection_reference
  def authorize(*a,**kw):calls.append(True);return original(*a,**kw)
+ def reference(*a,**kw):references.append(True);return project(*a,**kw)
  def acknowledge(*a,**kw):acks.append(True);return ack(*a,**kw)
- monkeypatch.setattr(service,'authorize_job',authorize);monkeypatch.setattr(service,'acknowledge',acknowledge)
+ monkeypatch.setattr(service,'authorize_job',authorize);monkeypatch.setattr(service,'acknowledge',acknowledge);monkeypatch.setattr(service,'inspection_reference',reference)
  native=Native(service);first=[]
  def factory(node):
   connection=native.factory(node);request=connection.request
@@ -69,7 +70,7 @@ def test_inspection_keeps_full_pre_io_guard_and_one_atomic_ack_check(postgres_sy
  with client.agent_authority_scope(lambda:outer.append(True)):
   dispatch(system.store,job,service=service,client_factory=factory,pause=lambda _:None)
  rpc=2 if queued else 1
- assert len(calls)==rpc # public preparation is not a full check; every actual I/O remains guarded
+ assert calls==[] and len(references)==1+rpc # preparation plus current diagnostic access at every actual I/O
  assert len(acks)==1 and len(outer)==2*rpc
 
 

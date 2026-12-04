@@ -20,7 +20,7 @@ from .transport_credentials import SYSTEM,canonical,deliveries as transport_inte
 from .transport_delivery import TransportDelivery,batches
 from .transport_controller import current_scope,validate_scope
 from .receipt_transaction import receipt_transaction
-from .inspection_reference import InspectionReference
+from .inspection_reference import InspectionReference,bound_target
 from . import inspection_window
 
 KIND='internet.relay.dispatch'
@@ -313,7 +313,7 @@ class RelayDelivery:
         with transaction(self.store,read_authority=True) as c:
             row,probe,operation=self.job_reference(c,job)
             if operation!='inspect':raise DomainError('forbidden','An inspection job reference is required')
-            self.target(c,row['node_id'])
+            bound_target(c,row['node_id'],json.loads(row['contexts'])['target'])
             return InspectionReference(public_plan(row).grant)
 
     def authorize(self,c,job,*,read_keys=False):

@@ -21,7 +21,7 @@ from platform_backend.modules.vps.state_repository import agents
 from platform_backend.modules.vps.control_routes import transaction
 from .transport_credentials import TransportCredentials,SYSTEM,canonical,deliveries as credential_intents
 from .receipt_transaction import receipt_transaction
-from .inspection_reference import InspectionReference
+from .inspection_reference import InspectionReference,bound_target
 from . import inspection_window
 
 KIND='internet.transport.dispatch'
@@ -192,12 +192,12 @@ class TransportDelivery:
         return body,row,dict(probe) if probe else None,operation
 
     def inspection_reference(self,job):
-        """Project a bound public grant; full live authority is required before I/O.
+        """Project current diagnostic access, never a traffic permission.
 
         Stored job/probe/controller/target provenance is checked here. Current
         pair, credential, latest-sequence and deadline checks are deliberately
         NOT represented by this type; authorize_job must repeat them at every
-        actual boundary and acknowledge must repeat them before publishing.
+        positive ACK; each actual I/O rechecks caller/probe/pinned target access.
         """
         state.authorize_queued_command(self.store,job)
         with transaction(self.store,read_authority=True) as connection:
@@ -207,6 +207,7 @@ class TransportDelivery:
             if (intent.get('operation','configure')!='configure'
                     or body['nodeId'] not in (intent['allocation']['gatewayVpsId'],intent['allocation']['exitVpsId'])):
                 raise DomainError('forbidden','Inspection reference differs from configured transport')
+            bound_target(connection,body['nodeId'],intent['context'][body['nodeId']])
             return InspectionReference({'nodeId':body['nodeId'],
                 **{k:intent[k] for k in ('generation','revision','sequence','issuedAt','expiresAt','allocation')}})
 

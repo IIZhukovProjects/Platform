@@ -65,3 +65,20 @@ All writers remain mutually exclusive and an older waiting writer prevents new
 inspections from starving it. The native027 instance/fence/root locks remain the
 final ordering boundary. On older native versions the same durable inspections
 may simply wait on the old serial executor; they acquire no new authority.
+
+
+## Diagnostic access versus positive traffic authority
+
+The later diagnostic-reference path separates these two authorizations. Only
+exact transport/relay inspect commands may use current caller/controller, stored
+job/probe and pinned-target access before each HTTP/SSH boundary. These bounded
+native measurements cannot issue or renew a traffic grant. Native metadata
+bookkeeping and deny-only recovery are allowed; this is not a claim that the
+handler performs zero filesystem writes.
+
+Complete live traffic-pair/secret/latest-plan authority is checked inside the
+atomic ACK before a positive readiness result can be committed. A credential
+archive/version change/rebinding before or during a diagnostic must leave its
+positive ACK empty. Permission/freshness deadlines, immutable measurement times,
+configure/withdraw guards and route-admission checks are unchanged. See
+`control-inspection-capacity.md` for the effect audit and boundary invariants.

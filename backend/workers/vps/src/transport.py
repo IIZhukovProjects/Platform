@@ -17,28 +17,32 @@ def dispatch_transport(store,job,*,service=None,client_factory=None,timeout=180,
     reference=None
     def authorize(*,read_keys=False):
         checkpoint()
-        authorized=service.authorize_job(job,read_keys=read_keys)
+        # Inspection can measure only its already installed native grant. Keep
+        # live caller/job/probe/target authority at each boundary; positive
+        # traffic readiness still requires complete live validation in ACK.
+        authorized=(service.inspection_reference(job) if reference is not None and not read_keys
+            else service.authorize_job(job,read_keys=read_keys))
         if reference is not None and not reference.matches(authorized):
             raise DomainError('conflict','Inspection command differs from current full authority')
         return authorized
     checkpoint()
     # This branch selects preparation only. A forged hint cannot authorize I/O:
     # the service binds it to the stored job, and every actual boundary performs
-    # complete current validation and compares the immutable public command.
+    # current diagnostic access validation and compares the immutable command.
     project=getattr(service,'inspection_reference',None)
     first=project(job) if project and json.loads(job['input']).get('probeId') is not None else authorize()
     if isinstance(first,InspectionReference):reference=first
     authority=first.authority
     identity='itrans_'+hashlib.sha256(job['id'].encode()).hexdigest()[:48]
     instance='internet-transport-'+hashlib.sha256(json.dumps([authority['nodeId'],authority['allocation']['id'],authority['generation']],separators=(',',':')).encode()).hexdigest()[:48]
-    # Stock construction is local only. Keep the same full guard active even
+    # Stock construction is local only. Keep the same diagnostic/access guard active even
     # if a connection factory/resolver performs guarded SSH work during setup.
     with agent_authority_scope(authorize,check_response=first.operation!='inspect'):
         client=client_factory(authority['nodeId']) if client_factory else state.agent_client(store,store.host(authority['nodeId']))
     def send(method,path,body=None):
         # Inspections expose no private result. The atomic ACK below repeats
-        # complete typed authority before publishing a positive receipt. Keep
-        # every pre-I/O check and every outer post-response access guard.
+        # complete traffic authority before publishing a positive receipt. Keep
+        # current diagnostic access at every I/O and every outer response guard.
         return checked_agent_request(client,authorize,method,path,body,
             check_response=first.operation!='inspect')
     try:

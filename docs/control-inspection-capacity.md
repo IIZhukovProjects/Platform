@@ -144,16 +144,28 @@ credentials, topology, latest sequence or permission deadlines are current. Its
 views are detached from one immutable JSON value; callers cannot mutate the
 command through a dictionary alias. Configure/withdraw keep full initial checks.
 
-Every HTTP/SSH boundary still calls the complete typed authorizer. The resulting
-operation, grant and public command must exactly match the prepared reference
-before the action can run. The guard is also active during connection construction
-for resolvers that perform guarded SSH setup. Every poll/fallback/nested I/O keeps
-its pre-I/O check, outer response access guards remain active, and publication
-still requires complete authority validation inside the atomic ACK. No permission
-is cached, deadline extended or health reconstructed by this optimization.
+Every HTTP/SSH boundary checks current diagnostic access: caller/controller,
+exact stored job/parent/probe, original probe deadline, confirmed pinned native
+target and the immutable command. This guard also applies to connection setup,
+polls, fallback and nested I/O. It grants no traffic permission. Complete live
+pair/topology/latest-plan/credential checks remain inside the atomic positive ACK;
+all ordinary configure/withdraw/private delivery checks remain unchanged. Outer
+response access guards and the execution lease remain active.
 
-Controlled immediate inspection requires two complete checks (actual RPC and ACK)
-instead of three (initial preparation, RPC and ACK). A queued reply followed by
-one poll requires three instead of four. These are check counts, not a production
-latency or availability result. Production acceptance still requires real HTTP,
-streaming, same-exit failover and the remaining end-to-end gates.
+The native effect audit matched eight modules on all three assigned nodes.
+Transport inspection requires its exact installed live grant; it can update
+bookkeeping and restore permanent denial if guard coverage is missing, never
+start/renew a channel. Relay inspection requires exact installed policy/layout,
+process and listener identity; it records only metrics-socket/process bookkeeping.
+Neither action opens traffic. An archived/rebound/replaced carrier key may leave
+such a diagnostic measurable, but the complete atomic ACK must reject positive
+readiness. Revoked caller/controller, changed target pin/identity/version or
+expired probe still prevents even the diagnostic RPC.
+
+A controlled immediate inspection now performs one complete traffic-authority
+check in ACK, plus current diagnostic-access checks at each actual boundary.
+The preceding implementation performed complete checks both before RPC and in
+ACK (and again for each poll). No positive authority is cached, original health
+measurement/deadline extended, or missing health reconstructed. Production
+acceptance still requires the unchanged fixed real HTTP windows, streaming,
+same-exit failover and the remaining end-to-end gates.

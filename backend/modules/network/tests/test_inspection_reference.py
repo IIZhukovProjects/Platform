@@ -39,10 +39,12 @@ def test_constructor_ssh_boundary_remains_fully_guarded(postgres_system,monkeypa
 
 @pytest.mark.parametrize('plane',['transport','relay'])
 def test_changed_public_reference_cannot_be_submitted(postgres_system,monkeypatch,plane):
- service,w,accepted,job,Native,dispatch=dispatch_fixture(postgres_system,plane);original=service.inspection_reference;native=Native(service);requests=[]
+ service,w,accepted,job,Native,dispatch=dispatch_fixture(postgres_system,plane);original=service.inspection_reference;native=Native(service);requests=[];altered=[]
  def changed(*a,**kw):
   from platform_backend.modules.network.inspection_reference import InspectionReference
-  grant=original(*a,**kw).authority;grant['sequence']+=1;return InspectionReference(grant)
+  value=original(*a,**kw)
+  if altered:return value
+  altered.append(True);grant=value.authority;grant['sequence']+=1;return InspectionReference(grant)
  monkeypatch.setattr(service,'inspection_reference',changed)
  def factory(node):
   connection=native.factory(node);request=connection.request
@@ -59,15 +61,16 @@ def test_reference_rejects_job_input_substitution(postgres_system,plane):
 
 
 @pytest.mark.parametrize('plane',['transport','relay'])
-def test_secret_writer_does_not_block_preparation_but_blocks_io_until_revocation_commits(postgres_system,plane):
+def test_secret_writer_allows_diagnostic_but_blocks_positive_ack_until_revocation_commits(postgres_system,plane):
  from concurrent.futures import ThreadPoolExecutor,TimeoutError
  from threading import Event
  from platform_backend.modules.network.transport_credentials import link_credentials
- service,w,accepted,job,Native,dispatch=dispatch_fixture(postgres_system,plane);native=Native(service);requests=[];constructed=Event()
+ service,w,accepted,job,Native,dispatch=dispatch_fixture(postgres_system,plane);native=Native(service);requests=[];constructed=Event();measured=Event()
  with postgres_system.store.engine.connect() as c:ident=c.scalar(select(link_credentials.c.carrier_id))
  def factory(node):
   connection=native.factory(node);request=connection.request
-  def send(*a,**kw):requests.append(True);return request(*a,**kw)
+  def send(*a,**kw):
+   requests.append(True);result=request(*a,**kw);measured.set();return result
   connection.request=send;constructed.set();return connection
  with ThreadPoolExecutor(max_workers=1) as pool:
   with service.secrets.repository.transaction() as records:
@@ -75,11 +78,11 @@ def test_secret_writer_does_not_block_preparation_but_blocks_io_until_revocation
    ref=pool.submit(service.inspection_reference,job).result(2)
    assert ref.operation=='inspect'
    future=pool.submit(dispatch,postgres_system.store,job,service=service,client_factory=factory)
-   assert constructed.wait(2)
+   assert constructed.wait(2) and measured.wait(2)
    with pytest.raises(TimeoutError):future.result(.2)
-   assert requests==[]
+   assert requests==[True]
   with pytest.raises(DomainError):future.result(5)
- assert requests==[]
+ assert requests==[True]
 
 
 @pytest.mark.parametrize('plane',['transport','relay'])
