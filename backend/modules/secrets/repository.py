@@ -11,8 +11,11 @@ from sqlalchemy import (
     select,
     insert,
     update,
+    event,
 )
-from platform_backend.infrastructure.database import metadata
+from platform_backend.infrastructure.database import metadata, authority_read_scope, authority_advisory_lock
+from sqlalchemy.sql import visitors
+from sqlalchemy.sql.elements import TextClause
 from platform_backend.common.errors import DomainError
 from .models import ManagedSecret, SecretVersion, SecretAudit
 
@@ -118,6 +121,36 @@ class SecretRecords:
 class SecretRepository:
     def __init__(self, engine):
         self.engine = engine
+
+    @contextmanager
+    def audited_read_transaction(self):
+        """Freeze metadata with readers and commit only appended secret audits.
+
+        This is a private read, not a pure authorization snapshot. Keep one
+        connection and the shared catalog barrier through audit commit; catalog
+        and credential writers still exclude it. Reject metadata DML, raw SQL
+        and audit updates/deletes even if a future caller uses this scope badly.
+        """
+        def audit_only(connection, cursor, statement, parameters, context, executemany):
+            compiled=getattr(context,'compiled',None)
+            clause=getattr(compiled,'statement',None)
+            allowed=clause is not None and (
+                getattr(clause,'is_select',False)
+                or getattr(clause,'is_insert',False) and getattr(clause,'table',None) is audit
+            )
+            if allowed and not any(
+                isinstance(node,TextClause)
+                or getattr(node,'is_dml',False) and not (node is clause and getattr(node,'table',None) is audit)
+                for node in visitors.iterate(clause)
+            ):return
+            raise ValueError('Audited secret read permits typed reads and audit inserts only')
+        with self.engine.begin() as connection:
+            if connection.dialect.name=='sqlite':connection.exec_driver_sql('BEGIN IMMEDIATE')
+            with authority_read_scope(connection,True):
+                authority_advisory_lock(connection,721411)
+                event.listen(connection,'before_cursor_execute',audit_only)
+                try:yield SecretRecords(connection)
+                finally:event.remove(connection,'before_cursor_execute',audit_only)
 
     @contextmanager
     def transaction(self, *, connection=None):

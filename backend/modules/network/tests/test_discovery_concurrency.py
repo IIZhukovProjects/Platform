@@ -69,15 +69,20 @@ def test_negative_publication_waits_for_final_signing_guard(postgres_system,monk
 def test_shared_authority_commits_only_session_writes_and_keeps_secret_audit_separate(postgres_system):
     from sqlalchemy import event
     from platform_backend.infrastructure.database import authority_is_read
-    system=postgres_system;shared_writes=[];private_writes=[]
+    system=postgres_system;shared_writes=[];private_writes=[];roots={}
     def before(c,statement,*args):
         if any(getattr(statement,k,False) for k in ('is_insert','is_update','is_delete')):
             (shared_writes if authority_is_read(c) else private_writes).append(statement.table.name)
+            roots.setdefault(c.get_transaction(),set()).add(statement.table.name)
     event.listen(system.store.engine,'before_execute',before)
     try:value=resolve(system,affinityKey='write-scope')
     finally:event.remove(system.store.engine,'before_execute',before)
-    assert shared_writes and set(shared_writes)=={'internet_route_sessions'}
-    assert private_writes and 'internet_route_sessions' not in private_writes
+    assert set(shared_writes)=={'internet_route_sessions','managed_secret_audit'}
+    assert not private_writes
+    # Both scopes share metadata locks, but the private audit still commits in
+    # its own transaction before the final route session is updated.
+    assert all(tables in ({'internet_route_sessions'},{'managed_secret_audit'}) for tables in roots.values())
+    assert len(roots)>=2
     with system.service.repository.transaction(read_authority=True) as records:
         assert records.session(value['routeSessionId']) is not None
 

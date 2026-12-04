@@ -47,3 +47,12 @@ They close before private credential reads or native health I/O. Subsequent
 effects must revalidate their own fenced write transaction; a read snapshot
 does not authorize a later effect. Observation publication, job completion and
 other mutations keep their existing exclusive catalog barrier.
+
+HTTP ticket signing uses a separate audit-only secret read transaction. It
+holds shared catalog authority, validates the protected key before and after
+decrypting, and commits the usual reveal audit before crypto validation. Secret
+metadata writers still exclude the read. The scope rejects metadata writes,
+audit updates/deletes and raw or nested textual/DML statements; it cannot be
+used as a general writer. This avoids turning every key read into an exclusive
+catalog writer while keeping the key and final route-session transactions
+separate. Receipt lifetimes, revocation and route selection are unchanged.

@@ -66,7 +66,7 @@ class InternetEgressService:
 
     def proxy_signing_key(self,proxy):
         from platform_backend.modules.secrets.protected_credentials import credential,PROXY_SIGNING
-        with self.secrets.repository.transaction() as records:
+        with self.secrets.repository.audited_read_transaction() as records:
             credential(records.connection,proxy.signingSecretRef,proxy.signingSecretVersion,PROXY_SIGNING)
             value=self.secrets.reveal(SYSTEM,proxy.signingSecretRef,proxy.signingSecretVersion,
                 connection=records.connection)['value']

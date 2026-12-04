@@ -53,7 +53,12 @@ def test_private_authorization_still_freezes_host_metadata(postgres_system,monke
         broker,a,w=relay_setup(s);value=broker.issue(w,'ru1','proxy',None,0,'private-host-freeze');job=s.store.get_job(value['operationId'])
     original=broker.authorize;entered=threading.Event();release=threading.Event()
     def held(*args,**kwargs):
-        result=original(*args,**kwargs);entered.set();assert release.wait(8);return result
+        result=original(*args,**kwargs)
+        # Relay configuration now has a public preflight before its private
+        # transaction. Exercise the private freeze, not the gap between phases.
+        if kwargs.get('read_keys'):
+            entered.set();assert release.wait(8)
+        return result
     monkeypatch.setattr(broker,'authorize',held)
     host=s.store.host('ru1');credentials=s.store.decrypt(host['credential']);credentials['password']='owned-test-rotation'
     change={'status':'detached'} if mutation=='status' else {'credential':s.store.encrypt(credentials)}
