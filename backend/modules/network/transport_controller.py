@@ -10,6 +10,7 @@ from .egress_contracts import InternetConfiguration
 from .egress_repository import Records,EgressRepository
 from .transport_credentials import SYSTEM
 from .transport_delivery import TransportDelivery
+from . import inspection_window
 
 PATH='/api/v1/network/internet/controller/transports'
 
@@ -82,7 +83,7 @@ class ControllerTransports:
                     'delivery':self.delivery.view(connection,row) if own else None})
             now=self.service.clock()
             return {'issuedAt':now,'validUntil':now+30,'revision':scope['revision'],
-                'generation':scope['generation'],'links':links}
+                'generation':scope['generation'],'links':links,'inspectionWindow':inspection_window.capability()}
 
     def issue(self,workload,link,incarnation,expected,idempotency,revision,generation,*,operation='configure',ttl=3600):
         from platform_backend.modules.vps.control_routes import transaction

@@ -30,10 +30,17 @@ def test_probe_creation_does_not_exclude_other_authority_readers(system, plane):
 def test_one_parent_serializes_idempotency_and_sequences(system, plane, same_key):
     _, _, _, _, submit, _ = configured(system, plane)
     before = job_count(system)
+    def attempt(i):
+        try:return submit('same' if same_key else 'distinct-'+str(i), True)
+        except DomainError as error:
+            assert error.code=='conflict' and str(error)=='Inspection window is full'
+            return None
     with ThreadPoolExecutor(max_workers=4) as pool:
-        results = list(pool.map(lambda i: submit('same' if same_key else 'distinct-'+str(i), True), range(4)))
+        outcomes = list(pool.map(attempt, range(4)))
+    results=[value for value in outcomes if value is not None]
+    assert len(results)==(4 if same_key else 2)
     ids = {value['probeId'] for value in results}
-    assert len(ids) == (1 if same_key else 4)
+    assert len(ids) == (1 if same_key else 2)
     from platform_backend.modules.network import transport_delivery, relay_delivery
     table=(transport_delivery if plane=='transport' else relay_delivery).probes
     with system.store.engine.connect() as c:

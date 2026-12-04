@@ -20,6 +20,7 @@ from .transport_credentials import SYSTEM,canonical,deliveries as transport_inte
 from .transport_delivery import TransportDelivery,batches
 from .transport_controller import current_scope,validate_scope
 from .receipt_transaction import receipt_transaction
+from . import inspection_window
 
 KIND='internet.relay.dispatch'
 HEALTH_SECONDS=30
@@ -298,9 +299,9 @@ class RelayDelivery:
         plan=self.validate_plan(c,row);operation=row['operation'];probe=None
         if body['probeId'] is not None:
             probe=c.execute(select(probes).where(probes.c.id==body['probeId'],probes.c.delivery_id==row['id']).with_for_update(read=authority_is_read(c))).mappings().first()
-            latest=c.scalar(select(probes.c.id).where(probes.c.delivery_id==row['id']).order_by(probes.c.sequence.desc()).limit(1))
-            if not probe or probe['id']!=latest or probe['job_id']!=job['id'] or row['operation']!='configure' or self.clock()>=probe['expires_at']:
+            if not probe or probe['job_id']!=job['id'] or row['operation']!='configure' or self.clock()>=probe['expires_at']:
                 raise DomainError('conflict','Relay probe expired or was superseded')
+            inspection_window.authorize(c,probes,probes.c.delivery_id,row['id'],probe['id'],self.clock())
             operation='inspect'
         elif row['job_id']!=job['id']:raise DomainError('forbidden','Relay job does not own delivery')
         command=None
@@ -338,6 +339,7 @@ class RelayDelivery:
             idem=digest([scope,ident,idempotency],sorted_keys=True)
             old=c.execute(select(probes).where(probes.c.idempotency==idem)).mappings().first()
             if not old:
+                inspection_window.admit(c,probes,probes.c.delivery_id,ident,self.clock())
                 sequence=c.scalar(select(probes.c.sequence).where(probes.c.delivery_id==ident).order_by(probes.c.sequence.desc()).limit(1)) or 0
                 now=float(self.clock());probe=dict(sequence=sequence+1,id=repository.identifier('rprobe'),delivery_id=ident,issued_at=now,
                     expires_at=min(now+PROBE_DEADLINE_SECONDS,public_plan(row).grant['expiresAt']),job_id='',ack='{}',idempotency=idem)
@@ -471,4 +473,4 @@ class RelayDelivery:
                     [component['dataLinkId']] if any(component['dataLinkId'] in ids for ids in available.values()) else [])
                 result.append({**component,'componentId':ident,'sequence':row['sequence'] if row else 0,'denied':denied,
                     'availableDataLinkIds':links,'delivery':self.view(c,row,link_context=link_context) if own else None})
-            return {'issuedAt':self.clock(),'validUntil':self.clock()+30,'revision':scope['revision'],'generation':scope['generation'],'components':result}
+            return {'issuedAt':self.clock(),'validUntil':self.clock()+30,'revision':scope['revision'],'generation':scope['generation'],'components':result,'inspectionWindow':inspection_window.capability()}

@@ -53,8 +53,8 @@ actual native measurements no older than 30 seconds. Queue delay cannot count
 as measurement age, and a delayed receipt never renews authority or freshness.
 
 Typed transport/relay inspect jobs may share a VPS with at most one other
-inspect job. Mutations, upgrades, commands and backups remain exclusive against
-all such jobs. New inspections wait behind an older eligible queued mutation,
+inspect job. Generic commands, upgrades and conflicting changes remain exclusive. Typed
+changes in an unrelated module can overlap under the same queue guards. New inspections wait behind an older eligible queued mutation,
 so health polling cannot starve configuration changes. Claims retain the same
 atomic queue lock, lease/fence and global network-mutation barrier.
 
@@ -88,8 +88,9 @@ public endpoints still require the existing pinned TLS and scoped admission.
 
 Typed transport/relay authorization checks use shared PostgreSQL advisory and
 `FOR SHARE` row locks while reading current authority without key delivery.
-Configuration changes, credential issuance, withdrawals and transactional ACKs
-keep the default exclusive locks. Shared readers therefore overlap, while a
+Configuration changes, credential issuance and withdrawals retain exclusive
+authority locks. Transactional ACKs share immutable authority and exclusively
+lock their own receipt row before committing. Shared readers therefore overlap, while a
 revocation must wait for their current snapshot and is checked again at the next
 network boundary. The connection-scoped read flag is restored on every exit.
 
@@ -110,3 +111,26 @@ leases. An older conflicting writer blocks later conflicting inspections; unrela
 module checks can continue. Generic commands, agent upgrades and same-module
 changes remain exclusive. Native instance/fence/root ownership checks remain the
 final guard for every operation. This only removes ordering-dependent queue stalls.
+
+
+Controller transport/relay inventories advertise
+`inspectionWindow={"protocol":"overlapping-inspections-v1","maxPending":2}`.
+One immutable parent may have at most two unfinished inspections. Parent-row
+serialization enforces that limit across concurrent creators; a third request
+receives409 before any job is enqueued. Retrying an existing idempotency key
+still returns its original receipt, including while the window is full. A
+complete paired/relay ACK frees its slot without waiting for job finalization.
+
+The immediately preceding inspection may finish only while its successor is
+live, incomplete and has no terminal failed/unknown endpoint. Once the successor
+completes, fails, expires or is cancelled, that predecessor cannot be authorized
+again. Two-generations-old work is always rejected. Every dispatch and final ACK
+still validates the exact stored job, current immutable parent, controller,
+credentials, native identity and original deadlines. Inspecting never issues a
+new connection grant, reveals private keys or extends30-second measurement age.
+
+Deploy supporting worker code before advertising this capability in the API,
+then update the single VPN controller. Older controllers remain serial; a new
+controller with an absent/unknown capability also remains serial. For rollback,
+restore the controller/API first and the worker last. No schema migration or
+change to existing WireGuard profiles is required by this inspection protocol.

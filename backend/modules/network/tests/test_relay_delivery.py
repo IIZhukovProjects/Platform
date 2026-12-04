@@ -162,11 +162,14 @@ def test_higher_sequence_and_withdrawal_fence_pending_and_confirmed_positive(sys
 def test_probe_supersession_wrong_receipt_and_revocation_during_ack_fail_closed(system):
     service,a,w=setup(system);value=service.issue(w,'ru1','proxy',None,0,'first');native=Native(service);run(system,service,value,native)
     one=service.probe(w,value['id'],'one');two=service.probe(w,value['id'],'two')
+    run(system,service,one,native,probe=True)
+    run(system,service,two,native,probe=True)
     with pytest.raises(DomainError):run(system,service,one,native,probe=True)
+    three=service.probe(w,value['id'],'three')
     def revoke(where):
         if where=='receipt':system.workloads.repository.revoke(w['id'])
-    with pytest.raises(DomainError):run(system,service,two,Native(service,after=revoke),probe=True)
-    with system.store.engine.connect() as c:assert c.scalar(select(probes.c.ack).where(probes.c.id==two['probe']['id']))=='{}'
+    with pytest.raises(DomainError):run(system,service,three,Native(service,after=revoke),probe=True)
+    with system.store.engine.connect() as c:assert c.scalar(select(probes.c.ack).where(probes.c.id==three['probe']['id']))=='{}'
 
 
 def test_component_cas_atomic_idempotency_and_wrong_workload(system,monkeypatch):

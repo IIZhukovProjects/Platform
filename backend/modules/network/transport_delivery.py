@@ -21,6 +21,7 @@ from platform_backend.modules.vps.state_repository import agents
 from platform_backend.modules.vps.control_routes import transaction
 from .transport_credentials import TransportCredentials,SYSTEM,canonical,deliveries as credential_intents
 from .receipt_transaction import receipt_transaction
+from . import inspection_window
 
 KIND='internet.transport.dispatch'
 NATIVE_FAILURE_CODE='INTERNET_TRANSPORT_NATIVE_FAILED'
@@ -183,8 +184,7 @@ class TransportDelivery:
             probe=connection.execute(select(probes).where(probes.c.id==body['probeId'],probes.c.batch_id==row['id']).with_for_update(read=authority_is_read(connection))).mappings().first()
             if (not probe or row['operation']!='configure' or self.clock()>=probe['expires_at']):
                 raise DomainError('conflict','Transport probe is expired or has another owner')
-            latest=connection.scalar(select(probes.c.id).where(probes.c.batch_id==row['id']).order_by(probes.c.sequence.desc()).limit(1))
-            if latest!=probe['id']:raise DomainError('conflict','Transport probe was superseded')
+            inspection_window.authorize(connection,probes,probes.c.batch_id,row['id'],probe['id'],self.clock())
             operations=json.loads(probe['operations']);operation='inspect'
         if {'nodeId':body['nodeId'],'operationId':job['id']} not in operations:
             raise DomainError('forbidden','Operation does not own this transport dispatch')
@@ -254,6 +254,7 @@ class TransportDelivery:
             intent=self.intent(connection,row)
             for node in (intent['exitVpsId'],intent['gatewayVpsId']):self.authority(connection,row,node)
             previous=connection.scalar(select(probes.c.sequence).where(probes.c.batch_id==batch).order_by(probes.c.sequence.desc()).limit(1)) or 0
+            inspection_window.admit(connection,probes,probes.c.batch_id,batch,self.clock())
             now=self.clock();ident=repository.identifier('tprobe')
             operations=self.enqueue(connection,actor,batch,'inspect',(intent['exitVpsId'],intent['gatewayVpsId']),ident,controller=controller)
             value=dict(id=ident,batch_id=batch,sequence=previous+1,issued_at=now,

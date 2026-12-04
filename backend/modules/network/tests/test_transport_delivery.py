@@ -136,8 +136,10 @@ def test_health_needs_both_current_receipts_and_cannot_be_extended_by_retry(syst
     # A fresh round has new immutable task IDs even with a fixed test clock.
     round2=service.probe(CONTROL,issued['id'],'probe-two');round3=service.probe(CONTROL,issued['id'],'probe-three')
     assert round2['probe']['id']!=round3['probe']['id']
-    with pytest.raises(DomainError,match='superseded'):service.authorize_job(jobs(system,round2,True)[0])
+    # The immediate predecessor can finish while its successor is pending.
+    assert service.authorize_job(jobs(system,round2,True)[0]).operation=='inspect'
     apply_all(system,service,round3,native,True);assert service.get(CONTROL,issued['id'])['healthyUntil']
+    with pytest.raises(DomainError,match='superseded'):service.authorize_job(jobs(system,round2,True)[0])
     renewed=service.issue(CONTROL,a['id'],1,1,'renewed')
     assert renewed['sequence']==2 and service.get(CONTROL,issued['id'])['healthyUntil'] is None
 
