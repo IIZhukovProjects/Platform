@@ -20,7 +20,8 @@ from platform_backend.modules.vps.state_repository import audit_events
 from platform_backend.modules.vps.repository import jobs
 
 from .egress_contracts import InternetConfiguration, NodeObservation, NodeApplyRequest, NodeApplyReceipt
-from .egress_routing import Exit, ExitState, Proxy, RoutePolicy, RouteSession, RouteUnavailable, select_route
+from .egress_routing import Exit, ExitState, Proxy, RoutePolicy, RouteSession, RouteUnavailable
+from .discovery_selection import verified_route
 from .egress_topology import compile_topology
 
 ISSUER = "platform-internet-egress"
@@ -663,39 +664,32 @@ class InternetEgressService:
             candidate_pairs={(ident,exit_id) for ident in permitted_proxies
                 if ident in nodes and nodes[ident].ready and nodes[ident].state=='ready'
                 for exit_id in eligible_exits.intersection(nodes[ident].readyExits)}
-            transport_health = self.transport_health(records,pairs=candidate_pairs)
-            relay_health = self.relay_health(records,pairs=candidate_pairs)
-            ready_pairs=set()
-            for ident in permitted_proxies:
-                if ident not in nodes or not nodes[ident].ready or nodes[ident].state!='ready':continue
-                for exit_id in eligible_exits.intersection(nodes[ident].readyExits):
-                    try:
-                        self._path_deadline(records,config,revision,ident,exit_id,binding,destination,
-                            health=transport_health,relays=relay_health)
-                        ready_pairs.add((ident,exit_id))
-                    except DomainError as error:
-                        if error.code!='unavailable':raise
-            proxies = tuple(Proxy(ident, frozenset(exit_id for candidate,exit_id in ready_pairs
-                                if candidate==ident), True, nodes[ident].score)
-                            for ident in permitted_proxies if ident in nodes and nodes[ident].ready
-                            and nodes[ident].state=='ready')
-            try:
-                choice = select_route(RoutePolicy(binding.id, frozenset(pool.exits), frozenset(permitted_proxies),
-                    binding.allowExitChangeOnPathLoss, binding.allowRotation), exits, proxies,
-                    now=now, session=session, exclude_proxy_id=request.excludeProxyId,
-                    force_rotate=request.forceRotate)
-            except RouteUnavailable:
-                # A client's failed-path hint is not a permanent blacklist. With
-                # one healthy permitted proxy, a new connection must be able to
-                # recover after a transient failure. Never relax pool/host ACLs.
-                if not request.excludeProxyId or not any(p.id == request.excludeProxyId for p in proxies):
-                    raise DomainError("unavailable", "No permitted internet route is available") from None
+            # Reported readiness only ranks candidates. Deep-check the policy's
+            # preferred path first; remove failed edges locally and keep the
+            # original sticky-exit/rotation/exclusion rules for the next choice.
+            transport_health={};relay_health={}
+            proxies=tuple(Proxy(ident,frozenset(exit_id for candidate,exit_id in candidate_pairs
+                if candidate==ident),True,nodes[ident].score) for ident in permitted_proxies
+                if ident in nodes and nodes[ident].ready and nodes[ident].state=='ready')
+            def verify_pair(proxy_id,exit_id):
+                pair=(proxy_id,exit_id)
+                transport_health.update(self.transport_health(records,pairs={pair}))
+                until=transport_health.get(pair)
+                if until is None or until<=self.clock():return False
+                relay_health.update(self.relay_health(records,pairs={pair}))
                 try:
-                    choice = select_route(RoutePolicy(binding.id, frozenset(pool.exits), frozenset(permitted_proxies),
-                        binding.allowExitChangeOnPathLoss, binding.allowRotation), exits, proxies,
-                        now=now, session=session, force_rotate=request.forceRotate)
-                except RouteUnavailable:
-                    raise DomainError("unavailable", "No permitted internet route is available") from None
+                    self._path_deadline(records,config,revision,proxy_id,exit_id,binding,destination,
+                        health=transport_health,relays=relay_health)
+                except DomainError as error:
+                    if error.code!='unavailable':raise
+                    return False
+                return True
+            try:
+                choice=verified_route(RoutePolicy(binding.id,frozenset(pool.exits),frozenset(permitted_proxies),
+                    binding.allowExitChangeOnPathLoss,binding.allowRotation),exits,proxies,verify_pair,
+                    now=now,session=session,exclude_proxy_id=request.excludeProxyId,force_rotate=request.forceRotate)
+            except RouteUnavailable:
+                raise DomainError('unavailable','No permitted internet route is available') from None
             ident = saved["id"] if saved else "route_" + uuid4().hex
             session_expiry = saved["valid_until"] if saved and saved["valid_until"] > now else now + binding.sessionSeconds
             proxy = next(proxy for proxy in config.proxies if proxy.vpsId == choice.proxy_id)

@@ -169,3 +169,35 @@ ACK (and again for each poll). No positive authority is cached, original health
 measurement/deadline extended, or missing health reconstructed. Production
 acceptance still requires the unchanged fixed real HTTP windows, streaming,
 same-exit failover and the remaining end-to-end gates.
+
+## Verify the chosen discovery candidate before loading other paths
+
+Discovery first ranks current reported candidates with the unchanged route
+policy. These hints grant no access. `verified_route` returns a choice only after
+complete transport/relay/current-authority and deadline validation succeeds for
+that pair. A failed edge is removed only from this request's candidate set and
+the same selector is called again. Sticky foreign exit, drain, explicit rotation,
+request-local failed-proxy hints and the existing sole-path recovery rule remain
+unchanged. No pool or source ACL is expanded, and no direct fallback is added.
+
+The initial authority scope no longer loads every healthy alternative when the
+preferred path is valid. The separate private signing-key audit and complete
+final selected-path revalidation remain unchanged. An expired or revoked route
+cannot become ready merely from its reported state.
+
+A controlled strict PostgreSQL fixture uses real stored configuration, PKI,
+transport/relay outboxes and exact native receipt doubles (not real Internet
+traffic). For two ready paths it measured 328 SQL calls before and 236 after;
+with an explicitly simulated 5ms delay per query, elapsed time fell from 2.72s to
+1.98s. A single ready path remains 236 queries. These are cost-model results, not
+production latency or stable traffic acceptance. Failed candidates may require
+additional checks; the optimization is not a promise of constant work for an
+entirely unhealthy pool.
+
+The optional `test_discovery_query_cost.py` writes bounded counts when both the
+existing dedicated PostgreSQL test URL and `PLATFORM_DISCOVERY_PROFILE_OUT` are
+provided. It never records credentials or SQL parameters. Separate regression
+tests compare lazy and exhaustive selection across 1536 edge/session/policy
+combinations, exercise a withdrawn preferred proxy with the same foreign exit,
+and ensure an unrelated healthy authority graph is not loaded. Production HTTP,
+streaming, failover and the remaining acceptance gates are still required.
