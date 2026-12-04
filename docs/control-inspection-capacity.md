@@ -105,3 +105,15 @@ network/catalog/host/agent/credential barriers, and is destroyed on return.
 Component ownership, controller scope and fresh health/origin receipts are not
 cached. The final discovery phase creates a new cache after the key-read gap.
 SQLite and writer-authority callers retain uncached validation.
+
+
+Immutable transport/relay inspections perform their full typed check before
+every actual RPC and revalidate it inside the atomic ACK before any positive
+receipt is stored. They defer only the redundant typed response hook to that
+ACK. Generic/outer access guards and execution-lease checkpoints still run
+after each response, including injected/overridden clients and control-route
+resolution. Configure/withdraw/private payloads retain the default typed check
+before and after I/O. Queued/running replies remain internal; the next poll is
+fully checked. Failed/unknown/malformed replies cannot publish positive health.
+The phase is passed per check invocation, so I/O initiated by an outer response
+guard still runs all pre-request checks. No grants or freshness windows change.

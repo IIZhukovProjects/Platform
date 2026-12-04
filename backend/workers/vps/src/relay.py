@@ -20,7 +20,11 @@ def dispatch_relay(store,job,*,service=None,client_factory=None,timeout=180,paus
     instance='internet-relay-'+hashlib.sha256(json.dumps([authority['nodeId'],authority['componentId'],authority['generation']],separators=(',',':')).encode()).hexdigest()[:48]
     client=client_factory(authority['nodeId']) if client_factory else state.agent_client(store,store.host(authority['nodeId']))
     def send(method,path,body=None):
-        return checked_agent_request(client,authorize,method,path,body)
+        # Inspections expose no private result. The atomic ACK below repeats
+        # complete typed authority before publishing a positive receipt. Keep
+        # every pre-I/O check and every outer post-response access guard.
+        return checked_agent_request(client,authorize,method,path,body,
+            check_response=first.operation!='inspect')
     try:
         if first.operation=='inspect':
             # Inspection is read-only and contains no secret material. The

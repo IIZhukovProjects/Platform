@@ -31,11 +31,11 @@ _authority=ContextVar("agent_request_authority",default=None)
 
 
 @contextmanager
-def agent_authority_scope(check):
+def agent_authority_scope(check, *, check_response=True):
     previous=_authority.get()
-    def combined():
-        if previous:previous()
-        check()
+    def combined(*,response=False):
+        if previous:previous(response=response)
+        if check_response or not response:check()
     token=_authority.set(combined)
     try:yield
     finally:_authority.reset(token)
@@ -69,13 +69,23 @@ def agent_execution_checkpoint():
         raise
 
 
-def before_agent_request():
+def _agent_request_check(*,response=False):
     try:
         checkpoint()
-        if check:=_authority.get():check()
+        if check:=_authority.get():check(response=response)
     except BaseException as error:
         _record_authority_failure(error)
         raise
+
+
+def before_agent_request():
+    _agent_request_check()
+
+
+def after_agent_response():
+    # Pass the phase only to this check invocation. An outer guard may itself
+    # perform I/O; that nested boundary must still run all pre-request checks.
+    _agent_request_check(response=True)
 
 
 class AgentHTTPError(RuntimeError):
@@ -122,7 +132,7 @@ class AgentClient:
                     self.transport=agent_endpoint_mode(self.url)
                 before_agent_request()
                 response = self.client.request(method, self.endpoint + path, json=data)
-            before_agent_request()
+            after_agent_response()
             if response.status_code >= 400:
                 raise AgentHTTPError(response.status_code)
             result = response.json()
@@ -142,15 +152,21 @@ class AgentClient:
 _BOUNDARY_GUARDED_REQUEST = AgentClient.request
 
 
-def checked_agent_request(client, check, method, path, body=None):
-    """One full scoped check per network boundary, including injected adapters."""
+def checked_agent_request(client, check, method, path, body=None, *, check_response=True):
+    """Guard real I/O and responses, including injected/overridden adapters.
+
+    Only immutable inspections finalized by a full atomic typed ACK may set
+    check_response=False for this one hook. Outer access guards and the lease
+    checkpoint always run after the response. Never use it for private payloads
+    or return a positive result without its complete ACK authorization.
+    """
     stock = getattr(client.request, "__func__", None) is _BOUNDARY_GUARDED_REQUEST
-    with agent_authority_scope(check):
+    with agent_authority_scope(check,check_response=check_response):
         if not stock:
             before_agent_request()
         result = client.request(method, path, body) if body is not None else client.request(method, path)
         if not stock:
-            before_agent_request()
+            after_agent_response()
         return result
 
 
