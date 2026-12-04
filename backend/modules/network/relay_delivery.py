@@ -312,7 +312,12 @@ class RelayDelivery:
         return AuthorizedRelay(operation,plan.grant,command),row,probe
     def authorize_job(self,job,*,read_keys=False):
         state.authorize_queued_command(self.store,job)
-        with transaction(self.store,read_authority=read_keys is False) as c:return self.authorize(c,job,read_keys=read_keys)[0]
+        # Inspection payloads contain only the existing grant; they never
+        # reveal or audit keys. The exact stored job/input and probe ownership
+        # are checked inside authorize before producing that payload. A forged
+        # probe reference therefore cannot turn configuration into a shared read.
+        inspection=json.loads(job['input']).get('probeId') is not None
+        with transaction(self.store,read_authority=read_keys is False or inspection) as c:return self.authorize(c,job,read_keys=read_keys)[0]
 
     def acknowledge(self,job,value):
         body=json.loads(job['input'])

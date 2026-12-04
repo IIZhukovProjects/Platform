@@ -115,6 +115,11 @@ final guard for every operation. This only removes ordering-dependent queue stal
 
 Controller transport/relay inventories advertise
 `inspectionWindow={"protocol":"overlapping-inspections-v1","maxPending":2}`.
+Inspection payload preparation also uses shared, rollback-only authorization even
+when a dispatcher asks to materialize a command: an inspection contains only its
+existing grant, never private key material. The stored job and exact probe
+reference are validated before returning the command. Configuration key delivery
+retains exclusive authorization and its committed audit record.
 One immutable parent may have at most two unfinished inspections. Parent-row
 serialization enforces that limit across concurrent creators; a third request
 receives409 before any job is enqueued. Retrying an existing idempotency key

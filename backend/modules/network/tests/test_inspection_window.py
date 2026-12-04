@@ -110,3 +110,42 @@ def test_successor_failure_commit_denies_predecessor_without_cross_job_locking(s
             writer.commit()
         finally:writer.rollback()
     with pytest.raises(DomainError):service.authorize_job(job)
+
+
+@pytest.mark.parametrize('plane',['transport','relay'])
+def test_inspection_payload_preparation_is_read_only_even_with_read_keys(system,plane):
+    from sqlalchemy import event
+    from platform_backend.infrastructure.database import authority_is_read
+    service,_,_,_,submit,_=configured(system,plane)
+    job=first_job(system,submit('read-only-payload',True));modes=[];writes=[]
+    def before(c,statement,*args):
+        if any(getattr(statement,flag,False) for flag in ('is_insert','is_update','is_delete')):writes.append(statement)
+        lock=getattr(statement,'_for_update_arg',None)
+        if lock is not None:modes.append((authority_is_read(c),lock.read))
+    event.listen(system.store.engine,'before_execute',before)
+    try:authorized=service.authorize_job(job,read_keys=True)
+    finally:event.remove(system.store.engine,'before_execute',before)
+    assert authorized.operation=='inspect' and authorized.command['operation']=='inspect'
+    assert not writes and modes and all(mode and shared for mode,shared in modes)
+
+
+@pytest.mark.parametrize('plane',['transport','relay'])
+def test_postgres_inspection_payload_preparation_overlaps_shared_authority(system,plane):
+    from concurrent.futures import ThreadPoolExecutor
+    from platform_backend.modules.vps.control_routes import transaction
+    if system.store.engine.dialect.name!='postgresql':pytest.skip('Real PostgreSQL locking required')
+    service,_,workload,_,submit,_=configured(system,plane)
+    job=first_job(system,submit('shared-payload',True))
+    with ThreadPoolExecutor(max_workers=1) as pool,transaction(system.store,read_authority=True):
+        assert pool.submit(service.authorize_job,job,read_keys=True).result(3).operation=='inspect'
+    system.workloads.repository.revoke(workload['id'])
+    with pytest.raises(DomainError):service.authorize_job(job,read_keys=True)
+
+
+@pytest.mark.parametrize('plane',['transport','relay'])
+def test_forged_inspection_reference_cannot_reveal_configuration_keys(system,plane):
+    import json
+    service,value,_,_,_,_=configured(system,plane)
+    job_id=value['operations'][0]['operationId'] if plane=='transport' else value['operationId']
+    forged=dict(system.store.get_job(job_id));body=json.loads(forged['input']);body['probeId']='forged-probe';forged['input']=json.dumps(body)
+    with pytest.raises(DomainError):service.authorize_job(forged,read_keys=True)

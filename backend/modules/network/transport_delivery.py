@@ -199,7 +199,12 @@ class TransportDelivery:
     def authorize_job(self,job,*,read_keys=False):
         # The shared guard is required even for direct worker invocation/tests.
         state.authorize_queued_command(self.store,job)
-        with transaction(self.store,read_authority=read_keys is False) as connection:
+        # Inspection payloads contain only the existing grant; they never
+        # reveal or audit keys. The exact stored job/input and probe ownership
+        # are checked inside authorize before producing that payload. A forged
+        # probe reference therefore cannot turn configuration into a shared read.
+        inspection=json.loads(job['input']).get('probeId') is not None
+        with transaction(self.store,read_authority=read_keys is False or inspection) as connection:
             return self.authorize(connection,job,read_keys=read_keys)[0]
 
     def acknowledge(self,job,receipt):
