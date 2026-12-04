@@ -95,3 +95,11 @@ Native agent observations can concurrently acquire the host's foreign-key
 formed a host→agent / agent→host-FK deadlock during private command delivery.
 The concurrency regression tests execute both sides on real PostgreSQL and also
 verify that host status and credential changes still wait for authorization.
+
+
+Typed network changes and unrelated immutable inspections use symmetric admission:
+either may arrive first. Each host still has at most one writer and two inspection
+leases. An older conflicting writer blocks later conflicting inspections; unrelated
+module checks can continue. Generic commands, agent upgrades and same-module
+changes remain exclusive. Native instance/fence/root ownership checks remain the
+final guard for every operation. This only removes ordering-dependent queue stalls.

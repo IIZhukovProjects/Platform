@@ -408,10 +408,18 @@ class Store:
                         waiting.c.status.in_(("queued", "running")), waiting.c.lease_until < now,
                         waiting.c.created_at <= jobs.c.created_at,
                         waiting.c.kind.not_in(("vps.observe", "internet.reconcile")),
-                        ~read_only_probe(waiting, self.engine.dialect.name)).correlate(jobs).exists()
+                        ~read_only_probe(waiting, self.engine.dialect.name),
+                        ~separate_network_change(jobs, waiting, self.engine.dialect.name)).correlate(jobs).exists()
+                    # Apply the same permitted overlap in both arrival orders.
+                    # A writer excludes every other writer and any conflicting
+                    # inspection. Unrelated typed inspection resources remain
+                    # available; generic and same-module changes stay exclusive.
+                    writer_blockers = select(busy.c.host_id).where(busy_active, or_(
+                        ~busy_probe,
+                        ~separate_network_change(busy, jobs, self.engine.dialect.name))).correlate(jobs)
                     query = query.where(or_(
                         and_(probe, jobs.c.host_id.not_in(mutations), jobs.c.host_id.not_in(full), ~older_mutation),
-                        and_(~probe, jobs.c.host_id.not_in(busy_hosts))))
+                        and_(~probe, jobs.c.host_id.not_in(writer_blockers))))
                 else:
                     query = query.where(jobs.c.host_id.not_in(busy_hosts))
                 backup_kinds = (
