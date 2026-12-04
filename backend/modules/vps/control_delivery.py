@@ -187,22 +187,32 @@ class ControlDelivery:
             except (KeyError,TypeError,ValueError):return False
         return True
 
+    def _renewal_candidates(self,connection):
+        active=[dict(row) for row in connection.execute(select(routes).where(routes.c.active==1)).mappings()]
+        pending=[]
+        for route in active:
+            row=latest(connection,route['id'])
+            if not row:continue
+            intent=json.loads(row['intent']);ttl=intent.get('leaseSeconds')
+            if (not intent.get('active') or not intent.get('autoRenew') or type(ttl) is not int or not 60<=ttl<=86400):continue
+            if intent['expiresAt']-self.clock()>max(30,ttl//3):continue
+            pending.append((intent['expiresAt'],route,row,intent,ttl))
+        return sorted(pending,key=lambda value:(value[0],value[1]['id']))
+
     def renew_due(self,*,limit=16):
-        # A durable topology assignment outlives the configuring admin's session.
-        # Maintenance retains shared agent guards and full live route authority;
-        # it cannot grant a new edge, rotate a key or resurrect an expired lease.
+        # Negative-only hint: close this plain read before entering the original
+        # writer path. It grants no permission, including for an expired lease.
         result={'issued':0,'blocked':0}
+        with self.store.engine.connect() as connection:
+            hint=self._renewal_candidates(connection)
+        if not hint or result['issued']>=limit:return result
+        if all(intent['expiresAt']<=self.clock() for _,_,_,intent,_ in hint):
+            return {'issued':0,'blocked':len(hint)}
+        # A possible live candidate still requires exclusion, a fresh candidate
+        # list, full authority and exact paired receipts before creating jobs.
         with transaction(self.store) as connection:
-            active=[dict(row) for row in connection.execute(select(routes).where(routes.c.active==1)).mappings()]
-            pending=[]
-            for route in active:
-                row=latest(connection,route['id'])
-                if not row:continue
-                intent=json.loads(row['intent']);ttl=intent.get('leaseSeconds')
-                if (not intent.get('active') or not intent.get('autoRenew') or type(ttl) is not int or not 60<=ttl<=86400):continue
-                if intent['expiresAt']-self.clock()>max(30,ttl//3):continue
-                pending.append((intent['expiresAt'],route,row,intent,ttl))
-            for _,route,row,intent,ttl in sorted(pending,key=lambda value:(value[0],value[1]['id'])):
+            pending=self._renewal_candidates(connection)
+            for _,route,row,intent,ttl in pending:
                 if result['issued']>=limit:break
                 try:
                     live(self.store,connection,route,intent,self.clock)

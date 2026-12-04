@@ -282,3 +282,16 @@ Configure, dispatch, fresh per-I/O checks and final ACKs keep uncached validatio
 PostgreSQL regressions verify one check for the shared pair, fresh checks on the
 next inventory and on each job authorization, plus serialized agent revocation,
 credential archival and replacement intent with visibility in the next request.
+
+## Idle management-channel renewal
+
+The management-channel maintenance tick now first reads due metadata without the
+network writer lock. An empty tick, disabled automatic renewal or a list containing
+only expired leases returns its negative result without taking that writer lock.
+The read connection closes before the original exclusive renewal path is entered.
+
+A possible live candidate is listed again under exclusion and still needs current
+route/agent/key authority and exact paired native receipts. Expired permission is
+never revived. PostgreSQL cases cover concurrent readers during idle/expired ticks,
+real renewal exclusion, revocation or expiry between hint and writer, two replicas
+creating only one renewal, and a one-connection pool.
