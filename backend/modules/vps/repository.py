@@ -105,11 +105,51 @@ def read_only_probe(table, dialect):
     ), False)
 
 
+def different_relay_component(reader, writer, dialect):
+    """Prove unrelated immutable relay resources from their registered outboxes.
+
+    This is queue admission only. Every I/O and ACK retains its complete scope
+    checks; native instance and owner locks still serialize actual mutations.
+    Matching controller/generation/revision keeps the shared native floor fixed.
+    """
+    from platform_backend.modules.network.relay_delivery import intents, probes
+    read_delivery=intents.alias('reading_relay')
+    write_delivery=intents.alias('changing_relay')
+    inspection=probes.alias('reading_relay_probe')
+    if dialect=='postgresql':
+        from sqlalchemy.dialects.postgresql import JSONB
+        value=cast(reader.c.input,JSONB)
+        delivery_id,probe_id=value['deliveryId'].astext,value['probeId'].astext
+        write_id=cast(writer.c.input,JSONB)['deliveryId'].astext
+        read_revision=cast(read_delivery.c.plan,JSONB)['grant']['revision'].astext
+        write_revision=cast(write_delivery.c.plan,JSONB)['grant']['revision'].astext
+    else:
+        delivery_id=func.json_extract(reader.c.input,'$.deliveryId')
+        probe_id=func.json_extract(reader.c.input,'$.probeId')
+        write_id=func.json_extract(writer.c.input,'$.deliveryId')
+        read_revision=func.json_extract(read_delivery.c.plan,'$.grant.revision')
+        write_revision=func.json_extract(write_delivery.c.plan,'$.grant.revision')
+    return select(read_delivery.c.id).select_from(read_delivery.join(inspection,
+        inspection.c.delivery_id==read_delivery.c.id).join(write_delivery,
+        write_delivery.c.id==write_id)).where(
+            read_delivery.c.id==delivery_id,inspection.c.id==probe_id,
+            inspection.c.job_id==reader.c.id,write_delivery.c.job_id==writer.c.id,
+            read_delivery.c.node_id==reader.c.host_id,write_delivery.c.node_id==writer.c.host_id,
+            reader.c.host_id==writer.c.host_id,
+            read_delivery.c.operation=='configure',write_delivery.c.operation=='configure',
+            read_delivery.c.component_id!=write_delivery.c.component_id,
+            read_delivery.c.generation==write_delivery.c.generation,
+            read_revision==write_revision,
+            read_delivery.c.controller==write_delivery.c.controller,
+        ).correlate(reader,writer).exists()
+
+
 def separate_network_change(reader, writer, dialect):
     """Only a typed, unrelated network writer may overlap immutable inspections.
 
-    Node install/upgrade, arbitrary commands and same-module changes stay
-    exclusive. Native instance/fence/root locks still order each real operation.
+    Node install/upgrade, arbitrary commands and same-resource changes stay
+    exclusive. Distinct relay components require registered matching-scope rows.
+    Native instance/fence/root locks still order each real operation.
     """
     if dialect == "postgresql":
         from sqlalchemy.dialects.postgresql import JSONB
@@ -131,7 +171,9 @@ def separate_network_change(reader, writer, dialect):
         requested_node == writer.c.host_id)
     return func.coalesce(or_(forward_change, wireguard_change,
         and_(reader.c.kind == "internet.transport.dispatch", relay_change),
-        and_(reader.c.kind == "internet.relay.dispatch", transport_change)), False)
+        and_(reader.c.kind == "internet.relay.dispatch", transport_change),
+        and_(reader.c.kind == "internet.relay.dispatch",relay_change,
+             different_relay_component(reader,writer,dialect))), False)
 
 
 class Store:
@@ -391,7 +433,7 @@ class Store:
                         jobs.c.created_at,jobs.c.id)
                     # Bounded immutable inspections may overlap a typed writer for
                     # another network module. Writers remain mutually exclusive;
-                    # generic operations and same-module changes exclude readers.
+                    # generic operations and conflicting component changes exclude readers.
                     # Native instance/fence/root locks remain authoritative.
                     busy = jobs.alias("busy_control")
                     busy_active = and_(busy.c.status == "running", busy.c.lease_until >= now,

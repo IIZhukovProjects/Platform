@@ -20,3 +20,11 @@ is measured during execution, but insufficient throughput leaves gaps between
 fresh proofs. Use bounded runtime trials with rollback; verify actual HTTP and
 native health continuously, not only successful queue completions. A higher
 bound can worsen database contention and is not by itself a health fix.
+
+A relay inspection can also overlap configuration of a different component on
+the same VPS. Admission proves both registered outbox/job relationships, distinct
+component IDs, the same controller, generation and revision, and configure-only
+operations. Missing or forged references, floor changes, same-component work and
+withdrawals retain exclusion. Native owner/instance locks still serialize actual
+critical sections; full authorization and receipt checks remain at every I/O.
+Only inspection versus configuration overlap changes; two writers never overlap.
