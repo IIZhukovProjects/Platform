@@ -577,9 +577,40 @@ class InternetEgressService:
         from .http_observation_lag import deadline
         return deadline(self,records,config,proxy,exit,binding,destination,until,relay.until)
 
+    @staticmethod
+    def _route_subject(current,binding,request):
+        affinity=hashlib.sha256((request.affinityKey or 'default').encode()).hexdigest()
+        subject=current['id']
+        if request.affinityKey is not None:
+            scope=[binding.projectId,binding.applicationId,binding.environmentId,binding.serviceId]
+            subject='service:'+hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+        return subject,affinity
+
+    def _discovery_session_scope(self,workload,request):
+        # Optimistic metadata only: no route, key, native permission or writes.
+        # Close this connection before waiting for the logical-session lock;
+        # all authority and ownership are checked again under that lock.
+        with self.repository.read_snapshot() as records:
+            current,_=self._workload(records,workload)
+            _,raw=records.config()
+            if not raw:raise DomainError('unavailable','Internet configuration is not installed')
+            config=InternetConfiguration.model_validate(raw)
+            binding=next((b for b in config.bindings if b.name==request.bindingId and b.matches_workload(current)),None)
+            if not binding or not binding.enabled:
+                raise DomainError('forbidden','Internet binding is not available to this workload')
+            subject,affinity=self._route_subject(current,binding,request)
+            if request.routeSessionId:
+                saved=records.session(request.routeSessionId)
+                if saved is None:raise DomainError('not_found','Route session not found')
+                if saved['subject']!=subject or saved['binding']!=binding.id:
+                    raise DomainError('forbidden','Route session belongs to another binding')
+                affinity=saved['affinity']
+            return subject,binding.id,affinity
+
     def resolve(self, workload, request):
-        now = self.clock()
-        with self.repository.transaction() as records:
+        session_scope=self._discovery_session_scope(workload,request)
+        with self.repository.discovery_transaction(session_scope=session_scope) as records:
+            now=self.clock()
             current, location = self._workload(records, workload)
             revision, raw = records.config()
             if not raw:
@@ -605,19 +636,16 @@ class InternetEgressService:
                           and (nodes[ident].targetFamilies is None or now-MAX_PUBLICATION_LAG<(nodes[ident].originValidUntil or 0))
                           and (destination.allowUnknownHealth or destination.id in nodes[ident].readyTargets
                               and (nodes[ident].targetFamilies is None or binding.ipFamily in nodes[ident].targetFamilies.get(destination.id,[]))))
-            affinity = hashlib.sha256((request.affinityKey or "default").encode()).hexdigest()
-            subject = current["id"]
-            if request.affinityKey is not None:
-                # Explicit groups belong to the service across replicas; the
-                # credential in the grant remains instance-scoped for revoke.
-                scope = [binding.projectId, binding.applicationId, binding.environmentId, binding.serviceId]
-                subject = "service:" + hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+            subject,affinity=self._route_subject(current,binding,request)
             saved = records.session(request.routeSessionId) if request.routeSessionId else records.affinity_session(
                 subject, binding.id, affinity, now)
             if request.routeSessionId and saved is None:
                 raise DomainError("not_found", "Route session not found")
             if saved and (saved["subject"] != subject or saved["binding"] != binding.id):
                 raise DomainError("forbidden", "Route session belongs to another binding")
+            actual_scope=(subject,binding.id,saved['affinity'] if request.routeSessionId else affinity)
+            if actual_scope!=session_scope:
+                raise DomainError('unavailable','Internet session scope changed during discovery')
             session = RouteSession(saved["id"], binding.id, saved["exit_id"], saved["proxy_id"],
                                    saved["valid_until"]) if saved else None
             # Missing/negative observations remain a cheap refusal. A recent
@@ -683,11 +711,16 @@ class InternetEgressService:
         # write lock while that transaction writes its audit event.
         key = self.proxy_signing_key(proxy)
         self.verification_key(key)
-        with self.repository.transaction() as records:
+        with self.repository.discovery_transaction(read_authority=True) as records:
             self._workload(records, workload, lock=True)
             current_revision, _ = records.config()
             if current_revision != revision or expiry <= self.clock():
                 raise DomainError("unavailable", "Internet permission changed during discovery")
+            self._catalog_scope(binding,records.connection)
+            current_session=records.session(ident,lock=True)
+            if (not current_session or current_session['subject']!=subject or current_session['binding']!=binding.id
+                    or current_session['exit_id']!=choice.exit_id or current_session['proxy_id']!=choice.proxy_id):
+                raise DomainError('unavailable','Route session changed during discovery')
             current_relays=self.relay_health(records)
             expiry=min(expiry,self._path_deadline(records,config,revision,choice.proxy_id,choice.exit_id,binding,destination,relays=current_relays))
             if current_relays[choice.proxy_id,choice.exit_id].proxy_trust!=proxy_trust:
@@ -697,7 +730,7 @@ class InternetEgressService:
             credential(records.connection,proxy.signingSecretRef,proxy.signingSecretVersion,PROXY_SIGNING)
             claims['admitUntil']=int(expiry)
             token = jwt.encode(claims, key, algorithm="EdDSA")
-        # Signing, protected-credential reads and commit can outlive the final
+        # Signing, protected-credential reads and transaction exit can outlive the final
         # in-transaction check. Never emit an already-expired admission token;
         # callers can retry the explicit503 before any origin request exists.
         if int(expiry)<=self.clock():

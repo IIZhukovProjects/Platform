@@ -1,10 +1,11 @@
 """Shared configuration, trusted locations and sticky sessions; no raw secrets."""
 import json
+import hashlib
 import ipaddress
 from uuid import uuid4
 from contextlib import contextmanager
 
-from sqlalchemy import Column, Float, Integer, String, Table, Text, UniqueConstraint, insert, select, update
+from sqlalchemy import Column, Float, Integer, String, Table, Text, UniqueConstraint, insert, select, update, text
 from platform_backend.infrastructure.database import metadata, authority_transaction, authority_advisory_lock, authority_read_scope
 from .egress_contracts import FIXED_TRANSPORT_PORTS
 
@@ -165,8 +166,10 @@ class Records:
         self.connection.execute(insert(locations).values(
             id=credential_id, instance_id=instance, host_id=host, release_id=release))
 
-    def session(self, ident):
-        row = self.connection.execute(select(sessions).where(sessions.c.id == ident)).mappings().first()
+    def session(self, ident, *, lock=False):
+        query=select(sessions).where(sessions.c.id == ident)
+        if lock:query=query.with_for_update(read=True)
+        row = self.connection.execute(query).mappings().first()
         return dict(row) if row else None
 
     def affinity_session(self, subject, binding, affinity, now):
@@ -175,6 +178,18 @@ class Records:
             sessions.c.affinity == affinity, sessions.c.valid_until > now
         ).order_by(sessions.c.id).limit(1)).mappings().first()
         return dict(row) if row else None
+
+    def lock_route_session(self, subject, binding, affinity):
+        """One logical affinity serializes creation and explicit-ID updates.
+
+        Use a reserved high-bit bigint namespace, separate from the small
+        authority keys. A rare digest collision only serializes two sessions.
+        SQLite already serializes writes with BEGIN IMMEDIATE.
+        """
+        if self.connection.dialect.name == 'postgresql':
+            value=json.dumps(['internet-route-session-v1',subject,binding,affinity],separators=(',',':'))
+            key=(1<<62)|(int.from_bytes(hashlib.sha256(value.encode()).digest()[:8],'big')&((1<<62)-1))
+            self.connection.execute(text('SELECT pg_advisory_xact_lock(:key)'),{'key':key})
 
     def save_session(self, value, new=False):
         stmt = insert(sessions) if new else update(sessions).where(sessions.c.id == value["id"])
@@ -206,6 +221,28 @@ class EgressRepository:
             if self.engine.dialect.name == "sqlite":
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
             yield Records(connection)
+
+    @contextmanager
+    def discovery_transaction(self, *, session_scope=None, read_authority=False):
+        """Commit session-only writes while sharing frozen routing authority.
+
+        Private key reveal/audit runs outside this scope. Match observation
+        publishers' NET -> SECRET -> OBS order; otherwise a queued secret
+        writer and an observation writer can invert shared lock acquisition.
+        The final signing-only phase uses rollback-only read_authority=True.
+        """
+        if not read_authority and session_scope is None:
+            raise ValueError('Session-writing discovery needs its logical scope')
+        with authority_transaction(self.engine,read_authority=read_authority) as connection:
+            if self.engine.dialect.name=='sqlite':connection.exec_driver_sql('BEGIN IMMEDIATE')
+            records=Records(connection)
+            # Queued clients must not freeze authority or negative reports while
+            # waiting for a hot affinity. Revalidate this optimistic scope after
+            # acquiring the actual authority snapshot in the service.
+            if session_scope is not None:records.lock_route_session(*session_scope)
+            with authority_read_scope(connection,True):
+                for key in (721430,721411,721471):authority_advisory_lock(connection,key)
+                yield records
 
     @contextmanager
     def observation_transaction(self):

@@ -157,3 +157,24 @@ only behind known active/succeeded jobs; needs-attention, missing or unknown
 outcomes cannot revive an earlier healthy result. Pool/host/controller/credential
 checks and explicitly negative reports remain mandatory. WG readiness, diagnostic
 observation output and their stored deadlines are unchanged by this HTTP policy.
+
+
+HTTP discovery first reads an optimistic session-lock scope without authority
+locks and closes that connection. It takes the logical session lock before
+freezing network, secret/catalog and observation authority with shared locks,
+in that order. Every scope/ownership/permission is rechecked under those locks;
+changed metadata is refused before any key read. Queued requests for a hot
+session therefore do not freeze negative reports or configuration changes. The first phase commits only its logical route
+session; creation and updates of the same (subject,binding,affinity) serialize
+under a reserved high-bit advisory key. Explicit session IDs use their saved
+affinity, with ownership checked before and after the lock. Other clients can
+resolve concurrently. SQLite retains BEGIN IMMEDIATE.
+
+The audited signing-key read remains outside both routing transactions. The
+second phase rechecks the workload and client catalog, locks/checks the saved
+session row, and rechecks current proofs, observations, protected credential
+and proxy trust under shared locks, then rolls back its read-only
+transaction. The response expiry guard still runs after signing and transaction
+exit. Configuration/credential mutations and negative observation publication
+wait until the corresponding frozen read ends. No secrets or authority records
+are written in the session scope, and the secret audit keeps its separate commit.

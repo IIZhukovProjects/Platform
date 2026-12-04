@@ -6,7 +6,7 @@ from platform_backend.modules.network import egress_service
 from .test_egress_discovery import system,resolve
 
 
-@pytest.mark.parametrize('delay_phase',['sign','commit'])
+@pytest.mark.parametrize('delay_phase',['sign','scope-exit'])
 def test_discovery_never_returns_a_descriptor_expired_during_final_work(system,monkeypatch,delay_phase):
     now=[system.service.clock()]
     system.service.clock=lambda:now[0]
@@ -18,13 +18,13 @@ def test_discovery_never_returns_a_descriptor_expired_during_final_work(system,m
         if delay_phase=='sign':now[0]+=120
         return token
     monkeypatch.setattr(egress_service.jwt,'encode',slow_encode)
-    transaction=system.service.repository.transaction
+    transaction=system.service.repository.discovery_transaction
     @contextmanager
-    def slow_commit():
-        with transaction() as records:
+    def slow_exit(**kwargs):
+        with transaction(**kwargs) as records:
             yield records
-        if delay_phase=='commit' and encoded:now[0]+=120
-    monkeypatch.setattr(system.service.repository,'transaction',slow_commit)
+        if delay_phase=='scope-exit' and encoded:now[0]+=120
+    monkeypatch.setattr(system.service.repository,'discovery_transaction',slow_exit)
     with pytest.raises(DomainError,match='expired during discovery') as error:
         resolve(system)
     assert error.value.code=='unavailable'
