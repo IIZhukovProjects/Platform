@@ -139,3 +139,21 @@ then update the single VPN controller. Older controllers remain serial; a new
 controller with an absent/unknown capability also remains serial. For rollback,
 restore the controller/API first and the worker last. No schema migration or
 change to existing WireGuard profiles is required by this inspection protocol.
+
+HTTP discovery tolerates at most30seconds of publication lag for a previously
+positive observation of the same revision/generation. It never rewrites the
+observation or increases a native proof's age limit. A missing/negative node,
+missing target/family, retired/down state or a different revision remains a
+refusal. Older/legacy observations without target-family evidence cannot use
+this bridge. Candidate paths must pass their exact paired transport and relay
+checks before selection, and the same gates are rechecked after the audited
+signing-key read. The final admission deadline is bounded by the current native
+transport, relay and TLS-origin deadlines and any still-live observation deadline.
+
+For modern target-family observations, discovery also checks the latest native
+origin evidence while the publication is fresh: a newer negative target/family
+result wins immediately. Transport health may retain a preceding bounded proof
+only behind known active/succeeded jobs; needs-attention, missing or unknown
+outcomes cannot revive an earlier healthy result. Pool/host/controller/credential
+checks and explicitly negative reports remain mandatory. WG readiness, diagnostic
+observation output and their stored deadlines are unchanged by this HTTP policy.

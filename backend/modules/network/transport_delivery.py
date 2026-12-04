@@ -299,7 +299,10 @@ class TransportDelivery:
             operations=json.loads(probe['operations'])
             states=connection.execute(select(repository.jobs.c.status).where(repository.jobs.c.id.in_(
                 [operation['operationId'] for operation in operations]))).scalars().all()
-            if any(status in ('failed','cancelled','outcome-unknown') for status in states):return None
+            # Only known active work may preserve the previous bounded proof.
+            # Missing jobs and terminal/unknown outcomes cannot attest liveness.
+            if (len(operations)!=2 or len(states)!=2
+                    or any(status not in inspection_window.ACTIVE|{'succeeded'} for status in states)):return None
             if len(json.loads(probe['acks']))==2:return self.healthy_until(connection,row,probe)
         return None
 

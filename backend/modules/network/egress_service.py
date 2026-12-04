@@ -569,14 +569,13 @@ class InternetEgressService:
         if (not proxy or not exit or not proxy.ready or not exit.ready or proxy.state!='ready'
                 or exit.state not in ('ready','draining') or exit_id not in proxy.readyExits
                 or binding.ipFamily not in exit.ipFamilies
-                or exit.targetFamilies is not None and not now<(exit.originValidUntil or 0)
                 or (not destination.allowUnknownHealth and (destination.id not in exit.readyTargets
                     or exit.targetFamilies is not None and binding.ipFamily not in exit.targetFamilies.get(destination.id,[])))
                 or any(node.revision!=revision or node.generation!=config.ownerGeneration
-                       or node.validUntil<=now for node in (proxy,exit))):
+                       for node in (proxy,exit))):
             raise DomainError('unavailable','Current route observations are required')
-        return min(until,relay.until,proxy.validUntil,exit.validUntil,
-            exit.originValidUntil if exit.targetFamilies is not None else float('inf'))
+        from .http_observation_lag import deadline
+        return deadline(self,records,config,proxy,exit,binding,destination,until,relay.until)
 
     def resolve(self, workload, request):
         now = self.clock()
@@ -596,13 +595,14 @@ class InternetEgressService:
             destination = next(d for d in config.destinations if d.id == binding.destinationProfileId)
             permitted_proxies = {proxy for source, proxy in compiled.client_proxy_access
                                  if source == location["host_id"]}
+            from .http_observation_lag import MAX_PUBLICATION_LAG
             nodes = {n["vpsId"]: NodeObservation.model_validate(n) for n in records.nodes()
                      if n["revision"] == revision and n["generation"] == config.ownerGeneration
-                     and n["validUntil"] > now}
+                     and n["validUntil"] > now-MAX_PUBLICATION_LAG}
             exits = tuple(Exit(ident, ExitState(nodes[ident].state), nodes[ident].score)
                           for ident in pool.exits if ident in nodes and nodes[ident].ready
                           and binding.ipFamily in nodes[ident].ipFamilies
-                          and (nodes[ident].targetFamilies is None or now<(nodes[ident].originValidUntil or 0))
+                          and (nodes[ident].targetFamilies is None or now-MAX_PUBLICATION_LAG<(nodes[ident].originValidUntil or 0))
                           and (destination.allowUnknownHealth or destination.id in nodes[ident].readyTargets
                               and (nodes[ident].targetFamilies is None or binding.ipFamily in nodes[ident].targetFamilies.get(destination.id,[]))))
             affinity = hashlib.sha256((request.affinityKey or "default").encode()).hexdigest()
@@ -620,9 +620,9 @@ class InternetEgressService:
                 raise DomainError("forbidden", "Route session belongs to another binding")
             session = RouteSession(saved["id"], binding.id, saved["exit_id"], saved["proxy_id"],
                                    saved["valid_until"]) if saved else None
-            # A missing observed path cannot be made eligible by native proofs.
-            # Keep workload/binding/session checks above this negative shortcut;
-            # grant issuance below still verifies every current transport/relay.
+            # Missing/negative observations remain a cheap refusal. A recent
+            # positive publication may be delayed; exact native pair and origin
+            # evidence below must validate any such candidate before selection.
             eligible_exits = {exit.id for exit in exits}
             if not eligible_exits or not any(
                 ident in nodes and nodes[ident].ready and nodes[ident].state == 'ready'
@@ -632,9 +632,18 @@ class InternetEgressService:
                 raise DomainError("unavailable", "No permitted internet route is available")
             transport_health = self.transport_health(records)
             relay_health = self.relay_health(records)
-            proxies = tuple(Proxy(ident, frozenset(exit_id for exit_id in nodes[ident].readyExits
-                                if transport_health.get((ident,exit_id),0)>now and (ident,exit_id) in relay_health
-                                and relay_health[ident,exit_id].until>now), True, nodes[ident].score)
+            ready_pairs=set()
+            for ident in permitted_proxies:
+                if ident not in nodes or not nodes[ident].ready or nodes[ident].state!='ready':continue
+                for exit_id in eligible_exits.intersection(nodes[ident].readyExits):
+                    try:
+                        self._path_deadline(records,config,revision,ident,exit_id,binding,destination,
+                            health=transport_health,relays=relay_health)
+                        ready_pairs.add((ident,exit_id))
+                    except DomainError as error:
+                        if error.code!='unavailable':raise
+            proxies = tuple(Proxy(ident, frozenset(exit_id for candidate,exit_id in ready_pairs
+                                if candidate==ident), True, nodes[ident].score)
                             for ident in permitted_proxies if ident in nodes and nodes[ident].ready
                             and nodes[ident].state=='ready')
             try:
