@@ -12,7 +12,7 @@ from platform_backend.modules.vps.control_routes import transaction
 from .egress_repository import Records
 from .egress_contracts import InternetConfiguration
 from .transport_controller import current_scope,validate_scope,controller_service
-from .relay_delivery import RelayDelivery,preserved
+from .relay_delivery import RelayDelivery,preserved,_ReadLinkContexts
 from .wg_forward_policy import validate_policy,project_forward,digest,authority
 from .receipt_transaction import receipt_transaction
 
@@ -143,13 +143,13 @@ class WGForwardDelivery:
         row=latest_policy(c,scope['generation'])
         if not row or row['id']!=ident or json.loads(row['controller'])!=scope:raise DomainError('conflict','Exact latest controller WG policy required')
         return row
-    def projection(self,c,view,policy,node,sequence,ttl):
+    def projection(self,c,view,policy,node,sequence,ttl,*,link_context=None):
         catalog,owners=policy_catalog(policy);guard_accounts(c,view,catalog,owners);selections=json.loads(policy['selections'])
         candidate=project_forward(view,catalog,selections,node,sequence,ttl=ttl,now=view['issuedAt']);contexts={};usable=set()
         for p in candidate['paths']:
             a=p['allocation']
             if a['id'] in usable:continue
-            try:context=self.meta.link_context(c,a['id'],a['incarnation'])
+            try:context=(link_context or self.meta.link_context)(c,a['id'],a['incarnation'])
             except DomainError:continue
             usable.add(a['id']);contexts[a['id']]=context
         allocations={(a['gatewayVpsId'],a['exitVpsId']):a for a in view['allocations'] if a['active']}
@@ -197,7 +197,7 @@ class WGForwardDelivery:
             grant={**json.loads(basis['command'])['grant'],'generation':generation,'revision':revision,'sequence':expected+1}
             return self.insert(c,scope,node,expected+1,'withdraw',None,{},dict(operation='withdraw',grant=grant),{},idem,hashed)
 
-    def validate(self,c,row):
+    def validate(self,c,row,*,link_context=None):
         command=json.loads(row['command']);scope=json.loads(row['controller']);validate_scope(self.store,c,scope,service=self.service)
         if self.latest(c,row['node_id'],row['generation'])['id']!=row['id']:raise DomainError('conflict','WG forward operation superseded')
         contexts=json.loads(row['contexts'])
@@ -205,7 +205,7 @@ class WGForwardDelivery:
         if row['operation']=='withdraw':return command
         if self.clock()>=command['grant']['expiresAt']:raise DomainError('conflict','WG forwarding permission expired')
         policy=self.require_policy(c,scope,row['policy_id']);view=self.meta.refreshed_view(c,json.loads(row['view']))
-        current,links=self.projection(c,view,policy,row['node_id'],row['sequence'],command['configuration']['ttlSeconds'])
+        current,links=self.projection(c,view,policy,row['node_id'],row['sequence'],command['configuration']['ttlSeconds'],link_context=link_context)
         if current['grant']!=command['grant'] or current['configuration']['selections']!=command['configuration']['selections'] or links!=contexts['links']:
             raise DomainError('conflict','WG forwarding authority changed')
         return command
@@ -231,12 +231,12 @@ class WGForwardDelivery:
             if previous and previous['receipt']!=value:raise DomainError('conflict','WG immutable ACK differs')
             c.execute(update(intents).where(intents.c.id==row['id']).values(ack=preserved(previous or dict(receipt=value,acknowledgedAt=self.clock()))))
             return {'receipt':value}
-    def view(self,c,row):
+    def view(self,c,row,*,link_context=None):
         command=json.loads(row['command']);grant=command['grant'];ack=json.loads(row['ack']);confirmed=False;current=False
         try:
             if ack:exact_receipt(command,ack['receipt']);confirmed=True
         except (DomainError,KeyError,TypeError,ValueError):pass
-        try:self.validate(c,row);current=True
+        try:self.validate(c,row,link_context=link_context);current=True
         except DomainError:pass
         return dict(id=row['id'],nodeId=row['node_id'],policyId=row['policy_id'],operation=row['operation'],generation=row['generation'],
             revision=grant['revision'],sequence=row['sequence'],catalogRevision=grant['catalogRevision'],catalogHash=grant['catalogHash'],
@@ -249,9 +249,13 @@ class WGForwardDelivery:
         with transaction(self.store,read_authority=True) as c:
             scope=self.scope(c,w);policy=latest_policy(c,scope['generation']);own_policy=policy and json.loads(policy['controller'])==scope
             desired=self.targets(c);nodes=set(desired)|set(c.execute(select(intents.c.node_id)).scalars());result=[]
+            # Reuse only public pair metadata whose existing network, secret
+            # and endpoint mutation barriers remain held by this exact read.
+            # Dispatch/configure/ACK use the default uncached authorization.
+            link_context=_ReadLinkContexts(self.meta,c) if c.dialect.name=='postgresql' else self.meta.link_context
             for node in sorted(nodes):
                 row=self.latest(c,node,scope['generation']);own=row and json.loads(row['controller'])==scope
                 denied=bool(row and row['operation']=='withdraw' and json.loads(row['command'])['grant']['revision']>=scope['revision'])
-                result.append(dict(nodeId=node,desired=node in desired,sequence=row['sequence'] if row else 0,denied=denied,delivery=self.view(c,row) if own else None))
+                result.append(dict(nodeId=node,desired=node in desired,sequence=row['sequence'] if row else 0,denied=denied,delivery=self.view(c,row,link_context=link_context) if own else None))
             return dict(issuedAt=self.clock(),validUntil=self.clock()+30,revision=scope['revision'],generation=scope['generation'],
                 policySequence=policy['sequence'] if policy else 0,policy=self.policy_view(policy) if own_policy else None,nodes=result)

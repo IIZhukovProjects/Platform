@@ -269,3 +269,16 @@ PostgreSQL regressions hold the catalog writer while reading expired/malformed
 measurements, and verify that fresh measurements still wait for that writer and
 observe credential revocation. A fresh forged receipt cannot become healthy, and
 expiry during the full check still invalidates health.
+
+## WG inventory pair reuse
+
+WG forwarding inventory now uses the same transaction-bound public pair context
+as relay inventory. A selected ingress/exit pair shared by multiple WG deliveries
+is validated once per inventory read while its existing network, credential and
+endpoint mutation barriers remain held. A new read validates it again. The cache
+retains the original transport deadline and never contains keys or health proof.
+
+Configure, dispatch, fresh per-I/O checks and final ACKs keep uncached validation.
+PostgreSQL regressions verify one check for the shared pair, fresh checks on the
+next inventory and on each job authorization, plus serialized agent revocation,
+credential archival and replacement intent with visibility in the next request.
