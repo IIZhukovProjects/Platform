@@ -254,3 +254,18 @@ fix all eight inspection cases failed: six waited behind an agent shared reader,
 and two recreated a deleted enrollment. All eight pass after the change. Additional
 full-registry configure cases cover all three delivery families, valid delivery,
 missing/revoked enrollment, and forged input. No missing enrollment is recreated.
+
+## Negative measurement-age preflight
+
+Transport inventory previously revalidated controller, endpoint identities and
+all credentials before rejecting an already expired native measurement. A shared
+catalog writer could therefore delay a known-negative health read. The new
+preflight rejects expired or malformed measurement ages before credential checks.
+It only returns no health; a fresh-looking age still requires the full original
+current authority and exact receipt validation. Expiry is checked again after
+those checks, and neither the measurement TTL nor in-flight-probe policy changes.
+
+PostgreSQL regressions hold the catalog writer while reading expired/malformed
+measurements, and verify that fresh measurements still wait for that writer and
+observe credential revocation. A fresh forged receipt cannot become healthy, and
+expiry during the full check still invalidates health.

@@ -275,6 +275,18 @@ class TransportDelivery:
         operations=json.loads(probe['operations']);acks=json.loads(probe['acks']);intent=self.intent(connection,row)
         if len(operations)!=2 or {o['nodeId'] for o in operations}!={intent['gatewayVpsId'],intent['exitVpsId']}:return None
         until=min(probe['expires_at'],intent['expiresAt'])
+        # Negative-only preflight: an expired/malformed measurement cannot
+        # become healthy after credential validation. Avoid queuing inventory
+        # behind global catalog writers for that known negative. Fresh-looking
+        # receipts still run the complete original authority and exact checks.
+        now=self.clock()
+        if now>=until:return None
+        for operation in operations:
+            saved=acks.get(operation['operationId'])
+            receipt=saved.get('receipt') if isinstance(saved,dict) else None
+            checked=receipt.get('checkedAt') if isinstance(receipt,dict) else None
+            if (type(checked) not in (int,float) or not math.isfinite(checked)
+                    or checked+HEALTH_SECONDS<=now):return None
         try:
             controller=self.batch_controller(connection,row)
             if controller is not None:self.check_controller(connection,controller)
