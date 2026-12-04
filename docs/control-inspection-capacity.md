@@ -28,3 +28,13 @@ operations. Missing or forged references, floor changes, same-component work and
 withdrawals retain exclusion. Native owner/instance locks still serialize actual
 critical sections; full authorization and receipt checks remain at every I/O.
 Only inspection versus configuration overlap changes; two writers never overlap.
+
+Worker payload preparation also distinguishes public exit configuration from
+private proxy TLS delivery. A fully authorized exit plan has no TLS credential
+and can be projected under shared authority without any secret read or audit
+write. Proxy configurations close that public snapshot and revalidate the exact
+stored job, controller and plan under exclusive authority before decrypting TLS;
+the private-read audit is committed. Never upgrade a held shared lock, trust an
+unvalidated role hint, or carry a public preflight result into the private phase.
+This changes metadata locking only, not native writer exclusion, permissions,
+receipt freshness, revocation, retries or fail-closed routing.

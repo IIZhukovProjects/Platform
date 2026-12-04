@@ -312,12 +312,19 @@ class RelayDelivery:
         return AuthorizedRelay(operation,plan.grant,command),row,probe
     def authorize_job(self,job,*,read_keys=False):
         state.authorize_queued_command(self.store,job)
-        # Inspection payloads contain only the existing grant; they never
-        # reveal or audit keys. The exact stored job/input and probe ownership
-        # are checked inside authorize before producing that payload. A forged
-        # probe reference therefore cannot turn configuration into a shared read.
-        inspection=json.loads(job['input']).get('probeId') is not None
-        with transaction(self.store,read_authority=read_keys is False or inspection) as c:return self.authorize(c,job,read_keys=read_keys)[0]
+        # Inspect/withdraw and exit configurations contain no private material.
+        # Select that path from the fully validated stored plan, never from an
+        # untrusted job hint. Keep its locks through public payload projection.
+        with transaction(self.store,read_authority=True) as c:
+            authorized,row,_=self.authorize(c,job,read_keys=False)
+            if not read_keys or authorized.operation!='configure':return authorized
+            plan=public_plan(row)
+            if plan.tls is None:
+                return AuthorizedRelay(authorized.operation,authorized.authority,plan.command())
+        # Proxy TLS reads must commit their secret audit. Revalidate everything
+        # after closing the public snapshot; never upgrade held shared locks or
+        # carry an old plan/authority across the transaction boundary.
+        with transaction(self.store) as c:return self.authorize(c,job,read_keys=True)[0]
 
     def acknowledge(self,job,value):
         body=json.loads(job['input'])
