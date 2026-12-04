@@ -321,3 +321,25 @@ catalog mutations still require exclusive authority and wait for this read.
 Job claims, checkpoints, mutations, observation updates, completion and their
 existing fences retain their original transaction paths. This change only
 removes an unnecessary exclusive waiter from the preliminary permission check.
+
+## Per-node WireGuard outbox appends
+
+Creating a WG forwarding intent appends immutable outbox, queue and audit rows;
+it does not change the checked network or secret catalog. It now freezes those
+catalogs with shared authority and allocates the next intent sequence under an
+exclusive lock for that node. Different nodes can progress together. Validation
+holds the corresponding shared node lock before checking the latest intent, so
+a newer intent for the same node cannot appear during a completed validation.
+
+Lock order is network, catalog, then node. Node keys use a distinct bigint
+namespace below route-session keys. The explicit append transaction commits its
+rows; the ordinary pure authority reader intentionally rolls back and must not
+be used for these writes. Policy changes, withdrawals and configuration mutations
+retain their exclusive network barriers. All account, controller, link, secret,
+freshness and native receipt checks remain in place.
+
+Deploy updated validators in the control worker before enabling shared appends
+in the API. Confirm the worker deployment before updating the API, preventing a
+worker rollback timer from restoring an older validator under the new writer.
+Rollback in reverse order: API writer first, then worker validators. Fresh
+installations use one source revision across both roles.

@@ -1,10 +1,12 @@
 """Instance-owned WG catalog/selection policy and reference-only native outbox."""
 from copy import deepcopy
+from contextlib import contextmanager
 from dataclasses import dataclass,field
 import json
+import hashlib
 from sqlalchemy import Table,Column,String,Integer,BigInteger,Text,Float,UniqueConstraint,select,insert,update
 from platform_backend.common.errors import DomainError
-from platform_backend.infrastructure.database import metadata,authority_is_read
+from platform_backend.infrastructure.database import metadata,authority_is_read,authority_read_scope,authority_advisory_lock
 from platform_backend.infrastructure.execution import checkpoint
 from platform_backend.modules.vps import repository,service as state
 from platform_backend.modules.vps.state_repository import audit_events
@@ -58,6 +60,32 @@ def guard_node_policy(service,c,workload,request):
         raise DomainError('conflict','WG node owner mapping differs from current device policy')
     if request.catalog.model_dump(mode='json')!=catalog or request.selections!=json.loads(row['selections']).get(request.nodeId,{}):
         raise DomainError('conflict','WG peer request no longer matches current device policy')
+
+
+def node_intent_lock(connection,node,*,exclusive=False):
+    """Freeze one node's latest WG intent; network/catalog changes stay fenced.
+
+    Catalog authority always precedes the node lock, including on readers. This
+    avoids a node reader waiting behind a queued catalog writer while the node
+    writer holds shared catalog authority. Namespace is below route-session keys.
+    """
+    authority_advisory_lock(connection,721411)
+    value=json.dumps(['internet-wg-forward-node-v1',node],separators=(',',':'))
+    key=(1<<61)|(int.from_bytes(hashlib.sha256(value.encode()).digest()[:8],'big')&((1<<61)-1))
+    with authority_read_scope(connection,not exclusive):
+        authority_advisory_lock(connection,key)
+
+
+@contextmanager
+def append_transaction(store,node):
+    """Commit only WG outbox/queue/audit rows under frozen shared authority."""
+    with store.engine.begin() as connection:
+        with authority_read_scope(connection,True):
+            if connection.dialect.name=='sqlite':
+                connection.exec_driver_sql('BEGIN IMMEDIATE')
+            authority_advisory_lock(connection,721430)
+            node_intent_lock(connection,node,exclusive=True)
+            yield connection
 
 
 def service_for_store(store):return WGForwardDelivery(controller_service(store))
@@ -161,7 +189,9 @@ class WGForwardDelivery:
     def issue(self,w,node,policy_id,expected,key,revision,generation,*,ttl=300):
         if type(ttl) is not int or not 30<=ttl<=900:raise DomainError('invalid_input','Bounded WG forwarding TTL required')
         view=self.service.controller_configuration(w,verification_proxy_ids=[])
-        with transaction(self.store) as c:
+        # Only immutable outbox/audit/queue rows are appended here. Serialize
+        # sequence allocation per node while freezing network/catalog metadata.
+        with append_transaction(self.store,node) as c:
             scope=self.scope(c,w);self.coordinates(scope,revision,generation)
             policy=self.require_policy(c,scope,policy_id)
             catalog,owners=policy_catalog(policy);guard_accounts(c,self.meta.refreshed_view(c,view),catalog,owners)
@@ -198,6 +228,7 @@ class WGForwardDelivery:
             return self.insert(c,scope,node,expected+1,'withdraw',None,{},dict(operation='withdraw',grant=grant),{},idem,hashed)
 
     def validate(self,c,row,*,link_context=None):
+        node_intent_lock(c,row['node_id'])
         command=json.loads(row['command']);scope=json.loads(row['controller']);validate_scope(self.store,c,scope,service=self.service)
         if self.latest(c,row['node_id'],row['generation'])['id']!=row['id']:raise DomainError('conflict','WG forward operation superseded')
         contexts=json.loads(row['contexts'])
