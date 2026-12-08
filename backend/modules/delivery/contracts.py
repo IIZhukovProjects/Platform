@@ -156,6 +156,32 @@ class Gateway(Model):
     port: Port
 
 
+class ObservedPort(Model):
+    containerPort: Port
+    port: int = Field(ge=1024, le=65535)
+
+    @model_validator(mode="after")
+    def application_port(self):
+        if self.port in {1111, 18880}:
+            raise ValueError("Reserved infrastructure port")
+        return self
+
+
+class RuntimeObservation(Model):
+    id: str
+    containerId: str | None = None
+    running: bool
+    ip: str | None = None
+    portConflict: bool = False
+    ports: list[ObservedPort] = Field(max_length=16)
+
+    def publication(self, target):
+        ports = [p.port for p in self.ports if p.containerPort == target]
+        if not self.running or len(ports) != 1:
+            raise ValueError("Workload has no unique running publication")
+        return self.ip, ports[0]
+
+
 class ActiveEnvironment(Model):
     releaseId: str
     deploymentId: str

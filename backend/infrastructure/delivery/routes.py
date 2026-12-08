@@ -147,6 +147,24 @@ class Routes:
             pool, self.replica_spec(pool.spec, env, endpoints), check
         )
 
+    def reconcile_public(self, env, endpoints, check, *, apply=True):
+        endpoints = {endpoint.id: endpoint for endpoint in endpoints}
+        changed = False
+        for pool in self.traffic.repository.all():
+            spec = pool.spec.model_copy(deep=True)
+            for backend in spec.backends:
+                if backend.environmentId != env.id or not backend.id.startswith("delivery_"):
+                    continue
+                for replica in backend.replicas:
+                    endpoint = endpoints.get(replica.id)
+                    if endpoint and endpoint.serviceId == backend.serviceId and endpoint.vpsId == replica.vpsId:
+                        replica.port = endpoint.port
+            if spec != pool.spec:
+                changed = True
+                if apply:
+                    self.apply_public(pool, spec, check)
+        return changed
+
     @staticmethod
     def replica_spec(spec, env, endpoints):
         by_service = {}

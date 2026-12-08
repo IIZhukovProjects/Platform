@@ -71,4 +71,8 @@ def create_router(service):
     ):
         return service.confirm(actor, application, environment, body.planId, key)
 
+    @router.post("/environments/{environment}/reconciliation", status_code=202)
+    def reconcile(application: str, environment: str, actor: Actor, key: Key):
+        return service.reconcile(actor, application, environment, key)
+
     return router

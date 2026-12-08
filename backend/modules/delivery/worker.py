@@ -100,7 +100,8 @@ class OperationContext:
 
 
 class DeliveryWorker:
-    def __init__(self, service, identity, runner, rollout):
+    def __init__(self, service, identity, runner, rollout, reconciler=None):
+        self.reconciler = reconciler
         self.service, self.identity, self.runner, self.rollout = (
             service,
             identity,
@@ -116,6 +117,8 @@ class DeliveryWorker:
             kinds.add("build")
         if self.rollout is not None:
             kinds.update(("deploy", "rollback", "recover"))
+        if self.reconciler is not None:
+            kinds.add("reconcile")
         operation = repository.claim(self.owner, kinds)
         if not operation:
             return False
@@ -153,6 +156,8 @@ class DeliveryWorker:
                     result = self.build(context)
                 elif operation["kind"] == "recover":
                     result = self.rollout.recover(actor, context)
+                elif operation["kind"] == "reconcile":
+                    result = self.reconciler.execute(actor, context)
                 else:
                     result = self.rollout.execute(actor, context)
                 context.finish("succeeded", result=result)

@@ -38,7 +38,7 @@ class DataTask(BaseModel):
     instanceId: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,90}$")
     fence: int = Field(ge=1)
     action: str = Field(
-        pattern=r"^(apply|inspect|stop|start|garage|snapshot|restore|remove-snapshot|postgres-sanitize|destroy|snapshot-journal|restore-journal|snapshot-history|restore-history|public-proxy|public-certificate|delivery-start|delivery-stop|delivery-restore|delivery-command|delivery-gateway|internet-wg|internet-control|internet-transport|internet-relay|internet-wg-forward|internet-wg-sessions)$"
+        pattern=r"^(apply|inspect|stop|start|garage|snapshot|restore|remove-snapshot|postgres-sanitize|destroy|snapshot-journal|restore-journal|snapshot-history|restore-history|public-proxy|public-certificate|delivery-start|delivery-stop|delivery-restore|delivery-command|delivery-gateway|delivery-repair|internet-wg|internet-control|internet-transport|internet-relay|internet-wg-forward|internet-wg-sessions)$"
     )
     payload: SecretStr
 
@@ -690,6 +690,7 @@ def install_data_routes(app, auth, settings):
                 "public-proxy-v1",
                 "public-proxy-page-v1",
                 "delivery-v1",
+                "delivery-port-reconciliation-v1",
                 "delivery-rolling-v1",
                 "data-task-wait-v1",
                 "bundles",
@@ -736,6 +737,8 @@ def install_data_routes(app, auth, settings):
         return FileResponse(path, media_type="application/octet-stream")
 
     app.include_router(router)
+    from .deployment import install_observation_routes
+    install_observation_routes(app, auth, runtime)
     from .backup_storage import install_backup_routes
 
     app.state.backup_storage = install_backup_routes(app, auth, runtime)

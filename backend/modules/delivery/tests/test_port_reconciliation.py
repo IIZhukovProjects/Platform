@@ -1,0 +1,228 @@
+"""Port drift is repaired through normal leased, authorized delivery operations."""
+from types import SimpleNamespace
+
+import pytest
+
+from platform_backend.modules.delivery.contracts import ActiveEnvironment, Endpoint, Gateway, RuntimeObservation
+from platform_backend.modules.delivery.reconciliation import PortReconciler
+from platform_backend.modules.delivery.repository import jobs
+from platform_backend.modules.delivery.worker import DeliveryWorker
+from platform_backend.modules.identity.permissions import Principal
+from .test_delivery import api, manifest
+
+IDENTITY = 'di_' + 'a' * 32
+GATEWAY = 'delivery_' + 'b' * 32
+
+
+class Agents:
+    def __init__(self):
+        self.ports = {IDENTITY: 33001, GATEWAY: 33002}
+        self.conflict = False
+        self.fail_ready = False
+        self.repairs = []
+
+    def observe(self, host, ids):
+        return {ident: RuntimeObservation(id=ident, containerId='c' * 64,
+                running=not (self.conflict and ident == IDENTITY),
+                portConflict=self.conflict and ident == IDENTITY, ip='10.77.0.4',
+                ports=[{'containerPort': 8080, 'port': self.ports[ident]}]) for ident in ids}
+
+    def ready(self, url, check):
+        check()
+        if self.fail_ready:
+            raise RuntimeError('readiness failure')
+
+    def call(self, operation, identity, host, action, payload, check):
+        check()
+        self.repairs.append((identity, action, payload))
+        self.conflict = False
+        self.ports[identity] = 33003
+        return {'ip': '10.77.0.4', 'port': 33003}
+
+
+class Routes:
+    def __init__(self, agents):
+        self.agents = agents
+        self.private, self.public = [], []
+        self.fail_public = False
+        self.public_port = 33001
+
+    @staticmethod
+    def gateway_id(env):
+        return GATEWAY
+
+    def gateway(self, operation, env, host, endpoints, check, suffix):
+        check()
+        self.private.append([e.port for e in endpoints])
+        return Gateway(vpsId=host, ip='10.77.0.4', port=self.agents.ports[GATEWAY])
+
+    def reconcile_public(self, env, endpoints, check, *, apply=True):
+        endpoints = list(endpoints)
+        if not apply:
+            return self.public_port != endpoints[0].port
+        check()
+        if self.fail_public:
+            raise RuntimeError('public ingress unavailable')
+        self.public.append([e.port for e in endpoints])
+        self.public_port = endpoints[0].port
+        return True
+
+
+@pytest.fixture
+def setup(api):
+    client, delivery, worker, runner, app, env = api
+    client.post(app + '/builds', headers={'Idempotency-Key': 'first-build'})
+    worker.tick()
+    release = client.get(app + '/delivery').json()['releases'][0]
+    service = client.get(app + '/services').json()[0]
+    active = ActiveEnvironment(releaseId=release['id'], deploymentId='original-deployment',
+            instances=[Endpoint(id=IDENTITY, component='frontend', serviceId=service['id'],
+                vpsId='one', ip='10.77.0.4', port=33001, containerPort=8080,
+                releaseId=release['id'], image=manifest().components['frontend'].image)],
+            gateway=Gateway(vpsId='one', ip='10.77.0.4', port=33002))
+    with delivery.repository.transaction(write=True) as records:
+        state = records.environment(env.rsplit('/', 1)[-1])
+        state.update(active=active.model_dump(), revision=3)
+        records.save_environment(state)
+    agents = Agents()
+    routes = Routes(agents)
+    reconciler = PortReconciler(delivery, agents, routes)
+    run = DeliveryWorker(delivery, worker.identity, None, None, reconciler)
+    return client, delivery, app, env, agents, routes, reconciler, run
+
+
+def state(delivery, env):
+    with delivery.repository.transaction() as records:
+        return records.environment(env.rsplit('/', 1)[-1])
+
+
+def test_no_change_does_not_queue_operations_or_write_state(setup):
+    _, delivery, _, env, _, routes, reconciler, worker = setup
+    reconciler.schedule()
+    assert not worker.tick()
+    assert state(delivery, env)['revision'] == 3
+    assert not routes.private and not routes.public
+
+
+@pytest.mark.parametrize('gateway_change', [False, True])
+def test_drift_updates_private_public_and_active_ports_without_new_release(setup, gateway_change):
+    _, delivery, _, env, agents, routes, reconciler, worker = setup
+    agents.ports[GATEWAY if gateway_change else IDENTITY] = 34000
+    before = state(delivery, env)['active']
+    reconciler.schedule()
+    queued = state(delivery, env)['operationId']
+    assert queued
+    reconciler.schedule()
+    assert state(delivery, env)['operationId'] == queued
+    assert worker.tick()
+    after = state(delivery, env)
+    assert after['revision'] == 4 and after['operationId'] is None
+    assert after['active']['releaseId'] == before['releaseId']
+    assert after['active']['deploymentId'] == before['deploymentId']
+    if gateway_change:
+        assert after['active']['gateway']['port'] == 34000
+    else:
+        assert after['active']['instances'][0]['port'] == 34000
+        assert routes.private[-1] == routes.public[-1] == [34000]
+    reconciler.schedule()
+    assert not worker.tick()
+
+
+def test_port_conflict_is_recovered_by_the_agent_then_routed(setup):
+    _, delivery, _, env, agents, routes, reconciler, worker = setup
+    agents.conflict = True
+    reconciler.schedule()
+    assert worker.tick()
+    assert agents.repairs[0][1] == 'repair'
+    assert state(delivery, env)['active']['instances'][0]['port'] == 33003
+    assert routes.public == [[33003]]
+
+
+@pytest.mark.parametrize('failure', ['readiness', 'public'])
+def test_failure_keeps_last_committed_state_and_retries_from_observation(setup, failure):
+    _, delivery, _, env, agents, routes, reconciler, worker = setup
+    agents.ports[IDENTITY] = 34000
+    agents.fail_ready = failure == 'readiness'
+    routes.fail_public = failure == 'public'
+    reconciler.schedule()
+    assert worker.tick()
+    after = state(delivery, env)
+    assert after['active']['instances'][0]['port'] == 33001
+    assert after['revision'] == 3 and after['operationId'] is None
+
+
+def test_api_idempotency_and_environment_serialization(setup):
+    client, delivery, app, env, _, _, _, worker = setup
+    headers = {'Idempotency-Key': 'manual-reconcile'}
+    first = client.post(env + '/reconciliation', headers=headers)
+    assert first.status_code == 202, first.text
+    assert first.json()['kind'] == 'reconcile'
+    assert client.post(env + '/reconciliation', headers=headers).json()['id'] == first.json()['id']
+    assert client.post(env + '/reconciliation', headers={'Idempotency-Key': 'other'}).status_code == 409
+    assert worker.tick()
+
+
+def test_stale_observation_does_not_queue_over_new_state(setup):
+    _, delivery, app, env, _, _, _, _ = setup
+    assert delivery.reconcile(Principal('service:control', True), app.rsplit('/', 1)[-1],
+                              env.rsplit('/', 1)[-1], 'stale', expected_revision=2) is None
+    assert state(delivery, env)['operationId'] is None
+
+
+def test_missing_or_unavailable_workload_does_not_replace_routes(setup, monkeypatch):
+    _, delivery, _, env, agents, routes, reconciler, worker = setup
+    monkeypatch.setattr(agents, 'observe', lambda *args: {})
+    reconciler.schedule()
+    assert state(delivery, env)['operationId'] is None
+    assert not worker.tick()
+    assert not routes.private and not routes.public
+
+
+def test_expired_reconciliation_releases_environment_without_rolling_back_routes(setup):
+    import time
+    from sqlalchemy import update
+    client, delivery, _, env, _, _, _, worker = setup
+    operation = client.post(env + '/reconciliation', headers={'Idempotency-Key': 'expired'}).json()
+    claimed = delivery.repository.claim('expired-owner', {'reconcile'})
+    assert claimed['id'] == operation['id']
+    with delivery.repository.engine.begin() as connection:
+        connection.execute(update(jobs).where(jobs.c.id == operation['id']).values(lease=time.time() - 1))
+    assert not worker.tick()
+    current = state(delivery, env)
+    assert current['operationId'] is None and not current['needsAttention']
+    assert current['active']['deploymentId'] == 'original-deployment'
+
+
+def test_reconciliation_requires_application_deploy_permission(setup):
+    from platform_backend.common.errors import DomainError
+    _, delivery, app, env, _, _, _, _ = setup
+    with pytest.raises(DomainError):
+        delivery.reconcile(Principal('read-only-user', False), app.rsplit('/', 1)[-1],
+                           env.rsplit('/', 1)[-1], 'not-authorized')
+    assert state(delivery, env)['operationId'] is None
+
+
+def test_public_port_repair_preserves_manual_routes_weights_and_states():
+    from platform_backend.infrastructure.delivery.routes import Routes as RealRoutes
+    from platform_backend.modules.traffic.models import PoolSpec, ProxyPool
+    from copy import deepcopy
+    backend = {'id': 'delivery_' + 'a' * 32, 'projectId': 'project', 'applicationId': 'app',
+               'environmentId': 'environment', 'serviceId': 'service',
+               'replicas': [{'id': IDENTITY, 'vpsId': 'one', 'port': 33001, 'weight': 3, 'state': 'draining'}]}
+    manual = deepcopy(backend)
+    manual['id'] = 'manual'
+    spec = PoolSpec(name='pool', acmeEmail='admin@example.com', nodes=[{'vpsId': 'one', 'bindAddress': '203.0.113.8'}], backends=[backend, manual])
+    pool = ProxyPool(id='edge_' + 'c' * 32, revision=2, spec=spec)
+    traffic = SimpleNamespace(repository=SimpleNamespace(all=lambda: [pool]))
+    routes = RealRoutes(None, traffic, None)
+    applied = []
+    routes.apply_public = lambda old, new, check: applied.append(new)
+    endpoint = SimpleNamespace(id=IDENTITY, serviceId='service', vpsId='one', port=34000)
+    assert routes.reconcile_public(SimpleNamespace(id='environment'), [endpoint], lambda: None, apply=False)
+    assert not applied
+    routes.reconcile_public(SimpleNamespace(id='environment'), [endpoint], lambda: None)
+    assert applied[0].backends[0].replicas[0].port == 34000
+    assert applied[0].backends[0].replicas[0].weight == 3
+    assert applied[0].backends[0].replicas[0].state == 'draining'
+    assert applied[0].backends[1].replicas[0].port == 33001
+    assert pool.spec.backends[0].replicas[0].port == 33001

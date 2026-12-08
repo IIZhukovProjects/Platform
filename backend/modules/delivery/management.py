@@ -59,6 +59,29 @@ class Delivery:
             raise DomainError("not_found", "Operation not found in application")
         return operation
 
+    def reconcile(self, actor, application, ident, key, *, expected_revision=None):
+        app, env = self.environment(actor, application, ident, "application.deploy")
+        idem = fingerprint([actor.user_id, app.id, env.id, "reconcile", key])
+        with self.repository.transaction(write=True) as records:
+            existing = records.by_key(idem)
+            if existing:
+                return existing
+            state = records.environment(env.id)
+            if state["operationId"] or state["needsAttention"]:
+                if expected_revision is not None:
+                    return None
+                raise DomainError("conflict", "An environment operation is in progress")
+            if not state["active"]:
+                raise DomainError("conflict", "Environment has no active deployment")
+            if expected_revision is not None and state["revision"] != expected_revision:
+                return None
+            operation = records.queue(app.id, actor.user_id, "reconcile", {}, idem, env.id)
+            operation["sequence"] = state.get("sequence", 0) + 1
+            records.save(jobs, operation["id"], operation)
+            state.update(operationId=operation["id"], sequence=operation["sequence"])
+            records.save_environment(state)
+            return operation
+
     def configure(self, actor, application, ident, configuration, expected):
         app, env = self.environment(actor, application, ident, "application.deploy")
         actor.require("application.delivery.configure")

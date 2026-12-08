@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .data_runtime import safe
+from .delivery_ports import port_conflict, recover_publication, run_published
 
 IMAGE = re.compile(r"[A-Za-z0-9.:/_-]+@sha256:[0-9a-f]{64}")
 ENV = re.compile(r"[A-Z][A-Z0-9_]{0,127}")
@@ -46,9 +47,7 @@ class DeploymentRuntime:
         info = self.inspect()
         if not info:
             raise ValueError("Retired container is missing")
-        if not info["State"]["Running"]:
-            self.runtime.run(["docker", "start", self.name], timeout=35)
-        return self.state(port)
+        return self.repair(port, info["Id"])
 
     def docker_environment(self, values, directory):
         if len(values) > 256 or any(
@@ -93,7 +92,7 @@ class DeploymentRuntime:
                         "Existing container differs from requested workload"
                     )
                 if not existing["State"]["Running"]:
-                    self.runtime.run(["docker", "start", self.name], timeout=30)
+                    return self.repair(payload["port"], existing["Id"])
                 return self.state(payload["port"])
             argv = [
                 *docker,
@@ -127,11 +126,12 @@ class DeploymentRuntime:
                 port = int(payload["port"])
                 if not 1 <= port <= 65535:
                     raise ValueError("Invalid application port")
-                argv.extend(
-                    ["--restart", "unless-stopped", "-p", f"{self.ip}::{port}/tcp"]
-                )
-            argv.extend([image, *payload.get("command", [])])
-            self.runtime.run(argv, timeout=35)
+                argv.extend(["--restart", "unless-stopped"])
+            command = [image, *payload.get("command", [])]
+            if one_shot:
+                self.runtime.run([*argv, *command], timeout=35)
+            else:
+                run_published(self, argv, port, command)
             if one_shot:
                 try:
                     code = self.runtime.run(
@@ -143,6 +143,34 @@ class DeploymentRuntime:
                 finally:
                     self.remove()
         return self.state(port)
+
+    def repair(self, port, container_id):
+        info = self.inspect()
+        if not info or info["Id"] != container_id:
+            raise ValueError("Workload changed before port recovery")
+        if info["State"]["Running"]:
+            return self.state(port)
+        try:
+            self.runtime.run(["docker", "start", self.name], timeout=35)
+        except RuntimeError:
+            failed = self.inspect()
+            if not failed or failed["Id"] != container_id or not port_conflict(failed):
+                raise
+            return recover_publication(self, failed, port)
+        return self.state(port)
+
+    def observation(self):
+        info = self.inspect()
+        if not info:
+            return {"id": self.root.name, "running": False, "ports": []}
+        ports = []
+        for key, bindings in (info["NetworkSettings"].get("Ports") or {}).items():
+            target, protocol = key.split("/")
+            if protocol == "tcp" and bindings and len(bindings) == 1 and bindings[0]["HostIp"] == self.ip:
+                ports.append({"containerPort": int(target), "port": int(bindings[0]["HostPort"])})
+        return {"id": self.root.name, "containerId": info["Id"],
+                "running": info["State"]["Running"], "ip": self.ip,
+                "portConflict": port_conflict(info), "ports": ports}
 
     def state(self, port):
         info = self.inspect()
@@ -220,6 +248,8 @@ class DeploymentRuntime:
         self.runtime.write(conf, content)
         try:
             if existing:
+                if not existing["State"]["Running"]:
+                    self.repair(8080, existing["Id"])
                 self.runtime.run(
                     [
                         "docker",
@@ -234,7 +264,7 @@ class DeploymentRuntime:
                     timeout=15,
                 )
             else:
-                self.runtime.run(
+                run_published(self,
                     [
                         "docker",
                         "run",
@@ -245,10 +275,9 @@ class DeploymentRuntime:
                         "unless-stopped",
                         "--label",
                         f"{LABEL}={self.root.name}",
-                        "-p",
-                        f"{self.ip}::8080",
                         "--mount",
                         mount,
+                    ], 8080, [
                         image,
                         "nginx",
                         "-g",
@@ -256,7 +285,6 @@ class DeploymentRuntime:
                         "-c",
                         "/platform/nginx.conf",
                     ],
-                    timeout=120,
                 )
             return self.state(8080)
         except Exception:
@@ -289,6 +317,25 @@ class DeploymentRuntime:
             return self.stop() if payload.get("retain") is True else self.remove()
         if action == "delivery-restore":
             return self.restore(payload["port"])
+        if action == "delivery-repair":
+            return self.repair(payload["port"], payload["containerId"])
         if action == "delivery-gateway":
             return self.gateway(payload)
         raise ValueError("Unknown deployment task")
+
+
+def install_observation_routes(app, auth, runtime):
+    from fastapi import Depends, HTTPException, Query
+
+    @app.get("/v1/delivery/instances", dependencies=[Depends(auth)])
+    def observations(ids: list[str] = Query(min_length=1, max_length=64)):
+        if len(set(ids)) != len(ids) or any(not re.fullmatch(r"(?:di_|delivery_)[a-f0-9]{32}", value) for value in ids):
+            raise HTTPException(422, "Invalid workload identities")
+        result = []
+        for identity in ids:
+            root = runtime.root / "instances" / identity
+            if not root.is_dir():
+                result.append({"id": identity, "running": False, "ports": []})
+            else:
+                result.append(DeploymentRuntime(runtime, root).observation())
+        return {"instances": result}

@@ -4,6 +4,7 @@ import json
 import os
 import time
 from types import SimpleNamespace
+from urllib.parse import urlencode
 
 import httpx
 from platform_backend.infrastructure import traced_http
@@ -15,6 +16,26 @@ class Agents:
     def __init__(self, store):
         self.store = store
         self.tasks = AgentTasks(store)
+
+    def observe(self, host, identities):
+        from platform_backend.modules.delivery.contracts import RuntimeObservation
+
+        client = self.tasks.client(host)
+        result = {}
+        try:
+            for start in range(0, len(identities), 64):
+                batch = identities[start:start + 64]
+                body = client.request("GET", "/v1/delivery/instances?" + urlencode({"ids": batch}, doseq=True))
+                rows = [RuntimeObservation.model_validate(row) for row in body["instances"]]
+                if len(rows) != len(batch) or {row.id for row in rows} != set(batch):
+                    raise ValueError("Agent workload observations do not match request")
+                address = self.store.host(host)["mesh_ip"]
+                if any(row.running and row.ip != address for row in rows):
+                    raise ValueError("Workload address differs from assigned VPS")
+                result.update((row.id, row) for row in rows)
+            return result
+        finally:
+            client.close()
 
     def call(self, operation, identity, host, action, payload, check, *, suffix=""):
         node = SimpleNamespace(instanceId=identity, vpsId=host)

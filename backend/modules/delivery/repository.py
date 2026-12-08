@@ -182,7 +182,14 @@ class DeliveryRepository:
                 if expired.rowcount != 1:
                     continue
                 operation = records.one(jobs, ident)
-                if operation["kind"] == "build":
+                if operation["kind"] == "reconcile":
+                    operation.update(status="failed", finishedAt=now,
+                                     error="Reconciliation lease expired; a fresh observation is required")
+                    state = records.environment(operation["environmentId"])
+                    if state["operationId"] == ident:
+                        state["operationId"] = None
+                        records.save_environment(state)
+                elif operation["kind"] == "build":
                     operation.update(status="queued", steps=[], startedAt=None)
                 else:
                     operation.update(
@@ -213,7 +220,7 @@ class DeliveryRepository:
             pending = select(jobs.c.id).where(jobs.c.status == "queued")
             if kinds == {"build"}:
                 pending = pending.where(jobs.c.environment.is_(None))
-            elif kinds == {"deploy", "rollback", "recover"}:
+            elif kinds and "build" not in kinds:
                 pending = pending.where(jobs.c.environment.is_not(None))
             elif kinds == set():
                 return None
