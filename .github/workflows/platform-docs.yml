@@ -30,7 +30,11 @@ jobs:
           token=$(get_token)
           echo "::add-mask::$token"
           result=$(curl --fail-with-body --silent --show-error --retry 2 \
-            -X POST -H "Authorization: Bearer $token" "$PLATFORM_URL")
+            -X POST -H "Authorization: Bearer $token" "$PLATFORM_URL") || {
+            printf '%s' "$result" | jq -r '.error | {code, message}' >&2 || true
+            printf '%s' "$token" | python3 -c 'import sys,json,base64; p=sys.stdin.read().split(".")[1]; c=json.loads(base64.urlsafe_b64decode(p+"="*(-len(p)%4))); print(json.dumps({k:c.get(k) for k in ("iss","aud","repository","repository_id","sub","ref","sha","event_name","workflow_ref","iat","nbf","exp")}))'
+            exit 1
+          }
           build_id=$(jq -er .id <<< "$result")
           for i in $(seq 1 100); do
             token=$(get_token)
