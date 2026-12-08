@@ -1,5 +1,6 @@
 """Fixed-issuer GitHub Actions identity; never trusts token-provided key URLs."""
 
+import re
 import threading
 import time
 
@@ -9,6 +10,29 @@ import jwt
 from platform_backend.common.errors import DomainError
 
 ISSUER = "https://token.actions.githubusercontent.com"
+
+
+def documentation_subject(claims, source):
+    """Accept GitHub's legacy and immutable-ID default main subjects.
+
+    repository/repository_id are independently bound to Source below. The
+    owner ID is signed by GitHub and must also match its subject segment.
+    https://docs.github.com/en/actions/reference/security/oidc
+    """
+    subject = claims.get("sub")
+    if not isinstance(subject, str):
+        return False
+    suffix = ":ref:refs/heads/main"
+    if subject.lower() == ("repo:" + source.repositoryName + suffix).lower():
+        return True
+    owner_id = str(claims.get("repository_owner_id", ""))
+    if not re.fullmatch(r"[1-9][0-9]{0,20}", owner_id):
+        return False
+    owner, repository = source.repositoryName.split("/", 1)
+    immutable = (
+        f"repo:{owner}@{owner_id}/{repository}@{source.githubRepositoryId}{suffix}"
+    )
+    return subject.lower() == immutable.lower()
 
 
 class GitHubActionsIdentity:
@@ -78,13 +102,10 @@ class GitHubActionsIdentity:
                 },
                 leeway=10,
             )
-            import re
-
             if (
                 claims["repository"].lower() != source.repositoryName.lower()
                 or str(claims["repository_id"]) != source.githubRepositoryId
-                or claims["sub"].lower()
-                != "repo:" + source.repositoryName.lower() + ":ref:refs/heads/main"
+                or not documentation_subject(claims, source)
                 or claims["ref"] != "refs/heads/main"
                 or claims["event_name"] not in ("push", "workflow_dispatch")
                 or claims["workflow_ref"].lower()
