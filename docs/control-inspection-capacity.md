@@ -201,3 +201,23 @@ tests compare lazy and exhaustive selection across 1536 edge/session/policy
 combinations, exercise a withdrawn preferred proxy with the same foreign exit,
 and ensure an unrelated healthy authority graph is not loaded. Production HTTP,
 streaming, failover and the remaining acceptance gates are still required.
+
+
+## Single admission transaction
+
+Managed HTTP discovery audits the predicted proxy signing key before entering
+the session authority transaction. The prediction is metadata only. The final
+transaction locks the workload and logical affinity, verifies the complete
+current transport and relay path, checks the current protected signing reference,
+saves the session and signs the ticket without releasing its authority guards.
+A different verified proxy or key version closes that transaction, performs a
+separately committed audited read, and starts verification again (bounded to
+four attempts). Private material is request-local; no positive health or grants
+are cached. The independent audit survives later discovery failure.
+
+The strict PostgreSQL receipt fixture issues 136 SQL statements for one or two
+healthy candidate paths, compared with 236 previously. With an explicit 5 ms
+per-query delay the measured model is approximately 1.03 seconds rather than
+1.99 seconds. This is a controlled query-cost model, not a production latency
+claim. Revocation, original proof deadlines, sticky-exit and sole-path policies
+remain mandatory, including after every signing-key read.

@@ -133,7 +133,7 @@ def test_session_change_between_key_read_and_signing_is_not_returned(postgres_sy
     from sqlalchemy import select
     from platform_backend.modules.network.egress_repository import sessions
     import platform_backend.modules.network.egress_service as module
-    system=postgres_system;original=system.service.proxy_signing_key;signed=[]
+    system=postgres_system;first=resolve(system);original=system.service.proxy_signing_key;signed=[]
     # Inject after the atomic key-read commit, before final route validation.
     def reveal(*args,**kwargs):
         value=original(*args,**kwargs)
@@ -142,7 +142,7 @@ def test_session_change_between_key_read_and_signing_is_not_returned(postgres_sy
         return value
     monkeypatch.setattr(system.service,'proxy_signing_key',reveal)
     monkeypatch.setattr(module.jwt,'encode',lambda *a,**k:signed.append(True))
-    with pytest.raises(DomainError,match='Route session changed during discovery'):resolve(system)
+    with pytest.raises(DomainError,match='Route session changed during discovery'):resolve(system,routeSessionId=first['routeSessionId'])
     assert not signed
 
 

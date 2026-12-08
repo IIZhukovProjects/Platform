@@ -7,7 +7,7 @@ from platform_backend.modules.network.relay_delivery import RelayDelivery
 from .test_egress_discovery import system
 
 
-def test_final_discovery_health_is_recomputed_for_only_the_selected_pair(system,monkeypatch):
+def test_admission_health_checks_only_the_selected_pair(system,monkeypatch):
  calls={'transport':[],'relay':[]}
  for name,plane in [('transport_health','transport'),('relay_health','relay')]:
   original=getattr(system.service,name)
@@ -18,9 +18,9 @@ def test_final_discovery_health_is_recomputed_for_only_the_selected_pair(system,
  result=system.service.resolve(system.workload,ResolveRoute(bindingId='vpn-ai'))
  selected={(result['proxyId'],result['exitId'])}
  for plane in calls:
-  assert len(calls[plane])==2
+  assert len(calls[plane])==1
   assert calls[plane][0] and selected<=calls[plane][0]
-  assert calls[plane][1]==selected
+  assert calls[plane][0]==selected
 
 
 def test_transport_scope_skips_other_projections_but_never_skips_latest_negative(system,monkeypatch):

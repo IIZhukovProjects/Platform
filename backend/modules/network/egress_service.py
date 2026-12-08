@@ -33,6 +33,12 @@ CONTROLLER_CONFIG = "/api/v1/network/internet/controller/configuration"
 SYSTEM = Principal("service:internet-egress", True)
 
 
+class _SigningMaterialRequired(Exception):
+    def __init__(self, proxy):
+        self.proxy = proxy
+        super().__init__('Current proxy signing material required')
+
+
 class InternetEgressService:
     def __init__(self, repository, catalog, store, secrets, workloads, *, clock=time.time):
         self.repository, self.catalog, self.store = repository, catalog, store
@@ -610,11 +616,79 @@ class InternetEgressService:
                 affinity=saved['affinity']
             return subject,binding.id,affinity
 
+    def _discovery_signer_hint(self, workload, request, session_scope):
+        # Optimistic metadata chooses only which key to audit-read. It grants no
+        # route. The admission transaction below rechecks all current authority.
+        with self.repository.read_snapshot() as records:
+            current, location = self._workload(records, workload)
+            _, raw = records.config()
+            if not raw:
+                raise DomainError('unavailable', 'Internet configuration is not installed')
+            config = InternetConfiguration.model_validate(raw)
+            binding = next((b for b in config.bindings if b.name == request.bindingId
+                            and b.matches_workload(current) and b.enabled), None)
+            if binding is None:
+                raise DomainError('forbidden', 'Internet binding is not available to this workload')
+            subject, affinity = self._route_subject(current, binding, request)
+            saved = (records.session(request.routeSessionId) if request.routeSessionId else
+                     records.affinity_session(subject, binding.id, affinity, self.clock()))
+            if saved:
+                if saved['subject'] != subject or saved['binding'] != binding.id:
+                    raise DomainError('forbidden', 'Route session belongs to another binding')
+                if request.routeSessionId:
+                    affinity = saved['affinity']
+            if (subject, binding.id, affinity) != session_scope:
+                raise DomainError('unavailable', 'Internet session scope changed during discovery')
+            compiled = compile_topology(config.topology, self._labels(records.connection))
+            permitted = {proxy for source, proxy in compiled.client_proxy_access
+                         if source == location['host_id']}
+            candidates = [p for p in config.proxies if p.vpsId in permitted]
+            observations = {v['vpsId']: v for v in records.nodes()}
+            candidates.sort(key=lambda p: (
+                not (saved and saved['proxy_id'] == p.vpsId),
+                not observations.get(p.vpsId, {}).get('ready', False),
+                observations.get(p.vpsId, {}).get('score', 0), p.vpsId))
+            expectation = tuple(saved[k] for k in ('id', 'subject', 'binding', 'exit_id', 'proxy_id', 'affinity')) if saved else None
+            return (candidates[0] if candidates else None), expectation
+
+    @staticmethod
+    def _signer_identity(proxy):
+        return proxy.vpsId, proxy.signingSecretRef, proxy.signingSecretVersion
+
     def resolve(self, workload, request):
-        session_scope=self._discovery_session_scope(workload,request)
+        session_scope = self._discovery_session_scope(workload, request)
+        hint, expected_session = self._discovery_signer_hint(workload, request, session_scope)
+        signers = {}
+        if hint is not None:
+            try:
+                signers[self._signer_identity(hint)] = self.proxy_signing_key(hint)
+            except DomainError as error:
+                # A stale hint must not hide a different, currently valid path.
+                # The full native selection below still checks every candidate.
+                if error.code not in ('conflict', 'not_found', 'unavailable'):
+                    raise
+        # A changed configuration or a native-verified alternate proxy can
+        # require a different key. Close the entire authority transaction before
+        # its separately committed audit read, then revalidate from scratch.
+        for _ in range(4):
+            try:
+                return self._resolve_with_signers(workload, request, session_scope, signers, expected_session)
+            except _SigningMaterialRequired as needed:
+                identity = self._signer_identity(needed.proxy)
+                if identity in signers:
+                    raise DomainError('unavailable', 'Internet signing scope changed during discovery') from None
+                try:
+                    signers[identity] = self.proxy_signing_key(needed.proxy)
+                except DomainError as error:
+                    if error.code not in ('conflict', 'not_found', 'unavailable'):
+                        raise
+                    raise DomainError('unavailable', 'Proxy signing credential is not configured') from None
+        raise DomainError('unavailable', 'Internet signing scope changed during discovery')
+
+    def _resolve_with_signers(self, workload, request, session_scope, signers, expected_session):
         with self.repository.discovery_transaction(session_scope=session_scope) as records:
             now=self.clock()
-            current, location = self._workload(records, workload)
+            current, location = self._workload(records, workload, lock=True)
             revision, raw = records.config()
             if not raw:
                 raise DomainError("unavailable", "Internet configuration is not installed")
@@ -651,6 +725,9 @@ class InternetEgressService:
                 raise DomainError('unavailable','Internet session scope changed during discovery')
             session = RouteSession(saved["id"], binding.id, saved["exit_id"], saved["proxy_id"],
                                    saved["valid_until"]) if saved else None
+            if expected_session is not None and (saved is None or tuple(saved[k] for k in
+                    ('id', 'subject', 'binding', 'exit_id', 'proxy_id', 'affinity')) != expected_session):
+                raise DomainError('unavailable', 'Route session changed during discovery')
             # Missing/negative observations remain a cheap refusal. A recent
             # positive publication may be delayed; exact native pair and origin
             # evidence below must validate any such candidate before selection.
@@ -693,6 +770,11 @@ class InternetEgressService:
             ident = saved["id"] if saved else "route_" + uuid4().hex
             session_expiry = saved["valid_until"] if saved and saved["valid_until"] > now else now + binding.sessionSeconds
             proxy = next(proxy for proxy in config.proxies if proxy.vpsId == choice.proxy_id)
+            key = signers.get(self._signer_identity(proxy))
+            if key is None:
+                raise _SigningMaterialRequired(proxy)
+            from platform_backend.modules.secrets.protected_credentials import credential, PROXY_SIGNING
+            credential(records.connection, proxy.signingSecretRef, proxy.signingSecretVersion, PROXY_SIGNING)
             connection_expiry = min(now + binding.leaseSeconds, session_expiry)
             expiry = min(connection_expiry,
                 self._path_deadline(records,config,revision,choice.proxy_id,choice.exit_id,binding,destination,health=transport_health,relays=relay_health))
@@ -706,29 +788,12 @@ class InternetEgressService:
             records.save_session(dict(id=ident, subject=subject, binding=binding.id,
                 affinity=saved["affinity"] if saved else affinity, exit_id=choice.exit_id,
                 proxy_id=choice.proxy_id, valid_until=session_expiry), new=saved is None)
-        # Secret reads have their own audited transaction. Never hold the SQLite
-        # write lock while that transaction writes its audit event.
-        key = self.proxy_signing_key(proxy)
-        self.verification_key(key)
-        with self.repository.discovery_transaction(read_authority=True) as records:
-            self._workload(records, workload, lock=True)
-            current_revision, _ = records.config()
-            if current_revision != revision or expiry <= self.clock():
-                raise DomainError("unavailable", "Internet permission changed during discovery")
-            self._catalog_scope(binding,records.connection)
-            current_session=records.session(ident,lock=True)
-            if (not current_session or current_session['subject']!=subject or current_session['binding']!=binding.id
-                    or current_session['exit_id']!=choice.exit_id or current_session['proxy_id']!=choice.proxy_id):
-                raise DomainError('unavailable','Route session changed during discovery')
-            current_relays=self.relay_health(records,pairs={(choice.proxy_id,choice.exit_id)})
-            expiry=min(expiry,self._path_deadline(records,config,revision,choice.proxy_id,choice.exit_id,binding,destination,relays=current_relays))
-            if current_relays[choice.proxy_id,choice.exit_id].proxy_trust!=proxy_trust:
-                raise DomainError('unavailable','Proxy trust changed during discovery')
-            if int(expiry)<=self.clock():raise DomainError('unavailable','Route proof expired during discovery')
-            from platform_backend.modules.secrets.protected_credentials import credential,PROXY_SIGNING
-            credential(records.connection,proxy.signingSecretRef,proxy.signingSecretVersion,PROXY_SIGNING)
-            claims['admitUntil']=int(expiry)
-            token = jwt.encode(claims, key, algorithm="EdDSA")
+            # All native grants, revocation, scope and trust were checked on
+            # this same locked authority snapshot. No authority lock is released
+            # between the positive check, session write and signing.
+            if int(expiry) <= self.clock():
+                raise DomainError('unavailable', 'Route proof expired during discovery')
+            token = jwt.encode(claims, key, algorithm='EdDSA')
         # Signing, protected-credential reads and transaction exit can outlive the final
         # in-transaction check. Never emit an already-expired admission token;
         # callers can retry the explicit503 before any origin request exists.

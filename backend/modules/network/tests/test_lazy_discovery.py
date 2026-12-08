@@ -46,8 +46,10 @@ def test_pinned_bad_path_uses_other_proxy_to_same_exit(postgres_system,monkeypat
  monkeypatch.setattr(system.service,'transport_health',health)
  result=resolve(system,routeSessionId=first['routeSessionId'])
  assert result['exitId']==first['exitId'] and result['proxyId']!=first['proxyId']
- assert len(attempts)==2 and all(len(pairs)==1 for pairs in attempts)
- assert attempts[0]=={(first['proxyId'],'de')} and attempts[1]=={(result['proxyId'],'de')}
+ # An alternate signer requires a separate committed audit read. Repeat
+ # native verification on the new transaction; never reuse previous proof.
+ assert len(attempts)==4 and all(len(pairs)==1 for pairs in attempts)
+ assert attempts==[{(first['proxyId'],'de')},{(result['proxyId'],'de')}]*2
 
 
 def test_lazy_ranking_matches_exhaustive_verified_policy_for_every_edge_subset():
@@ -78,3 +80,23 @@ def test_lazy_ranking_matches_exhaustive_verified_policy_for_every_edge_subset()
         with pytest.raises(RouteUnavailable):verified_route(policy,exits,hints,verify,now=1,session=session,exclude_proxy_id=excluded,force_rotate=force)
        else:assert verified_route(policy,exits,hints,verify,now=1,session=session,exclude_proxy_id=excluded,force_rotate=force)==expected
        assert len(checked)==len(set(checked)) and set(checked)<=set(edges)
+
+
+def test_admission_checks_selected_native_graph_once_not_twice(postgres_system,monkeypatch):
+ system=postgres_system;prepared(system);calls=[];original=RelayDelivery.validate_plan
+ def checked(self,c,row,**kw):
+  calls.append((row['node_id'],public_plan(row).grant['role']))
+  return original(self,c,row,**kw)
+ monkeypatch.setattr(RelayDelivery,'validate_plan',checked)
+ result=resolve(system)
+ assert len(calls)==2 and set(calls)=={(result['proxyId'],'proxy'),('de','exit')}
+
+
+def test_full_strict_discovery_can_use_a_single_connection_pool(postgres_system,monkeypatch):
+ from sqlalchemy import create_engine
+ system=postgres_system;prepared(system)
+ original=system.store.engine
+ engine=create_engine(original.url,pool_size=1,max_overflow=0,pool_timeout=.2)
+ for owner in (system.store,system.service.repository,system.service.secrets.repository,system.service.workloads.repository):monkeypatch.setattr(owner,'engine',engine)
+ try:assert resolve(system)['exitId']=='de'
+ finally:engine.dispose()
