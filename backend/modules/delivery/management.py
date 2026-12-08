@@ -196,7 +196,9 @@ class Delivery:
                 min(host.memory, host.total_memory - memory)
                 if host.total_memory is not None
                 else host.memory,
-                host.disk - disk,
+                min(host.disk, host.total_disk - disk)
+                if host.total_disk is not None
+                else host.disk - disk,
             )
             host.cpu, host.memory, host.disk = subtract(
                 remaining, pending.get(host.id, ZERO)

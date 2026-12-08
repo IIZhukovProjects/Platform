@@ -19,6 +19,7 @@ class Capacity:
     disk: int = 2**60
     total_cpu: float | None = None
     total_memory: int | None = None
+    total_disk: int | None = None
 
 
 MIB = 1024**2
@@ -201,4 +202,5 @@ def available(host, assigned):
         (observed.get("disk") or {}).get("freeBytes", 0),
         cpu["cores"],
         memory["totalBytes"],
+        (observed.get("disk") or {}).get("totalBytes"),
     )
