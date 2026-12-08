@@ -363,11 +363,12 @@ class WorkloadRepository:
             connection.execute(insert(workload_identities).values(**record))
 
     def get(self, ident, *, connection=None):
+        from platform_backend.infrastructure.metadata_reads import metadata_read
         with (nullcontext(connection) if connection is not None else self.engine.connect()) as current:
-            row = current.execute(
-                select(workload_identities).where(workload_identities.c.id == ident)
-            ).mappings().one_or_none()
-        return dict(row) if row else None
+            def read():
+                row = current.execute(select(workload_identities).where(workload_identities.c.id == ident)).mappings().one_or_none()
+                return dict(row) if row else None
+            return metadata_read(current, ('workload.metadata', ident), read)
 
     def list(self, application_id):
         with self.engine.connect() as connection:

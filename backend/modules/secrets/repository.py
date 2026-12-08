@@ -56,9 +56,9 @@ class SecretRecords:
         ]
 
     def one(self, ident):
-        payload = self.connection.execute(
-            select(secrets.c.payload).where(secrets.c.id == ident)
-        ).scalar_one_or_none()
+        from platform_backend.infrastructure.metadata_reads import metadata_read
+        payload = metadata_read(self.connection, ('secret.metadata', ident), lambda:
+            self.connection.execute(select(secrets.c.payload).where(secrets.c.id == ident)).scalar_one_or_none())
         if payload is None:
             raise DomainError("not_found", "Secret not found")
         return ManagedSecret.model_validate_json(payload)

@@ -200,16 +200,18 @@ class Store:
         return decrypt_json(self.cipher, value)
 
     def host(self, ident, *, connection=None):
+        from platform_backend.infrastructure.metadata_reads import metadata_read
         with (nullcontext(connection) if connection is not None else self.engine.connect()) as c:
-            row = c.execute(select(hosts).where(hosts.c.id == ident)).mappings().first()
-        return dict(row) if row else None
+            def read():
+                row = c.execute(select(hosts).where(hosts.c.id == ident)).mappings().first()
+                return dict(row) if row else None
+            return metadata_read(c, ('host', ident), read)
 
     def list_hosts(self, *, connection=None):
+        from platform_backend.infrastructure.metadata_reads import metadata_read
         with (nullcontext(connection) if connection is not None else self.engine.connect()) as c:
-            return [
-                dict(r)
-                for r in c.execute(select(hosts).order_by(hosts.c.id)).mappings()
-            ]
+            return metadata_read(c, ('hosts',), lambda: [
+                dict(r) for r in c.execute(select(hosts).order_by(hosts.c.id)).mappings()])
 
     def save_host(self, ident, **values):
         with self.engine.begin() as c:

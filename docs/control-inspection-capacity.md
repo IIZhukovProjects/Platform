@@ -221,3 +221,18 @@ per-query delay the measured model is approximately 1.03 seconds rather than
 1.99 seconds. This is a controlled query-cost model, not a production latency
 claim. Revocation, original proof deadlines, sticky-exit and sole-path policies
 remain mandatory, including after every signing-key read.
+
+VPN discovery now reuses opted-in metadata reads within the same guarded root
+transaction (or a read-only repeatable-read inspection snapshot). Configuration,
+allocations, host/catalog/workload and secret metadata are copied on return.
+Nothing survives the transaction. DML, raw SQL, a savepoint or a different root
+transaction prevent stale reuse; signing keys, observations, health, deliveries,
+sessions and access decisions are not cached. The network/catalog barriers must
+already be held before guarded reuse is enabled.
+
+The local PostgreSQL14 roundtrip model measures 107 statements per resolution
+for one or two ready paths (previous single-admission implementation: 136;
+earlier production implementation: 236/328). With 5ms simulated query delay,
+the measured two-path execution is 0.91s. This is a local model, not a production
+latency guarantee. Transaction invalidation and existing authority/revocation
+checks are tested separately.

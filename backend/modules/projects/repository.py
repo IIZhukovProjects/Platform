@@ -231,8 +231,12 @@ class ProjectRepository:
             return Records(connection).all(kind, **filters)
 
     def one(self, kind, identity, *, connection=None):
+        from platform_backend.infrastructure.metadata_reads import metadata_read
         with (nullcontext(connection) if connection is not None else self.engine.connect()) as current:
-            return Records(current).one(kind, identity)
+            read = lambda: Records(current).one(kind, identity)
+            if kind not in ('projects', 'applications', 'environments', 'services'):
+                return read()
+            return metadata_read(current, ('catalog', kind, identity), read)
 
     def schedule(self, interval):
         # A negative poll does not change catalog/secret availability. Release

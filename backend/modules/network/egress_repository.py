@@ -6,6 +6,7 @@ from uuid import uuid4
 from contextlib import contextmanager
 
 from sqlalchemy import Column, Float, Integer, String, Table, Text, UniqueConstraint, insert, select, update, text
+from platform_backend.infrastructure.metadata_reads import metadata_read, metadata_reads
 from platform_backend.infrastructure.database import metadata, authority_transaction, authority_advisory_lock, authority_read_scope
 from .egress_contracts import FIXED_TRANSPORT_PORTS
 
@@ -88,6 +89,9 @@ class Records:
             next_slot += 1
 
     def allocations(self):
+        return metadata_read(self.connection, ('network.allocations',), self._allocations)
+
+    def _allocations(self):
         value = self.connection.scalar(select(transport_space.c.payload).where(transport_space.c.id == "active"))
         if value is None:
             return []
@@ -112,6 +116,9 @@ class Records:
         self.connection.execute(insert(node_dispatches).values(id=job_id, payload=json.dumps(payload)))
 
     def config(self):
+        return metadata_read(self.connection, ('network.configuration',), self._config)
+
+    def _config(self):
         row = self.connection.execute(select(configuration).where(configuration.c.id == "active")).mappings().first()
         return (row["revision"], json.loads(row["payload"])) if row else (0, None)
 
@@ -212,7 +219,8 @@ class EgressRepository:
                 elif self.engine.dialect.name == "sqlite":
                     # sqlite3's legacy mode otherwise does not BEGIN on SELECT.
                     connection.exec_driver_sql("BEGIN")
-                yield Records(connection)
+                with metadata_reads(connection, snapshot=True):
+                    yield Records(connection)
 
     @contextmanager
     def transaction(self, *, read_authority=False):
@@ -242,7 +250,8 @@ class EgressRepository:
             if session_scope is not None:records.lock_route_session(*session_scope)
             with authority_read_scope(connection,True):
                 for key in (721430,721411,721471):authority_advisory_lock(connection,key)
-                yield records
+                with metadata_reads(connection):
+                    yield records
 
     @contextmanager
     def observation_transaction(self):

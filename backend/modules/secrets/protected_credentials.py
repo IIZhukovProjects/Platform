@@ -35,7 +35,9 @@ RELAY_TLS='internet.relay-tls'
 
 
 def purpose(connection,identity):
-    return connection.scalar(select(internal_credentials.c.purpose).where(internal_credentials.c.secret_id==identity))
+    from platform_backend.infrastructure.metadata_reads import metadata_read
+    return metadata_read(connection, ('secret.purpose', identity), lambda:
+        connection.scalar(select(internal_credentials.c.purpose).where(internal_credentials.c.secret_id==identity)))
 
 
 def credential(connection,identity,version,expected_purpose,*,reserve=False):
