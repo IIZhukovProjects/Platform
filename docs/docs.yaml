@@ -1,0 +1,4 @@
+docs:
+  services:
+    name: Сервисы платформы
+    path: services.md
