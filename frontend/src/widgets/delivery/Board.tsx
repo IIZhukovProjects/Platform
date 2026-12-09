@@ -31,7 +31,7 @@ import './delivery.css'
 function LoadApplicationDelivery({ id }: { id: string }) {
   const root = deliveryRoot(id)
   useResource<Environment[]>(root + '/environments')
-  useResource<Delivery>(root + '/delivery', 6000)
+  useResource<Delivery>(root + '/delivery', 15000)
   return null
 }
 

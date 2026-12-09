@@ -42,11 +42,11 @@ export function OperationsList({
     !vpsId && allows(session, 'vps.read') ? '/vps?limit=100' : null,
   )
   const servers = values(hosts.data, 'vps')
-  const p = new URLSearchParams({ limit: '25' })
+  const p = new URLSearchParams({ limit: '25', summary: 'true' })
   if (vpsId || serverId) p.set('vpsId', vpsId ?? serverId)
   if (status) p.set('status', status)
   if (cursor) p.set('cursor', cursor)
-  const query = useResource<Envelope<Operation>>(read ? '/operations?' + p : null, 3000)
+  const query = useResource<Envelope<Operation>>(read ? '/operations?' + p : null, 15000)
   const operations = values(query.data, 'operations')
   const resetPage = () => {
     setCursor('')
@@ -99,7 +99,7 @@ export function OperationsList({
               </Field>
             )}
           </div>
-          <ErrorNotice error={query.error} retry={query.reload} />
+          <ErrorNotice error={query.error} retry={query.reload} stale={!!query.data} />
           {query.loading && !query.data ? (
             <Busy />
           ) : (
@@ -107,6 +107,7 @@ export function OperationsList({
             (operations.length ? (
               <Table
                 heads={['Операция', ...(!vpsId ? ['Сервер'] : []), 'Статус', 'Создана']}
+                rowKeys={operations.map((operation) => operation.id)}
                 rows={operations.map((operation) => {
                   const server = servers.find((item) => item.id === operation.target.id)
                   return [
@@ -150,7 +151,7 @@ export function OperationsList({
               <div className="row-actions">
                 <button
                   className="btn"
-                  disabled={!previous.length}
+                  disabled={query.loading || !previous.length}
                   onClick={() => {
                     setCursor(previous.at(-1) ?? '')
                     setPrevious(previous.slice(0, -1))
@@ -160,7 +161,7 @@ export function OperationsList({
                 </button>
                 <button
                   className="btn"
-                  disabled={!query.data?.page?.nextCursor}
+                  disabled={query.loading || !query.data?.page?.nextCursor}
                   onClick={() => {
                     const next = query.data?.page?.nextCursor
                     if (!next) return

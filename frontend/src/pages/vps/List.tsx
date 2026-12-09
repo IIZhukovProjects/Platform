@@ -5,8 +5,14 @@ import { useUnit } from 'effector-react'
 import { Server, Plus } from 'lucide-react'
 import { $session, allows } from '../../entities/session/model'
 import { useResource } from '../../shared/api/model'
-import { useHostMetrics } from '../../entities/observability/host'
-import { single, values, type Envelope, type Operation, type Vps } from '../../shared/api/types'
+import {
+  single,
+  values,
+  type Envelope,
+  type MetricSeries,
+  type Operation,
+  type Vps,
+} from '../../shared/api/types'
 import {
   Heading,
   Panel,
@@ -26,8 +32,20 @@ import {
   date,
 } from '../../shared/ui'
 
-function VpsRow({ v, readMetrics }: { v: Vps; readMetrics: boolean }) {
-  const metrics = useHostMetrics(readMetrics && v.preparationState === 'ready' ? v.id : undefined)
+type HostMetricSeries = MetricSeries & { target: { type: 'vps'; id: string } }
+type HostMetricsBatch = Envelope<HostMetricSeries> & {
+  errors: Record<string, { code: string; message: string }>
+}
+
+function VpsRow({
+  v,
+  metrics,
+  metricError,
+}: {
+  v: Vps
+  metrics?: Map<string, number | null | undefined>
+  metricError?: string
+}) {
   const heads = ['Сервер', 'Статус', 'CPU', 'RAM', 'Диск', 'Наблюдение']
   const row = [
     <Link to={'/vps/' + v.id} className="cell-title">
@@ -42,9 +60,15 @@ function VpsRow({ v, readMetrics }: { v: Vps; readMetrics: boolean }) {
       </span>
     </Link>,
     <Status value={v.preparationState === 'ready' ? v.availability : v.preparationState} />,
-    percent(metrics.latest.get('cpu_usage_ratio')),
-    bytes(metrics.latest.get('memory_used_bytes')),
-    bytes(metrics.latest.get('disk_used_bytes')),
+    <span title={metricError} aria-label={metricError}>
+      {percent(metrics?.get('cpu_usage_ratio'))}
+    </span>,
+    <span title={metricError} aria-label={metricError}>
+      {bytes(metrics?.get('memory_used_bytes'))}
+    </span>,
+    <span title={metricError} aria-label={metricError}>
+      {bytes(metrics?.get('disk_used_bytes'))}
+    </span>,
     <span>
       <Status value={v.observation.freshness} />
       <span className="secondary">{date(v.lastSeenAt)}</span>
@@ -64,24 +88,58 @@ function VpsRow({ v, readMetrics }: { v: Vps; readMetrics: boolean }) {
 function VpsTable({ hosts }: { hosts: Vps[] }) {
   const session = useUnit($session)
   const readMetrics = allows(session, 'vps.metrics.read')
+  const ids = hosts
+    .filter((v) => readMetrics && v.preparationState === 'ready')
+    .map((v) => v.id)
+    .sort()
+  const query = useResource<HostMetricsBatch>(
+    ids.length ? '/vps/metrics/latest?ids=' + encodeURIComponent(ids.join(',')) : null,
+    30000,
+  )
+  const byHost = new Map<string, Map<string, number | null | undefined>>()
+  for (const series of values(query.data, 'metricSeries')) {
+    if (!ids.includes(series.target.id) || query.data?.errors[series.target.id]) continue
+    const metrics = byHost.get(series.target.id) ?? new Map()
+    metrics.set(series.metric, series.points.at(-1)?.[1])
+    byHost.set(series.target.id, metrics)
+  }
   if (!hosts.length) return <Empty />
   return (
-    <div className="table-wrap responsive-table">
-      <table>
-        <thead>
-          <tr>
-            {['Сервер', 'Статус', 'CPU', 'RAM', 'Диск', 'Наблюдение'].map((column) => (
-              <th key={column}>{column}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {hosts.map((v) => (
-            <VpsRow key={v.id} v={v} readMetrics={readMetrics} />
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <>
+      <ErrorNotice error={query.error} retry={query.reload} stale={!!query.data} />
+      <div className="table-wrap responsive-table">
+        <table>
+          <thead>
+            <tr>
+              {['Сервер', 'Статус', 'CPU', 'RAM', 'Диск', 'Наблюдение'].map((column) => (
+                <th key={column} scope="col">
+                  {column}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {hosts.map((v) => {
+              const error = query.data?.errors[v.id]
+              return (
+                <VpsRow
+                  key={v.id}
+                  v={v}
+                  metrics={byHost.get(v.id)}
+                  metricError={
+                    error?.code === 'FORBIDDEN'
+                      ? 'Нет доступа к метрикам сервера'
+                      : error || query.error
+                        ? 'Метрики временно недоступны'
+                        : undefined
+                  }
+                />
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    </>
   )
 }
 export function VpsListPage() {
@@ -105,7 +163,7 @@ export function VpsListPage() {
         title="Серверы"
         actions={
           <>
-            <Refresh onClick={query.reload} />
+            <Refresh onClick={query.reload} busy={query.loading} />
             {allows(session, 'vps.create', []) && (
               <Link className="btn primary desktop-control" to="/vps/new">
                 <Plus />
@@ -115,7 +173,7 @@ export function VpsListPage() {
           </>
         }
       />
-      <ErrorNotice error={query.error} retry={query.reload} />
+      <ErrorNotice error={query.error} retry={query.reload} stale={!!query.data} />
       {!allows(session, 'vps.read') ? (
         <Panel>
           <div className="empty">Нет доступа к VPS. Назначения доступны в профиле.</div>
@@ -134,7 +192,12 @@ export function VpsListPage() {
             }}
           >
             <Field label="Поиск">
-              <input name="q" aria-label="Поиск серверов" placeholder="Название или адрес" />
+              <input
+                type="search"
+                name="q"
+                aria-label="Поиск серверов"
+                placeholder="Название или адрес"
+              />
             </Field>
             <Field label="Состояние">
               <select name="status" aria-label="Состояние подготовки">
@@ -148,7 +211,8 @@ export function VpsListPage() {
             <button className="btn">Найти</button>
           </form>
 
-          {!query.error && (query.loading && !query.data ? <Busy /> : <VpsTable hosts={hosts} />)}
+          {(!query.error || query.data) &&
+            (query.loading && !query.data ? <Busy /> : <VpsTable hosts={hosts} />)}
           {query.data && (query.data.page?.hasMore || history.length > 0) && (
             <div className="panel-footer">
               <span>
@@ -159,7 +223,7 @@ export function VpsListPage() {
               <span className="row-actions">
                 <button
                   className="btn"
-                  disabled={!history.length}
+                  disabled={query.loading || !history.length}
                   onClick={() => {
                     setCursor(history.at(-1) ?? '')
                     setHistory(history.slice(0, -1))
@@ -169,7 +233,7 @@ export function VpsListPage() {
                 </button>
                 <button
                   className="btn"
-                  disabled={!query.data?.page?.hasMore}
+                  disabled={query.loading || !query.data?.page?.nextCursor}
                   onClick={() => {
                     setHistory([...history, cursor])
                     setCursor(query.data?.page?.nextCursor ?? '')

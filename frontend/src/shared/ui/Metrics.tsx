@@ -93,10 +93,10 @@ export function ResourceMetrics({ path }: { path: string }) {
           </select>
         }
       >
-        <ErrorNotice error={query.error} retry={query.reload} />
+        <ErrorNotice error={query.error} retry={query.reload} stale={!!query.data} />
         {query.loading && !query.data && <Busy />}
       </Panel>
-      {series.length > 0 && !query.error && (
+      {series.length > 0 && (
         <div className="chart-grid">
           {series.map((item) => (
             <MetricChart key={item.id} series={item} />

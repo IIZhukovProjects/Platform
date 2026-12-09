@@ -17,6 +17,24 @@ button {
 button:disabled {
   opacity: 0.45;
 }
+.btn[aria-busy='true'] {
+  cursor: wait;
+}
+.btn.submit-button {
+  position: relative;
+  padding-inline: 32px;
+}
+.submit-button .submit-spinner {
+  position: absolute;
+  left: 10px;
+  top: calc(50% - 7px);
+  width: 14px;
+  height: 14px;
+  visibility: hidden;
+}
+.submit-button[aria-busy='true'] .submit-spinner {
+  visibility: visible;
+}
 input,
 textarea,
 select {

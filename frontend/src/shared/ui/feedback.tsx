@@ -33,10 +33,12 @@ export function ErrorNotice({
   error,
   retry,
   widget = Boolean(retry),
+  stale = false,
 }: {
   error: unknown
   retry?: () => void
   widget?: boolean
+  stale?: boolean
 }) {
   const anchor = useRef<HTMLSpanElement>(null)
   useEffect(() => {
@@ -61,7 +63,11 @@ export function ErrorNotice({
     )
   return (
     <div className="widget-unavailable" role="status">
-      <span>Не удалось загрузить данные</span>
+      <span>
+        {stale
+          ? 'Не удалось обновить. Показаны последние загруженные данные.'
+          : 'Не удалось загрузить данные'}
+      </span>
       {retry && (
         <button className="text-link" type="button" onClick={retry}>
           Повторить

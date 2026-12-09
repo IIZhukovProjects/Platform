@@ -7,6 +7,8 @@ import {
   commandFx,
   $version,
   discardResponse,
+  loadResource,
+  invalidate,
 } from '../src/shared/api/model'
 const originalFetch = globalThis.fetch
 afterEach(() => {
@@ -82,4 +84,65 @@ test('revoked access and deleted resources remove previously cached records', as
     assert.equal($responses.getState()['/projects/protected'].data, undefined)
     assert.ok($responses.getState()['/projects/protected'].error)
   }
+})
+
+test('mounted consumers share the same in-flight resource read', async () => {
+  let resolve!: (response: Response) => void
+  let calls = 0
+  globalThis.fetch = () => {
+    calls++
+    return new Promise((ok) => (resolve = ok))
+  }
+  const first = loadResource('/vps')
+  const second = loadResource('/vps')
+  assert.equal(first, second)
+  assert.equal(calls, 1)
+  resolve(Response.json({ revision: 1 }))
+  await Promise.all([first, second])
+  assert.deepEqual($responses.getState()['/vps'].data, { revision: 1 })
+})
+
+test('invalidation supersedes a shared read made before a write', async () => {
+  const resolvers: ((response: Response) => void)[] = []
+  globalThis.fetch = () => new Promise((ok) => resolvers.push(ok))
+  const old = loadResource('/vps')
+  invalidate()
+  const fresh = loadResource('/vps')
+  assert.notEqual(old, fresh)
+  resolvers[1](Response.json({ revision: 2 }))
+  await fresh
+  resolvers[0](Response.json({ revision: 1 }))
+  await old
+  assert.deepEqual($responses.getState()['/vps'].data, { revision: 2 })
+})
+
+test('session reset never shares an earlier session resource read', async () => {
+  const resolvers: ((response: Response) => void)[] = []
+  globalThis.fetch = () => new Promise((ok) => resolvers.push(ok))
+  const old = loadResource('/vps')
+  clearCache()
+  const fresh = loadResource('/vps')
+  assert.notEqual(old, fresh)
+  resolvers[1](Response.json({ name: 'new session' }))
+  await fresh
+  resolvers[0](Response.json({ name: 'old session' }))
+  await old
+  assert.deepEqual($responses.getState()['/vps'].data, { name: 'new session' })
+})
+
+test('a transient refresh error retains data and a retry starts a new read', async () => {
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls++
+    return calls === 2
+      ? Response.json({ detail: 'Temporarily unavailable' }, { status: 503 })
+      : Response.json({ revision: calls })
+  }
+  await loadResource('/vps')
+  await loadResource('/vps').catch(() => {})
+  assert.deepEqual($responses.getState()['/vps'].data, { revision: 1 })
+  assert.ok($responses.getState()['/vps'].error)
+  await loadResource('/vps')
+  assert.deepEqual($responses.getState()['/vps'].data, { revision: 3 })
+  assert.equal($responses.getState()['/vps'].error, undefined)
 })

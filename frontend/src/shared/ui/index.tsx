@@ -162,20 +162,30 @@ export function Tabs({ items }: { items: [string, string][] }) {
     </nav>
   )
 }
-export function Table({ heads, rows }: { heads: string[]; rows: ReactNode[][] }) {
+export function Table({
+  heads,
+  rows,
+  rowKeys,
+}: {
+  heads: string[]
+  rows: ReactNode[][]
+  rowKeys?: (string | number)[]
+}) {
   return rows.length ? (
     <div className="table-wrap responsive-table">
       <table>
         <thead>
           <tr>
             {heads.map((h) => (
-              <th key={h}>{h}</th>
+              <th key={h} scope="col">
+                {h}
+              </th>
             ))}
           </tr>
         </thead>
         <tbody>
           {rows.map((cells, i) => (
-            <tr key={i}>
+            <tr key={rowKeys?.[i] ?? i}>
               {cells.map((cell, j) => (
                 <td key={j} data-label={heads[j]}>
                   {cell}
@@ -220,10 +230,10 @@ export function ActionLink({ to, children }: { to: string; children: ReactNode }
     </Link>
   )
 }
-export function Refresh({ onClick }: { onClick: () => void }) {
+export function Refresh({ onClick, busy = false }: { onClick: () => void; busy?: boolean }) {
   return (
-    <button type="button" className="btn" onClick={onClick}>
-      <RefreshCw />
+    <button type="button" className="btn" onClick={onClick} disabled={busy} aria-busy={busy}>
+      <RefreshCw className={busy ? 'spin' : undefined} aria-hidden="true" />
       Обновить
     </button>
   )
@@ -256,8 +266,13 @@ export function Submit({
   children?: ReactNode
 }) {
   return (
-    <button className="btn primary" disabled={busy || disabled} type="submit">
-      {busy && <LoaderCircle size={14} className="spin" />}
+    <button
+      className="btn primary submit-button"
+      disabled={busy || disabled}
+      aria-busy={busy}
+      type="submit"
+    >
+      <LoaderCircle size={14} className="spin submit-spinner" aria-hidden="true" />
       {children}
     </button>
   )

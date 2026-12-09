@@ -42,7 +42,7 @@ export function ProjectsPage() {
         subtitle="Приложения и репозитории"
         actions={
           <>
-            <Refresh onClick={query.reload} />
+            <Refresh onClick={query.reload} busy={query.loading} />
             {allows(session, 'project.create', []) && (
               <button className="btn primary desktop-control" onClick={() => setCreating(true)}>
                 <Plus />
@@ -61,6 +61,7 @@ export function ProjectsPage() {
       )}
       <div className="filters">
         <input
+          type="search"
           aria-label="Поиск проектов"
           placeholder="Найти проект"
           value={q}
@@ -71,12 +72,13 @@ export function ProjectsPage() {
         title="Все проекты"
         action={query.data && <span className="pill">{query.data.length}</span>}
       >
-        <ErrorNotice error={query.error} retry={query.reload} />
-        {query.error ? null : query.loading && !query.data ? (
+        <ErrorNotice error={query.error} retry={query.reload} stale={!!query.data} />
+        {query.error && !query.data ? null : query.loading && !query.data ? (
           <Busy />
         ) : projects.length ? (
           <Table
             heads={['Проект', 'Описание', 'Обновлён']}
+            rowKeys={projects.map((p) => p.id)}
             rows={projects.map((p) => [
               <Link className="cell-title" to={catalogPath('projects', p.id)}>
                 <span className="app-icon">
@@ -108,6 +110,7 @@ export function ApplicationsTable({
   return (
     <Table
       heads={['Приложение', 'Репозиторий / ref', 'Синхронизация', 'Успешный commit']}
+      rowKeys={apps.map((app) => app.id)}
       rows={apps.map((app) => {
         const repo = repositories.find((r) => r.id === app.repositoryId)
         return [
@@ -182,6 +185,7 @@ function ProjectDetails({ projectId }: { projectId: string }) {
         actions={
           <>
             <Refresh
+              busy={project.loading || apps.loading || repos.loading}
               onClick={() => {
                 void project.reload()
                 void apps.reload()
