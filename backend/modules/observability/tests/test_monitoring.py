@@ -84,6 +84,8 @@ def test_native_config_is_private_scoped_and_contains_only_health_resource_alert
     assert all(port['host_ip']=='10.77.0.7' for s in compose['services'].values() for port in s.get('ports',[]))
     assert 'private-token' not in files['prometheus.json']+files['alertmanager.json']
     assert not any('telegram-token' in m for m in compose['services']['prometheus']['volumes'])
+    assert compose['networks']['monitoring']['driver_opts']['com.docker.network.driver.mtu']=='1000'
+    assert all(v['networks']==['monitoring'] for v in compose['services'].values())
     assert len(prom['remote_write'])==2
     assert prom['remote_write'][1]['write_relabel_configs']==[{'source_labels':['platform_project_id'],'regex':'p1','action':'keep'}]
     assert 'send_resolved' in files['alertmanager.json']

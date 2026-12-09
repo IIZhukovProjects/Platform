@@ -59,7 +59,8 @@ def render_host(node, catalog, key, gateway, platform_project, otlp_port, passwo
     metrics["mem_limit"] = "192m"
     metrics["volumes"] = [v.replace("volume-host-collector", "volume-metrics") for v in metrics["volumes"]]
     files["collector.json"] = json.dumps(settings)
-    files["compose.json"] = json.dumps({"services": {"metrics": metrics, "logs": logs}})
+    logs["networks"] = ["monitoring"]
+    files["compose.json"] = json.dumps({"services": {"metrics": metrics, "logs": logs}, "networks": {"monitoring": {"driver": "bridge", "driver_opts": {"com.docker.network.driver.mtu": "1000"}}}})
     directories = (VOLUME, "volume-metrics")
     return files, directories
 

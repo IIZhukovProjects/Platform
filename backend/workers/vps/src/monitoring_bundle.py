@@ -4,7 +4,7 @@ import json
 from platform_backend.modules.observability.otlp_gateway import INFRASTRUCTURE_SCOPE, issue_collection_token, issue_monitoring_token
 
 DIRECTORIES = ("volume-prometheus", "volume-alertmanager")
-VERSION = 2
+VERSION = 3
 PORT = 19090
 ALERTMANAGER_PORT = 19093
 
@@ -105,7 +105,7 @@ def render_monitoring(address, gateway, key, configuration, credentials, catalog
     services = {}
     def service(name, image, command, port=None, memory=128):
         value = {"image": image, "command": command, "restart": "unless-stopped", "user": "999:999", "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"], "mem_limit": f"{memory}m", "pids_limit": 96,
-                 "logging": {"driver": "local", "options": {"max-size": "10m", "max-file": "3"}}, "volumes": []}
+                 "logging": {"driver": "local", "options": {"max-size": "10m", "max-file": "3"}}, "volumes": [], "networks": ["monitoring"]}
         if port:
             value["ports"] = [{"target": port[0], "published": str(port[1]), "host_ip": address}]
         services[name] = value
@@ -118,5 +118,7 @@ def render_monitoring(address, gateway, key, configuration, credentials, catalog
                     {"blackbox.json"} if name == "blackbox" else
                     {file for file in files if file not in {"alertmanager.json", "blackbox.json", "telegram-token", "telegram-chat-id"}})
         value["volumes"].extend("./" + file + ":/etc/monitoring/" + file + ":ro" for file in sorted(selected))
-    files["compose.json"] = json.dumps({"services": services})
+    # Keep TCP MSS below the private overlay path MTU. Only this monitoring
+    # bridge changes; agent, application and VPN interfaces remain untouched.
+    files["compose.json"] = json.dumps({"services": services, "networks": {"monitoring": {"driver": "bridge", "driver_opts": {"com.docker.network.driver.mtu": "1000"}}}})
     return files
