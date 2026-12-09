@@ -9,6 +9,7 @@ from queue import Empty, Full, Queue
 from threading import Event
 
 RETENTION = 24 * 60 * 60
+PRESSURE_RETENTION = 5 * 60
 RECENT_SECONDS = 60
 RECENT_BURST = 4
 PERMANENT_FAILURES = {400, 413, 415, 422}
@@ -141,19 +142,39 @@ class Journal:
                     continue
 
     def prune(self, cutoff):
-        self.write(
-            """DELETE FROM receipts WHERE id IN (
-                   SELECT id FROM (
-                       SELECT id FROM receipts WHERE delivered_at < ? ORDER BY delivered_at LIMIT 256
-                   ) UNION ALL SELECT id FROM (
-                       SELECT id FROM receipts WHERE rejected_at < ? ORDER BY rejected_at LIMIT 256
-                   )
-               )""",
-            (cutoff, cutoff),
-        )
+        # Never batch cleanup with incoming writes. At the hard size limit an
+        # INSERT can fail and roll back the entire writer batch, including DELETE.
+        with self.connection() as db:
+            db.execute(
+                """DELETE FROM receipts WHERE id IN (
+                       SELECT id FROM (
+                           SELECT id FROM receipts WHERE delivered_at < ? ORDER BY delivered_at LIMIT 256
+                       ) UNION ALL SELECT id FROM (
+                           SELECT id FROM receipts WHERE rejected_at < ? ORDER BY rejected_at LIMIT 256
+                       )
+                   )""",
+                (cutoff, cutoff),
+            )
+
+    def maintenance(self, stop):
+        """Reclaim acknowledged receipts fast enough to keep up with ingestion.
+
+        Keep the normal 24-hour replay window. Under bounded-journal pressure,
+        completed payloads can be discarded after five minutes: their upstream
+        has already acknowledged them. Pending receipts are never removed.
+        """
+        while not stop.is_set():
+            try:
+                with self.connection() as db:
+                    pages = db.execute("PRAGMA page_count").fetchone()[0]
+                    free = db.execute("PRAGMA freelist_count").fetchone()[0]
+                retention = PRESSURE_RETENTION if pages - free > self.max_pages * 0.75 else RETENTION
+                self.prune(time.time() - retention)
+            except sqlite3.Error:
+                pass
+            stop.wait(1)
 
     def run(self, route, forward, stop):
-        cleanup_at = 0
         burst = 0
         pending = """SELECT id, tenant, body, attempts FROM receipts
                      WHERE route=? AND delivered_at IS NULL AND rejected_at IS NULL
@@ -162,9 +183,6 @@ class Journal:
         while not stop.is_set():
             try:
                 now = time.time()
-                if route == "/v1/metrics" and now >= cleanup_at:
-                    cleanup_at = now + 60
-                    self.prune(now - RETENTION)
                 with self.connection() as db:
                     entry = None
                     if burst < RECENT_BURST:

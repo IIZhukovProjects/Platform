@@ -128,3 +128,23 @@ def test_online_backup_replays_only_committed_receipts(tmp_path):
         assert db.execute("SELECT body, delivered_at FROM receipts").fetchall() == [
             (b"before snapshot", None)
         ]
+
+
+def test_pressure_cleanup_preserves_pending_and_recent_receipts(tmp_path, monkeypatch):
+    import time
+    from platform_backend.modules.observability.otlp_journal import PRESSURE_RETENTION
+
+    journal = Journal(tmp_path / "journal.sqlite", size_limit=256 * 1024)
+    now = time.time()
+    with journal.connection() as db:
+        db.executemany(
+            "INSERT INTO receipts(id,tenant,route,body,due_at,delivered_at) VALUES (?, 'p', '/v1/logs', ?, 0, ?)",
+            [("old", b"x" * 140000, now - PRESSURE_RETENTION - 1),
+             ("recent", b"y" * 32000, now), ("pending", b"z" * 32000, None)],
+        )
+    stop = Event()
+    # One maintenance tick, without waiting a real second.
+    monkeypatch.setattr(stop, "wait", lambda _: stop.set())
+    journal.maintenance(stop)
+    with journal.connection() as db:
+        assert db.execute("SELECT id FROM receipts ORDER BY id").fetchall() == [("pending",), ("recent",)]
