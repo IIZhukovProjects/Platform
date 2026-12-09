@@ -154,6 +154,21 @@ class DeliveryRepository:
     def __init__(self, engine):
         self.engine = engine
 
+    def gateway_endpoints(self):
+        with self.transaction() as records:
+            return {
+                state["id"].replace("_", "-") + ".apps.platform.internal": {
+                    "port": state["active"]["gateway"]["port"],
+                    "components": sorted({ep["component"] for ep in state["active"]["instances"]}),
+                }
+                for state in records.all_environments() if state["active"]
+            }
+
+    def gateway_bindings(self, deployment):
+        with self.transaction() as records:
+            operation = records.one(jobs, deployment, required=False)
+            return (operation or {}).get("dependencies", {}).get("internalGateways")
+
     @contextmanager
     def transaction(self, write=False):
         with self.engine.begin() as connection:

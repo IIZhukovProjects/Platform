@@ -41,6 +41,9 @@ class PortReconciler:
                 active, env, manifest = self.inputs(state)
                 observations = self.observe_for(env, active)
                 drift = bool(state.get("clientsNeedRefresh"))
+                references_changed = getattr(self.delivery.dependencies, "references_changed", None)
+                if references_changed:
+                    drift |= references_changed(env, manifest, active)
                 endpoints = []
                 for endpoint in active.instances:
                     observed = observations[endpoint.id]
@@ -123,6 +126,9 @@ class PortReconciler:
         refresh = bool(state.get("clientsNeedRefresh")) or (
             gateway != active.gateway and any(component.clients for component in manifest.components.values())
         )
+        references_changed = getattr(self.delivery.dependencies, "references_changed", None)
+        if references_changed:
+            refresh |= references_changed(env, manifest, active)
         if updated != active or refresh:
             context.activate(updated, clients_need_refresh=refresh)
         if refresh:

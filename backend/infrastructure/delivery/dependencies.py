@@ -5,6 +5,8 @@ import re
 
 from platform_backend.common.errors import DomainError
 from platform_backend.modules.delivery.contracts import SecretReference
+from platform_backend.modules.delivery.client_urls import resolve_gateway_url, declared_gateway_bindings, bindings_changed
+from platform_backend.modules.delivery.repository import DeliveryRepository
 from platform_backend.modules.delivery.planning import available
 from platform_backend.modules.dynamic_config.validation import schema_version
 from platform_backend.modules.identity.permissions import Principal
@@ -20,9 +22,19 @@ class Dependencies:
     def __init__(self, store, data, infra, secrets, config, observability, traffic):
         self.store, self.secrets, self.config = store, secrets, config
         self.observability, self.traffic = observability, traffic
+        self.delivery = DeliveryRepository(store.engine)
         self.resources = Resources(
             data, infra, secrets, store.config.data_allowed_networks
         )
+
+    def references_changed(self, env, manifest, active):
+        gateways = self.delivery.gateway_endpoints()
+        bindings = self.delivery.gateway_bindings(active.deploymentId)
+        if bindings is not None:
+            return bindings_changed(bindings, gateways)
+        # Older deployments predate binding receipts; their declared URLs are
+        # the startup values. A successful rollout records the resolved ports.
+        return declared_gateway_bindings(manifest.environments[env.kind].variables, gateways)[1]
 
     def assign_observability(self, actor, app, settings):
         self.observability.zones.assign(
@@ -182,13 +194,16 @@ class Dependencies:
             "OTEL_SERVICE_NAME": component.key,
         }
         variables = dict(declared.variables[component.key])
+        gateways = self.delivery.gateway_endpoints()
         for selector, reference in config.secrets.items():
             target, separator, variable = selector.partition("/")
             if separator and target == component.key:
                 variables[variable] = SecretReference(secretRef={"id": reference})
         for variable, value in variables.items():
             if isinstance(value, str):
-                values[variable] = value
+                values[variable], binding = resolve_gateway_url(value, gateways)
+                if binding:
+                    use("internalGateways", binding)
             else:
                 secret = self.secret(
                     app, env, service, config, component.key, variable, value
