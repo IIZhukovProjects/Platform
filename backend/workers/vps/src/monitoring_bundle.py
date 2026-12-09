@@ -4,7 +4,7 @@ import json
 from platform_backend.modules.observability.otlp_gateway import INFRASTRUCTURE_SCOPE, issue_collection_token, issue_monitoring_token
 
 DIRECTORIES = ("volume-prometheus", "volume-alertmanager")
-VERSION = 1
+VERSION = 2
 PORT = 19090
 ALERTMANAGER_PORT = 19093
 

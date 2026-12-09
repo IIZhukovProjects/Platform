@@ -164,6 +164,9 @@ def test_core_compose_logs_and_metrics_belong_to_platform_project():
     assert config['exporters']['prometheus']['auth']['authenticator']=='basicauth/metrics'
     assert config['extensions']['basicauth/metrics']['htpasswd']['inline']=='platform:$2b$10$fake'
     assert 'wal {' in files['logs.alloy']
+    assert config['service']['telemetry']['metrics']['readers'][0]['pull']['exporter']['prometheus'] == {'host':'127.0.0.1','port':19467}
+    compose=json.loads(files['compose.json'])
+    assert compose['services']['logs']['cap_add']==['DAC_READ_SEARCH']
 
 
 def test_platform_metrics_include_rejected_http_requests_without_raw_paths(store):

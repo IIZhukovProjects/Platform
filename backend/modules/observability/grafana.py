@@ -113,6 +113,12 @@ class Grafana:
     def sync_dashboards(self, client, org, dashboards):
         headers = {"X-Grafana-Org-Id": str(org)}
         for dashboard in dashboards:
+            existing = self.request(client, "GET", "/api/dashboards/uid/" + quote(dashboard["uid"], safe=""),
+                                    headers=headers, allow_not_found=True)
+            if existing and existing.get("meta", {}).get("provisioned"):
+                # File provisioning remains the sole owner of these dashboards.
+                # Their content is updated with the installation bundle.
+                continue
             self.request(client, "POST", "/api/dashboards/db", {
                 "dashboard": dashboard, "overwrite": True,
             }, headers=headers)
@@ -151,10 +157,10 @@ class Grafana:
                 self.request(client, "PUT", path + "/uid/" + uid, source, headers=headers)
 
     @staticmethod
-    def request(client, method, path, body=None, *, headers=None, allow_conflict=False):
+    def request(client, method, path, body=None, *, headers=None, allow_conflict=False, allow_not_found=False):
         try:
             response = client.request(method, path, json=body, headers=headers)
-            if allow_conflict and response.status_code == 409:
+            if (allow_conflict and response.status_code == 409) or (allow_not_found and response.status_code == 404):
                 return None
             response.raise_for_status()
             return response.json() if response.content else None

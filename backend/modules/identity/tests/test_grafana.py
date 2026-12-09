@@ -107,3 +107,17 @@ def test_grafana_query_upstream_is_fixed_and_read_only():
     ):
         with pytest.raises(ValueError):
             query_target(value)
+
+
+def test_sync_preserves_file_provisioning_ownership():
+    import httpx
+    from platform_backend.modules.observability.grafana import Grafana
+    calls=[]
+    def respond(request):
+        calls.append((request.method, request.url.path))
+        if request.method == 'GET':
+            return httpx.Response(200,json={'meta':{'provisioned':True}}) if request.url.path.endswith('/fixed') else httpx.Response(404,json={'message':'not found'})
+        return httpx.Response(200,json={'status':'success'})
+    with httpx.Client(base_url='https://grafana.test',transport=httpx.MockTransport(respond)) as client:
+        Grafana(None,None,None,None,None).sync_dashboards(client,1,[{'uid':'fixed'},{'uid':'api-managed'}])
+    assert calls == [('GET','/api/dashboards/uid/fixed'),('GET','/api/dashboards/uid/api-managed'),('POST','/api/dashboards/db')]

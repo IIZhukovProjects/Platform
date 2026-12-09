@@ -64,7 +64,7 @@ def render_logs(key, host, gateway, projects, workloads, platform_project, core_
     files["logs.alloy"] = "\n\n".join(config)
     service = {"image": IMAGE, "command": ["run", "--stability.level=experimental", "--server.http.listen-addr=0.0.0.0:19466", "--storage.path=/data", "/etc/monitoring/logs.alloy"],
                "ports": [{"target": 19466, "published": "19466", "host_ip": "127.0.0.1"}],
-               "restart": "unless-stopped", "user": "0:999", "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"], "mem_limit": "192m", "environment": {"GOMEMLIMIT": "128MiB"}, "pids_limit": 64,
+               "restart": "unless-stopped", "user": "0:999", "cap_drop": ["ALL"], "cap_add": ["DAC_READ_SEARCH"], "security_opt": ["no-new-privileges:true"], "mem_limit": "192m", "environment": {"GOMEMLIMIT": "128MiB"}, "pids_limit": 64,
                "logging": {"driver": "local", "options": {"max-size": "10m", "max-file": "3"}},
                "volumes": ["./logs.alloy:/etc/monitoring/logs.alloy:ro", "/var/run/docker.sock:/var/run/docker.sock:ro", "./volume-logs:/data",
                            *("./" + name + ":/etc/monitoring/" + name + ":ro" for name in files if name.startswith("log-token-"))]}
