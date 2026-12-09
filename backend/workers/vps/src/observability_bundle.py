@@ -320,25 +320,24 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
                 for name in ("Prometheus", "VPS metrics", "Loki", "Tempo")
             ],
         }
-    else:
-        from platform_backend.modules.observability.dashboards import INFRASTRUCTURE_DASHBOARDS
+    from platform_backend.modules.observability.dashboards import INFRASTRUCTURE_DASHBOARDS
 
-        grafana_volumes = services["grafana"]["volumes"]
-        grafana_volumes.append(mounted("dashboard-provider.json", "/etc/grafana/provisioning/dashboards/platform.yaml"))
-        configs["dashboard-provider.json"] = {
-            "apiVersion": 1,
-            "providers": [{
-                "name": "Platform", "type": "file", "folder": "Платформа",
-                "allowUiUpdates": False, "options": {"path": "/platform-dashboards"},
-            }],
-        }
-        for dashboard in INFRASTRUCTURE_DASHBOARDS:
-            filename = dashboard["uid"] + ".json"
-            configs[filename] = {**dashboard, "panels": [
-                {**panel, "datasource": {"type": "prometheus", "uid": "infrastructure-mimir"}}
-                for panel in dashboard["panels"]
-            ]}
-            grafana_volumes.append(mounted(filename, "/platform-dashboards/" + filename))
+    grafana_volumes = services["grafana"]["volumes"]
+    grafana_volumes.append(mounted("dashboard-provider.json", "/etc/grafana/provisioning/dashboards/platform.yaml"))
+    configs["dashboard-provider.json"] = {
+        "apiVersion": 1,
+        "providers": [{
+            "name": "Platform", "type": "file", "folder": "Платформа",
+            "allowUiUpdates": False, "options": {"path": "/platform-dashboards"},
+        }],
+    }
+    for dashboard in INFRASTRUCTURE_DASHBOARDS:
+        filename = dashboard["uid"] + ".json"
+        configs[filename] = {**dashboard, "panels": [
+            {**panel, "datasource": {"type": "prometheus", "uid": "platform-prometheus" if grafana_url else "infrastructure-mimir"}}
+            for panel in dashboard["panels"]
+        ]}
+        grafana_volumes.append(mounted(filename, "/platform-dashboards/" + filename))
     return {
         **{name: json.dumps(config) for name, config in configs.items()},
         **({"collector.json": collector_config} if collector_config else {}),
