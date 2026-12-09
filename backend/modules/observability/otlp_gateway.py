@@ -284,16 +284,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/healthz":
-            healthy = True
-            if self.server.journal is not None:
-                try:
-                    with self.server.journal.connection() as db:
-                        pages = db.execute("PRAGMA page_count").fetchone()[0]
-                        free = db.execute("PRAGMA freelist_count").fetchone()[0]
-                    healthy = pages - free < self.server.journal.max_pages * .98
-                except sqlite3.Error:
-                    healthy = False
-            self.reply(204 if healthy else 503)
+            # Liveness must not wait for SQLite locks or backend I/O.
+            self.reply(204)
             return
         if not self.path.startswith("/read/"):
             self.reply(404)
@@ -320,7 +312,6 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self.server.read_slots.release()
 
     def do_POST(self):
-        host_credential = False
         replication = self.path.startswith("/internal/replica")
         route = (
             self.path.removeprefix("/internal/replica") if replication else self.path
@@ -346,7 +337,6 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 tenant = authenticate_host(
                     self.server.key, self.headers.get("Authorization", "")
                 )
-                host_credential = tenant is not None
             if tenant is None:
                 tenant = authenticate_collection(self.server.key, self.headers.get("Authorization", ""), route)
             if not tenant:
@@ -415,9 +405,12 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if self.server.journal is None:
             self.reply(*forward(route, tenant, data))
             return
-        if host_credential and self.server.peer is None and route == "/v1/metrics":
-            # Host readings go to Mimir directly while its ingester is available.
-            # Preserve unaccepted batches in the journal if the ingester is down.
+        if not replication and self.server.peer is None:
+            # An upstream acknowledgment is sufficient for a single-site zone.
+            # Use the durable spool during backend outages, rather than writing
+            # a second local copy of every accepted log/span/metric batch.
+            # Replicated zones retain their existing two-receipt acknowledgment.
+
             status, response = forward(route, tenant, data)
             if 200 <= status < 300 or status in PERMANENT_FAILURES:
                 self.reply(status, response)

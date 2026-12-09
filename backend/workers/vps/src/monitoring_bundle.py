@@ -34,7 +34,7 @@ def alert_rules():
         rule("LogsDiscarded", 'increase({__name__=~"loki_write_dropped_entries(_total)?"}[5m]) > 0', "2m", "Хранилище отклоняет записи логов"),
         rule("LogDiscoveryFailing", 'increase(prometheus_sd_refresh_failures_total[5m]) > 0', "5m", "Сборщик не получает список контейнеров Docker"),
         rule("TelemetryDeliveryFailed", '(prometheus_remote_storage_samples_pending > 0) and on(remote_name,url) (time() - prometheus_remote_storage_queue_highest_sent_timestamp_seconds > 120)', "3m", "Метрики не доставляются в хранилище"),
-        rule("TelemetryGatewayUnavailable", 'probe_success{job="telemetry-gateway"} == 0', "3m", "Шлюз телеметрии недоступен или его журнал заполнен", severity="critical"),
+        rule("TelemetryGatewayUnavailable", 'probe_success{job="telemetry-gateway"} == 0', "3m", "Шлюз телеметрии недоступен", severity="critical"),
         rule("TelemetryDeliveryDiscarded", 'increase(prometheus_remote_storage_samples_failed_total[5m]) > 0', "2m", "Хранилище отклоняет метрики"),
     ]}]}
 

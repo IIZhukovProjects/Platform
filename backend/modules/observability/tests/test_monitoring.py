@@ -45,6 +45,7 @@ def test_native_writes_keep_opaque_payload_and_credential_tenant(monkeypatch, ro
     handler.headers['Content-Encoding']=encoding
     handler.headers['Content-Length']=str(len(payload));handler.rfile=BytesIO(payload)
     handler.reply=lambda status,*args:replies.append(status)
+    monkeypatch.setattr(gateway,'forward',lambda *args:(503,b''))
     handler.do_POST()
     assert replies==[200]
     assert appended==[(gateway.tenant_id('project1'),route,payload)]
@@ -174,3 +175,25 @@ def test_platform_metrics_include_rejected_http_requests_without_raw_paths(store
     body=generate_latest(app.state.http_metrics.registry).decode()
     assert 'http_route="/api/v1/vps"' in body
     assert 'http_response_status_code="401"' in body
+
+
+@pytest.mark.parametrize('replicated',[False,True])
+def test_healthy_single_site_acknowledges_backend_without_spool_writes(monkeypatch,replicated):
+    key=bytes(range(32));handler=object.__new__(gateway.GatewayHandler);appended=[];replies=[];forwarded=[]
+    handler.server=SimpleNamespace(key=key,journal=SimpleNamespace(append=lambda *args:appended.append(args)),peer=('peer',4318) if replicated else None)
+    handler.path='/v1/logs';handler.headers=Message()
+    for name,value in {'Authorization':'Bearer '+gateway.issue_token(key,'p1',int(time())+60),'Content-Type':'application/x-protobuf','Content-Length':'4'}.items():handler.headers[name]=value
+    handler.rfile=BytesIO(b'data');handler.reply=lambda status,*args:replies.append(status);handler.replicate=lambda *args:True
+    monkeypatch.setattr(gateway,'forward',lambda *args:(forwarded.append(args) or (200,b'')))
+    handler.do_POST()
+    assert replies==[200]
+    assert bool(appended)==replicated
+    assert bool(forwarded)!=replicated
+
+
+def test_gateway_liveness_does_not_open_the_receipt_database():
+    handler=object.__new__(gateway.GatewayHandler);handler.path='/healthz';replies=[]
+    handler.server=SimpleNamespace(journal=SimpleNamespace(connection=lambda:pytest.fail('Liveness must not access the database')))
+    handler.reply=lambda status,*args:replies.append(status)
+    handler.do_GET()
+    assert replies==[204]
