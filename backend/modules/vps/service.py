@@ -66,6 +66,9 @@ def authorize_queued_command(store, job):
     if job.get("kind") in ("agent.control.apply","vps.enrollment.prepare","vps.enrollment.confirm"):
         actor.require("vps.agent.manage");actor.require("vps.prepare")
         return
+    if job.get('kind') == 'observability.telegram-delivery':
+        actor.require('observability.alerts.channels.manage')
+        return
     from .repository import host_project_ids
     actor.require("vps.read", host_project_ids(store, job["host_id"]))
     actor.require("vps.command")

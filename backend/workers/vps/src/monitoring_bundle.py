@@ -39,8 +39,8 @@ def alert_rules():
     ]}]}
 
 
-def telegram_config():
-    return {
+def telegram_config(enabled=True):
+    config = {
         "global": {"resolve_timeout": "5m"},
         "route": {"receiver": "telegram", "group_by": ["alertname", "platform_project_id", "platform_service_id", "platform_vps_id"],
                   "group_wait": "30s", "group_interval": "5m", "repeat_interval": "4h"},
@@ -53,12 +53,16 @@ def telegram_config():
             {"source_matchers": ['alertname="ServiceUnavailable"'], "target_matchers": ['alertname="ServiceReplicaUnavailable"'], "equal": ["platform_project_id", "platform_application_id", "platform_environment_id", "platform_service_id"]},
         ],
     }
+    if not enabled:
+        for receiver in config['receivers']:
+            receiver.pop('telegram_configs', None)
+    return config
 
 
 def render_monitoring(address, gateway, key, configuration, credentials, catalog):
     files = {
         "alerts.json": json.dumps(alert_rules()),
-        "alertmanager.json": json.dumps(telegram_config()),
+        "alertmanager.json": json.dumps(telegram_config(getattr(configuration, 'telegramEnabled', True))),
         "telegram-token": credentials["token"], "telegram-chat-id": credentials["chatId"],
         "web.json": json.dumps({"basic_auth_users": {"platform": credentials["webPasswordHash"]}}),
         "web-password": credentials["webPassword"],

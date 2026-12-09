@@ -291,6 +291,10 @@ function RuleForm({
 
 const telegramChannel = '/observability/alert-channels/telegram'
 type Channel = {
+  mode: 'alertmanager' | 'legacy'
+  configured: boolean
+  revision: number
+  pending: boolean
   enabled: boolean
   botUsername: string | null
   error: string | null
@@ -298,89 +302,126 @@ type Channel = {
 }
 
 export function AlertTelegramChannel() {
-  const config = useResource<Channel>(telegramChannel, 30000)
-  const disable = useCommand()
+  const [poll, setPoll] = useState(30000)
+  const config = useResource<Channel>(telegramChannel, poll)
+  const toggle = useCommand()
+  const [updated, setUpdated] = useState<Channel | null>(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<unknown>(null)
+  const channel = updated ?? config.data
+  const retryApply = channel?.mode === 'alertmanager' && !!channel.error
+  const nextEnabled =
+    channel && (retryApply || channel.pending ? channel.enabled : !channel.enabled)
+  useEffect(() => setUpdated(null), [config.data])
+  useEffect(() => setPoll(channel?.pending ? 2000 : 30000), [channel?.pending])
   return (
     <Panel title="Telegram для алертов">
       <ErrorNotice error={config.error} retry={config.reload} />
-      {config.data?.enabled && (
+      {config.loading && !channel && <Busy />}
+      {channel && (
         <div className="padded">
-          <p>
-            Подключён @{config.data.botUsername}
-            {config.data.usesProxy ? ' через прокси' : ''}
+          <p role="status" aria-live="polite">
+            {!channel.configured
+              ? 'Telegram-уведомления не настроены.'
+              : channel.pending
+                ? channel.enabled
+                  ? 'Применяется включение уведомлений…'
+                  : 'Применяется приостановка уведомлений…'
+                : retryApply
+                  ? 'Не удалось применить изменение. Нажмите кнопку, чтобы повторить.'
+                  : channel.enabled
+                    ? 'Telegram-уведомления включены.'
+                    : 'Telegram-уведомления приостановлены.'}
           </p>
-          {config.data.error && (
+          <p className="secondary">Сбор метрик и проверка правил продолжаются.</p>
+          {channel.botUsername && (
+            <p>
+              Бот @{channel.botUsername}
+              {channel.usesProxy ? ' через прокси' : ''}
+            </p>
+          )}
+          {channel.error && channel.mode === 'legacy' && (
             <p role="status">
-              {config.data.error === 'polling-conflict'
+              {channel.error === 'polling-conflict'
                 ? 'Бот уже используется другим приложением или вебхуком.'
                 : 'Не удалось опросить Telegram. Воркер повторит попытку.'}
             </p>
           )}
-          <button
-            className="btn"
-            type="button"
-            disabled={disable.busy || saving}
-            onClick={() => disable.run(telegramChannel, { method: 'DELETE' })}
-          >
-            Отключить доставку
-          </button>
-          <CommandFeedback command={disable} />
+          {channel.configured && (
+            <button
+              className="btn"
+              type="button"
+              aria-busy={toggle.busy || channel.pending}
+              disabled={toggle.busy || channel.pending || saving || config.loading}
+              onClick={async () => {
+                const result = (await toggle.run(telegramChannel + '/state', {
+                  method: 'PUT',
+                  body: { enabled: nextEnabled, revision: channel.revision },
+                })) as Channel | undefined
+                if (result) setUpdated(result)
+              }}
+            >
+              {nextEnabled ? 'Включить уведомления' : 'Приостановить уведомления'}
+            </button>
+          )}
+          <ErrorNotice error={toggle.error} retry={config.reload} widget={false} />
         </div>
       )}
-      <form
-        className="form"
-        autoComplete="off"
-        onSubmit={async (event) => {
-          const form = event.currentTarget
-          const data = formData(event)
-          setSaving(true)
-          setError(null)
-          try {
-            await request<Channel>(telegramChannel, {
-              method: 'PUT',
-              body: { token: data.token.trim(), proxyUrl: data.proxyUrl.trim() || null },
-            })
-            form.reset()
-            config.reload()
-          } catch (failure) {
-            setError(failure)
-          } finally {
-            setSaving(false)
-          }
-        }}
-      >
-        <Field
-          label="Токен бота от BotFather"
-          hint="Используйте бота, выделенного для уведомлений платформы."
+      {channel?.mode === 'legacy' && (
+        <form
+          className="form"
+          autoComplete="off"
+          onSubmit={async (event) => {
+            const form = event.currentTarget
+            const data = formData(event)
+            setSaving(true)
+            setError(null)
+            try {
+              const result = await request<Channel>(telegramChannel, {
+                method: 'PUT',
+                body: { token: data.token.trim(), proxyUrl: data.proxyUrl.trim() || null },
+              })
+              setUpdated(result)
+              form.reset()
+              config.reload()
+            } catch (failure) {
+              setError(failure)
+            } finally {
+              setSaving(false)
+            }
+          }}
         >
-          <input
-            name="token"
-            type="password"
-            required
-            minLength={22}
-            maxLength={141}
-            autoComplete="off"
-          />
-        </Field>
-        <Field
-          label="Прокси Telegram"
-          hint="Укажите HTTP CONNECT-прокси, если VPS не может обратиться к api.telegram.org."
-        >
-          <input
-            name="proxyUrl"
-            type="password"
-            maxLength={1024}
-            autoComplete="off"
-            placeholder="http://proxy.example:3128"
-          />
-        </Field>
-        <ErrorNotice error={error} />
-        <Submit busy={disable.busy || saving}>
-          {config.data?.enabled ? 'Обновить бота' : 'Подключить бота'}
-        </Submit>
-      </form>
+          <Field
+            label="Токен бота от BotFather"
+            hint="Используйте бота, выделенного для уведомлений платформы."
+          >
+            <input
+              name="token"
+              type="password"
+              required
+              minLength={22}
+              maxLength={141}
+              autoComplete="off"
+            />
+          </Field>
+          <Field
+            label="Прокси Telegram"
+            hint="Укажите HTTP CONNECT-прокси, если VPS не может обратиться к api.telegram.org."
+          >
+            <input
+              name="proxyUrl"
+              type="password"
+              maxLength={1024}
+              autoComplete="off"
+              placeholder="http://proxy.example:3128"
+            />
+          </Field>
+          <ErrorNotice error={error} />
+          <Submit busy={toggle.busy || saving}>
+            {channel.configured ? 'Обновить бота' : 'Подключить бота'}
+          </Submit>
+        </form>
+      )}
     </Panel>
   )
 }

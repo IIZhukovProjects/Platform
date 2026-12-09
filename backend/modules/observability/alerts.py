@@ -82,8 +82,17 @@ class AlertService:
 
     def channel(self, actor):
         actor.require(CHANNELS)
+        from .repository import MonitoringRepository
+        native = MonitoringRepository(self.store).list()
+        if native:
+            config = native[0]
+            return dict(enabled=config.telegramEnabled, configured=config.telegramConfigured,
+                mode='alertmanager', revision=config.telegramRevision,
+                pending=config.telegramRevision != config.telegramAppliedRevision and not config.telegramError,
+                botUsername=None, error=config.telegramError, usesProxy=False)
         row = self.repository.telegram()
         return {
+            'mode': 'legacy', 'revision': 0, 'pending': False, 'configured': bool(row),
             "enabled": bool(row and row["enabled"]),
             "botUsername": row["username"] if row else None,
             "error": row["error"] if row and row["enabled"] else None,
@@ -91,6 +100,22 @@ class AlertService:
                 row and self.store.decrypt(row["credential"]).get("proxyUrl")
             ),
         }
+
+    def set_channel_enabled(self, actor, enabled, revision):
+        actor.require(CHANNELS)
+        from .repository import MonitoringRepository
+        repository = MonitoringRepository(self.store)
+        native = repository.list()
+        if native:
+            config = repository.set_telegram(native[0].zoneId, enabled, revision, actor)
+            from platform_backend.modules.vps.service import audit
+            audit(self.store, config.vpsId, 'observability.telegram.delivery',
+                  actor=actor.user_id, details={'enabled': enabled, 'revision': config.telegramRevision})
+        elif enabled:
+            self.repository.enable_telegram()
+        else:
+            self.repository.disable_telegram()
+        return self.channel(actor)
 
     def configure_channel(self, actor, token, proxy_url=None):
         actor.require(CHANNELS)
@@ -132,7 +157,8 @@ class AlertService:
 
     def disable_channel(self, actor):
         actor.require(CHANNELS)
-        self.repository.disable_telegram()
+        current = self.channel(actor)
+        self.set_channel_enabled(actor, False, current['revision'])
 
     def chat(self, actor):
         user = self.account(actor)

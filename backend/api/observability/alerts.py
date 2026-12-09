@@ -25,6 +25,11 @@ class TelegramConfig(Model):
     proxyUrl: Annotated[SecretStr, Field(max_length=1024)] | None = None
 
 
+class TelegramState(Model):
+    enabled: bool
+    revision: int = Field(ge=0)
+
+
 def create_router(service):
     router = APIRouter(prefix="/api/v1", tags=["metric alerts"])
 
@@ -77,6 +82,10 @@ def create_router(service):
             body.token.get_secret_value(),
             body.proxyUrl.get_secret_value() if body.proxyUrl else None,
         )
+
+    @router.put(TELEGRAM + '/state')
+    def set_channel_state(body: TelegramState, request: Request):
+        return service.set_channel_enabled(request.state.principal, body.enabled, body.revision)
 
     @router.delete(TELEGRAM, status_code=204)
     def disable_channel(request: Request):

@@ -20,6 +20,7 @@ from .agents import run_agent_job
 from .connections import run_check
 from .hosts import run_host_job
 from .monitoring import apply_monitoring
+from .notifications import set_telegram_delivery
 from .observability import deploy_zone_site
 from .observability_backups import prune_journal_backup, run_journal_job
 from .observability_dns import KIND as OBSERVABILITY_DNS
@@ -89,6 +90,8 @@ def create_dispatcher(client_factory):
             "observability.journal-backup": JobDefinition(run_journal_job),
             "observability.journal-restore": JobDefinition(run_journal_job),
             "observability.monitoring": JobDefinition(apply_monitoring),
+            'observability.telegram-delivery': JobDefinition(
+                partial(set_telegram_delivery, client_factory=client_factory)),
             "observability.monitoring-host": JobDefinition(partial(apply_monitoring, host=True)),
             "observability.collector": JobDefinition(configure_host_collector),
             "observability.deploy": JobDefinition(deploy_zone_site),

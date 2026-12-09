@@ -455,6 +455,13 @@ class AlertRepository:
                 )
             )
 
+    def enable_telegram(self):
+        with self.write() as connection:
+            if connection.scalar(select(channel.c.id).where(channel.c.id == 1)) is None:
+                raise DomainError('conflict', 'Configure a Telegram bot first')
+            connection.execute(update(channel).where(channel.c.id == 1)
+                               .values(enabled=True, error=None, next_at=0))
+
     def telegram_chat(self, user, bot_id):
         with self.engine.connect() as connection:
             return connection.scalar(

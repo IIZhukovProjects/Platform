@@ -218,4 +218,8 @@ class MonitoringConfiguration(Model):
     generation: int = Field(ge=1)
     enabled: bool = True
     telegramConfigured: bool = True
+    telegramEnabled: bool = True
+    telegramRevision: int = Field(default=0, ge=0)
+    telegramAppliedRevision: int = Field(default=0, ge=0)
+    telegramError: str | None = None
     catalogDigest: str | None = None

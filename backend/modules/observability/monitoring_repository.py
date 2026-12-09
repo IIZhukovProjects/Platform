@@ -50,7 +50,9 @@ class MonitoringRepository:
             generation = json.loads(previous["payload"])["generation"] if previous else 0
             if generation != revision:
                 raise DomainError("conflict", "Monitoring configuration changed")
-            config = MonitoringConfiguration(zoneId=zone, vpsId=host, platformProjectId=project, platformApiVpsIds=list(api_hosts), generation=generation + 1)
+            delivery = {k: v for k, v in json.loads(previous['payload']).items()
+                        if k.startswith('telegram') and k != 'telegramConfigured'} if previous else {}
+            config = MonitoringConfiguration(zoneId=zone, vpsId=host, platformProjectId=project, platformApiVpsIds=list(api_hosts), generation=generation + 1, **delivery)
             credential = self.store.decrypt(previous["credential"]) if previous else {"webPassword": token_urlsafe(32)}
             import bcrypt
             credential.setdefault("webPasswordHash", bcrypt.hashpw(credential["webPassword"].encode(), bcrypt.gensalt(rounds=10)).decode())
@@ -81,6 +83,51 @@ class MonitoringRepository:
             config.generation += 1
             c.execute(update(monitoring).where(monitoring.c.zone_id == zone).values(payload=config.model_dump_json()))
             return config
+
+    def set_telegram(self, zone, enabled, revision, actor):
+        """Change delivery independently of collection and enqueue atomically."""
+        with self.store.engine.begin() as c:
+            if c.dialect.name == 'sqlite':
+                c.exec_driver_sql('BEGIN IMMEDIATE')
+            query = select(monitoring.c.payload).where(monitoring.c.zone_id == zone)
+            if c.dialect.name == 'postgresql':
+                query = query.with_for_update()
+            raw = c.scalar(query)
+            if raw is None:
+                raise DomainError('not_found', 'Monitoring is not configured')
+            config = MonitoringConfiguration.model_validate_json(raw)
+            if config.telegramRevision != revision:
+                raise DomainError('revision_mismatch', 'Notification settings changed')
+            config.telegramEnabled = enabled
+            config.telegramRevision += 1
+            config.telegramError = None
+            c.execute(update(monitoring).where(monitoring.c.zone_id == zone)
+                      .values(payload=config.model_dump_json()))
+            self.store.enqueue(config.vpsId, 'observability.telegram-delivery',
+                {'zoneId': zone, 'revision': config.telegramRevision},
+                f'{zone}:{config.telegramRevision}', connection=c,
+                actor=actor if actor.session_id else None)
+            return config
+
+    def telegram_result(self, zone, revision, error=None):
+        with self.store.engine.begin() as c:
+            if c.dialect.name == 'sqlite':
+                c.exec_driver_sql('BEGIN IMMEDIATE')
+            query = select(monitoring.c.payload).where(monitoring.c.zone_id == zone)
+            if c.dialect.name == 'postgresql':
+                query = query.with_for_update()
+            raw = c.scalar(query)
+            if raw is None:
+                return False
+            config = MonitoringConfiguration.model_validate_json(raw)
+            if config.telegramRevision != revision:
+                return False
+            config.telegramError = error
+            if error is None:
+                config.telegramAppliedRevision = revision
+            c.execute(update(monitoring).where(monitoring.c.zone_id == zone)
+                      .values(payload=config.model_dump_json()))
+            return True
 
     def reconcile(self, zone, revision):
         with self.store.engine.begin() as c:
