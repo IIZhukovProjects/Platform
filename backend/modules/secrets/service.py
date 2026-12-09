@@ -87,7 +87,7 @@ class SecretService:
         )
 
     def list(self, principal):
-        with self.repository.transaction() as records:
+        with self.repository.read_transaction() as records:
             return [
                 self._visible(principal, s)
                 for s in records.all()

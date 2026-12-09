@@ -88,6 +88,28 @@ def test_project_access_is_not_management(setup):
     assert service.list(Principal("outsider", False)) == []
 
 
+def test_secret_directory_uses_shared_metadata_reads(setup):
+    from sqlalchemy import event
+    from platform_backend.infrastructure.database import authority_is_read
+
+    service, secret, _, project, *_, store = setup
+    reads = []
+
+    def check(connection, statement, *args):
+        if getattr(statement, 'is_select', False):
+            assert authority_is_read(connection)
+            reads.append(statement)
+        assert not getattr(statement, 'is_dml', False)
+
+    event.listen(store.engine, 'before_execute', check)
+    try:
+        result = service.list(user(project, 'secret.read'))
+    finally:
+        event.remove(store.engine, 'before_execute', check)
+    assert reads and [item.id for item in result] == [secret.id]
+    assert TOKEN not in str(result)
+
+
 def test_versions_conflicts_archive(setup):
     service, secret, *_ = setup
     updated = service.update(
