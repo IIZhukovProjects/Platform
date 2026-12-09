@@ -91,13 +91,18 @@ class PortReconciler:
                 context.check()
                 runtime = observed[endpoint.id]
                 target = self.target(endpoint, manifest)
+                repaired = False
                 if runtime.portConflict and not runtime.running:
                     self.agents.call(operation, endpoint.id, endpoint.vpsId, "repair",
                                      {"port": target, "containerId": runtime.containerId}, context.check)
                     runtime = self.agents.observe(endpoint.vpsId, [endpoint.id])[endpoint.id]
+                    repaired = True
                 ip, port = runtime.publication(target)
                 updated = endpoint.model_copy(update={"ip": ip, "port": port})
-                if updated != endpoint:
+                # An existing owned container may have an unrelated failing
+                # readiness probe. Correct its address regardless; only a newly
+                # recreated process needs a readiness gate before routing.
+                if repaired:
                     self.agents.ready(f"http://{ip}:{port}{manifest.components[endpoint.component].readiness}", context.check)
                 endpoints.append(updated)
             gateway_id = self.routes.gateway_id(env)

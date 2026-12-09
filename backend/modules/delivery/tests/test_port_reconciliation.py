@@ -143,6 +143,7 @@ def test_failure_keeps_last_committed_state_and_retries_from_observation(setup, 
     _, delivery, _, env, agents, routes, reconciler, worker = setup
     agents.ports[IDENTITY] = 34000
     agents.fail_ready = failure == 'readiness'
+    agents.conflict = failure == 'readiness'
     routes.fail_public = failure == 'public'
     reconciler.schedule()
     assert worker.tick()
@@ -294,3 +295,13 @@ def test_gateway_change_uses_quota_aware_plan_and_same_release_rollout(setup):
     assert current['clientsNeedRefresh'] is False
     assert current['active']['releaseId'] == release['id']
     assert reconciler.rollout.calls == 1
+
+
+def test_existing_unhealthy_container_does_not_block_port_correction(setup):
+    _, delivery, _, env, agents, routes, reconciler, worker = setup
+    agents.ports[IDENTITY] = 34000
+    agents.fail_ready = True
+    reconciler.schedule()
+    assert worker.tick()
+    assert state(delivery, env)['active']['instances'][0]['port'] == 34000
+    assert routes.public == [[34000]]
