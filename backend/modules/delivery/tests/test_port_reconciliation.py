@@ -226,3 +226,71 @@ def test_public_port_repair_preserves_manual_routes_weights_and_states():
     assert applied[0].backends[0].replicas[0].state == 'draining'
     assert applied[0].backends[1].replicas[0].port == 33001
     assert pool.spec.backends[0].replicas[0].port == 33001
+
+
+def test_changed_gateway_durably_requests_client_refresh_even_when_capacity_is_unavailable(setup):
+    client, delivery, app, env, agents, routes, reconciler, worker = setup
+    with delivery.repository.transaction(write=True) as records:
+        current = records.environment(env.rsplit('/', 1)[-1])
+        from platform_backend.modules.delivery.repository import releases
+        release = records.one(releases, current['active']['releaseId'])
+        release['manifest']['components']['frontend']['clients'] = {'self': 'frontend'}
+        records.save(releases, release['id'], release)
+    agents.ports[GATEWAY] = 34000
+    reconciler.schedule()
+    assert worker.tick()
+    current = state(delivery, env)
+    assert current['active']['gateway']['port'] == 34000
+    assert current['clientsNeedRefresh']
+    assert current['operationId'] is None
+    assert current['active']['deploymentId'] == 'original-deployment'
+
+
+def test_normal_rollout_activation_clears_durable_client_refresh_marker(setup):
+    from platform_backend.modules.delivery.worker import OperationContext
+    client, delivery, _, env, _, _, _, _ = setup
+    response = client.post(env + '/reconciliation', headers={'Idempotency-Key': 'refresh'})
+    operation = delivery.repository.claim('test-owner', {'reconcile'})
+    assert response.json()['id'] == operation['id']
+    with delivery.repository.transaction(write=True) as records:
+        current = records.environment(env.rsplit('/', 1)[-1])
+        current['clientsNeedRefresh'] = True
+        records.save_environment(current)
+    context = OperationContext(delivery, operation, 'test-owner')
+    active = ActiveEnvironment.model_validate(state(delivery, env)['active'])
+    context.activate(active.model_copy(update={'deploymentId': operation['id']}))
+    assert state(delivery, env)['clientsNeedRefresh'] is False
+
+
+def test_gateway_change_uses_quota_aware_plan_and_same_release_rollout(setup):
+    from platform_backend.modules.delivery.repository import releases, plans
+    client, delivery, app, env, agents, routes, reconciler, worker = setup
+    response = client.put(env + '/delivery-configuration', json={
+        'expectedRevision': 0, 'configuration': {'hosts': ['one', 'two']}})
+    assert response.status_code == 200, response.text
+    with delivery.repository.transaction(write=True) as records:
+        current = records.environment(env.rsplit('/', 1)[-1])
+        release = records.one(releases, current['active']['releaseId'])
+        release['manifest']['components']['frontend']['clients'] = {'self': 'frontend'}
+        records.save(releases, release['id'], release)
+    class Rollout:
+        calls = 0
+        def execute(self, actor, context):
+            self.calls += 1
+            with delivery.repository.transaction() as records:
+                plan = records.one(plans, context.operation['request']['planId'])
+                current = records.environment(env.rsplit('/', 1)[-1])
+            assert plan['releaseId'] == release['id']
+            assert plan['previous']['gateway']['port'] == 34000
+            assert plan['reservations'] and current['pendingReservations']
+            active = ActiveEnvironment.model_validate(current['active']).model_copy(update={'deploymentId': context.operation['id']})
+            context.activate(active)
+            return active.model_dump()
+    reconciler.rollout = Rollout()
+    agents.ports[GATEWAY] = 34000
+    reconciler.schedule()
+    assert worker.tick()
+    current = state(delivery, env)
+    assert current['clientsNeedRefresh'] is False
+    assert current['active']['releaseId'] == release['id']
+    assert reconciler.rollout.calls == 1

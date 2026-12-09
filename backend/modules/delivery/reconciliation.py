@@ -6,17 +6,19 @@ import time
 from platform_backend.common.errors import DomainError
 from platform_backend.modules.identity.permissions import Principal
 
-from .contracts import ActiveEnvironment, Manifest
+from .contracts import ActiveEnvironment, Manifest, Plan
 from .management import fingerprint
-from .repository import releases
+from .planning import placement
+from .repository import releases, plans, jobs, identifier
 
 logger = logging.getLogger(__name__)
 SYSTEM = Principal("service:control", True)
 
 
 class PortReconciler:
-    def __init__(self, delivery, agents, routes):
+    def __init__(self, delivery, agents, routes, rollout=None):
         self.delivery, self.agents, self.routes = delivery, agents, routes
+        self.rollout = rollout
 
     @staticmethod
     def target(endpoint, manifest):
@@ -38,7 +40,7 @@ class PortReconciler:
             try:
                 active, env, manifest = self.inputs(state)
                 observations = self.observe_for(env, active)
-                drift = False
+                drift = bool(state.get("clientsNeedRefresh"))
                 endpoints = []
                 for endpoint in active.instances:
                     observed = observations[endpoint.id]
@@ -113,6 +115,45 @@ class PortReconciler:
         with context.step("reconcile-public-ingress"):
             self.routes.reconcile_public(env, endpoints, context.check)
         updated = active.model_copy(update={"instances": endpoints, "gateway": gateway})
-        if updated != active:
-            context.activate(updated)
+        refresh = bool(state.get("clientsNeedRefresh")) or (
+            gateway != active.gateway and any(component.clients for component in manifest.components.values())
+        )
+        if updated != active or refresh:
+            context.activate(updated, clients_need_refresh=refresh)
+        if refresh:
+            return self.refresh_clients(actor, context, env)
         return updated.model_dump()
+
+    def refresh_clients(self, actor, context, env):
+        """Use the existing quota-aware rolling deployment, with the same release.
+
+        Client URLs are startup environment, so changing only nginx would leave
+        those processes talking to the retired gateway port. The durable marker
+        survives insufficient capacity and worker restarts until a rollout succeeds.
+        """
+        if self.rollout is None:
+            raise DomainError("unavailable", "Client endpoint refresh needs a rollout worker")
+        service, operation = self.delivery, context.operation
+        app = service.app(actor, env.applicationId, "application.deploy")
+        with context.step("plan-client-endpoint-refresh"):
+            with service.repository.transaction(write=True) as records:
+                context.check(records.connection)
+                state = records.environment(env.id)
+                release = records.one(releases, state["active"]["releaseId"])
+                manifest, declared, _, previous, services, capacity, signature = service.context(
+                    actor, records, app, env, release, state
+                )
+                assignments, reservations = placement(manifest, declared, capacity, previous.instances,
+                                                       include_reservations=True)
+                plan = Plan(id=identifier("plan"), applicationId=app.id, environmentId=env.id,
+                            releaseId=release["id"], baseRevision=state["revision"],
+                            configurationRevision=state["configurationRevision"], fingerprint=signature,
+                            previous=previous, placement=assignments, reservations=reservations,
+                            services=services, errors=[], expiresAt=time.time() + 600,
+                            schemaCompatible=True)
+                records.add(plans, plan.id, plan.model_dump(), application=app.id)
+                operation["request"]["planId"] = plan.id
+                records.save(jobs, operation["id"], operation)
+                state["pendingReservations"] = {host: quota.model_dump() for host, quota in plan.reservations.items()}
+                records.save_environment(state)
+        return self.rollout.execute(actor, context)

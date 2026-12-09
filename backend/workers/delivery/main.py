@@ -46,7 +46,7 @@ def main():
     )
     agents = Agents(store)
     rollout = Rollout(service, agents, Routes(store, app.state.traffic, agents))
-    reconciler = PortReconciler(service, agents, rollout.routes) if role != "build" else None
+    reconciler = PortReconciler(service, agents, rollout.routes, rollout) if role != "build" else None
     worker = DeliveryWorker(
         service,
         app.state.identity.repository,
