@@ -39,6 +39,10 @@ def render_host(node, catalog, key, gateway, platform_project, otlp_port, passwo
     files, logs = render_logs(key, node, gateway, catalog["projects"], host_workloads, platform_project, catalog.get("coreLabels"))
     metrics, body = render_collector(key, node["id"], node["mesh_ip"], otlp_port, 19465, workloads=host_workloads, platform_project=platform_project, platform_labels=catalog.get("coreLabels"), pull=True)
     settings = json.loads(body)
+    # Alloy owns container logs; do not replay raw Docker/journald history here.
+    settings["service"]["pipelines"].pop("logs", None)
+    for receiver in ("journald", "filelog/docker"):
+        settings["receivers"].pop(receiver, None)
     # The existing host collector already owns the default localhost:8888.
     settings["service"]["telemetry"] = {"metrics": {"readers": [{"pull": {"exporter": {"prometheus": {"host": "127.0.0.1", "port": 19467}}}}]}}
     settings["extensions"]["basicauth/metrics"] = {"htpasswd": {"inline": "platform:" + password_hash}}

@@ -164,6 +164,8 @@ def test_core_compose_logs_and_metrics_belong_to_platform_project():
     assert any('pd-' in statement and 'platform.project.id' in statement for statement in statements)
     assert any('app_platform' in statement for statement in statements)
     assert config['exporters']['prometheus']['auth']['authenticator']=='basicauth/metrics'
+    assert 'logs' not in config['service']['pipelines']
+    assert 'journald' not in config['receivers'] and 'filelog/docker' not in config['receivers']
     assert config['extensions']['basicauth/metrics']['htpasswd']['inline']=='platform:$2b$10$fake'
     assert 'wal {' in files['logs.alloy']
     assert config['service']['telemetry']['metrics']['readers'][0]['pull']['exporter']['prometheus'] == {'host':'127.0.0.1','port':19467}
