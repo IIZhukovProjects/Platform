@@ -8,7 +8,7 @@ IMAGE = "otel/opentelemetry-collector-contrib:0.142.0"
 VOLUME = "volume-host-collector"
 
 
-def render_collector(key, host_id, address, otlp_port, health_port, *, workloads=(), platform_project=None, pull=False):
+def render_collector(key, host_id, address, otlp_port, health_port, *, workloads=(), platform_project=None, platform_labels=None, pull=False):
     config = {
         "extensions": {
             "health_check": {"endpoint": f"{address}:{health_port}"},
@@ -140,10 +140,18 @@ def render_collector(key, host_id, address, otlp_port, health_port, *, workloads
                     resource_key = "service.name"
                 statements.append(f'set(attributes[{json.dumps(resource_key)}], {json.dumps(value)}) where {match}')
         if platform_project:
-            match = 'IsMatch(attributes["container.name"], "^/?ctl-.*")'
+            match = 'IsMatch(attributes["container.name"], "^/?(pd-)?ctl-.*")'
             statements.extend([
                 'set(attributes["platform.project.id"], ' + json.dumps(platform_project) + ') where ' + match,
                 'set(attributes["service.name"], attributes["container.name"]) where ' + match,
+            ])
+            for label, value in (platform_labels or {}).items():
+                resource_key = label.replace("platform_", "platform.", 1).replace("_id", ".id") if label.startswith("platform_") else label
+                statements.append(f'set(attributes[{json.dumps(resource_key)}], {json.dumps(value)}) where {match}')
+            statements.extend([
+                'replace_pattern(attributes["service.name"], "^/?(pd-)?ctl-[^-]+-", "") where ' + match,
+                'replace_pattern(attributes["service.name"], "-[0-9]+$", "") where ' + match,
+                'set(attributes["service.name"], Concat(["platform", attributes["service.name"]], "-")) where ' + match,
             ])
         config["receivers"]["docker_stats"] = {"endpoint": "unix:///var/run/docker.sock", "collection_interval": "30s", "timeout": "10s", "api_version": "1.44", "metrics": {name: {"enabled": True} for name in ("container.cpu.throttling_data.periods", "container.cpu.throttling_data.throttled_periods", "container.cpu.throttling_data.throttled_time")}}
         config["processors"]["filter/container_metrics"] = {"error_mode": "propagate", "metrics": {"metric": ['not IsMatch(name, "^container[.](cpu[.](usage[.]total|throttling_data[.](throttled_time|throttled_periods|periods))|memory[.](usage[.](total|limit)|percent|cache)|network[.]io[.](usage[.](rx_bytes|tx_bytes)|errors[.](rx|tx)|dropped[.](rx|tx))|restarts)$")']}}

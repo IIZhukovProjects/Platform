@@ -45,6 +45,8 @@ class MonitoringRepository:
             if other is not None:
                 raise DomainError("conflict", "Global native monitoring is already configured for another zone")
             previous = c.execute(query).mappings().first()
+            if previous and json.loads(previous["payload"])["vpsId"] != host:
+                raise DomainError("conflict", "Monitoring VPS cannot be changed in place")
             generation = json.loads(previous["payload"])["generation"] if previous else 0
             if generation != revision:
                 raise DomainError("conflict", "Monitoring configuration changed")
@@ -135,7 +137,7 @@ class MonitoringRepository:
                     "platform_project_id": app.projectId, "platform_application_id": app.id,
                     "platform_environment_id": environment.id, "platform_environment": environment.kind,
                     "platform_service_id": instance["serviceId"], "platform_instance_id": instance["id"],
-                    "project": project_rows[app.projectId].name, "application": app.name, "service_name": service.name if service else instance["component"],
+                    "project": project_rows[app.projectId].name, "application": app.name, "service_name": service.key if service else instance["component"],
                 }
                 workloads.append({
                     "instanceId": instance["id"], "vpsId": instance["vpsId"],
@@ -155,9 +157,19 @@ class MonitoringRepository:
                     continue
                 labels = {"platform_project_id": backend.projectId, "platform_application_id": backend.applicationId,
                           "platform_environment_id": backend.environmentId, "platform_service_id": backend.serviceId,
-                          "project": project_rows[backend.projectId].name, "probe_module": "http_s3" if "s3" in backend.id else "http_public", "service_name": backend.id, "application": apps[backend.applicationId].name if backend.applicationId in apps else "Platform"}
+                          "project": project_rows[backend.projectId].name, "probe_module": "http_s3" if "s3" in backend.id else "http_public", "service_name": services[backend.serviceId].key if backend.serviceId in services else backend.id, "application": apps[backend.applicationId].name if backend.applicationId in apps else "Platform"}
                 public.append({"targets": [("https" if route.tls != "disabled" else "http") + "://" + route.hostname + "/"], "labels": labels})
+        config = self.get(zone)
+        core_app = next((app for app in apps.values() if config and app.projectId == config.platformProjectId), None)
+        core_environment = next((env for env in environments.values() if core_app and env.applicationId == core_app.id and env.kind == "prod"), None)
+        core_labels = {"platform_project_id": config.platformProjectId, "project": project_rows[config.platformProjectId].name,
+                       "platform_application_id": core_app.id, "application": core_app.name} if config and core_app and config.platformProjectId in project_rows else {}
+        if core_environment:
+            core_labels.update(platform_environment_id=core_environment.id, platform_environment=core_environment.kind)
+        from .repository import ZoneRepository, ingestion_port
+        site = next((row for row in ZoneRepository(self.store).deployment_records(zone) if row["site"] == "primary"), None)
+        gateway = {"address": site["mesh_ip"], "port": ingestion_port(site["id"])} if site else None
         if self.store.config.public_url.startswith("https://"):
             platform = next((p for p in project_rows.values() if p.slug == "platform"), None)
-            public.append({"targets": [self.store.config.public_url + "/readyz"], "labels": {"service_name": "platform-api", **({"platform_project_id": platform.id} if platform else {})}})
-        return {"hosts": hosts, "workloads": sorted(workloads, key=lambda w: w["instanceId"]), "public": sorted(public, key=lambda p: p["targets"]), "projects": sorted([{"id": p.id, "name": p.name} for p in project_rows.values()], key=lambda p: p["id"])}
+            public.append({"targets": [self.store.config.public_url + "/readyz"], "labels": {"service_name": "platform-api", **core_labels, **({"platform_project_id": platform.id} if platform else {})}})
+        return {"coreLabels": core_labels, "gateway": gateway, "hosts": hosts, "workloads": sorted(workloads, key=lambda w: w["instanceId"]), "public": sorted(public, key=lambda p: p["targets"]), "projects": sorted([{"id": p.id, "name": p.name} for p in project_rows.values()], key=lambda p: p["id"])}

@@ -15,7 +15,7 @@ def block_rule(source, regex, *, target=None, replacement=None, action="replace"
     return "\n".join([*lines, "}"])
 
 
-def render_logs(key, host, gateway, projects, workloads, platform_project):
+def render_logs(key, host, gateway, projects, workloads, platform_project, core_labels=None):
     groups = {p["id"]: [] for p in projects}
     for item in workloads:
         groups.setdefault(item["labels"]["platform_project_id"], []).append(item)
@@ -23,7 +23,7 @@ def render_logs(key, host, gateway, projects, workloads, platform_project):
     config = ['logging { level = "warn" }', 'discovery.docker "containers" { host = "unix:///var/run/docker.sock" }']
     assigned = [re.escape("platform-" + w["instanceId"]) for w in workloads]
     if platform_project:
-        assigned.append("ctl-.*")
+        assigned.append("(pd-)?ctl-.*")
     assigned_pattern = "/?(" + "|".join(assigned) + ")" if assigned else "a^"
     for project in [*groups, INFRASTRUCTURE_SCOPE]:
         label = "p_" + tenant_id(project)[:16]
@@ -37,7 +37,7 @@ def render_logs(key, host, gateway, projects, workloads, platform_project):
             items = groups[project]
             names = [re.escape("platform-" + item["instanceId"]) for item in items]
             if project == platform_project:
-                names.append("ctl-.*")
+                names.append("(pd-)?ctl-.*")
             if not names:
                 continue
             rules.append(block_rule(["__meta_docker_container_name"], "/?(" + "|".join(names) + ")", action="keep"))
@@ -45,6 +45,10 @@ def render_logs(key, host, gateway, projects, workloads, platform_project):
             for item in items:
                 for name, value in item["labels"].items():
                     rules.append(block_rule(["__meta_docker_container_name"], "/?" + re.escape("platform-" + item["instanceId"]), target=name, replacement=value.replace("$", "$$")))
+            if project == platform_project:
+                for name, value in (core_labels or {}).items():
+                    rules.append(block_rule(["__meta_docker_container_name"], "/?(pd-)?ctl-.*", target=name, replacement=value.replace("$", "$$")))
+                rules.append(block_rule(["__meta_docker_container_label_com_docker_compose_project", "__meta_docker_container_label_com_docker_compose_service"], "(?:pd-)?ctl-.*;(.+)", target="service_name", replacement="platform-$1"))
             rules.append(block_rule([], ".*", target="platform_project_id", replacement=project))
         rules.append(block_rule([], ".*", target="platform_vps_id", replacement=host["id"]))
         filename = "log-token-" + label

@@ -20,7 +20,7 @@ def alert_rules():
         rule("VPSUnavailable", 'probe_success{job="vps-availability"} == 0', "2m", "VPS недоступна из сети мониторинга", severity="critical"),
         rule("CollectorNoSamples", 'up{job="host-telemetry"} == 1 unless on(platform_vps_id) count by(platform_vps_id) (system_memory_usage)', "5m", "Коллектор VPS не поставляет метрики"),
         rule("CollectorUnavailable", 'up{job="host-telemetry"} == 0', "3m", "Коллектор метрик VPS недоступен"),
-        rule("ServiceUnavailable", 'max by (platform_project_id,platform_application_id,platform_environment_id,platform_environment,platform_service_id,application,service_name) (probe_success{job="service-readiness"}) == 0', "2m", "Сервис: нет ни одного готового инстанса", severity="critical"),
+        rule("ServiceUnavailable", 'max by (platform_project_id,platform_application_id,platform_environment_id,platform_environment,platform_service_id,project,application,service_name) (probe_success{job="service-readiness"}) == 0', "2m", "Сервис: нет ни одного готового инстанса", severity="critical"),
         rule("ServiceReplicaUnavailable", 'probe_success{job="service-readiness"} == 0', "5m", "Инстанс сервиса не готов"),
         rule("PublicEndpointUnavailable", 'probe_success{job="public-endpoints"} == 0', "3m", "Публичный адрес недоступен", severity="critical"),
         rule("VPSHighCPU", '1 - avg by (platform_vps_id,vps_name) (rate(system_cpu_time{state="idle"}[5m])) > 0.90', "15m", "CPU VPS выше 90% в течение 15 минут"),
@@ -87,7 +87,7 @@ def render_monitoring(address, gateway, key, configuration, credentials, catalog
     if configuration.platformApiVpsIds:
         files["api-metrics-token"] = credentials["metricsToken"]
         targets = [host["address"] + ":8000" for host in hosts if host["id"] in configuration.platformApiVpsIds]
-        scrapes.append({"job_name": "platform-api", "metrics_path": "/internal/metrics", "static_configs": [{"targets": targets, "labels": {"service_name": "platform-api", "platform_project_id": configuration.platformProjectId or ""}}],
+        scrapes.append({"job_name": "platform-api", "metrics_path": "/internal/metrics", "static_configs": [{"targets": targets, "labels": {"service_name": "platform-api", "platform_project_id": configuration.platformProjectId or "", **catalog.get("coreLabels", {})}}],
                         "authorization": {"credentials_file": "/etc/monitoring/api-metrics-token"}})
     remote = []
     for scope in [INFRASTRUCTURE_SCOPE, *(p["id"] for p in catalog["projects"])]:

@@ -146,3 +146,20 @@ def test_remote_read_preserves_streamed_response_and_never_queues_queries(monkey
     monkeypatch.setattr(gateway,'post',upstream)
     handler.do_POST()
     assert reply==[((200,b'opaque-framed-response'),{'content_type':'application/x-streamed-protobuf; proto=prometheus.ChunkedReadResponse','content_encoding':None})]
+
+
+def test_core_compose_logs_and_metrics_belong_to_platform_project():
+    import re
+    from platform_vps_worker.monitoring import render_host
+    labels={'platform_project_id':'prj_platform','platform_application_id':'app_platform','platform_environment_id':'env_platform','application':'Platform'}
+    catalog={'projects':[{'id':'prj_platform'}],'workloads':[], 'coreLabels':labels}
+    files,_=render_host({'id':'vps_core','mesh_ip':'10.77.0.5'},catalog,'ab'*32,'http://10.77.0.1:30001','prj_platform',30001,'$2b$10$fake')
+    log_rules=[json.loads(line.split('=',1)[1].strip()) for line in files['logs.alloy'].splitlines() if line.startswith('regex = ')]
+    assert any(re.fullmatch(pattern,'/pd-ctl-5eb2ce291c7d227d-api-1') for pattern in log_rules)
+    config=json.loads(files['collector.json'])
+    statements=config['processors']['transform/workloads']['metric_statements'][0]['statements']
+    assert any('pd-' in statement and 'platform.project.id' in statement for statement in statements)
+    assert any('app_platform' in statement for statement in statements)
+    assert config['exporters']['prometheus']['auth']['authenticator']=='basicauth/metrics'
+    assert config['extensions']['basicauth/metrics']['htpasswd']['inline']=='platform:$2b$10$fake'
+    assert 'wal {' in files['logs.alloy']

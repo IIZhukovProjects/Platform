@@ -128,18 +128,22 @@ INFRASTRUCTURE_DASHBOARDS = (
 )
 
 
-FILTER = 'platform_application_id=~"$application",platform_environment_id=~"$environment",platform_service_id=~"$service"'
+FILTER = 'platform_application_id=~"$application",platform_environment_id=~"$environment",service_name=~"$service"'
 
 
 def project_variables():
     return {"list": [
         {"name": name, "label": label, "type": "query", "datasource": PROMETHEUS,
-         "query": f"label_values(probe_success, {field})", "refresh": 1,
+         "query": ('query_result(count by (application,platform_application_id) (probe_success))' if name == "application" else
+                   'query_result(label_join(count by (application,platform_environment,platform_environment_id) (probe_success{platform_application_id=~"$application"}),"environment_label"," · ","application","platform_environment"))' if name == "environment" else
+                   'label_values({__name__=~"probe_success|container_memory_usage_total",platform_application_id=~"$application",platform_environment_id=~"$environment"},service_name)'),
+         "regex": ('/application="(?<text>[^\"]+)".*platform_application_id="(?<value>[^\"]+)"/' if name == "application" else
+                   '/environment_label="(?<text>[^\"]+)".*platform_environment_id="(?<value>[^\"]+)"/' if name == "environment" else ""), "refresh": 1,
          "multi": True, "includeAll": True, "allValue": ".*",
          "current": {"text": "All", "value": "$__all"}}
         for name, label, field in (("application", "Приложение", "platform_application_id"),
                                    ("environment", "Окружение", "platform_environment_id"),
-                                   ("service", "Сервис", "platform_service_id"))
+                                   ("service", "Сервис", "service_name"))
     ]}
 
 

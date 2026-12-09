@@ -36,8 +36,8 @@ def schedule_monitoring(store):
 
 def render_host(node, catalog, key, gateway, platform_project, otlp_port, password_hash):
     host_workloads = [w for w in catalog["workloads"] if w["vpsId"] == node["id"]]
-    files, logs = render_logs(key, node, gateway, catalog["projects"], host_workloads, platform_project)
-    metrics, body = render_collector(key, node["id"], node["mesh_ip"], otlp_port, 19465, workloads=host_workloads, platform_project=platform_project, pull=True)
+    files, logs = render_logs(key, node, gateway, catalog["projects"], host_workloads, platform_project, catalog.get("coreLabels"))
+    metrics, body = render_collector(key, node["id"], node["mesh_ip"], otlp_port, 19465, workloads=host_workloads, platform_project=platform_project, platform_labels=catalog.get("coreLabels"), pull=True)
     settings = json.loads(body)
     settings["extensions"]["basicauth/metrics"] = {"htpasswd": {"inline": "platform:" + password_hash}}
     settings["service"]["extensions"].append("basicauth/metrics")
