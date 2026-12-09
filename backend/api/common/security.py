@@ -295,6 +295,7 @@ def install_security(app, identity, store, settings, control_token):
         resolved = match_route(app.routes, request.scope)
         if resolved is not None:
             route_path, parameters = resolved
+        request.scope["platform.metric_route"] = route_path
         if request.method == "GET" and route_path == RUNTIME_PATH:
             # The runtime handler authenticates a dedicated credential on every poll.
             # Successful polls do not create user-session audit rows.

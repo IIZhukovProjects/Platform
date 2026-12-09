@@ -1,6 +1,9 @@
 """Bounded HTTP RED/process metrics, independent of application requests and DB writes."""
 
 import hmac
+import json
+import logging
+from opentelemetry.trace import get_current_span
 from time import perf_counter
 from fastapi import HTTPException, Request, Response
 from prometheus_client import CollectorRegistry, Gauge, Histogram, ProcessCollector, generate_latest, CONTENT_TYPE_LATEST
@@ -37,9 +40,16 @@ class HTTPMetricsMiddleware:
             method = scope.get("method", "OTHER")
             if method not in ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"):
                 method = "OTHER"
-            route = getattr(scope.get("route"), "path", "unmatched")
+            route = getattr(scope.get("route"), "path", scope.get("platform.metric_route", "unmatched"))
             self.metrics.duration.labels(method, route, str(status)).observe(perf_counter() - started)
             self.metrics.active.dec()
+            if status >= 500:
+                context = get_current_span().get_span_context()
+                details = {"event": "http.request.failed", "method": method, "route": route,
+                           "status": status, "duration_ms": round((perf_counter() - started) * 1000, 1)}
+                if context.is_valid:
+                    details.update(trace_id=f"{context.trace_id:032x}", span_id=f"{context.span_id:016x}")
+                logging.getLogger("platform.http").error(json.dumps(details, ensure_ascii=False))
 
 
 def install_metrics(app, store):

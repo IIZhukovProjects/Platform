@@ -163,3 +163,14 @@ def test_core_compose_logs_and_metrics_belong_to_platform_project():
     assert config['exporters']['prometheus']['auth']['authenticator']=='basicauth/metrics'
     assert config['extensions']['basicauth/metrics']['htpasswd']['inline']=='platform:$2b$10$fake'
     assert 'wal {' in files['logs.alloy']
+
+
+def test_platform_metrics_include_rejected_http_requests_without_raw_paths(store):
+    from platform_backend.app import create_app
+    from prometheus_client import generate_latest
+    app=create_app(store)
+    with TestClient(app) as client:
+        assert client.get('/api/v1/vps').status_code==401
+    body=generate_latest(app.state.http_metrics.registry).decode()
+    assert 'http_route="/api/v1/vps"' in body
+    assert 'http_response_status_code="401"' in body

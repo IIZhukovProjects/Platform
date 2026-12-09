@@ -210,8 +210,6 @@ def create_app(
                                settings.data_allowed_networks),
             settings.public_s3_host,
         )
-    from .api.common.telemetry_metrics import install_metrics
-    app.state.http_metrics = install_metrics(app, database)
     install_domain_errors(app)
     install_security(app, identity, database, settings, token or settings.control_token)
 
@@ -220,6 +218,8 @@ def create_app(
         with resolver_scope(resolver), agent_connection_scope(agent_connection_factory):
             return await call_next(request)
 
+    from .api.common.telemetry_metrics import install_metrics
+    app.state.http_metrics = install_metrics(app, database)
     if tracing:
         app.add_middleware(TraceMiddleware, runtime=tracing)
     return app
