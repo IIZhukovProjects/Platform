@@ -164,10 +164,10 @@ class DeliveryRepository:
                 for state in records.all_environments() if state["active"]
             }
 
-    def gateway_bindings(self, deployment):
+    def gateway_bindings(self, deployment, kind="internalGateways"):
         with self.transaction() as records:
             operation = records.one(jobs, deployment, required=False)
-            return (operation or {}).get("dependencies", {}).get("internalGateways")
+            return (operation or {}).get("dependencies", {}).get(kind)
 
     @contextmanager
     def transaction(self, write=False):

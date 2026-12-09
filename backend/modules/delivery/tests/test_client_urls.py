@@ -61,10 +61,43 @@ def test_reference_observation_uses_deployment_receipt_after_first_refresh():
     deps = Dependencies.__new__(Dependencies)
     spec = manifest();spec.environments['test'].variables['frontend']['URL'] = f'http://{HOST}:32769/backend'
     saved = [None]
-    deps.delivery = SimpleNamespace(gateway_endpoints=lambda: GATEWAYS, gateway_bindings=lambda _: saved[0])
+    deps.delivery = SimpleNamespace(gateway_endpoints=lambda: GATEWAYS, gateway_bindings=lambda _, kind='internalGateways': saved[0] if kind=='internalGateways' else None)
     env = SimpleNamespace(kind='test');active = SimpleNamespace(deploymentId='deployment')
     assert deps.references_changed(env, spec, active)
     saved[0] = [HOST + ':34000']
     assert not deps.references_changed(env, spec, active)
     saved[0] = [HOST + ':33000']
     assert deps.references_changed(env, spec, active)
+
+
+def test_scoped_secret_endpoint_is_derived_without_modifying_stored_secret():
+    from platform_backend.modules.delivery.contracts import SecretReference
+    deps = Dependencies.__new__(Dependencies)
+    deps.delivery = SimpleNamespace(gateway_endpoints=lambda: GATEWAYS)
+    spec = manifest();declared = spec.environments['test'];component = spec.components['frontend']
+    old = f'http://{HOST}:32769/backend'
+    secret_value = {'value': old}
+    deps.store = SimpleNamespace(encrypt=lambda value: 'encrypted-private-reference')
+    deps.secret = lambda *a: SimpleNamespace(id='secret', currentVersion=1)
+    deps.secrets = SimpleNamespace(reveal=lambda *a: secret_value)
+    declared.variables['frontend']['BACKEND_URL'] = SecretReference(secretRef={'id': 'secret'})
+    used = []
+    values, _ = deps.environment(None, None, SimpleNamespace(kind='test'), spec, declared,
+            SimpleNamespace(secrets={}), component, 'service', {}, None, lambda: None,
+            lambda kind, identity: used.append((kind, identity)))
+    assert values['BACKEND_URL'] == f'http://{HOST}:34000/backend'
+    assert secret_value == {'value': old}
+    assert used == [('internalGatewaySecrets', 'encrypted-private-reference')]
+    assert HOST not in str(used)
+
+
+def test_secret_reference_receipts_are_decrypted_only_inside_the_worker():
+    deps = Dependencies.__new__(Dependencies)
+    spec = manifest();env = SimpleNamespace(kind='test');active = SimpleNamespace(deploymentId='deployment')
+    saved = [HOST + ':33000']
+    deps.delivery = SimpleNamespace(gateway_endpoints=lambda: GATEWAYS,
+            gateway_bindings=lambda _, kind='internalGateways': ['opaque-reference'] if kind=='internalGatewaySecrets' else None)
+    deps.store = SimpleNamespace(decrypt=lambda _: {'endpoint': saved[0]})
+    assert deps.references_changed(env, spec, active)
+    saved[0] = HOST + ':34000'
+    assert not deps.references_changed(env, spec, active)

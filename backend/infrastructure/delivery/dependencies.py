@@ -30,8 +30,13 @@ class Dependencies:
     def references_changed(self, env, manifest, active):
         gateways = self.delivery.gateway_endpoints()
         bindings = self.delivery.gateway_bindings(active.deploymentId)
-        if bindings is not None:
-            return bindings_changed(bindings, gateways)
+        private = self.delivery.gateway_bindings(active.deploymentId, kind="internalGatewaySecrets")
+        if private:
+            references = [self.store.decrypt(value)["endpoint"] for value in private]
+            if bindings_changed(references, gateways):
+                return True
+        if bindings is not None or private is not None:
+            return bindings_changed(bindings or [], gateways)
         # Older deployments predate binding receipts; their declared URLs are
         # the startup values. A successful rollout records the resolved ports.
         return declared_gateway_bindings(manifest.environments[env.kind].variables, gateways)[1]
@@ -211,6 +216,15 @@ class Dependencies:
                 values[variable] = self.secrets.reveal(
                     SYSTEM, secret.id, secret.currentVersion
                 )["value"]
+                # Endpoint URLs may also be delivered through scoped secret
+                # references. Derive their runtime port without changing the
+                # stored secret, credentials, query strings or other values.
+                values[variable], binding = resolve_gateway_url(values[variable], gateways)
+                if binding:
+                    # Operation receipts are readable without secret-value
+                    # permission. Even endpoint metadata from a secret stays
+                    # encrypted in those receipts.
+                    use("internalGatewaySecrets", self.store.encrypt({"endpoint": binding}))
         values.update(
             {
                 variable: client_urls[target]
