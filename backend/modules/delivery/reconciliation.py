@@ -37,6 +37,8 @@ class PortReconciler:
         for state in states:
             if not state["active"] or state["operationId"] or state["needsAttention"]:
                 continue
+            if state.get("reconcileRetryAfter", 0) > time.time():
+                continue
             try:
                 active, env, manifest = self.inputs(state)
                 observations = self.observe_for(env, active)

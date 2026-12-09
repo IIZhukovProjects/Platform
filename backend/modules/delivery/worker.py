@@ -90,6 +90,8 @@ class OperationContext:
                     self.operation["id"] if status == "needs_attention" else None
                 )
                 state["needsAttention"] = status == "needs_attention"
+                if self.operation["kind"] == "reconcile":
+                    state["reconcileRetryAfter"] = time.time() + 300 if status == "failed" else 0
                 if not state["needsAttention"]:
                     state["pendingReservations"] = {}
                 records.save_environment(state)

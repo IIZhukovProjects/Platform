@@ -214,7 +214,7 @@ def test_public_port_repair_preserves_manual_routes_weights_and_states():
     manual['id'] = 'manual'
     spec = PoolSpec(name='pool', acmeEmail='admin@example.com', nodes=[{'vpsId': 'one', 'bindAddress': '203.0.113.8'}], backends=[backend, manual])
     pool = ProxyPool(id='edge_' + 'c' * 32, revision=2, spec=spec)
-    traffic = SimpleNamespace(repository=SimpleNamespace(all=lambda: [pool]))
+    traffic = SimpleNamespace(repository=SimpleNamespace(all=lambda: [pool], deployments=lambda _: []))
     routes = RealRoutes(None, traffic, None)
     applied = []
     routes.apply_public = lambda old, new, check: applied.append(new)
@@ -305,3 +305,59 @@ def test_existing_unhealthy_container_does_not_block_port_correction(setup):
     assert worker.tick()
     assert state(delivery, env)['active']['instances'][0]['port'] == 34000
     assert routes.public == [[34000]]
+
+
+def test_failed_maintenance_backs_off_without_queuing_operations_every_poll(setup):
+    _, delivery, _, env, agents, routes, reconciler, worker = setup
+    agents.ports[IDENTITY] = 34000
+    routes.fail_public = True
+    reconciler.schedule()
+    assert worker.tick()
+    current = state(delivery, env)
+    assert current['reconcileRetryAfter'] > __import__('time').time()
+    reconciler.schedule()
+    assert state(delivery, env)['operationId'] is None
+    assert not worker.tick()
+
+
+def test_failed_public_ack_is_retried_even_if_desired_ports_already_match():
+    from platform_backend.infrastructure.delivery.routes import Routes as RealRoutes
+    from platform_backend.modules.traffic.models import PoolSpec, ProxyPool
+    backend = {'id': 'delivery_' + 'a' * 32, 'projectId': 'project', 'applicationId': 'app',
+               'environmentId': 'environment', 'serviceId': 'service',
+               'replicas': [{'id': IDENTITY, 'vpsId': 'one', 'port': 34000}]}
+    spec = PoolSpec(name='pool', acmeEmail='admin@example.com',
+                    nodes=[{'vpsId': 'one', 'bindAddress': '203.0.113.8'}], backends=[backend])
+    pool = ProxyPool(id='edge_' + 'c' * 32, revision=2, spec=spec)
+    retried, applied = [], []
+    traffic = SimpleNamespace(repository=SimpleNamespace(all=lambda: [pool],
+                deployments=lambda _: [SimpleNamespace(enabled=True, status='failed', appliedRevision=1)]),
+                reconcile=lambda actor, identity: retried.append(identity))
+    routes = RealRoutes(None, traffic, None)
+    routes.apply_public = lambda old, new, check: applied.append(new)
+    endpoint = SimpleNamespace(id=IDENTITY, serviceId='service', vpsId='one', port=34000)
+    assert routes.reconcile_public(SimpleNamespace(id='environment'), [endpoint], lambda: None, apply=False)
+    assert not retried
+    assert routes.reconcile_public(SimpleNamespace(id='environment'), [endpoint], lambda: None)
+    assert retried == [pool.id] and applied == [spec]
+
+
+def test_unchanged_public_ports_still_wait_for_pending_node_acknowledgement():
+    from platform_backend.infrastructure.delivery.routes import Routes as RealRoutes
+    from platform_backend.modules.traffic.models import PoolSpec, ProxyPool
+    backend = {'id': 'delivery_' + 'a' * 32, 'projectId': 'project', 'applicationId': 'app',
+               'environmentId': 'environment', 'serviceId': 'service',
+               'replicas': [{'id': IDENTITY, 'vpsId': 'one', 'port': 34000}]}
+    spec = PoolSpec(name='pool', acmeEmail='admin@example.com',
+                    nodes=[{'vpsId': 'one', 'bindAddress': '203.0.113.8'}], backends=[backend])
+    pool = ProxyPool(id='edge_' + 'c' * 32, revision=2, spec=spec)
+    traffic = SimpleNamespace(repository=SimpleNamespace(all=lambda: [pool],
+                deployments=lambda _: [SimpleNamespace(enabled=True, status='queued', appliedRevision=1)]))
+    routes = RealRoutes(None, traffic, None)
+    applied = []
+    routes.apply_public = lambda old, new, check: applied.append(new)
+    endpoint = SimpleNamespace(id=IDENTITY, serviceId='service', vpsId='one', port=34000)
+    assert not routes.reconcile_public(SimpleNamespace(id='environment'), [endpoint], lambda: None, apply=False)
+    assert not applied
+    routes.reconcile_public(SimpleNamespace(id='environment'), [endpoint], lambda: None)
+    assert applied == [spec]

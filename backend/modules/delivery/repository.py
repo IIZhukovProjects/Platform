@@ -203,6 +203,7 @@ class DeliveryRepository:
                     state = records.environment(operation["environmentId"])
                     if state["operationId"] == ident:
                         state["operationId"] = None
+                        state["reconcileRetryAfter"] = now + 30
                         records.save_environment(state)
                 elif operation["kind"] == "build":
                     operation.update(status="queued", steps=[], startedAt=None)

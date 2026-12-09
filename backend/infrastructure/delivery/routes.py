@@ -152,17 +152,30 @@ class Routes:
         changed = False
         for pool in self.traffic.repository.all():
             spec = pool.spec.model_copy(deep=True)
+            owned = False
             for backend in spec.backends:
                 if backend.environmentId != env.id or not backend.id.startswith("delivery_"):
                     continue
+                owned = True
                 for replica in backend.replicas:
                     endpoint = endpoints.get(replica.id)
                     if endpoint and endpoint.serviceId == backend.serviceId and endpoint.vpsId == replica.vpsId:
                         replica.port = endpoint.port
-            if spec != pool.spec:
+            if not owned:
+                continue
+            nodes = [node for node in self.traffic.repository.deployments(pool.id) if node.enabled]
+            failed = any(node.status not in {"queued", "running", "succeeded"}
+                         or (node.status == "succeeded" and node.appliedRevision != pool.revision)
+                         for node in nodes)
+            if spec != pool.spec or failed:
                 changed = True
-                if apply:
-                    self.apply_public(pool, spec, check)
+            if apply:
+                if spec == pool.spec and failed:
+                    self.traffic.reconcile(SYSTEM_EDGE, pool.id)
+                # A previous attempt may already have saved the desired ports
+                # while node acknowledgement is still pending. Never commit
+                # runtime state before that configuration is actually applied.
+                self.apply_public(pool, spec, check)
         return changed
 
     @staticmethod
