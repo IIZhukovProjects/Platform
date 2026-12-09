@@ -76,63 +76,58 @@ class Sessions:
             record_audit(records, current["id"], "session.created", identity)
         return token, self.view(token)
 
-    def authenticate(self, token):
-        session = self.repository.one("sessions", token_hash=token_hash(token))
+    def _read_session(self, token, *, view=False):
         now = time.time()
-        if (
-            not session
-            or session["revoked"]
-            or session["expires_at"] <= now
-            or now - session["last_seen_at"] > self.settings.session_idle_seconds
-        ):
-            raise DomainError("unauthenticated", "Session is invalid or expired")
-        user = self.repository.one("users", id=session["user_id"])
-        if not user or user["status"] != "active":
-            raise DomainError("unauthenticated", "Session is invalid or expired")
-        if now - session["last_seen_at"] > 60:
+        with self.repository.read() as records:
+            session = records.one('sessions', token_hash=token_hash(token))
+            if (not session or session['revoked'] or session['expires_at'] <= now
+                    or now-session['last_seen_at'] > self.settings.session_idle_seconds):
+                raise DomainError('unauthenticated', 'Session is invalid or expired')
+            user = records.one('users', id=session['user_id'])
+            if not user or user['status'] != 'active':
+                raise DomainError('unauthenticated', 'Session is invalid or expired')
+            result = None
+            if view:
+                memberships = records.all('memberships', user_id=user['id'])
+                roles = records.roles_by_id({m['role_id'] for m in memberships})
+                principal = principal_for(records, user, session,
+                    memberships=memberships, roles=roles)
+                active = [m for m in memberships if m['status']=='active']
+                result = dict(
+                    memberships=[public_membership(m) for m in active],
+                    roles=[public_role(roles[ident]) for ident in sorted(
+                        {m['role_id'] for m in active}) if ident in roles],
+                    user=public_user(records, user, memberships=memberships,
+                        roles=roles, principal=principal),
+                    session=dict(id=session['id'], userId=user['id'],
+                        expiresAt=stamp(session['expires_at']),
+                        lastAuthenticatedAt=stamp(session['created_at']),
+                        membershipIds=[m['id'] for m in active],
+                        permissions=['*'] if principal.admin else sorted(
+                            p for p in PERMISSIONS if principal.allows(p)),
+                        csrfToken=session['csrf'], authenticationMethods=['password'],
+                        stepUp={'verifiedUntil':None}, locale='ru', timezone='UTC'),
+                    scopedPermissions=[dict(scope=scope,projectId=project,
+                        permissions=list(permissions))
+                        for scope,project,permissions in principal.grants])
+            else:
+                principal = principal_for(records, user, session)
+        # Release the read checkout before taking a writer transaction. Works
+        # with a one-connection pool and preserves live revocation/idle expiry.
+        if now-session['last_seen_at'] > 60:
             with self.repository.transaction() as records:
-                records.change("sessions", session["id"], last_seen_at=now)
-                records.change("users", user["id"], last_seen_at=now)
-        return principal_for(self.repository, user, session)
+                records.change('sessions', session['id'], last_seen_at=now)
+                records.change('users', user['id'], last_seen_at=now)
+        return principal, result
+
+    def authenticate(self, token):
+        return self._read_session(token)[0]
+
+    def bootstrap(self, token):
+        return self._read_session(token, view=True)
 
     def view(self, token):
-        principal = self.authenticate(token)
-        session = found(self.repository, "sessions", principal.session_id)
-        user = found(self.repository, "users", principal.user_id)
-        platform_permissions = sorted(p for p in PERMISSIONS if principal.allows(p))
-        memberships = self.repository.all(
-            "memberships", user_id=user["id"], status="active"
-        )
-        return dict(
-            memberships=[public_membership(m) for m in memberships],
-            roles=[
-                public_role(self.repository.one("roles", id=role_id))
-                for role_id in sorted({m["role_id"] for m in memberships})
-            ],
-            user=public_user(self.repository, user),
-            session=dict(
-                id=session["id"],
-                userId=user["id"],
-                expiresAt=stamp(session["expires_at"]),
-                lastAuthenticatedAt=stamp(session["created_at"]),
-                membershipIds=[
-                    m["id"]
-                    for m in self.repository.all(
-                        "memberships", user_id=user["id"], status="active"
-                    )
-                ],
-                permissions=["*"] if principal.admin else platform_permissions,
-                csrfToken=session["csrf"],
-                authenticationMethods=["password"],
-                stepUp={"verifiedUntil": None},
-                locale="ru",
-                timezone="UTC",
-            ),
-            scopedPermissions=[
-                {"scope": scope, "projectId": project, "permissions": list(permissions)}
-                for scope, project, permissions in principal.grants
-            ],
-        )
+        return self.bootstrap(token)[1]
 
     def list(self, actor):
         return [

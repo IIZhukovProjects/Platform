@@ -45,7 +45,8 @@ def test_probe_schedule_is_exclusive_and_recovers_expired_lease(store, monkeypat
     assert not store.finish_probe(first, error='Expired')
     assert store.finish_probe(retry, error='ConnectError')
     assert store.claim_probe() is None
-    clock[0] += 15
+    from platform_backend.modules.vps.probes import INTERVAL
+    clock[0] += INTERVAL
     assert store.claim_probe()
     assert store.list_jobs() == []
 

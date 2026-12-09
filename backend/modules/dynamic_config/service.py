@@ -60,25 +60,15 @@ class ConfigService:
 
     def list(self, actor):
         with self.repository.transaction() as records:
-            result = []
-            for target in records.all():
-                if not actor.allows("config.read", [target.projectId]):
-                    continue
-                result.append(
-                    ConfigSummary(
-                        id=target.id,
-                        projectId=target.projectId,
-                        applicationName=self.catalog.one(
-                            "applications", target.applicationId
-                        ).name,
-                        environmentName=self.catalog.one(
-                            "environments", target.environmentId
-                        ).name,
-                        serviceName=self.catalog.one("services", target.serviceId).name,
-                        schemaVersion=target.schemaVersion,
-                        revision=self._revision(records, target.id),
-                    )
-                )
+            targets = [t for t in records.all() if actor.allows('config.read', [t.projectId])]
+            applications = self.catalog.names('applications', [t.applicationId for t in targets], connection=records.connection)
+            environments = self.catalog.names('environments', [t.environmentId for t in targets], connection=records.connection)
+            services = self.catalog.names('services', [t.serviceId for t in targets], connection=records.connection)
+            revisions = records.revisions([t.id for t in targets])
+            result = [ConfigSummary(id=t.id, projectId=t.projectId,
+                applicationName=applications[t.applicationId],
+                environmentName=environments[t.environmentId], serviceName=services[t.serviceId],
+                schemaVersion=t.schemaVersion, revision=revisions.get(t.id, 0)) for t in targets]
             return sorted(
                 result,
                 key=lambda item: (

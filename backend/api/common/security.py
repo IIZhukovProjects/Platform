@@ -101,6 +101,7 @@ for action in (
 ):
     POLICIES[("POST", "/vps/{id}/agent/" + action)] = "vps.agent.manage"
 IDENTITY_PREFIXES = (
+    "/vps/metrics",
     "/grafana/configure",
     "/configurations",
     "/documentation",
@@ -238,9 +239,11 @@ def install_security(app, identity, store, settings, control_token):
                 raise DomainError("unauthenticated", "Invalid control token")
             principal = Principal("service:control", True)
         else:
-            principal = identity.sessions.authenticate(
-                request.cookies.get("platform_session", "")
-            )
+            cookie = request.cookies.get("platform_session", "")
+            if route_path in ('/api/v1/session', '/api/v1/bootstrap'):
+                principal, request.state.session_view = identity.sessions.bootstrap(cookie)
+            else:
+                principal = identity.sessions.authenticate(cookie)
             request.state.principal = principal
             if request.method not in (
                 "GET",

@@ -238,6 +238,17 @@ class ProjectRepository:
                 return read()
             return metadata_read(current, ('catalog', kind, identity), read)
 
+    def names(self, kind, identities, *, connection=None):
+        """Only requested display names; reuse the caller's read checkout."""
+        import json
+        ids = tuple(dict.fromkeys(identities))
+        if not ids:
+            return {}
+        table, _ = TABLES[kind]
+        with (nullcontext(connection) if connection is not None else self.engine.connect()) as current:
+            return {identity: json.loads(payload)['name'] for identity, payload in current.execute(
+                select(table.c.id, table.c.payload).where(table.c.id.in_(ids)))}
+
     def schedule(self, interval):
         # A negative poll does not change catalog/secret availability. Release
         # this connection before taking the existing writer path for real work.

@@ -2,7 +2,7 @@
 import hashlib
 import json
 import time
-from sqlalchemy import and_, func, select, insert, update
+from sqlalchemy import and_, func, literal, select, insert, update
 from platform_backend.infrastructure.trace_jobs import remember
 from platform_backend.common.errors import DomainError
 from .repository import hosts, jobs, settings, identifier
@@ -414,8 +414,12 @@ def enqueue_configuration(store, id, payload, if_match, idempotency_key):
     return job
 
 
-def operation_page(store, filters, cursor, limit):
-    query = select(jobs)
+def operation_page(store, filters, cursor, limit, *, summary=False):
+    # List cards never need command input. Summaries also avoid transferring
+    # potentially large execution results from PostgreSQL merely to discard them.
+    omitted = {'input'} | ({'result'} if summary else set())
+    query = select(*(literal('{}').label(c.name) if c.name in omitted else c
+                     for c in jobs.c))
     if filters.get("kind") != "vps.observe":
         query = query.where(
             ~and_(
@@ -525,3 +529,54 @@ def write_snapshot(store, connection, host, result):
     )
     if changed.rowcount:
         state.observe_agent(store, host["id"], result, connection=connection)
+
+
+def operation_steps_map(store, operation_ids):
+    ids = tuple(dict.fromkeys(operation_ids))
+    if not ids:
+        return {}
+    with store.engine.connect() as c:
+        events = c.execute(select(state.step_events).where(
+            state.step_events.c.operation_id.in_(ids)).order_by(
+                state.step_events.c.created_at, state.step_events.c.id)).mappings().all()
+    grouped = {identity: [] for identity in ids}
+    for event in events:
+        grouped[event['operation_id']].append(event)
+    return {identity: state.collapse_steps(rows) for identity, rows in grouped.items()}
+
+
+def host_projects_map(store, host_ids):
+    from .repository import host_projects
+    ids = tuple(dict.fromkeys(host_ids))
+    result = {identity: [] for identity in ids}
+    if ids:
+        with store.engine.connect() as c:
+            for host, project in c.execute(select(host_projects.c.host_id,
+                    host_projects.c.project_id).where(host_projects.c.host_id.in_(ids))):
+                result[host].append(project)
+    return result
+
+
+def host_read_context(store, host_ids, project_ids=None):
+    """Bounded UI projection. No enrollment, row locks or writes on a GET."""
+    ids = tuple(dict.fromkeys(host_ids))
+    result = {'projects': project_ids if project_ids is not None else host_projects_map(store, ids),
+              'agents': {}, 'terminal': {}, 'operations': {}}
+    if not ids:
+        return result
+    configured = select(state.configs.c.encrypted_spec).where(
+        state.configs.c.host_id == hosts.c.id).order_by(
+            state.configs.c.generation.desc()).limit(1).correlate(hosts).scalar_subquery()
+    last_job = select(jobs.c.id).where(jobs.c.host_id == hosts.c.id,
+        jobs.c.kind != 'vps.observe').order_by(jobs.c.created_at.desc(),
+            jobs.c.id.desc()).limit(1).correlate(hosts).scalar_subquery()
+    with store.engine.connect() as c:
+        result['agents'] = {row['host_id']: dict(row) for row in c.execute(
+            select(state.agents.c.host_id, state.agents.c.status, state.agents.c.desired_status)
+            .where(state.agents.c.host_id.in_(ids))).mappings()}
+        for host, spec, operation in c.execute(select(hosts.c.id, configured, last_job)
+                .where(hosts.c.id.in_(ids))):
+            result['terminal'][host] = spec is None or store.decrypt(spec).get(
+                'agent', {}).get('terminalEnabled', False)
+            result['operations'][host] = operation
+    return result

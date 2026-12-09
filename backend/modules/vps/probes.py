@@ -35,7 +35,7 @@ probes = Table(
 )
 
 
-INTERVAL = 15
+INTERVAL = 30
 LEASE = 60
 
 

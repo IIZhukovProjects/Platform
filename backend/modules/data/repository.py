@@ -326,6 +326,12 @@ class DataRepository:
         raise DomainError("not_found", "Public object not found")
 
     @contextmanager
+    def read_transaction(self):
+        """UI metadata reads never join the global catalog writer queue."""
+        with self.engine.connect() as connection:
+            yield Records(connection)
+
+    @contextmanager
     def transaction(self):
         try:
             with self.engine.begin() as connection:

@@ -86,6 +86,14 @@ class ZoneRepository:
         self.engine = store.engine
 
     def signing_key(self, zone_id):
+        # Existing keys are immutable read material. Avoid a FOR UPDATE and
+        # durability wait on every dashboard/collector query; creation retains
+        # the serialized writer path below and rechecks after acquiring it.
+        with self.engine.connect() as connection:
+            credential = connection.scalar(select(signing_keys.c.credential).where(
+                signing_keys.c.zone_id == zone_id))
+        if credential is not None:
+            return self.store.decrypt(credential)['key']
         with self.engine.begin() as connection:
             if self.engine.dialect.name == "sqlite":
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
@@ -274,6 +282,14 @@ class CollectorRepository:
                 select(collectors).where(collectors.c.host_id == host_id)
             ).mappings().one_or_none()
         return dict(row) if row else None
+
+    def many(self, host_ids):
+        ids = tuple(dict.fromkeys(host_ids))
+        if not ids:
+            return {}
+        with self.store.engine.connect() as connection:
+            return {r['host_id']: dict(r) for r in connection.execute(
+                select(collectors).where(collectors.c.host_id.in_(ids))).mappings()}
 
     def list(self, zone_id):
         with self.store.engine.connect() as connection:

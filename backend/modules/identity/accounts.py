@@ -126,7 +126,15 @@ class Accounts:
 
     def users(self, actor):
         actor.require("identity.users.read")
-        return [public_user(self.repository, u) for u in self.repository.all("users")]
+        with self.repository.read() as records:
+            users = records.all('users')
+            by_user = {u['id']: [] for u in users}
+            for membership in records.all('memberships'):
+                if membership['user_id'] in by_user:
+                    by_user[membership['user_id']].append(membership)
+            roles = {r['id']: r for r in records.all('roles')}
+            return [public_user(records, user, memberships=by_user[user['id']], roles=roles)
+                    for user in users]
 
     def user(self, actor, identity):
         actor.require("identity.users.read")

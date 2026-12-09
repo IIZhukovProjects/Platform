@@ -18,7 +18,11 @@ class VpsPresenter:
     def __init__(self, database):
         self.database = database
 
-    def operation(self, job):
+    def operations(self, jobs, *, summary=False):
+        steps = repository.operation_steps_map(self.database, [j["id"] for j in jobs])
+        return [self.operation(job, steps=steps[job["id"]], summary=summary) for job in jobs]
+
+    def operation(self, job, *, steps=None, summary=False):
         value = {}
         active = job["status"] == "running"
         terminal = job["status"] not in ("queued", "running")
@@ -49,7 +53,7 @@ class VpsPresenter:
             parentOperationId=None,
             retryOfOperationId=None,
             cancellation={"requestedAt": None, "safePointAvailable": False},
-            result=json.loads(job["result"]),
+            result={} if summary else json.loads(job["result"]),
             revision=job["fence"] + 1,
             allowedActions=["operation.read"],
             error=None
@@ -63,7 +67,7 @@ class VpsPresenter:
         )
         from platform_backend.modules.vps.service import operation_steps
 
-        value["steps"] = operation_steps(self.database, job["id"])
+        value["steps"] = operation_steps(self.database, job["id"]) if steps is None else steps
         if terminal:
             for step in value["steps"]:
                 if step["status"] == "running":
@@ -98,9 +102,17 @@ class VpsPresenter:
         value["cancellation"]["safePointAvailable"] = cancellable
         if job["status"] == "queued" or cancellable:
             value["allowedActions"].append("operation.cancel")
+        if summary:
+            value['steps'] = []
         return value
 
-    def vps(self, row, principal=None):
+    def vps_many(self, rows, principal=None, project_ids=None):
+        context = repository.host_read_context(self.database, [r["id"] for r in rows], project_ids)
+        return [self.vps(row, principal, context=context) for row in rows]
+
+    def vps(self, row, principal=None, *, context=None):
+        if context is None:
+            context = repository.host_read_context(self.database, [row["id"]])
         public = json.loads(row["public"])
         obs = json.loads(row["observation"])
         observed = obs.get("observedAt")
@@ -136,9 +148,7 @@ class VpsPresenter:
             revision=public.get("revision", 1),
             allowedActions=["vps.read"],
         )
-        from platform_backend.modules.vps.service import ensure_agent
-
-        agent_record = ensure_agent(self.database, row["id"])
+        agent_record = context["agents"].get(row["id"], {"status": "unknown", "desired_status": "active"})
         active_credential = (
             agent_record["status"] != "revoked"
             and agent_record["desired_status"] != "revoked"
@@ -153,12 +163,7 @@ class VpsPresenter:
                 and public.get("agentUrl")
             ):
                 value["allowedActions"].append("vps.command")
-                from platform_backend.modules.vps.repository import latest_config
-
-                configured = latest_config(self.database, row["id"])
-                terminal_enabled = configured is None or self.database.decrypt(
-                    configured["encrypted_spec"]
-                ).get("agent", {}).get("terminalEnabled", False)
+                terminal_enabled = context["terminal"].get(row["id"], True)
                 if terminal_enabled:
                     value["allowedActions"].append("terminal.create")
 
@@ -230,11 +235,9 @@ class VpsPresenter:
                 }
             if obs.get("bootedAt") and observed:
                 value["uptimeSeconds"] = max(0, int(observed - obs["bootedAt"]))
-        value["lastOperationId"] = repository.last_control_operation_id(
-            self.database, row["id"]
-        )
+        value["lastOperationId"] = context["operations"].get(row["id"])
         if principal is not None:
-            projects = repository.host_project_ids(self.database, row["id"])
+            projects = context["projects"].get(row["id"], ())
             value["allowedActions"] = [
                 action
                 for action in value["allowedActions"]

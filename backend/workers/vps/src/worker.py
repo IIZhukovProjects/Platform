@@ -233,18 +233,21 @@ def main():
     alert_thread.start()
 
     def observations():
-        next_dns_check = 0
+        next_control_check = 0
+        next_inventory_check = 0
         while not stop.is_set():
             try:
-                if time.monotonic() >= next_dns_check:
-                    next_dns_check = time.monotonic() + 15
+                if time.monotonic() >= next_control_check:
+                    next_control_check = time.monotonic() + 15
                     from platform_backend.modules.vps.control_delivery import service_for_store as control_service
                     control_service(store).renew_due()
+                if time.monotonic() >= next_inventory_check:
+                    next_inventory_check = time.monotonic() + 60
                     schedule_dns(store)
                     schedule_monitoring(store)
                     schedule_certificates(store)
                     TrafficRepository(store).schedule_observations()
-                schedules.tick()
+                    schedules.tick()
                 queried = observe_once(store, resolver, trace_targets)
                 manual = once(
                     store, owner + "_observe", lane="observe", resolver=resolver

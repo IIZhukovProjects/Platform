@@ -392,6 +392,28 @@ class Store:
         return time.time()
 
     def claim(self, owner, lane=None):
+        # Most polls are negative. Do not acquire the global writer lock or
+        # compute host-conflict subqueries until this lane has a due candidate.
+        # A positive result is only a hint: the existing locked claim below
+        # rechecks every lease, host exclusion and writer/read-probe invariant.
+        due = func.extract('epoch', func.clock_timestamp()) if self.engine.dialect.name == 'postgresql' else time.time()
+        pending = select(jobs.c.id).where(jobs.c.status.in_(('queued', 'running')),
+                                         jobs.c.lease_until < due).limit(1)
+        backups = ('observability.journal-backup', 'observability.journal-restore',
+                   'observability.journal-prune')
+        if lane == 'observe':
+            pending = pending.where(jobs.c.kind == 'vps.observe')
+        elif lane == 'internet':
+            pending = pending.where(jobs.c.kind == 'internet.reconcile')
+        elif lane == 'obs-backup':
+            pending = pending.where(jobs.c.kind.in_(backups))
+        elif lane == 'control':
+            pending = pending.where(jobs.c.kind.not_in(('vps.observe', 'internet.reconcile', *backups)))
+        elif lane is not None:
+            raise ValueError('Unsupported worker lane')
+        with self.engine.connect() as c:
+            if c.execute(pending).first() is None:
+                return None
         with self.engine.begin() as c:
             now = self.lease_time(c)
             if self.engine.dialect.name == "sqlite":
@@ -801,10 +823,10 @@ def enqueue_configuration(store, id, payload, if_match, idempotency_key):
     return implementation(store, id, payload, if_match, idempotency_key)
 
 
-def operation_page(store, filters, cursor, limit):
+def operation_page(store, filters, cursor, limit, *, summary=False):
     from .queries import operation_page as implementation
 
-    return implementation(store, filters, cursor, limit)
+    return implementation(store, filters, cursor, limit, summary=summary)
 
 
 def audit_page(store, filters, cursor, limit):
@@ -894,3 +916,18 @@ def agent_relay_credentials(store, url):
         "hostKeyFingerprint"
     ) or credentials.get("expected_fingerprint")
     return credentials, store.state_dir
+
+
+def host_projects_map(store, host_ids):
+    from .queries import host_projects_map as implementation
+    return implementation(store, host_ids)
+
+
+def host_read_context(store, host_ids, project_ids=None):
+    from .queries import host_read_context as implementation
+    return implementation(store, host_ids, project_ids)
+
+
+def operation_steps_map(store, operation_ids):
+    from .queries import operation_steps_map as implementation
+    return implementation(store, operation_ids)

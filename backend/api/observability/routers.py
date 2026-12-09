@@ -79,6 +79,13 @@ def create_router(service, *, query_client_factory=None):
         request.app.state.traffic.get(request.state.principal, id)
         return metric_response(resource_series(queries, "ingress", id, seconds, 60), source="mimir")
 
+    @router.get('/vps/metrics/latest')
+    def latest_vps_metrics(request: Request, ids: str = Query(min_length=1, max_length=8192)):
+        series, errors = host_metrics.latest_many(request.state.principal, ids.split(','))
+        result = metric_response((series, 30), source='mimir')
+        result['errors'] = errors
+        return result
+
     @router.get("/vps/{id}/prometheus-metrics")
     def prometheus_metrics(
         id: str,

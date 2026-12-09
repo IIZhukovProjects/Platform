@@ -139,6 +139,19 @@ class Records:
         values = self.all(kind, **filters)
         return values[0] if values else None
 
+    def role_grants(self, user_id):
+        query = select(memberships.c.scope_type, memberships.c.project_id,
+            roles.c.key.label('role_key'), roles.c.permissions).join(
+                roles, roles.c.id == memberships.c.role_id).where(
+                    memberships.c.user_id == user_id, memberships.c.status == 'active').order_by(memberships.c.id)
+        return [dict(row) for row in self.connection.execute(query).mappings()]
+
+    def roles_by_id(self, ids):
+        if not ids:
+            return {}
+        return {r['id']: dict(r) for r in self.connection.execute(
+            select(roles).where(roles.c.id.in_(ids))).mappings()}
+
     def add(self, kind, **values):
         self.connection.execute(insert(TABLES[kind]).values(**values))
         return values
@@ -166,6 +179,15 @@ class IdentityRepository:
             elif self.engine.dialect.name == "sqlite":
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
             yield Records(connection)
+
+    @contextmanager
+    def read(self):
+        with self.engine.connect() as connection:
+            yield Records(connection)
+
+    def role_grants(self, user_id):
+        with self.read() as records:
+            return records.role_grants(user_id)
 
     def all(self, kind, **filters):
         with self.engine.connect() as connection:

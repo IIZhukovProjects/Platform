@@ -37,7 +37,7 @@ class Settings:
     smtp_sender: str | None = None
     smtp_starttls: bool = True
     command_wait_seconds: int = 900
-    worker_poll_seconds: float = 1.0
+    worker_poll_seconds: float = 2.0
     control_workers: int = 4
     control_inspections_per_host: int = 2
     heartbeat_seconds: float = 20
@@ -141,7 +141,7 @@ class Settings:
             smtp_sender=e.get("PLATFORM_SMTP_SENDER"),
             smtp_starttls=boolean("PLATFORM_SMTP_STARTTLS", True),
             command_wait_seconds=int(e.get("PLATFORM_COMMAND_WAIT_SECONDS", 900)),
-            worker_poll_seconds=float(e.get("PLATFORM_WORKER_POLL_SECONDS", 1)),
+            worker_poll_seconds=float(e.get("PLATFORM_WORKER_POLL_SECONDS", 2)),
             control_workers=int(e.get("PLATFORM_CONTROL_WORKERS", 4)),
             control_inspections_per_host=int(e.get("PLATFORM_CONTROL_INSPECTIONS_PER_HOST", 2)),
             heartbeat_seconds=float(e.get("PLATFORM_HEARTBEAT_SECONDS", 20)),

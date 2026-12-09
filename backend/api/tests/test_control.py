@@ -81,6 +81,8 @@ def test_vps_actions_reflect_maintenance_revocation_and_detach(api, store):
     assert {'vps.command', 'terminal.create'} <= set(actions())
     assert api.patch('/api/v1/vps/vps_one', json={'maintenance': True}, headers={'If-Match': '"1"'}).status_code == 200
     assert 'vps.deploy' not in actions() and 'vps.command' in actions()
+    # Enrollment belongs to a mutation, never to the preceding list/detail GET.
+    state_tables.ensure_agent(store, 'vps_one')
     with store.engine.begin() as connection:
         connection.execute(update(state_tables.agents).where(state_tables.agents.c.host_id == 'vps_one').values(desired_status='revoked'))
     assert not {'vps.command', 'vps.prepare', 'terminal.create', 'vps.deploy'} & set(actions())

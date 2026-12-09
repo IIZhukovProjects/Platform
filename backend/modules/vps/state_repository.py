@@ -418,15 +418,6 @@ def step(store, operation_id, key, status, attempt=1, details=None):
 
 def operation_steps(store, operation_id):
     """Collapse the durable event journal into the latest state of each step attempt."""
-    from datetime import datetime, timezone
-
-    def stamp(value):
-        return (
-            datetime.fromtimestamp(value, timezone.utc)
-            .isoformat()
-            .replace("+00:00", "Z")
-        )
-
     with store.engine.connect() as connection:
         events = (
             connection.execute(
@@ -437,6 +428,16 @@ def operation_steps(store, operation_id):
             .mappings()
             .all()
         )
+    return collapse_steps(events)
+
+
+def collapse_steps(events):
+    """Project immutable journal events; callers may batch-load many operations."""
+    from datetime import datetime, timezone
+
+    def stamp(value):
+        return datetime.fromtimestamp(value, timezone.utc).isoformat().replace("+00:00", "Z")
+
     grouped = {}
     for event in events:
         key = (event["step_key"], event["attempt"])

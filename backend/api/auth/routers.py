@@ -45,7 +45,9 @@ def create_router(identity, settings):
     @router.get("/session")
     @router.get("/bootstrap")
     def session(request: Request):
-        result = identity.sessions.view(request.cookies.get(COOKIE, ""))
+        result = getattr(request.state, "session_view", None)
+        if result is None:
+            result = identity.sessions.view(request.cookies.get(COOKIE, ""))
         result["integrations"] = {
             "telegramEnabled": bool(settings.telegram_bot_token),
             "telegramBotName": settings.telegram_bot_name,

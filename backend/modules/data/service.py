@@ -73,7 +73,7 @@ class DataService:
     def listing(self, principal, kind, cluster_id=None):
         if kind == "connections":
             principal.require("data.connection.read")
-        with self.repository.transaction() as records:
+        with self.repository.read_transaction() as records:
             values = records.all(kind)
             if cluster_id:
                 values = [v for v in values if v.clusterId == cluster_id]
@@ -87,7 +87,7 @@ class DataService:
             ]
 
     def get(self, principal, kind, id):
-        with self.repository.transaction() as records:
+        with self.repository.read_transaction() as records:
             entity = records.one(kind, id)
             if kind == "connections":
                 principal.require("data.connection.read")

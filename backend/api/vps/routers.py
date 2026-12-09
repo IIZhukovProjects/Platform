@@ -115,6 +115,8 @@ def install(app, store=None, token=None, auth_dependency=None, host_key_inspecto
                 "cursor": cursor,
             },
         )
+        from platform_backend.modules.vps.repository import host_projects_map
+        project_ids = host_projects_map(database, [r["id"] for r in rows])
         if auth_dependency is not None:
             principal = request.state.principal
             from platform_backend.modules.vps.repository import host_project_ids
@@ -122,14 +124,13 @@ def install(app, store=None, token=None, auth_dependency=None, host_key_inspecto
             rows = [
                 row
                 for row in rows
-                if principal.allows("vps.read", host_project_ids(database, row["id"]))
+                if principal.allows("vps.read", project_ids.get(row["id"], ()))
             ]
-        values = [vps(h, getattr(request.state, "principal", None)) for h in rows]
-        page = values[:limit]
+        page = presenter.vps_many(rows[:limit], getattr(request.state, "principal", None), project_ids)
         result = envelope("vps", page)
         result["page"] = {
-            "hasMore": len(values) > limit,
-            "nextCursor": page[-1]["id"] if len(values) > limit else None,
+            "hasMore": len(rows) > limit,
+            "nextCursor": page[-1]["id"] if len(rows) > limit else None,
             "total": None,
         }
         return result
@@ -262,6 +263,7 @@ def install(app, store=None, token=None, auth_dependency=None, host_key_inspecto
         targetType: str | None = None,
         targetId: str | None = None,
         scope: Literal["all", "vps"] | None = None,
+        summary: bool = False,
         limit: int = Query(100, ge=1, le=100),
         cursor: str | None = Query(None, max_length=2048),
     ):
@@ -279,8 +281,9 @@ def install(app, store=None, token=None, auth_dependency=None, host_key_inspecto
             },
             cursor,
             limit,
+            summary=summary,
         )
-        result = envelope("operations", [operation(j) for j in rows])
+        result = envelope("operations", presenter.operations(rows, summary=summary))
         result["page"] = page
         return result
 

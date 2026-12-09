@@ -14,6 +14,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     delete,
+    func,
     insert,
     select,
 )
@@ -74,6 +75,14 @@ class ConfigRecords:
             ConfigTarget.model_validate_json(row)
             for row in self.connection.scalars(query)
         ]
+
+    def revisions(self, identities):
+        ids = tuple(dict.fromkeys(identities))
+        if not ids:
+            return {}
+        return dict(self.connection.execute(select(publications.c.target_id,
+            func.max(publications.c.revision)).where(publications.c.target_id.in_(ids))
+            .group_by(publications.c.target_id)).all())
 
     def target(self, ident):
         return self._target(select(targets.c.payload).where(targets.c.id == ident))

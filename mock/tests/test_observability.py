@@ -111,3 +111,13 @@ def test_mock_observability_backup_restore_and_schedule():
         assert status["lastSuccessId"]
         disabled = admin.put(schedule_path, json={**request, "enabled": False})
         assert disabled.status_code == 200 and not disabled.json()["enabled"]
+
+
+def test_latest_vps_batch_uses_real_route_and_empty_mimir_results():
+    with TestClient(create_app(delay=0)) as client:
+        login(client,'admin')
+        response=client.get('/api/v1/vps/metrics/latest?ids=vps_hub,vps_lectify')
+        assert response.status_code==200,response.text
+        assert 'metricSeries' in response.json()['entities']
+        assert 'errors' in response.json()
+        assert client.get('/api/v1/vps/metrics/latest?ids=bad%22selector').status_code==422

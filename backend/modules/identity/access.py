@@ -4,33 +4,29 @@ import json
 from .permissions import Principal
 
 
-def principal_for(records, user, session=None):
+def principal_for(records, user, session=None, *, memberships=None, roles=None):
     grants = []
-    admin = bool(user["is_admin"])
-    for membership in records.all("memberships", user_id=user["id"], status="active"):
-        role = records.one("roles", id=membership["role_id"])
-        if role is None:
-            continue
-        if role["key"] == "administrator" and membership["scope_type"] == "platform":
+    admin = bool(user['is_admin'])
+    if memberships is None or roles is None:
+        rows = records.role_grants(user['id'])
+    else:
+        rows = [dict(scope_type=m['scope_type'], project_id=m['project_id'],
+                     role_key=roles[m['role_id']]['key'],
+                     permissions=roles[m['role_id']]['permissions'])
+                for m in memberships if m['status']=='active' and m['role_id'] in roles]
+    for row in rows:
+        if row['role_key'] == 'administrator' and row['scope_type'] == 'platform':
             admin = True
-        grants.append(
-            (
-                membership["scope_type"],
-                membership["project_id"] or None,
-                tuple(json.loads(role["permissions"])),
-            )
-        )
-    return Principal(
-        user["id"],
-        admin,
-        tuple(grants),
-        session["id"] if session else None,
-        session["csrf"] if session else None,
-    )
+        grants.append((row['scope_type'], row['project_id'] or None,
+                       tuple(json.loads(row['permissions']))))
+    return Principal(user['id'], admin, tuple(grants),
+        session['id'] if session else None, session['csrf'] if session else None)
 
 
-def public_user(records, user):
-    principal = principal_for(records, user)
+def public_user(records, user, *, memberships=None, roles=None, principal=None):
+    if memberships is None:
+        memberships = records.all("memberships", user_id=user["id"])
+    principal = principal or principal_for(records, user, memberships=memberships, roles=roles)
     return dict(
         id=user["id"],
         name=user["name"],
@@ -39,7 +35,7 @@ def public_user(records, user):
         avatarUrl=None,
         status=user["status"],
         platformRole="administrator" if principal.admin else "member",
-        membershipIds=[m["id"] for m in records.all("memberships", user_id=user["id"])],
+        membershipIds=[m["id"] for m in memberships],
         telegram={"id": user["telegram_id"], "username": user["telegram_username"]}
         if user["telegram_id"]
         else None,
