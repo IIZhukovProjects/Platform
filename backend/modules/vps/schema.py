@@ -54,8 +54,11 @@ def initialize(engine):
         existing = set(connection.execute(select(versions.c.version)).scalars())
         if not existing:
             metadata.create_all(connection)
-        for version in range(1, 40):
+        for version in range(1, 41):
             if version not in existing:
+                if version == 40:
+                    from .repository import jobs_created_index
+                    jobs_created_index.create(connection, checkfirst=True)
                 if version == 39:
                     from platform_backend.modules.observability.monitoring_repository import monitoring
                     monitoring.create(connection, checkfirst=True)

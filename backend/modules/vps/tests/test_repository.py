@@ -58,3 +58,15 @@ def test_persistence_reopen_and_no_plaintext_credentials(store):
     store.engine.dispose()
     assert store.get_job(identity)['status'] == 'queued'
     assert store.decrypt(store.host('vps_one')['credential'])['password'] == 'private-password'
+def test_operations_order_index_is_added_to_existing_databases(store):
+    from sqlalchemy import delete, inspect
+    from platform_backend.modules.vps.repository import jobs_created_index
+    from platform_backend.modules.vps.schema import initialize, versions
+
+    with store.engine.begin() as connection:
+        jobs_created_index.drop(connection)
+        connection.execute(delete(versions).where(versions.c.version == 40))
+    initialize(store.engine)
+    initialize(store.engine)
+    indexes = inspect(store.engine).get_indexes('control_jobs')
+    assert next(i for i in indexes if i['name'] == 'ix_control_jobs_created')['column_names'] == ['created_at', 'id']

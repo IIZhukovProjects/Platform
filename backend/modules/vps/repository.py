@@ -73,6 +73,7 @@ jobs = Table(
 )
 Index("ix_control_jobs_host_created", jobs.c.host_id, jobs.c.created_at, jobs.c.id)
 Index("ix_control_jobs_status_created", jobs.c.status, jobs.c.created_at, jobs.c.id)
+jobs_created_index = Index("ix_control_jobs_created", jobs.c.created_at, jobs.c.id)
 settings = Table(
     "control_settings",
     metadata,
