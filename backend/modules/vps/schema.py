@@ -58,7 +58,9 @@ def initialize(engine):
             if version not in existing:
                 if version == 40:
                     from .repository import jobs_created_index
-                    jobs_created_index.create(connection, checkfirst=True)
+                    schema = connection.get_execution_options().get('schema_translate_map', {}).get(None)
+                    if inspect(connection).has_table(jobs_created_index.table.name, schema=schema):
+                        jobs_created_index.create(connection, checkfirst=True)
                 if version == 39:
                     from platform_backend.modules.observability.monitoring_repository import monitoring
                     monitoring.create(connection, checkfirst=True)
