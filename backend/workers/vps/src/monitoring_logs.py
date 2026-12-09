@@ -50,6 +50,7 @@ def render_logs(key, host, gateway, projects, workloads, platform_project, core_
                     rules.append(block_rule(["__meta_docker_container_name"], "/?(pd-)?ctl-.*", target=name, replacement=value.replace("$", "$$")))
                 rules.append(block_rule(["__meta_docker_container_label_com_docker_compose_project", "__meta_docker_container_label_com_docker_compose_service"], "(?:pd-)?ctl-.*;(.+)", target="service_name", replacement="platform-$1"))
             rules.append(block_rule([], ".*", target="platform_project_id", replacement=project))
+        rules.append(block_rule(["__meta_docker_container_id"], "(.+)", target="container_id", replacement="$1"))
         rules.append(block_rule([], ".*", target="platform_vps_id", replacement=host["id"]))
         filename = "log-token-" + label
         files[filename] = issue_collection_token(bytes.fromhex(key), host["id"], project)
@@ -58,9 +59,15 @@ def render_logs(key, host, gateway, projects, workloads, platform_project, core_
         patterns = [r'(?i)(?:authorization|token|password|api[_-]?key|client[_-]?secret)[" ]*[:=][" ]*(?:Bearer )?([^"\s&,}}]+)',
                     r'(?i)[?&](?:code|access_token|refresh_token|id_token)=([^&\s"]+)']
         stages = "\n".join("stage.replace {\n expression = " + json.dumps(pattern) + '\n replace = "[REDACTED]"\n}' for pattern in patterns)
-        stages = 'stage.json {\n expressions = {trace_id = "trace_id || traceId || otelTraceID"}\n}\nstage.structured_metadata {\n values = {trace_id = "trace_id"}\n}\n' + stages
-        config.append(f'loki.process "{label}" {{\n' + stages + f'\n forward_to = [loki.write.{label}.receiver]\n}}')
-        config.append(f'loki.write "{label}" {{\n wal {{\n enabled = true\n max_segment_age = "24h"\n }}\n endpoint {{\n url = ' + json.dumps(gateway + "/loki/write") + '\n authorization { credentials_file = ' + json.dumps("/etc/monitoring/" + filename) + ' }\n batch_wait = "1s"\n batch_size = "256KiB"\n min_backoff_period = "1s"\n max_backoff_period = "30s"\n max_backoff_retries = 0\n }\n}')
+        # Initial Docker discovery must not fill the live WAL with days of history.
+        # Already accepted WAL records bypass this stage on retries/restarts.
+        stages = 'stage.drop { older_than = "1h"\n drop_counter_reason = "bootstrap_history" }\n' + 'stage.json {\n expressions = {trace_id = "trace_id || traceId || otelTraceID"}\n}\nstage.structured_metadata {\n values = {trace_id = "trace_id"}\n}\n' + stages
+        config.append(f'loki.process "{label}" {{\n' + stages + f'\n forward_to = [loki.write.{label}_live.receiver]\n}}')
+        writer = f'loki.write "{label}" {{\n wal {{\n enabled = true\n max_segment_age = "24h"\n }}\n endpoint {{\n url = ' + json.dumps(gateway + "/loki/write") + '\n authorization { credentials_file = ' + json.dumps("/etc/monitoring/" + filename) + ' }\n batch_wait = "1s"\n batch_size = "256KiB"\n min_backoff_period = "1s"\n max_backoff_period = "30s"\n max_backoff_retries = 0\n }\n}'
+        # Keep the existing writer to drain its old WAL; new events use an
+        # independent live queue and cannot wait behind historical rejections.
+        config.append(writer)
+        config.append(writer.replace('loki.write "' + label + '"', 'loki.write "' + label + '_live"', 1))
     files["logs.alloy"] = "\n\n".join(config)
     service = {"image": IMAGE, "command": ["run", "--stability.level=experimental", "--server.http.listen-addr=0.0.0.0:19466", "--storage.path=/data", "/etc/monitoring/logs.alloy"],
                "ports": [{"target": 19466, "published": "19466", "host_ip": "127.0.0.1"}],

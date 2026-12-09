@@ -204,3 +204,19 @@ def test_gateway_liveness_does_not_open_the_receipt_database():
     handler.reply=lambda status,*args:replies.append(status)
     handler.do_GET()
     assert replies==[204]
+
+
+def test_live_logs_do_not_wait_for_initial_docker_history():
+    files, _ = render_logs('ab'*32, {'id':'vps_one'}, 'http://10.77.0.1:30001', [], [], None)
+    config = files['logs.alloy']
+    assert 'older_than = "1h"' in config
+    assert config.index('stage.drop {') < config.index('stage.json {')
+    assert 'target_label = "container_id"' in config
+    # Separate active WAL, retaining the old writer and its volume for draining.
+    import re
+    writers = re.findall(r'loki.write "([^"]+)"', config)
+    assert len(writers) == 2
+    old = next(name for name in writers if not name.endswith('_live'))
+    assert old + '_live' in writers
+    assert 'forward_to = [loki.write.' + old + '_live.receiver]' in config
+    assert 'forward_to = [loki.write.' + old + '.receiver]' not in config
