@@ -208,3 +208,14 @@ class MetricWidget(MetricWidgetDefinition):
     id: Id
     projectId: Id
     revision: int
+
+
+class MonitoringConfiguration(Model):
+    zoneId: Id
+    vpsId: Id
+    platformProjectId: Id | None = None
+    platformApiVpsIds: list[Id] = Field(default_factory=list)
+    generation: int = Field(ge=1)
+    enabled: bool = True
+    telegramConfigured: bool = True
+    catalogDigest: str | None = None

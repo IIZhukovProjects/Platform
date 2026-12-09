@@ -54,8 +54,11 @@ def initialize(engine):
         existing = set(connection.execute(select(versions.c.version)).scalars())
         if not existing:
             metadata.create_all(connection)
-        for version in range(1, 39):
+        for version in range(1, 40):
             if version not in existing:
+                if version == 39:
+                    from platform_backend.modules.observability.monitoring_repository import monitoring
+                    monitoring.create(connection, checkfirst=True)
                 if version == 38:
                     from platform_backend.modules.network.wg_forward_delivery import policies,intents
                     metadata.create_all(connection,tables=[policies,intents])

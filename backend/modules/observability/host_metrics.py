@@ -10,7 +10,7 @@ from platform_backend.modules.vps.repository import host_project_ids
 
 from .models import MetricSeries
 from .otlp_gateway import INFRASTRUCTURE_SCOPE
-from .repository import CollectorRepository
+from .repository import CollectorRepository, MonitoringRepository
 
 
 def expressions(host_id):
@@ -63,6 +63,9 @@ class HostMetrics:
                 None,
             )
         )
+        if not zone_id:
+            native = next((config for config in MonitoringRepository(self.store).list() if config.enabled), None)
+            zone_id = native.zoneId if native else None
         if not zone_id:
             raise DomainError("not_found", "VPS has no active collector")
         queries = expressions(host_id)

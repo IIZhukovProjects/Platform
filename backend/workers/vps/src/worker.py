@@ -199,6 +199,7 @@ def main():
     import time
 
     from .observability_dns import schedule_dns
+    from .monitoring import schedule_monitoring
     from .traffic import schedule_certificates
     from platform_backend.modules.traffic.repository import TrafficRepository
 
@@ -240,6 +241,7 @@ def main():
                     from platform_backend.modules.vps.control_delivery import service_for_store as control_service
                     control_service(store).renew_due()
                     schedule_dns(store)
+                    schedule_monitoring(store)
                     schedule_certificates(store)
                     TrafficRepository(store).schedule_observations()
                 schedules.tick()

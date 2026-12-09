@@ -1,0 +1,148 @@
+import json
+from email.message import Message
+from io import BytesIO
+from types import SimpleNamespace
+from time import time
+
+import pytest
+from fastapi.testclient import TestClient
+from platform_backend.modules.observability import otlp_gateway as gateway
+from platform_backend.modules.observability.monitoring_repository import MonitoringRepository
+from platform_backend.modules.observability.models import ObservabilityZone, ZonePlacement
+from platform_backend.modules.observability.repository import ZoneRepository
+from platform_backend.modules.vps.tests.support import store as store
+from platform_vps_worker.monitoring_bundle import render_monitoring, alert_rules
+from platform_vps_worker.monitoring_logs import render_logs
+from datetime import datetime, UTC
+
+
+def test_collector_tokens_cannot_read_or_change_tenant_or_signal():
+    key = bytes(range(32))
+    value = 'Bearer ' + gateway.issue_collection_token(key, 'vps1', 'project1')
+    for route in gateway.COLLECTION_ROUTES:
+        assert gateway.authenticate_collection(key, value, route) == gateway.tenant_id('project1')
+    for route in ['/read/metrics', '/v1/traces', '/internal/replica/v1/logs']:
+        assert gateway.authenticate_collection(key, value, route) is None
+    assert gateway.authenticate(key, value) is None
+    assert gateway.authenticate(gateway.read_key(key), value) is None
+    assert gateway.authenticate_host(key, value) is None
+    assert gateway.authenticate_collection(b'x'*32, value, '/v1/logs') is None
+    for original, replacement in [('project1','project2'),('vps1','vps2')]:
+        forged = value.replace(gateway.tenant_id(original), gateway.tenant_id(replacement))
+        assert gateway.authenticate_collection(key, forged, '/v1/logs') is None
+
+
+@pytest.mark.parametrize('route,encoding', [('/loki/write','identity'),('/prometheus/write','snappy')])
+def test_native_writes_keep_opaque_payload_and_credential_tenant(monkeypatch, route, encoding):
+    key = bytes(range(32)); appended=[]; replies=[]
+    handler = object.__new__(gateway.GatewayHandler)
+    handler.server=SimpleNamespace(key=key,journal=SimpleNamespace(append=lambda *args:appended.append(args)),peer=None)
+    handler.path=route;handler.headers=Message()
+    payload=b'compressed-native-protobuf'
+    handler.headers['Authorization']='Bearer '+gateway.issue_collection_token(key,'vps1','project1')
+    handler.headers['X-Scope-OrgID']='another-tenant'
+    handler.headers['Content-Type']='application/x-protobuf'
+    handler.headers['Content-Encoding']=encoding
+    handler.headers['Content-Length']=str(len(payload));handler.rfile=BytesIO(payload)
+    handler.reply=lambda status,*args:replies.append(status)
+    handler.do_POST()
+    assert replies==[200]
+    assert appended==[(gateway.tenant_id('project1'),route,payload)]
+
+
+def zone(store):
+    value=ObservabilityZone(id='obs_test',name='Test',primary=ZonePlacement(vpsId='vps_one',failureDomain='primary'),status='pending',createdAt=datetime.now(UTC))
+    ZoneRepository(store).create(value,{'primary':store.host('vps_one')})
+    return value.id
+
+
+def test_monitoring_secrets_are_encrypted_and_revisions_are_monotonic(store):
+    ident=zone(store);repository=MonitoringRepository(store)
+    first=repository.save(ident,'vps_one',None,0,'123:private-token','123')
+    assert first.generation==1
+    assert 'token' not in first.model_dump_json()
+    with store.engine.connect() as c:
+        raw=c.exec_driver_sql('SELECT credential FROM observability_monitoring').scalar_one()
+        assert 'private-token' not in raw
+    second=repository.desired_catalog(ident,'first')
+    assert second.generation==1
+    assert repository.desired_catalog(ident,'first').generation==1
+    third=repository.desired_catalog(ident,'second')
+    assert third.generation==2
+    from platform_backend.common.errors import DomainError
+    with pytest.raises(DomainError,match='changed'):
+        repository.save(ident,'vps_one',None,1,'123:other','123')
+    assert repository.credentials(ident)['token']=='123:private-token'
+
+
+def test_native_config_is_private_scoped_and_contains_only_health_resource_alerts():
+    config=SimpleNamespace(vpsId='vps_mon',zoneId='obs_test',platformProjectId=None,platformApiVpsIds=[])
+    credentials={'token':'private-token','chatId':'123','webPassword':'private-password','webPasswordHash':'bcrypt-hash'}
+    files=render_monitoring('10.77.0.7','http://10.77.0.1:30001','ab'*32,config,credentials,{'hosts':[],'workloads':[],'projects':[{'id':'p1'}]})
+    compose=json.loads(files['compose.json']);prom=json.loads(files['prometheus.json'])
+    assert all(port['host_ip']=='10.77.0.7' for s in compose['services'].values() for port in s.get('ports',[]))
+    assert 'private-token' not in files['prometheus.json']+files['alertmanager.json']
+    assert not any('telegram-token' in m for m in compose['services']['prometheus']['volumes'])
+    assert len(prom['remote_write'])==2
+    assert prom['remote_write'][1]['write_relabel_configs']==[{'source_labels':['platform_project_id'],'regex':'p1','action':'keep'}]
+    assert 'send_resolved' in files['alertmanager.json']
+    assert all(rule['for'] for rule in alert_rules()['groups'][0]['rules'])
+
+
+def test_docker_logs_route_by_authoritative_instance_not_user_tenant_label():
+    workloads=[{'instanceId':'di_one','labels':{'platform_project_id':'p1','service_name':'Backend'}}]
+    files, service=render_logs('ab'*32,{'id':'vps_one'},'http://10.77.0.1:30001',[{'id':'p1'},{'id':'p2'}],workloads,None)
+    assert 'di_one' in files['logs.alloy']
+    assert gateway.tenant_id('p2')[:16] not in files['logs.alloy'] # no containers for the second project
+    assert 'credentials_file' in files['logs.alloy']
+    assert 'log-token-p_' + gateway.tenant_id('p1')[:16] in files
+    assert files['log-token-p_' + gateway.tenant_id('p1')[:16]] not in files['logs.alloy']
+    assert '/var/run/docker.sock:/var/run/docker.sock:ro' in service['volumes']
+
+
+def test_http_metrics_require_dedicated_monitoring_credential_and_use_route_templates(store):
+    from fastapi import FastAPI
+    from platform_backend.api.common.telemetry_metrics import install_metrics
+    ident=zone(store);repository=MonitoringRepository(store)
+    repository.save(ident,'vps_one',None,0,'123:private-token','123')
+    credential=repository.credentials(ident)['metricsToken']
+    app=FastAPI();install_metrics(app,store)
+    @app.get('/items/{item_id}')
+    def item(item_id:str):return {'ok':True}
+    with TestClient(app) as client:
+        assert client.get('/items/sensitive-value').status_code==200
+        assert client.get('/internal/metrics').status_code==401
+        assert client.get('/internal/metrics',headers={'Authorization':'Bearer '+repository.credentials(ident)['webPassword']}).status_code==401
+        response=client.get('/internal/metrics',headers={'Authorization':'Bearer '+credential})
+        assert response.status_code==200
+        assert 'http_route="/items/{item_id}"' in response.text
+        assert 'sensitive-value' not in response.text
+        assert 'http_server_active_requests 0.0' in response.text
+        assert credential not in response.text
+
+
+def test_monitoring_reader_is_infrastructure_only_and_cannot_write_or_use_grafana_tokens():
+    key=bytes(range(32));token='Bearer '+gateway.issue_monitoring_token(key,'vps_monitor')
+    assert gateway.authenticate_monitoring(key,token)==gateway.tenant_id(gateway.INFRASTRUCTURE_SCOPE)
+    assert gateway.authenticate(key,token) is None
+    assert gateway.authenticate_collection(key,token,'/prometheus/write') is None
+    assert gateway.authenticate_monitoring(b'x'*32,token) is None
+    for other in (gateway.issue_collection_token(key,'vps_monitor','p1'),gateway.issue_host_token(key,'vps_monitor'),gateway.issue_token(gateway.read_key(key),'p1',int(time())+30)):
+        assert gateway.authenticate_monitoring(key,'Bearer '+other) is None
+
+
+def test_remote_read_preserves_streamed_response_and_never_queues_queries(monkeypatch):
+    from threading import BoundedSemaphore
+    key=bytes(range(32));handler=object.__new__(gateway.GatewayHandler)
+    handler.server=SimpleNamespace(key=key,journal=SimpleNamespace(append=lambda *args:pytest.fail('Read must not enter the journal')),peer=None,read_slots=BoundedSemaphore(1))
+    handler.path='/prometheus/read';handler.headers=Message()
+    for name,value in {'Authorization':'Bearer '+gateway.issue_monitoring_token(key,'vps_mon'),'Content-Type':'application/x-protobuf','Content-Encoding':'snappy','Content-Length':'4'}.items():handler.headers[name]=value
+    handler.rfile=BytesIO(b'data');reply=[];handler.reply=lambda *args,**kwargs:reply.append((args,kwargs))
+    def upstream(host,port,path,data,headers,*,response_headers):
+        assert headers=={'X-Scope-OrgID':gateway.tenant_id(gateway.INFRASTRUCTURE_SCOPE)}
+        assert (host,port,path,data)==('mimir',9009,'/prometheus/api/v1/read',b'data')
+        response_headers['Content-Type']='application/x-streamed-protobuf; proto=prometheus.ChunkedReadResponse'
+        return 200,b'opaque-framed-response'
+    monkeypatch.setattr(gateway,'post',upstream)
+    handler.do_POST()
+    assert reply==[((200,b'opaque-framed-response'),{'content_type':'application/x-streamed-protobuf; proto=prometheus.ChunkedReadResponse','content_encoding':None})]

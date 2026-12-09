@@ -210,6 +210,8 @@ def create_app(
                                settings.data_allowed_networks),
             settings.public_s3_host,
         )
+    from .api.common.telemetry_metrics import install_metrics
+    app.state.http_metrics = install_metrics(app, database)
     install_domain_errors(app)
     install_security(app, identity, database, settings, token or settings.control_token)
 

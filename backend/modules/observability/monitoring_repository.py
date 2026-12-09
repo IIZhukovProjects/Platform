@@ -1,0 +1,163 @@
+"""Encrypted monitoring installation state; no transport or evaluation logic."""
+
+import json
+from sqlalchemy import Column, ForeignKey, Table, Text, select, insert, update
+from platform_backend.infrastructure.database import metadata
+from platform_backend.common.errors import DomainError
+from .models import MonitoringConfiguration
+
+monitoring = Table(
+    "observability_monitoring", metadata,
+    Column("zone_id", ForeignKey("observability_zones.id"), primary_key=True),
+    Column("payload", Text, nullable=False),
+    Column("credential", Text, nullable=False),
+)
+
+
+class MonitoringRepository:
+    def __init__(self, store):
+        self.store = store
+
+    def list(self):
+        with self.store.engine.connect() as c:
+            return [MonitoringConfiguration.model_validate_json(v) for v in c.scalars(select(monitoring.c.payload))]
+
+    def get(self, zone):
+        return next((v for v in self.list() if v.zoneId == zone), None)
+
+    def credentials(self, zone):
+        with self.store.engine.connect() as c:
+            value = c.scalar(select(monitoring.c.credential).where(monitoring.c.zone_id == zone))
+        if value is None:
+            raise DomainError("not_found", "Monitoring is not configured")
+        return self.store.decrypt(value)
+
+    def save(self, zone, host, project, revision, token, chat, api_hosts=()):
+        from secrets import token_urlsafe
+        with self.store.engine.begin() as c:
+            if c.dialect.name == "sqlite":
+                c.exec_driver_sql("BEGIN IMMEDIATE")
+            query = select(monitoring).where(monitoring.c.zone_id == zone)
+            if c.dialect.name == "postgresql":
+                # Also serialize the first insert, when there is no row to lock.
+                c.exec_driver_sql("SELECT pg_advisory_xact_lock(721424)")
+            other = c.scalar(select(monitoring.c.zone_id).where(monitoring.c.zone_id != zone))
+            if other is not None:
+                raise DomainError("conflict", "Global native monitoring is already configured for another zone")
+            previous = c.execute(query).mappings().first()
+            generation = json.loads(previous["payload"])["generation"] if previous else 0
+            if generation != revision:
+                raise DomainError("conflict", "Monitoring configuration changed")
+            config = MonitoringConfiguration(zoneId=zone, vpsId=host, platformProjectId=project, platformApiVpsIds=list(api_hosts), generation=generation + 1)
+            credential = self.store.decrypt(previous["credential"]) if previous else {"webPassword": token_urlsafe(32)}
+            import bcrypt
+            credential.setdefault("webPasswordHash", bcrypt.hashpw(credential["webPassword"].encode(), bcrypt.gensalt(rounds=10)).decode())
+            credential.setdefault("metricsToken", token_urlsafe(32))
+            credential.update(token=token, chatId=chat)
+            values = dict(payload=config.model_dump_json(), credential=self.store.encrypt(credential))
+            if previous:
+                c.execute(update(monitoring).where(monitoring.c.zone_id == zone).values(**values))
+            else:
+                c.execute(insert(monitoring).values(zone_id=zone, **values))
+            return config
+
+
+    def disable(self, zone, revision):
+        with self.store.engine.begin() as c:
+            if c.dialect.name == "sqlite":
+                c.exec_driver_sql("BEGIN IMMEDIATE")
+            query = select(monitoring.c.payload).where(monitoring.c.zone_id == zone)
+            if c.dialect.name == "postgresql":
+                query = query.with_for_update()
+            value = c.scalar(query)
+            if value is None:
+                raise DomainError("not_found", "Monitoring is not configured")
+            config = MonitoringConfiguration.model_validate_json(value)
+            if config.generation != revision:
+                raise DomainError("conflict", "Monitoring configuration changed")
+            config.enabled = False
+            config.generation += 1
+            c.execute(update(monitoring).where(monitoring.c.zone_id == zone).values(payload=config.model_dump_json()))
+            return config
+
+    def reconcile(self, zone, revision):
+        with self.store.engine.begin() as c:
+            if c.dialect.name == "sqlite":
+                c.exec_driver_sql("BEGIN IMMEDIATE")
+            query = select(monitoring.c.payload).where(monitoring.c.zone_id == zone)
+            if c.dialect.name == "postgresql":
+                query = query.with_for_update()
+            value = c.scalar(query)
+            if value is None:
+                raise DomainError("not_found", "Monitoring is not configured")
+            config = MonitoringConfiguration.model_validate_json(value)
+            if config.generation != revision:
+                raise DomainError("conflict", "Monitoring configuration changed")
+            config.generation += 1
+            c.execute(update(monitoring).where(monitoring.c.zone_id == zone).values(payload=config.model_dump_json()))
+            return config
+
+    def desired_catalog(self, zone, digest):
+        """Monotonic desired revision fences older inventory across replicas."""
+        with self.store.engine.begin() as c:
+            if c.dialect.name == "sqlite":
+                c.exec_driver_sql("BEGIN IMMEDIATE")
+            query = select(monitoring.c.payload).where(monitoring.c.zone_id == zone)
+            if c.dialect.name == "postgresql":
+                query = query.with_for_update()
+            config = MonitoringConfiguration.model_validate_json(c.scalar(query))
+            if config.catalogDigest != digest:
+                config.generation += int(config.catalogDigest is not None)
+                config.catalogDigest = digest
+                c.execute(update(monitoring).where(monitoring.c.zone_id == zone).values(payload=config.model_dump_json()))
+            return config
+
+    def catalog(self, zone):
+        """Authoritative desired workloads, not Docker port/name guesses."""
+        from platform_backend.modules.projects.repository import ProjectRepository
+        from platform_backend.modules.delivery.repository import DeliveryRepository
+        projects = ProjectRepository(self.store.engine)
+        project_rows = {p.id: p for p in projects.all("projects", observability_zone_id=zone)}
+        apps = {a.id: a for a in projects.all("applications") if a.projectId in project_rows}
+        environments = {e.id: e for e in projects.all("environments") if e.applicationId in apps}
+        services = {s.id: s for s in projects.all("services") if s.applicationId in apps}
+        workloads = []
+        with DeliveryRepository(self.store.engine).transaction() as delivery:
+            states = delivery.all_environments()
+        for state in states:
+            environment = environments.get(state["id"])
+            if environment is None or not state["active"]:
+                continue
+            app = apps[environment.applicationId]
+            for instance in state["active"]["instances"]:
+                service = services.get(instance["serviceId"])
+                labels = {
+                    "platform_project_id": app.projectId, "platform_application_id": app.id,
+                    "platform_environment_id": environment.id, "platform_environment": environment.kind,
+                    "platform_service_id": instance["serviceId"], "platform_instance_id": instance["id"],
+                    "project": project_rows[app.projectId].name, "application": app.name, "service_name": service.name if service else instance["component"],
+                }
+                workloads.append({
+                    "instanceId": instance["id"], "vpsId": instance["vpsId"],
+                    "address": instance["ip"], "port": instance["port"],
+                    "healthPath": instance.get("healthPath", "/" if instance["component"] == "frontend" else "/readyz"),
+                    "labels": labels,
+                })
+        hosts = [{"id": h["id"], "name": h["name"], "address": h["mesh_ip"]}
+                 for h in self.store.list_hosts() if h["status"] == "ready" and h["mesh_ip"]]
+        from platform_backend.modules.traffic.repository import TrafficRepository
+        public = []
+        for pool in TrafficRepository(self.store).all():
+            backends = {backend.id: backend for backend in pool.spec.backends}
+            for route in pool.spec.routes:
+                backend = backends[route.backendPoolId]
+                if backend.projectId not in project_rows or route.pathPrefix != "/":
+                    continue
+                labels = {"platform_project_id": backend.projectId, "platform_application_id": backend.applicationId,
+                          "platform_environment_id": backend.environmentId, "platform_service_id": backend.serviceId,
+                          "project": project_rows[backend.projectId].name, "probe_module": "http_s3" if "s3" in backend.id else "http_public", "service_name": backend.id, "application": apps[backend.applicationId].name if backend.applicationId in apps else "Platform"}
+                public.append({"targets": [("https" if route.tls != "disabled" else "http") + "://" + route.hostname + "/"], "labels": labels})
+        if self.store.config.public_url.startswith("https://"):
+            platform = next((p for p in project_rows.values() if p.slug == "platform"), None)
+            public.append({"targets": [self.store.config.public_url + "/readyz"], "labels": {"service_name": "platform-api", **({"platform_project_id": platform.id} if platform else {})}})
+        return {"hosts": hosts, "workloads": sorted(workloads, key=lambda w: w["instanceId"]), "public": sorted(public, key=lambda p: p["targets"]), "projects": sorted([{"id": p.id, "name": p.name} for p in project_rows.values()], key=lambda p: p["id"])}

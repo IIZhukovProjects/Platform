@@ -437,3 +437,5 @@ class MetricWidgetRepository:
             ))
             if not result.rowcount:
                 raise DomainError("revision_mismatch", "Widget changed. Reload the project.")
+
+from .monitoring_repository import MonitoringRepository

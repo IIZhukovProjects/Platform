@@ -212,6 +212,12 @@ class AlertWorker:
     def run(self, stop):
         next_cleanup = 0
         while not stop.is_set():
+            from .repository import MonitoringRepository
+            # Native Prometheus/Alertmanager owns evaluation and notifications.
+            # In particular, never poll getUpdates on the shared Telegram bot.
+            if MonitoringRepository(self.store).list():
+                stop.wait(10)
+                continue
             for step in (self.evaluate, self.poll_bot, self.notify):
                 if stop.is_set():
                     return

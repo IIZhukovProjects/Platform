@@ -1,3 +1,4 @@
+from pydantic import SecretStr, field_validator
 from typing import Annotated, Literal
 
 from platform_backend.common.models import Id, Model
@@ -54,3 +55,20 @@ class LogsQuery(MetricsQuery):
 class ConfigureHostCollector(Model):
     enabled: bool = True
     generation: Annotated[int, Field(ge=0)]
+
+
+class ConfigureMonitoring(Model):
+    vpsId: str
+    platformProjectId: str | None = None
+    platformApiVpsIds: list[Id] = Field(default_factory=list, max_length=32)
+    revision: int = Field(ge=0)
+    telegramToken: SecretStr
+    telegramChatId: str = Field(pattern=r"^-?[1-9][0-9]{0,19}$")
+
+    @field_validator("telegramToken")
+    @classmethod
+    def valid_bot_token(cls, value):
+        import re
+        if not re.fullmatch(r"[1-9][0-9]{0,19}:[A-Za-z0-9_-]{20,120}", value.get_secret_value()):
+            raise ValueError("Invalid Telegram bot token")
+        return value

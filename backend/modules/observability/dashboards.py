@@ -127,30 +127,67 @@ INFRASTRUCTURE_DASHBOARDS = (
     ),
 )
 
-PROJECT_DASHBOARD = board(
-    "platform-application",
-    "Проект · Сервисы",
-    (
-        metric(
-            "HTTP-запросы в секунду",
-            "sum by (job) (rate(http_server_request_duration_count[5m]))",
-            "reqps",
-        ),
-        metric(
-            "HTTP 5xx в секунду",
-            'sum by (job) (rate(http_server_request_duration_count{http_response_status_code=~"5.."}[5m]))',
-            "reqps",
-        ),
-        metric(
-            "Задержка HTTP p95",
-            "histogram_quantile(0.95, sum by (job,le) (rate(http_server_request_duration_bucket[5m])))",
-            "s",
-        ),
-        {
-            "title": "Логи сервисов",
-            "type": "logs",
-            "datasource": LOKI,
-            "targets": [{"refId": "A", "expr": '{service_name=~".+"}'}],
-        },
-    ),
-)
+
+FILTER = 'platform_application_id=~"$application",platform_environment_id=~"$environment",platform_service_id=~"$service"'
+
+
+def project_variables():
+    return {"list": [
+        {"name": name, "label": label, "type": "query", "datasource": PROMETHEUS,
+         "query": f"label_values(probe_success, {field})", "refresh": 1,
+         "multi": True, "includeAll": True, "allValue": ".*",
+         "current": {"text": "All", "value": "$__all"}}
+        for name, label, field in (("application", "Приложение", "platform_application_id"),
+                                   ("environment", "Окружение", "platform_environment_id"),
+                                   ("service", "Сервис", "platform_service_id"))
+    ]}
+
+
+def project_dashboards(project):
+    selector = "{" + FILTER + "}"
+    overview = board("platform-application", project.name + " · Сервисы", (
+        metric("Готовность инстансов", 'probe_success{job="service-readiness",' + FILTER + '}', legend="{{application}} · {{service_name}} · {{platform_instance_id}}"),
+        metric("Публичные адреса", 'probe_success{job="public-endpoints"}', legend="{{instance}}"),
+        metric("HTTP · запросы/с", "sum by (job,http_route) (rate(http_server_request_duration_count" + selector + "[$__rate_interval]))", "reqps"),
+        metric("HTTP · 5xx/с", 'sum by (job) (rate(http_server_request_duration_count{' + FILTER + ',http_response_status_code=~"5.."}[$__rate_interval]))', "reqps"),
+        metric("HTTP · p95", "histogram_quantile(0.95,sum by (job,le) (rate(http_server_request_duration_bucket" + selector + "[$__rate_interval])))", "s"),
+        metric("CPU · ядра", "sum by (service_name,container_name) (rate(container_cpu_usage_total" + selector + "[$__rate_interval])) / 1e9"),
+        metric("Память инстансов", "container_memory_usage_total" + selector, "bytes", "{{service_name}} · {{container_name}}"),
+        metric("Память · доля квоты", "container_memory_usage_total" + selector + " / container_memory_usage_limit", "percentunit"),
+        metric("CPU · доля ограниченных периодов", "rate(container_cpu_throttling_data_throttled_periods" + selector + "[$__rate_interval]) / clamp_min(rate(container_cpu_throttling_data_periods[$__rate_interval]),1)", "percentunit"),
+        metric("Сеть контейнеров · байт/с", "sum by (service_name,container_name) (rate(container_network_io_usage_rx_bytes" + selector + "[$__rate_interval]) + rate(container_network_io_usage_tx_bytes" + selector + "[$__rate_interval]))", "Bps"),
+        metric("HTTP-клиенты · запросы/с", "sum by (job) (rate(http_client_duration_count" + selector + "[$__rate_interval]))", "reqps"),
+        metric("Активные алерты", 'ALERTS{alertstate="firing"}', legend="{{alertname}} · {{service_name}}"),
+    ))
+    logs = board("platform-project-logs", project.name + " · Логи", (
+        {"title": "stdout / stderr сервисов", "type": "logs", "datasource": LOKI,
+         "options": {"showTime": True, "showLabels": True, "wrapLogMessage": True, "sortOrder": "Descending"},
+         "targets": [{"refId": "A", "expr": '{service_name=~".+",' + FILTER + '}'}]},
+        {"title": "Ошибки", "type": "logs", "datasource": LOKI,
+         "targets": [{"refId": "A", "expr": '{service_name=~".+",' + FILTER + '} |~ "(?i)error|exception|critical|traceback"'}]},
+    ))
+    for dashboard in (overview, logs):
+        dashboard["templating"] = project_variables()
+        dashboard["tags"] += ["project", project.slug]
+        dashboard["links"] = [{"type": "dashboards", "tags": [project.slug], "title": project.name, "asDropdown": True, "includeVars": True, "keepTime": True}]
+    extra = []
+    queries = {
+        "vpn": [("RTT туннелей", "vpn_transport_rtt_ms", "ms"), ("Потери", "vpn_transport_loss_ratio", "percentunit"), ("Активные пиры", "vpn_wg_recent_handshake_peers", "short"), ("Входящий трафик", "rate(vpn_transport_received_bytes[$__rate_interval])", "Bps"), ("Исходящий трафик", "rate(vpn_transport_sent_bytes[$__rate_interval])", "Bps")],
+        "ai-gateway": [("Очередь генерации", "gateway_media_queue_depth", "short"), ("Возраст старой задачи", "gateway_media_queue_oldest_seconds", "s"), ("Heartbeat воркера", "time() - gateway_media_worker_heartbeat", "s"), ("RPS Gateway", "sum by (job) (rate(gateway_http_requests[$__rate_interval]))", "reqps")],
+        "banger": [("Очередь изображений", "image_outbox_pending", "short"), ("Комнаты", "game_rooms", "short"), ("Операции/с", "sum by (job) (rate(service_operation_calls[$__rate_interval]))", "ops")],
+    }.get(project.slug, [])
+    if queries:
+        extra.append(board("platform-project-runtime", project.name + " · Работа приложения", tuple(metric(*query) for query in queries)))
+        extra[-1]["tags"] += ["project", project.slug]
+    return (overview, logs, *extra)
+
+
+# Kept for consumers that need a generic provisioned dashboard.
+from types import SimpleNamespace
+PROJECT_DASHBOARD = project_dashboards(SimpleNamespace(name="Проект", slug="project"))[0]
+
+INFRASTRUCTURE_DASHBOARDS[0]["panels"].extend([
+    {**metric("Свободное место на VPS", 'system_filesystem_usage{mountpoint="/",state="free"}', "bytes", "{{platform_vps_id}}"), "id": 4, "gridPos": {"x":12,"y":8,"w":12,"h":8}},
+    {**metric("Load average · 1 минута", "system_cpu_load_average_1m", legend="{{platform_vps_id}}"), "id":5, "gridPos":{"x":0,"y":16,"w":12,"h":8}},
+    {**metric("Активные алерты", 'ALERTS{alertstate="firing"}', legend="{{alertname}} · {{vps_name}}"), "id":6, "gridPos":{"x":12,"y":16,"w":12,"h":8}},
+])

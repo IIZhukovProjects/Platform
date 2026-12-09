@@ -25,6 +25,8 @@ ROUTES = {
     "/v1/metrics": ("mimir", 9009, "/otlp/v1/metrics"),
     "/v1/logs": ("loki", 3100, "/otlp/v1/logs"),
     "/v1/traces": ("tempo", 4318, "/v1/traces"),
+    "/loki/write": ("loki", 3100, "/loki/api/v1/push"),
+    "/prometheus/write": ("mimir", 9009, "/api/v1/push"),
 }
 MAX_BODY = 4 * 1024 * 1024
 MAX_RESPONSE = 64 * 1024
@@ -62,6 +64,49 @@ def authenticate_host(key, authorization):
         if hmac.compare_digest(signature, expected)
         else None
     )
+
+
+COLLECTION_TOKEN = re.compile(r"c1\.([0-9a-f]{40})\.([0-9a-f]{40})\.([0-9a-f]{64})")
+COLLECTION_ROUTES = {"/v1/metrics", "/v1/logs", "/loki/write", "/prometheus/write"}
+
+
+def issue_collection_token(key, host_id, project_id):
+    """Trusted collector capability: one host, one tenant, writes only.
+
+    This is distinct from five-minute application credentials and read tokens.
+    It is installed only in root-owned collector configuration.
+    """
+    prefix = "c1." + tenant_id(host_id) + "." + tenant_id(project_id)
+    return prefix + "." + hmac.digest(key, ("collector:" + prefix).encode(), "sha256").hex()
+
+
+def authenticate_collection(key, authorization, route):
+    match = COLLECTION_TOKEN.fullmatch(authorization.removeprefix("Bearer ")) if authorization.startswith("Bearer ") else None
+    if match is None or route not in COLLECTION_ROUTES:
+        return None
+    prefix, signature = authorization[7:].rsplit(".", 1)
+    expected = hmac.digest(key, ("collector:" + prefix).encode(), "sha256").hex()
+    return match[2] if hmac.compare_digest(signature, expected) else None
+
+
+MONITORING_READ_ROUTE = "/prometheus/read"
+MONITORING_TOKEN = re.compile(r"m1\.([0-9a-f]{40})\.([0-9a-f]{64})")
+
+
+def issue_monitoring_token(key, host_id):
+    """Dedicated infrastructure-only Prometheus reader, never an app credential."""
+    prefix = "m1." + tenant_id(host_id)
+    return prefix + "." + hmac.digest(key, ("infrastructure-remote-read:" + prefix).encode(), "sha256").hex()
+
+
+def authenticate_monitoring(key, authorization):
+    token = authorization.removeprefix("Bearer ") if authorization.startswith("Bearer ") else ""
+    match = MONITORING_TOKEN.fullmatch(token)
+    if match is None:
+        return None
+    prefix, signature = token.rsplit(".", 1)
+    expected = hmac.digest(key, ("infrastructure-remote-read:" + prefix).encode(), "sha256").hex()
+    return tenant_id(INFRASTRUCTURE_SCOPE) if hmac.compare_digest(signature, expected) else None
 
 
 def read_key(key):
@@ -239,7 +284,16 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/healthz":
-            self.reply(204)
+            healthy = True
+            if self.server.journal is not None:
+                try:
+                    with self.server.journal.connection() as db:
+                        pages = db.execute("PRAGMA page_count").fetchone()[0]
+                        free = db.execute("PRAGMA freelist_count").fetchone()[0]
+                    healthy = pages - free < self.server.journal.max_pages * .98
+                except sqlite3.Error:
+                    healthy = False
+            self.reply(204 if healthy else 503)
             return
         if not self.path.startswith("/read/"):
             self.reply(404)
@@ -271,10 +325,15 @@ class GatewayHandler(BaseHTTPRequestHandler):
         route = (
             self.path.removeprefix("/internal/replica") if replication else self.path
         )
-        if route not in ROUTES or (replication and not self.server.peer):
+        if (route not in ROUTES and route != MONITORING_READ_ROUTE) or (replication and (not self.server.peer or route == MONITORING_READ_ROUTE)):
             self.reply(404)
             return
-        if replication:
+        if route == MONITORING_READ_ROUTE:
+            tenant = authenticate_monitoring(self.server.key, self.headers.get("Authorization", ""))
+            if tenant is None:
+                self.reply(401)
+                return
+        elif replication:
             tenant = self.headers.get("X-Receipt-Tenant", "")
             if not re.fullmatch(r"[0-9a-f]{40}", tenant):
                 self.reply(401)
@@ -288,6 +347,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     self.server.key, self.headers.get("Authorization", "")
                 )
                 host_credential = tenant is not None
+            if tenant is None:
+                tenant = authenticate_collection(self.server.key, self.headers.get("Authorization", ""), route)
             if not tenant:
                 self.reply(401)
                 return
@@ -303,12 +364,14 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self.reply(413)
             return
         encoding = self.headers.get("Content-Encoding", "identity")
+        required_type = "application/x-protobuf"
         if (
-            self.headers.get_content_type() != "application/x-protobuf"
+            self.headers.get_content_type() != required_type
             or encoding
             not in (
                 "identity",
                 "gzip",
+                *(("snappy",) if route in ("/prometheus/write", "/loki/write", MONITORING_READ_ROUTE) else ()),
             )
         ):
             self.reply(415)
@@ -321,6 +384,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if len(data) != length:
             self.reply(400)
             return
+        if route in ("/prometheus/write", MONITORING_READ_ROUTE) and encoding != "snappy":
+            self.reply(415)
+            return
         if encoding == "gzip":
             try:
                 with gzip.GzipFile(fileobj=BytesIO(data)) as stream:
@@ -331,6 +397,18 @@ class GatewayHandler(BaseHTTPRequestHandler):
             if len(data) > MAX_BODY:
                 self.reply(413)
                 return
+        if route == MONITORING_READ_ROUTE:
+            if not self.server.read_slots.acquire(blocking=False):
+                self.reply(503)
+                return
+            try:
+                response_headers = {}
+                status, response = post("mimir", 9009, "/prometheus/api/v1/read", data, {"X-Scope-OrgID": tenant}, response_headers=response_headers)
+                self.reply(status, response, content_type=response_headers.get("Content-Type", "application/x-protobuf"),
+                           content_encoding=response_headers.get("Content-Encoding"))
+            finally:
+                self.server.read_slots.release()
+            return
         if replication and not self.verify_replication(tenant, route, data):
             self.reply(401)
             return
@@ -398,10 +476,12 @@ class GatewayHandler(BaseHTTPRequestHandler):
             proof, receipt_confirmation(self.server.replication_key, signature)
         )
 
-    def reply(self, status, payload=b"", *, content_type="application/x-protobuf"):
+    def reply(self, status, payload=b"", *, content_type="application/x-protobuf", content_encoding=None):
         self.send_response(status)
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Content-Type", content_type)
+        if content_encoding:
+            self.send_header("Content-Encoding", content_encoding)
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         if payload:
@@ -417,20 +497,32 @@ def receipt_signature(key, stamp, tenant, route, data):
     return hmac.digest(key, f"{stamp}.{digest}".encode(), "sha256").hex()
 
 
-def post(host, port, path, data, headers):
+def post(host, port, path, data, headers, *, response_headers=None):
     connection = HTTPConnection(host, port, timeout=8)
     try:
         connection.request(
             "POST",
             path,
             data,
-            {**headers, "Content-Type": "application/x-protobuf"},
+            {
+                **headers,
+                "Content-Type": "application/x-protobuf",
+                **({"Content-Encoding": "snappy", "X-Prometheus-Remote-Write-Version": "0.1.0"}
+                   if path.endswith(("/api/v1/push", "/prometheus/write")) and not path.endswith("/loki/api/v1/push") else {}),
+                **({"Content-Encoding": "snappy", "X-Prometheus-Remote-Read-Version": "0.1.0"} if path == "/prometheus/api/v1/read" else {}),
+            },
         )
         response = connection.getresponse()
-        payload = response.read(MAX_RESPONSE + 1)
+        limit = MAX_QUERY_RESPONSE if path == "/prometheus/api/v1/read" else MAX_RESPONSE
+        payload = response.read(limit + 1)
         status = response.status
         content_type = response.getheader("Content-Type", "").split(";", 1)[0]
-        if len(payload) > MAX_RESPONSE or 300 <= status < 400:
+        if response_headers is not None:
+            for name in ("Content-Type", "Content-Encoding"):
+                value = response.getheader(name)
+                if value:
+                    response_headers[name] = value
+        if len(payload) > limit or 300 <= status < 400:
             return 502, b""
         if status >= 400 and content_type != "application/x-protobuf":
             payload = b""
@@ -492,6 +584,7 @@ if __name__ == "__main__":
         if not journal.writer_ready.wait(8):
             raise RuntimeError("Could not start the receipt writer")
         Thread(target=journal.checkpoint, args=(stop,), daemon=True).start()
+        Thread(target=journal.maintenance, args=(stop,), daemon=True).start()
         for route in ROUTES:
             Thread(target=journal.run, args=(route, forward, stop), daemon=True).start()
         try:

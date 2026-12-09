@@ -35,6 +35,9 @@ from .requests import (
 
 
 def create_router(service, *, query_client_factory=None):
+    from platform_backend.modules.observability.service import MonitoringService
+    from .requests import ConfigureMonitoring
+    monitoring = MonitoringService(service.repository)
     collectors = CollectorService(
         CollectorRepository(service.repository.store), service.repository
     )
@@ -43,6 +46,25 @@ def create_router(service, *, query_client_factory=None):
     queries = ProjectQueries(service, query_client_factory)
     host_metrics = HostMetrics(queries)
     router = APIRouter(prefix="/api/v1", tags=["observability"])
+
+    @router.get("/observability/zones/{id}/monitoring")
+    def get_monitoring(id: str, request: Request):
+        return monitoring.get(request.state.principal, id)
+
+    @router.post("/observability/zones/{id}/monitoring/reconcile")
+    def reconcile_monitoring(id: str, request: Request, revision: int = Query(ge=1)):
+        return monitoring.reconcile(request.state.principal, id, revision)
+
+    @router.delete("/observability/zones/{id}/monitoring")
+    def disable_monitoring(id: str, request: Request, revision: int = Query(ge=1)):
+        return monitoring.disable(request.state.principal, id, revision)
+
+    @router.put("/observability/zones/{id}/monitoring")
+    def configure_monitoring(id: str, body: ConfigureMonitoring, request: Request):
+        return monitoring.configure(
+            request.state.principal, id, body.vpsId, body.platformProjectId,
+            body.revision, body.telegramToken.get_secret_value(), body.telegramChatId, body.platformApiVpsIds,
+        )
 
     @router.get("/data-clusters/{id}/prometheus-metrics")
     def cluster_metrics(id: str, request: Request, seconds: int = Query(3600, ge=60, le=86400)):

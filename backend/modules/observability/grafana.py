@@ -7,7 +7,7 @@ from platform_backend.common.errors import DomainError
 from platform_backend.infrastructure.http import create_http_client
 from platform_backend.modules.identity.grafana import CLIENT_ID, FLOW
 from platform_backend.modules.identity.permissions import Principal
-from .dashboards import INFRASTRUCTURE_DASHBOARDS, PROJECT_DASHBOARD
+from .dashboards import INFRASTRUCTURE_DASHBOARDS, project_dashboards
 
 SYSTEM = Principal("service:grafana", True)
 DATASOURCES = "/api/v1/grafana/datasources"
@@ -86,7 +86,7 @@ class Grafana:
                 )
             self.sync_sources(client, org_id, project.id)
             if new_org or dashboards:
-                self.sync_dashboards(client, org_id, (PROJECT_DASHBOARD,))
+                self.sync_dashboards(client, org_id, project_dashboards(project))
             mapping.append(f"{project.id}:{org_id}:Viewer")
         settings = {
             "name": "Platform",
@@ -132,11 +132,22 @@ class Grafana:
                 "jsonData": {"oauthPassThru": True},
                 "basicAuth": False,
             }
+            if signal == "loki":
+                source["jsonData"]["derivedFields"] = [{
+                    "name": "TraceID", "matcherRegex": r'(?:trace_id|traceId)["\s:=]+([0-9a-f]{32})',
+                    "datasourceUid": "platform-tempo", "url": "${__value.raw}",
+                }]
+            elif signal == "tempo":
+                source["jsonData"]["tracesToLogsV2"] = {
+                    "datasourceUid": "platform-loki", "spanStartTimeShift": "-1m", "spanEndTimeShift": "1m",
+                    "filterByTraceID": False, "filterBySpanID": False, "customQuery": True,
+                    "query": '{service_name=~".+"} | trace_id="${__span.traceId}"', "tags": [{"key": "service.name", "value": "service_name"}],
+                }
             path = "/api/datasources"
             old = existing.get(uid)
             if old is None:
                 self.request(client, "POST", path, source, headers=headers, allow_conflict=True)
-            elif old["url"] != source["url"] or not old.get("jsonData", {}).get("oauthPassThru"):
+            elif old["url"] != source["url"] or any(old.get("jsonData", {}).get(key) != value for key, value in source["jsonData"].items()):
                 self.request(client, "PUT", path + "/uid/" + uid, source, headers=headers)
 
     @staticmethod

@@ -8,7 +8,7 @@ IMAGE = "otel/opentelemetry-collector-contrib:0.142.0"
 VOLUME = "volume-host-collector"
 
 
-def render_collector(key, host_id, address, otlp_port, health_port):
+def render_collector(key, host_id, address, otlp_port, health_port, *, workloads=(), platform_project=None, pull=False):
     config = {
         "extensions": {
             "health_check": {"endpoint": f"{address}:{health_port}"},
@@ -24,6 +24,9 @@ def render_collector(key, host_id, address, otlp_port, health_port):
                         "cpu",
                         "memory",
                         "filesystem",
+                        "load",
+                        "network",
+                        "disk",
                     )
                 },
             },
@@ -31,13 +34,13 @@ def render_collector(key, host_id, address, otlp_port, health_port):
                 "root_path": "/hostfs",
                 "journalctl_path": "/usr/bin/journalctl",
                 "storage": "file_storage",
-                "start_at": "end",
+                "start_at": "beginning",
             },
             "filelog/docker": {
                 "include": ["/hostfs/var/lib/docker/containers/*/*-json.log"],
                 "include_file_path": True,
                 "storage": "file_storage",
-                "start_at": "end",
+                "start_at": "beginning",
                 "operators": [
                     {
                         "type": "json_parser",
@@ -81,11 +84,12 @@ def render_collector(key, host_id, address, otlp_port, health_port):
                 "error_mode": "ignore",
                 "metrics": {
                     "metric": [
-                        'name != "system.cpu.time" and name != "system.memory.usage" and name != "system.filesystem.usage"'
+                        'not IsMatch(name, "^system[.](cpu[.](time|load_average[.].*)|memory[.]usage|filesystem[.](usage|inodes[.]usage)|network[.](io|errors|dropped)|disk[.](io|operation_time|operations|io_time))$")'
                     ],
                     "datapoint": [
-                        'metric.name == "system.cpu.time" and attributes["state"] != "idle"',
-                        'metric.name == "system.filesystem.usage" and (attributes["mountpoint"] != "/" or attributes["state"] != "used")',
+                        'IsMatch(metric.name, "^system[.]network[.]") and IsMatch(attributes["device"], "^(lo|docker.*|veth.*|br-.*)$")',
+                        'IsMatch(metric.name, "^system[.]disk[.]") and IsMatch(attributes["device"], "^(loop.*|ram.*|zram.*)$")',
+                        'metric.name == "system.filesystem.usage" and (attributes["mountpoint"] != "/")',
                     ],
                 },
             },
@@ -126,6 +130,27 @@ def render_collector(key, host_id, address, otlp_port, health_port):
             },
         },
     }
+    if pull or workloads or platform_project:
+        statements = []
+        for item in workloads:
+            match = 'IsMatch(attributes["container.name"], ' + json.dumps("^/?platform-" + item["instanceId"] + "$") + ')'
+            for key, value in item["labels"].items():
+                resource_key = key.replace("platform_", "platform.", 1).replace("_id", ".id") if key.startswith("platform_") else key
+                if key == "service_name":
+                    resource_key = "service.name"
+                statements.append(f'set(attributes[{json.dumps(resource_key)}], {json.dumps(value)}) where {match}')
+        if platform_project:
+            match = 'IsMatch(attributes["container.name"], "^/?ctl-.*")'
+            statements.extend([
+                'set(attributes["platform.project.id"], ' + json.dumps(platform_project) + ') where ' + match,
+                'set(attributes["service.name"], attributes["container.name"]) where ' + match,
+            ])
+        config["receivers"]["docker_stats"] = {"endpoint": "unix:///var/run/docker.sock", "collection_interval": "30s", "timeout": "10s", "api_version": "1.44", "metrics": {name: {"enabled": True} for name in ("container.cpu.throttling_data.periods", "container.cpu.throttling_data.throttled_periods", "container.cpu.throttling_data.throttled_time")}}
+        config["processors"]["filter/container_metrics"] = {"error_mode": "propagate", "metrics": {"metric": ['not IsMatch(name, "^container[.](cpu[.](usage[.]total|throttling_data[.](throttled_time|throttled_periods|periods))|memory[.](usage[.](total|limit)|percent|cache)|network[.]io[.](usage[.](rx_bytes|tx_bytes)|errors[.](rx|tx)|dropped[.](rx|tx))|restarts)$")']}}
+        config["processors"]["transform/workloads"] = {"error_mode": "propagate", "metric_statements": [{"context": "resource", "statements": statements}]}
+        config["exporters"]["prometheus"] = {"endpoint": f"{address}:19464", "translation_strategy": "UnderscoreEscapingWithoutSuffixes", "resource_to_telemetry_conversion": {"enabled": True}, "without_scope_info": True, "metric_expiration": "90s"}
+        config["service"]["pipelines"]["metrics"]["exporters"].append("prometheus")
+        config["service"]["pipelines"]["metrics/containers"] = {"receivers": ["docker_stats"], "processors": ["memory_limiter", "filter/container_metrics", "resource", "transform/workloads", "batch"], "exporters": ["prometheus"]}
     service = {
         "image": IMAGE,
         "command": ["--config=/etc/otelcol/platform.yaml"],
@@ -135,6 +160,7 @@ def render_collector(key, host_id, address, otlp_port, health_port):
             "./collector.json:/etc/otelcol/platform.yaml:ro",
             f"./{VOLUME}:/queue",
             "/:/hostfs:ro,rslave",
+            *(["/var/run/docker.sock:/var/run/docker.sock:ro"] if pull or workloads or platform_project else []),
         ],
         "cap_drop": ["ALL"],
         "cap_add": ["SYS_CHROOT", "DAC_READ_SEARCH"],

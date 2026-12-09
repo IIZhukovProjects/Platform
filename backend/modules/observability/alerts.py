@@ -47,6 +47,9 @@ class AlertService:
             raise DomainError(
                 "conflict", "Assign an observability zone before configuring alerts"
             )
+        from .repository import MonitoringRepository
+        if MonitoringRepository(self.store).get(self.project_zone(project)) is not None:
+            raise DomainError("conflict", "Alerts are managed by native Prometheus/Alertmanager for this zone")
         if len(definition.query.encode()) > 4096:
             raise DomainError("invalid_input", "PromQL query exceeds 4096 bytes")
         return self.repository.save_rule(project, definition, time.time(), **revision)

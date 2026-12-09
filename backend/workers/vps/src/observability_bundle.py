@@ -242,7 +242,7 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
             "limits": {
                 "compactor_blocks_retention_period": "720h",
                 "out_of_order_time_window": "2h",
-                "promote_otel_resource_attributes": "platform.vps.id",
+                "promote_otel_resource_attributes": "platform.vps.id,platform.project.id,platform.application.id,platform.environment.id,platform.service.id,deployment.environment.name",
                 "metric_relabel_configs": [{
                     "source_labels": ["__name__"],
                     "regex": "(service_operation_duration(_seconds)?|storage_s3_object_size(_bytes)?)_(bucket|count|sum)",

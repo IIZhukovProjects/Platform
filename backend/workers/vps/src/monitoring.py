@@ -1,0 +1,94 @@
+"""Reconcile authoritative monitoring inventory through existing VPS task lanes."""
+
+import hashlib
+import json
+from types import SimpleNamespace
+from platform_backend.infrastructure.data.agent import AgentTasks
+from platform_backend.infrastructure.execution import checkpoint
+from platform_backend.modules.observability.repository import MonitoringRepository, ZoneRepository, ingestion_port
+from platform_backend.modules.vps.service import active_host
+from .monitoring_bundle import DIRECTORIES, VERSION, render_monitoring
+from .monitoring_logs import VOLUME, render_logs
+from .observability_collector import render_collector
+
+KIND = "observability.monitoring"
+HOST_KIND = "observability.monitoring-host"
+
+
+def catalog_digest(catalog):
+    return hashlib.sha256(json.dumps(catalog, sort_keys=True).encode()).hexdigest()
+
+
+def schedule_monitoring(store):
+    repository = MonitoringRepository(store)
+    for config in repository.list():
+        catalog = repository.catalog(config.zoneId)
+        digest = catalog_digest(catalog)
+        if config.catalogDigest != digest:
+            config = repository.desired_catalog(config.zoneId, digest)
+        for host in catalog["hosts"]:
+            key = f"{config.zoneId}:{config.generation}:{VERSION}:{digest}"
+            if not store.has_pending_job(host["id"], HOST_KIND):
+                store.enqueue(host["id"], HOST_KIND, {"zoneId": config.zoneId, "generation": config.generation, "catalog": digest}, key)
+        if not store.has_pending_job(config.vpsId, KIND):
+            store.enqueue(config.vpsId, KIND, {"zoneId": config.zoneId, "generation": config.generation, "catalog": digest}, key)
+
+
+def render_host(node, catalog, key, gateway, platform_project, otlp_port, password_hash):
+    host_workloads = [w for w in catalog["workloads"] if w["vpsId"] == node["id"]]
+    files, logs = render_logs(key, node, gateway, catalog["projects"], host_workloads, platform_project)
+    metrics, body = render_collector(key, node["id"], node["mesh_ip"], otlp_port, 19465, workloads=host_workloads, platform_project=platform_project, pull=True)
+    settings = json.loads(body)
+    settings["extensions"]["basicauth/metrics"] = {"htpasswd": {"inline": "platform:" + password_hash}}
+    settings["service"]["extensions"].append("basicauth/metrics")
+    settings["exporters"]["prometheus"]["auth"] = {"authenticator": "basicauth/metrics"}
+    # This pull collector complements the installed host collector. Existing
+    # OTLP host series remain authoritative for Platform's VPS widgets.
+    settings["exporters"]["otlphttp"]["endpoint"] = gateway
+    settings["service"]["pipelines"]["metrics"]["exporters"] = ["prometheus", "otlphttp"]
+    settings["processors"]["memory_limiter"]["limit_mib"] = 128
+    settings["receivers"]["prometheus/log-forwarder"] = {"config": {"scrape_configs": [{"job_name": "platform-log-forwarder", "scrape_interval": "30s", "static_configs": [{"targets": ["127.0.0.1:19466"]}],
+        "metric_relabel_configs": [{"source_labels": ["__name__"], "regex": "up|loki_write_(sent_entries|dropped_entries|batch_retries)_total|prometheus_sd_refresh_failures_total", "action": "keep"}]}]}}
+    settings["processors"]["resource/log-forwarder"] = {"attributes": [
+        {"key": "platform.vps.id", "value": node["id"], "action": "upsert"},
+        {"key": "service.name", "value": "platform-log-forwarder", "action": "upsert"},
+        {"key": "service.instance.id", "value": node["id"], "action": "upsert"}]}
+    settings["service"]["pipelines"]["metrics/log-forwarder"] = {"receivers": ["prometheus/log-forwarder"], "processors": ["memory_limiter", "resource/log-forwarder", "batch"], "exporters": ["prometheus"]}
+    metrics["mem_limit"] = "192m"
+    metrics["volumes"] = [v.replace("volume-host-collector", "volume-metrics") for v in metrics["volumes"]]
+    files["collector.json"] = json.dumps(settings)
+    files["compose.json"] = json.dumps({"services": {"metrics": metrics, "logs": logs}})
+    directories = (VOLUME, "volume-metrics")
+    return files, directories
+
+
+def apply_monitoring(store, job, *, host=False):
+    request = json.loads(job["input"])
+    repository = MonitoringRepository(store)
+    config = repository.get(request["zoneId"])
+    if config is None or config.generation != request["generation"]:
+        return {"superseded": True}
+    catalog = repository.catalog(config.zoneId)
+    if request["catalog"] != catalog_digest(catalog):
+        return {"superseded": True}
+    node, _ = active_host(store, job["host_id"])
+    zones = ZoneRepository(store)
+    site = next(row for row in zones.deployment_records(config.zoneId) if row["site"] == "primary")
+    gateway = f"http://{site['mesh_ip']}:{ingestion_port(site['id'])}"
+    key = zones.signing_key(config.zoneId)
+    if host:
+        platform_project = config.platformProjectId if node["id"] in config.platformApiVpsIds or node["id"] == site["host_id"] else None
+        files, directories = render_host(node, catalog, key, gateway, platform_project, ingestion_port(site["id"]), repository.credentials(config.zoneId)["webPasswordHash"])
+        instance = "obs-mon-host-" + hashlib.sha256((config.zoneId + node["id"]).encode()).hexdigest()[:24]
+    else:
+        if node["id"] != config.vpsId:
+            return {"superseded": True}
+        files = render_monitoring(node["mesh_ip"], gateway, key, config, repository.credentials(config.zoneId), catalog)
+        directories = DIRECTORIES
+        instance = "obs-mon-" + config.zoneId
+    action = "apply" if config.enabled else "stop"
+    # Generation is the ordinary queue fence; this resource does not own any
+    # VPN/native network state or restart unrelated containers.
+    context = SimpleNamespace(job={**job, "generation": config.generation}, check=checkpoint)
+    AgentTasks(store).call(SimpleNamespace(instanceId=instance, vpsId=node["id"]), action, {"files": files, "directories": list(directories), "groupWritableDirectories": list(directories)}, context, "apply-monitoring", feature="bundle-group-writable-directories")
+    return {"zoneId": config.zoneId, "generation": config.generation, "catalog": request["catalog"], "instanceId": instance}

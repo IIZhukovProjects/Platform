@@ -10,3 +10,5 @@ from .workloads import WorkloadService
 from .backup_schedule import BackupSchedules
 from .journal_backups import JournalBackups
 from .project_queries import ProjectQueries
+
+from .monitoring import MonitoringService
