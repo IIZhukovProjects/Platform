@@ -21,6 +21,8 @@ def render_logs(key, host, gateway, projects, workloads, platform_project, core_
         groups.setdefault(item["labels"]["platform_project_id"], []).append(item)
     files = {}
     config = ['logging { level = "warn" }', 'discovery.docker "containers" { host = "unix:///var/run/docker.sock" }']
+    # Apply identity after discovery so adding it never invalidates saved cursors.
+    config.append('loki.relabel "container_identity" {\n forward_to = []\n' + block_rule(["__meta_docker_container_id"], "(.+)", target="container_id", replacement="$1") + '\n}')
     assigned = [re.escape("platform-" + w["instanceId"]) for w in workloads]
     if platform_project:
         assigned.append("(pd-)?ctl-.*")
@@ -50,12 +52,11 @@ def render_logs(key, host, gateway, projects, workloads, platform_project, core_
                     rules.append(block_rule(["__meta_docker_container_name"], "/?(pd-)?ctl-.*", target=name, replacement=value.replace("$", "$$")))
                 rules.append(block_rule(["__meta_docker_container_label_com_docker_compose_project", "__meta_docker_container_label_com_docker_compose_service"], "(?:pd-)?ctl-.*;(.+)", target="service_name", replacement="platform-$1"))
             rules.append(block_rule([], ".*", target="platform_project_id", replacement=project))
-        rules.append(block_rule(["__meta_docker_container_id"], "(.+)", target="container_id", replacement="$1"))
         rules.append(block_rule([], ".*", target="platform_vps_id", replacement=host["id"]))
         filename = "log-token-" + label
         files[filename] = issue_collection_token(bytes.fromhex(key), host["id"], project)
         config.append(f'discovery.relabel "{label}" {{\n targets = discovery.docker.containers.targets\n' + "\n".join(rules) + "\n}")
-        config.append(f'loki.source.docker "{label}" {{\n host = "unix:///var/run/docker.sock"\n targets = discovery.relabel.{label}.output\n labels = {{log_source = "docker"}}\n forward_to = [loki.process.{label}.receiver]\n}}')
+        config.append(f'loki.source.docker "{label}" {{\n host = "unix:///var/run/docker.sock"\n targets = discovery.relabel.{label}.output\n relabel_rules = loki.relabel.container_identity.rules\n labels = {{log_source = "docker"}}\n forward_to = [loki.process.{label}.receiver]\n}}')
         patterns = [r'(?i)(?:authorization|token|password|api[_-]?key|client[_-]?secret)[" ]*[:=][" ]*(?:Bearer )?([^"\s&,}}]+)',
                     r'(?i)[?&](?:code|access_token|refresh_token|id_token)=([^&\s"]+)']
         stages = "\n".join("stage.replace {\n expression = " + json.dumps(pattern) + '\n replace = "[REDACTED]"\n}' for pattern in patterns)

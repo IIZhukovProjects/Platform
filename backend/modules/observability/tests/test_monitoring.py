@@ -212,6 +212,7 @@ def test_live_logs_do_not_wait_for_initial_docker_history():
     assert 'older_than = "1h"' in config
     assert config.index('stage.drop {') < config.index('stage.json {')
     assert 'target_label = "container_id"' in config
+    assert 'relabel_rules = loki.relabel.container_identity.rules' in config
     # Separate active WAL, retaining the old writer and its volume for draining.
     import re
     writers = re.findall(r'loki.write "([^"]+)"', config)
