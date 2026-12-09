@@ -15,14 +15,21 @@ from .repository import CollectorRepository, MonitoringRepository
 
 def expressions(host_id):
     match = "platform_vps_id=" + json.dumps(host_id)
-    cpu = f'system_cpu_time{{{match},state="idle"}}'
-    ram = f'system_memory_usage{{{match},state!="free"}}'
-    disk = f'system_filesystem_usage{{{match},mountpoint="/",state="used"}}'
-    return {
-        "cpu_usage_ratio": (f"clamp(1 - avg(rate({cpu}[2m])), 0, 1)", "ratio"),
-        "memory_used_bytes": (f"sum({ram})", "bytes"),
-        "disk_used_bytes": (f"max({disk})", "bytes"),
-    }
+    return matched_expressions(match)
+
+
+def matched_expressions(match):
+    def selected(transport):
+        label = 'platform_collection_transport' + ('="icmp"' if transport else '!="icmp"')
+        cpu = f'system_cpu_time{{{match},{label},state="idle"}}'
+        ram = f'system_memory_usage{{{match},{label},state!="free"}}'
+        disk = f'system_filesystem_usage{{{match},{label},mountpoint="/",state="used"}}'
+        return {'cpu_usage_ratio': (f'clamp(1 - avg by (platform_vps_id) (rate({cpu}[2m])), 0, 1)', 'ratio'),
+                'memory_used_bytes': (f'sum by (platform_vps_id) ({ram})', 'bytes'),
+                'disk_used_bytes': (f'max by (platform_vps_id) ({disk})', 'bytes')}
+    primary, legacy = selected(True), selected(False)
+    return {key: (f'({value}) or on (platform_vps_id) ({legacy[key][0]})', unit)
+            for key, (value, unit) in primary.items()}
 
 
 def point(value):
@@ -80,11 +87,7 @@ class HostMetrics:
         series = []
         for zone, group in groups.items():
             match = 'platform_vps_id=~' + json.dumps('|'.join(re.escape(h) for h in group))
-            queries = {
-                'cpu_usage_ratio': (f'clamp(1 - avg by (platform_vps_id) (rate(system_cpu_time{{{match},state="idle"}}[2m])), 0, 1)', 'ratio'),
-                'memory_used_bytes': (f'sum by (platform_vps_id) (system_memory_usage{{{match},state!="free"}})', 'bytes'),
-                'disk_used_bytes': (f'max by (platform_vps_id) (system_filesystem_usage{{{match},mountpoint="/",state="used"}})', 'bytes'),
-            }
+            queries = matched_expressions(match)
             query = ' or '.join(f'label_replace(({expression}), "platform_metric", "{name}", "", ".*")'
                 for name,(expression,_) in queries.items())
             try:

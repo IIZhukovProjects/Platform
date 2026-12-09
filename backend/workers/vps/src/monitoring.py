@@ -39,6 +39,12 @@ def render_host(node, catalog, key, gateway, platform_project, otlp_port, passwo
     files, logs = render_logs(key, node, gateway, catalog["projects"], host_workloads, platform_project, catalog.get("coreLabels"))
     metrics, body = render_collector(key, node["id"], node["mesh_ip"], otlp_port, 19465, workloads=host_workloads, platform_project=platform_project, platform_labels=catalog.get("coreLabels"), pull=True)
     settings = json.loads(body)
+    if any(h['id'] == node['id'] and h.get('metricsTransport') == 'icmp' for h in catalog.get('hosts', [])):
+        # Host counters now arrive through ICMP; keep container metrics/logs.
+        settings['receivers'].pop('hostmetrics', None)
+        for pipeline in settings['service']['pipelines'].values():
+            pipeline['receivers'] = [name for name in pipeline['receivers'] if name != 'hostmetrics']
+        settings['service']['pipelines'].pop('metrics', None)
     # Alloy owns container logs; do not replay raw Docker/journald history here.
     settings["service"]["pipelines"].pop("logs", None)
     for receiver in ("journald", "filelog/docker"):
@@ -51,7 +57,8 @@ def render_host(node, catalog, key, gateway, platform_project, otlp_port, passwo
     # This pull collector complements the installed host collector. Existing
     # OTLP host series remain authoritative for Platform's VPS widgets.
     settings["exporters"]["otlphttp"]["endpoint"] = gateway
-    settings["service"]["pipelines"]["metrics"]["exporters"] = ["prometheus", "otlphttp"]
+    if 'metrics' in settings['service']['pipelines']:
+        settings["service"]["pipelines"]["metrics"]["exporters"] = ["prometheus", "otlphttp"]
     settings["processors"]["memory_limiter"]["limit_mib"] = 128
     settings["receivers"]["prometheus/log-forwarder"] = {"config": {"scrape_configs": [{"job_name": "platform-log-forwarder", "scrape_interval": "30s", "static_configs": [{"targets": ["127.0.0.1:19466"]}],
         "metric_relabel_configs": [{"source_labels": ["__name__"], "regex": "up|loki_write_(sent_entries|dropped_entries|batch_retries)_total|prometheus_sd_refresh_failures_total", "action": "keep"}]}]}}

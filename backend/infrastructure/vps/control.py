@@ -25,6 +25,7 @@ class RelayRoute:
     valid_until:float
     verify:Callable=field(repr=False)
     mode:str="icmp-control"
+    gateway_id:str|None=None
 
     def __post_init__(self):
         if self.target[0]!="127.0.0.1" or not 1024<=self.target[1]<=65535:
@@ -117,5 +118,5 @@ class AgentControlRoutes:
                     raise ValueError("Gateway credentials changed during probe")
                 control_routes.record_verified(self.store,row,identity,host["credential"],gateway["credential"],pin,clock=self.clock)
                 return self.clock()+30
-            result.append(RelayRoute(credentials,self.store.state_dir,("127.0.0.1",row["port"]),stamp,expiry,verify))
+            result.append(RelayRoute(credentials,self.store.state_dir,("127.0.0.1",row["port"]),stamp,expiry,verify,gateway_id=gateway['id']))
         return sorted(result,key=lambda route:(route.valid_until<=self.clock(),route.fingerprint))

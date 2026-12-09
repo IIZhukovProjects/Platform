@@ -932,3 +932,24 @@ def host_read_context(store, host_ids, project_ids=None):
 def operation_steps_map(store, operation_ids):
     from .queries import operation_steps_map as implementation
     return implementation(store, operation_ids)
+
+
+def metrics_relay_hosts(store, connection):
+    """Existing ICMP management assignments, never inferred network routes."""
+    from .control_routes import pools
+    return [dict(row) for row in connection.execute(
+        select(hosts).join(pools, pools.c.target == hosts.c.id)
+        .where(hosts.c.status == 'ready')).mappings()]
+
+
+def metrics_agent_authority(store, host_id, connection):
+    """Read enrollment without creating agents or taking a writer lock."""
+    from .state_repository import agents
+    from .control_routes import pools
+    row = connection.execute(select(agents).where(agents.c.host_id == host_id)).mappings().first()
+    revision = connection.scalar(select(pools.c.revision).where(pools.c.target == host_id))
+    if (row is None or revision is None or row['status'] == 'revoked'
+            or row['desired_status'] == 'revoked' or not row['remote_identity']):
+        return None
+    return {'identity': row['remote_identity'], 'generation': row['credential_generation'],
+            'revision': revision}

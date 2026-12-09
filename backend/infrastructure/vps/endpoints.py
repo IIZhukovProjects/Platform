@@ -67,6 +67,10 @@ class AgentEndpointResolver:
         parsed=urlsplit(url)
         return self._route_meta.get((parsed.hostname,parsed.port or 80),{}).get("mode","ssh-tunnel")
 
+    def gateway(self, url):
+        parsed = urlsplit(url)
+        return self._route_meta.get((parsed.hostname, parsed.port or 80), {}).get('gateway')
+
     def resolve_control(self,url,key,parsed):
         from .client import (agent_authority_failure_scope,is_agent_authority_failure,
                              agent_execution_checkpoint)
@@ -91,7 +95,8 @@ class AgentEndpointResolver:
                         if fresh or plan.valid_until<=time.time():plan.verify(endpoint)
                         agent_execution_checkpoint()
                         self._ensure_open()
-                        self._route_meta[key]={"fingerprint":plan.fingerprint,"mode":plan.mode}
+                        self._route_meta[key]={"fingerprint":plan.fingerprint,"mode":plan.mode,
+                                               "gateway":getattr(plan, 'gateway_id', None)}
                         return endpoint
                     except Exception as error:
                         if is_agent_authority_failure(error,rejected):raise
@@ -220,3 +225,8 @@ def invalidate_agent_endpoint(url):
 def agent_endpoint_mode(url):
     resolver=_resolver.get()
     return resolver.mode(url) if resolver else "ssh-tunnel"
+
+
+def agent_endpoint_gateway(url):
+    resolver = _resolver.get()
+    return resolver.gateway(url) if resolver and hasattr(resolver, 'gateway') else None

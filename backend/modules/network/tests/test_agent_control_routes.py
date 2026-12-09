@@ -96,7 +96,7 @@ def test_backend_control_uses_gateway_pin_and_native_probe_before_payload(system
     try:
         with endpoints.resolver_scope(resolver):
             result=connection.request("POST","/v1/commands",{"commandId":"safe"})
-            assert result["_transport"]=={"mode":"icmp-control","degraded":True}
+            assert result["_transport"]=={"mode":"icmp-control","degraded":True,"gatewayVpsId":"ru1"}
             assert events==["ssh","probe","payload"]
             assert Tunnel.created[0].target==("127.0.0.1",15000)
             connection.request("GET","/v1/identity")

@@ -37,6 +37,9 @@ class HostCollector(Model):
     enabled: bool
     operationId: Id
     status: OperationStatus
+    collectionTransport: Literal['wireguard', 'icmp'] = 'wireguard'
+    lastSampleAt: AwareDatetime | None = None
+    relayError: str | None = None
 
 
 class ObservabilityWorkload(Model):

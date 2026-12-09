@@ -303,6 +303,20 @@ class CollectorRepository:
     def ensure_enabled(self, zone_id, host_id):
         return self.configure(zone_id, host_id, True, None, "service:control")
 
+    def relay_handoff(self, host_id, connection):
+        """One generation change after the first durable ICMP sample."""
+        row = connection.execute(select(collectors).where(collectors.c.host_id == host_id)
+                                 .with_for_update()).mappings().first()
+        if row is None or not row['enabled']:
+            return
+        generation = row['generation'] + 1
+        request = {'zoneId': row['zone_id'], 'vpsId': host_id, 'generation': generation,
+                   'enabled': True, 'requestedBy': 'service:control'}
+        job = self.store.enqueue(host_id, 'observability.collector', request,
+            f'collector:{generation}', connection=connection)
+        connection.execute(update(collectors).where(collectors.c.host_id == host_id)
+                           .values(generation=generation, job_id=job['id']))
+
     def configure(self, zone_id, host_id, enabled, revision, actor_id):
         with self.store.engine.begin() as connection:
             if self.store.engine.dialect.name == "postgresql":

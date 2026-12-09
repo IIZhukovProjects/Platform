@@ -231,6 +231,12 @@ def main():
     alerts = AlertWorker(store, zones)
     alert_thread = threading.Thread(target=alerts.run, args=(stop,), daemon=True)
     alert_thread.start()
+    from .host_metrics import HostMetricsRelay
+    # Separate bounded readers keep slow telemetry off health/control lanes.
+    metric_threads = [threading.Thread(target=HostMetricsRelay(store, resolver).run,
+        args=(stop,), daemon=True) for _ in range(2)]
+    for thread in metric_threads:
+        thread.start()
 
     def observations():
         next_control_check = 0
@@ -308,6 +314,8 @@ def main():
         journal_worker.join(timeout=5)
         internet_worker.join(timeout=5)
         alert_thread.join(timeout=8)
+        for thread in metric_threads:
+            thread.join(timeout=12)
         resolver.close()
         stop_worker_tracing(tracing)
         store.engine.dispose()

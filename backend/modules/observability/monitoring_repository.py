@@ -194,6 +194,11 @@ class MonitoringRepository:
                 })
         hosts = [{"id": h["id"], "name": h["name"], "address": h["mesh_ip"]}
                  for h in self.store.list_hosts() if h["status"] == "ready" and h["mesh_ip"]]
+        from .host_relay_repository import HostRelayRepository
+        relayed = HostRelayRepository(self.store).active_hosts()
+        for host in hosts:
+            if host['id'] in relayed:
+                host['metricsTransport'] = 'icmp'
         from platform_backend.modules.traffic.repository import TrafficRepository
         public = []
         for pool in TrafficRepository(self.store).all():

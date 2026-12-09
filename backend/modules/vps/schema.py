@@ -41,6 +41,7 @@ def initialize(engine):
         import_module("platform_backend.modules.vps.probes")
 
         import_module("platform_backend.modules.observability.repository")
+        import_module("platform_backend.modules.observability.host_relay_repository")
 
         import_module("platform_backend.modules.observability.backup_schedule")
         import_module("platform_backend.modules.observability.alert_repository")
@@ -54,8 +55,11 @@ def initialize(engine):
         existing = set(connection.execute(select(versions.c.version)).scalars())
         if not existing:
             metadata.create_all(connection)
-        for version in range(1, 41):
+        for version in range(1, 42):
             if version not in existing:
+                if version == 41:
+                    from platform_backend.modules.observability.host_relay_repository import relays
+                    relays.create(connection, checkfirst=True)
                 if version == 40:
                     from .repository import jobs_created_index
                     schema = connection.get_execution_options().get('schema_translate_map', {}).get(None)

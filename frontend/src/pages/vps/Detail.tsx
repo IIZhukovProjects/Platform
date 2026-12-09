@@ -128,6 +128,9 @@ export function VpsDetailPage() {
             <>
               <Overview host={host} />
               <nav className="vps-links" aria-label="Разделы сервера">
+                <SectionLink to={root + '/agent'} icon={Activity}>
+                  Агент
+                </SectionLink>
                 {metrics && (
                   <SectionLink to={root + '/metrics'} icon={Activity}>
                     Метрики
@@ -163,7 +166,7 @@ export function VpsDetailPage() {
           ) : ['configuration', 'configuration-history'].includes(tab ?? '') &&
             can('vps.agent.manage') ? (
             <ConfigurationPage host={host} versions={tab === 'configuration-history'} />
-          ) : tab === 'agent' && can('vps.agent.manage') ? (
+          ) : tab === 'agent' ? (
             <AgentPage host={host} />
           ) : tab === 'metrics' && metrics ? (
             <MetricsPage host={host} />
@@ -309,11 +312,13 @@ function ServerSettings({ host, root }: { host: Vps; root: string }) {
             SSH
           </SectionLink>
         )}
+        {allows(session, 'vps.read') && (
+          <SectionLink to={root + '/agent'} icon={Activity}>
+            Агент
+          </SectionLink>
+        )}
         {allows(session, 'vps.agent.manage', []) && (
           <>
-            <SectionLink to={root + '/agent'} icon={Activity}>
-              Агент
-            </SectionLink>
             <SectionLink to={root + '/configuration'} icon={Settings2}>
               Конфигурация агента
             </SectionLink>

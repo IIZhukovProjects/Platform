@@ -4,7 +4,7 @@ import json
 from platform_backend.modules.observability.otlp_gateway import INFRASTRUCTURE_SCOPE, issue_collection_token, issue_monitoring_token
 
 DIRECTORIES = ("volume-prometheus", "volume-alertmanager")
-VERSION = 5
+VERSION = 6
 PORT = 19090
 ALERTMANAGER_PORT = 19093
 
@@ -15,17 +15,27 @@ def rule(name, expression, duration, summary, *, severity="warning"):
             "annotations": {"summary": summary, "description": "{{ $labels.project }} {{ $labels.application }} {{ $labels.platform_environment }} {{ $labels.service_name }} {{ $labels.vps_name }} {{ $labels.instance }}"}}
 
 
+def host_series(name, filters='', rate=False):
+    # Explicit ICMP equality enables the infrastructure remote-read selector;
+    # direct/local counters remain the fallback during the first rate window.
+    def selected(icmp):
+        label = 'platform_collection_transport' + ('="icmp"' if icmp else '!="icmp"')
+        value = name + '{' + label + (',' + filters if filters else '') + '}'
+        return 'rate(' + value + '[5m])' if rate else value
+    return '(' + selected(True) + ' or on(platform_vps_id,cpu,state,mountpoint) ' + selected(False) + ')'
+
+
 def alert_rules():
     return {"groups": [{"name": "platform-availability", "interval": "30s", "rules": [
         rule("VPSUnavailable", 'probe_success{job="vps-availability"} == 0', "2m", "VPS недоступна из сети мониторинга", severity="critical"),
-        rule("CollectorNoSamples", 'up{job="host-telemetry"} == 1 unless on(platform_vps_id) count by(platform_vps_id) (system_memory_usage)', "5m", "Коллектор VPS не поставляет метрики"),
+        rule("CollectorNoSamples", 'up{job="host-telemetry"} == 1 unless on(platform_vps_id) count by(platform_vps_id) ' + host_series('system_memory_usage'), "5m", "Коллектор VPS не поставляет метрики"),
         rule("CollectorUnavailable", 'up{job="host-telemetry"} == 0', "3m", "Коллектор метрик VPS недоступен"),
         rule("ServiceUnavailable", 'max by (platform_project_id,platform_application_id,platform_environment_id,platform_environment,platform_service_id,project,application,service_name) (probe_success{job="service-readiness"}) == 0', "2m", "Сервис: нет ни одного готового инстанса", severity="critical"),
         rule("ServiceReplicaUnavailable", 'probe_success{job="service-readiness"} == 0', "5m", "Инстанс сервиса не готов"),
         rule("PublicEndpointUnavailable", 'probe_success{job="public-endpoints"} == 0', "3m", "Публичный адрес недоступен", severity="critical"),
-        rule("VPSHighCPU", '1 - avg by (platform_vps_id,vps_name) (rate(system_cpu_time{state="idle"}[5m])) > 0.90', "15m", "CPU VPS выше 90% в течение 15 минут"),
-        rule("VPSHighMemory", 'sum by (platform_vps_id,vps_name) (system_memory_usage{state="used"}) / sum by (platform_vps_id,vps_name) (system_memory_usage) > 0.90', "10m", "Занято более 90% памяти VPS"),
-        rule("VPSDiskAlmostFull", 'min by (platform_vps_id,vps_name) (system_filesystem_usage{mountpoint="/",state="free"}) / sum by (platform_vps_id,vps_name) (system_filesystem_usage{mountpoint="/"}) < 0.10', "10m", "На корневом разделе VPS менее 10% свободного места"),
+        rule("VPSHighCPU", '1 - avg by (platform_vps_id,vps_name) ' + host_series('system_cpu_time', 'state="idle"', rate=True) + ' > 0.90', "15m", "CPU VPS выше 90% в течение 15 минут"),
+        rule("VPSHighMemory", 'sum by (platform_vps_id,vps_name) ' + host_series('system_memory_usage', 'state="used"') + ' / sum by (platform_vps_id,vps_name) ' + host_series('system_memory_usage') + ' > 0.90', "10m", "Занято более 90% памяти VPS"),
+        rule("VPSDiskAlmostFull", 'min by (platform_vps_id,vps_name) ' + host_series('system_filesystem_usage', 'mountpoint="/",state="free"') + ' / sum by (platform_vps_id,vps_name) ' + host_series('system_filesystem_usage', 'mountpoint="/"') + ' < 0.10', "10m", "На корневом разделе VPS менее 10% свободного места"),
         rule("ServiceMemoryNearLimit", 'container_memory_usage_total{platform_project_id!=""} / container_memory_usage_limit > 0.90', "10m", "Память инстанса приближается к лимиту"),
         rule("ServiceCPUThrottled", 'rate(container_cpu_throttling_data_throttled_periods{platform_project_id!=""}[5m]) / clamp_min(rate(container_cpu_throttling_data_periods[5m]), 1) > 0.25', "10m", "Инстанс ограничивается квотой CPU"),
         rule("DatabaseUnavailable", "max by (platform_cluster_id,platform_engine) (platform_database_up) == 0", "3m", "Кластер базы данных не проходит проверку", severity="critical"),
@@ -76,6 +86,8 @@ def render_monitoring(address, gateway, key, configuration, credentials, catalog
     }
     hosts = catalog["hosts"]
     host_labels = {h["id"]: {"platform_vps_id": h["id"], "vps_name": h["name"]} for h in hosts}
+    # Relayed hosts still export container and log-collector health here;
+    # their system.* receiver is removed by render_host, avoiding duplicates.
     files["hosts.json"] = json.dumps([{"targets": [h["address"] + ":19464"], "labels": host_labels[h["id"]]} for h in hosts])
     files["vps.json"] = json.dumps([{"targets": [h["address"] + ":22"], "labels": host_labels[h["id"]]} for h in hosts])
     files["services.json"] = json.dumps([{"targets": [f"http://{w['address']}:{w['port']}{w['healthPath']}"], "labels": {**w["labels"], **host_labels.get(w["vpsId"], {})}} for w in catalog["workloads"]])
@@ -103,6 +115,9 @@ def render_monitoring(address, gateway, key, configuration, credentials, catalog
     files["infrastructure-read-token"] = issue_monitoring_token(bytes.fromhex(key), configuration.vpsId)
     reads = [{"url": gateway + "/prometheus/read", "authorization": {"credentials_file": "/etc/monitoring/infrastructure-read-token"}, "read_recent": True, "filter_external_labels": False,
               "required_matchers": {"__name__": name}} for name in ("platform_database_up", "platform_ingress_up")]
+    reads.extend({"url": gateway + "/prometheus/read", "authorization": {"credentials_file": "/etc/monitoring/infrastructure-read-token"}, "read_recent": True, "filter_external_labels": False,
+                  "required_matchers": {"__name__": name, "platform_collection_transport": "icmp"}}
+                 for name in ('system_cpu_time', 'system_memory_usage', 'system_filesystem_usage'))
     files["prometheus.json"] = json.dumps({"global": {"scrape_interval": "30s", "evaluation_interval": "30s", "external_labels": {"monitoring_zone": configuration.zoneId}},
         "scrape_configs": scrapes, "rule_files": ["/etc/monitoring/alerts.json"], "remote_write": remote, "remote_read": reads,
         "alerting": {"alertmanagers": [{"static_configs": [{"targets": ["alertmanager:9093"]}], "basic_auth": {"username": "platform", "password_file": "/etc/monitoring/web-password"}}]}})

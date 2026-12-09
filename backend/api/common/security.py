@@ -80,6 +80,7 @@ for path in (
     "routes",
 ):
     POLICIES[("GET", "/vps/{id}/" + path)] = "vps.agent.manage"
+POLICIES[("GET", "/vps/{id}/agent")] = "vps.read"
 POLICIES[("PUT", "/vps/{id}/configuration")] = "vps.prepare"
 for path in ("observations", "observation-history", "audit-events"):
     POLICIES[("GET", "/vps/{id}/" + path)] = "vps.audit.read"

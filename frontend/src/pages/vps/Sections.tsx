@@ -398,6 +398,7 @@ export function ConfigurationPage({ host, versions = false }: { host: Vps; versi
   )
 }
 export function AgentPage({ host }: { host: Vps }) {
+  const session = useUnit($session)
   const query = useResource<Agent>('/vps/' + host.id + '/agent', 10000),
     cmd = useCommand(),
     agent = query.data
@@ -430,7 +431,7 @@ export function AgentPage({ host }: { host: Vps }) {
       ) : (
         query.loading && <Busy />
       )}
-      {agent && (
+      {agent && allows(session, 'vps.agent.manage', []) && (
         <Panel title="Управление агентом" className="desktop-control">
           <div className="form desktop-control">
             <div className="row-actions">

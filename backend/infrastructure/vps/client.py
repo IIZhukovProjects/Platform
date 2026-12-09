@@ -8,6 +8,7 @@ from .endpoints import (
     resolve_agent_endpoint,
     invalidate_agent_endpoint,
     agent_endpoint_mode,
+    agent_endpoint_gateway,
 )
 
 
@@ -141,6 +142,8 @@ class AgentClient:
                     "mode": self.transport,
                     "degraded": self.transport != "wireguard",
                 }
+                if gateway := agent_endpoint_gateway(self.url):
+                    result['_transport']['gatewayVpsId'] = gateway
             return result
 
     def close(self):

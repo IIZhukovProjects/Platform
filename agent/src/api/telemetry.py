@@ -29,6 +29,13 @@ class TraceDestinations:
         return min((target.expires for target in self.targets), default=0)
 
     def install(self, app, auth, settings):
+        from ..modules.host_metrics import HostMetrics
+        sampler = HostMetrics(app.state.token_state)
+
+        @app.get('/v1/telemetry/host', dependencies=[Depends(auth)])
+        def host_metrics():
+            return sampler.snapshot()
+
         @app.put(
             "/v1/telemetry/traces",
             dependencies=[Depends(auth)],

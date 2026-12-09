@@ -48,6 +48,8 @@ def configure_host_collector(store, job):
     if not request["enabled"]:
         agents.call(node, "stop", {}, context, "stop-collector")
         return {"enabled": False, "queueRetained": True}
+    from platform_backend.modules.observability.host_relay_repository import HostRelayRepository
+    relayed = host['id'] in HostRelayRepository(store).active_hosts()
     zones = ZoneRepository(store)
     endpoint = None
     for site in zones.deployment_records(record["zone_id"]):
@@ -70,6 +72,11 @@ def configure_host_collector(store, job):
         43190,
     )
     settings = json.loads(config)
+    if relayed:
+        # Keep journald/Docker log cursors and durable queues. Only host counters
+        # switch to the authenticated management channel after first acceptance.
+        settings['receivers'].pop('hostmetrics', None)
+        settings['service']['pipelines'].pop('metrics', None)
     settings["exporters"]["otlphttp"]["endpoint"] = (
         f"http://{endpoint['mesh_ip']}:{ingestion_port(endpoint['id'])}"
     )
@@ -126,7 +133,8 @@ def configure_host_collector(store, job):
             services.get("host-collector", {}).get("state") == "running"
             and services.get("readiness", {}).get("health") == "healthy"
         ):
-            return {"enabled": True, "bundleVersion": HOST_BUNDLE_VERSION}
+            return {"enabled": True, "bundleVersion": HOST_BUNDLE_VERSION,
+                    'transport': 'icmp' if relayed else 'wireguard'}
         attempt += 1
         time.sleep(3)
     raise DomainError("unavailable", "VPS collector did not become ready")

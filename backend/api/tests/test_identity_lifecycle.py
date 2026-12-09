@@ -29,6 +29,10 @@ def test_live_custom_role_changes_and_expired_session(setup):
         enroll(client, token)
         session = login(client)
         assert client.get("/api/v1/vps").status_code == 200
+        agent = client.get('/api/v1/vps/vps_one/agent')
+        assert agent.status_code == 200 and 'credential' not in agent.json()
+        assert client.post('/api/v1/vps/vps_one/agent/restart',
+            json={'version': '0.2.7'}, headers={'If-Match': '1', 'Idempotency-Key': 'read-only-agent-test'}).status_code == 403
         assert client.get("/api/v1/network").status_code == 403
         assert (
             admin.put(

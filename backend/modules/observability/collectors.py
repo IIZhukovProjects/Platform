@@ -43,6 +43,9 @@ class CollectorService:
 
     def present(self, row):
         job = self.store.get_job(row["job_id"])
+        from .host_relay_repository import HostRelayRepository
+        from datetime import UTC, datetime
+        relay = HostRelayRepository(self.store).status(row['host_id'])
         return HostCollector(
             vpsId=row["host_id"],
             zoneId=row["zone_id"],
@@ -50,4 +53,7 @@ class CollectorService:
             enabled=bool(row["enabled"]),
             operationId=row["job_id"],
             status=job["status"] if job else "needs_attention",
+            collectionTransport='icmp' if relay and relay['active'] else 'wireguard',
+            lastSampleAt=datetime.fromtimestamp(relay['observed_at'], UTC) if relay and relay['observed_at'] else None,
+            relayError=relay['last_error'] if relay else None,
         )
