@@ -57,7 +57,7 @@ export function ZoneBackups({
   manage: boolean
 }) {
   const path = zonePath(zone.id),
-    schedule = useResource<BackupSchedule | null>(path + '/journal-backup-schedule', 3000),
+    schedule = useResource<BackupSchedule | null>(path + '/journal-backup-schedule', 30000),
     cmd = useCommand(),
     disableSchedule = useCommand()
   const [site, setSite] = useState<Site>('primary'),

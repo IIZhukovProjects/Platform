@@ -36,7 +36,7 @@ export function ProjectAlerts({
   manage: boolean
   receive: boolean
 }) {
-  const rules = useResource<AlertRule[]>(root, 10000)
+  const rules = useResource<AlertRule[]>(root, 15000)
   const subscription = useResource<AlertSubscription>(receive ? root + '/subscription' : null)
   const subscribe = useCommand()
   const [editing, setEditing] = useState<AlertRule | 'new' | null>(null)
@@ -298,7 +298,7 @@ type Channel = {
 }
 
 export function AlertTelegramChannel() {
-  const config = useResource<Channel>(telegramChannel, 10000)
+  const config = useResource<Channel>(telegramChannel, 30000)
   const disable = useCommand()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<unknown>(null)

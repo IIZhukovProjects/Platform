@@ -194,7 +194,7 @@ export function DataClusterPage() {
 function ClusterCard({ id, tab }: { id: string; tab: string }) {
   const session = useUnit($session),
     path = dataPath('data-clusters', id),
-    resource = useResource<DataCluster>(path, 5000)
+    resource = useResource<DataCluster>(path, 15000)
   const canTargets =
     allows(session, 'data.backup-target.read', []) ||
     allows(session, 'data.backup-target.manage', [])
@@ -207,7 +207,7 @@ function ClusterCard({ id, tab }: { id: string; tab: string }) {
       'data.backup.read',
       cluster.bindings.map((b) => b.projectId),
     )
-  const policies = useResource<BackupPolicy[]>(read ? path + '/backup-policy' : null, 10000)
+  const policies = useResource<BackupPolicy[]>(read ? path + '/backup-policy' : null, 30000)
   const policy = policies.data?.[0]
   const postgres = cluster?.kind === 'postgresql'
   const kinds = { postgresql: 'postgresql-database', s3: 's3-bucket', kv: 'kv-namespace' } as const
@@ -556,7 +556,7 @@ function Backups({
   const session = useUnit($session),
     navigate = useNavigate(),
     path = dataPath('data-clusters', cluster.id)
-  const query = useResource<BackupArtifact[]>(path + '/backups', 5000),
+  const query = useResource<BackupArtifact[]>(path + '/backups', 15000),
     request = useCommand()
   const [params, setParams] = useSearchParams()
   const selected = params.get('backup')

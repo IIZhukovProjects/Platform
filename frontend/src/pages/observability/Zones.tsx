@@ -37,7 +37,7 @@ export function ZonesPage() {
   const manageAlerts = allows(session, 'observability.alerts.channels.manage', [])
   const manage = useZoneRights(),
     read = useZoneRead(),
-    zones = useResource<Zone[]>(read ? '/observability/zones' : null, 3000),
+    zones = useResource<Zone[]>(read ? '/observability/zones' : null, 15000),
     navigate = useNavigate()
   const [creating, setCreating] = useState(false)
   if (!read)
@@ -181,9 +181,9 @@ const retryableInstallation = ['failed', 'needs_attention', 'cancelled']
 function ZoneCard({ id, tab }: { id: string; tab: string }) {
   const manage = useZoneRights()
   const read = useZoneRead()
-  const zones = useResource<Zone[]>(read ? '/observability/zones' : null, 3000)
+  const zones = useResource<Zone[]>(read ? '/observability/zones' : null, 15000)
   const zone = zones.data?.find((z) => z.id === id)
-  const deployments = useResource<Deployment[]>(zone ? zonePath(id) + '/deployments' : null, 2000)
+  const deployments = useResource<Deployment[]>(zone ? zonePath(id) + '/deployments' : null, 15000)
   if (!read)
     return (
       <Panel>
@@ -252,8 +252,8 @@ function ZoneOverview({
   manage: boolean
 }) {
   const path = zonePath(zone.id)
-  const collectors = useResource<Collector[]>(path + '/collectors', 3000)
-  const schedule = useResource<BackupSchedule | null>(path + '/journal-backup-schedule', 3000)
+  const collectors = useResource<Collector[]>(path + '/collectors', 15000)
+  const schedule = useResource<BackupSchedule | null>(path + '/journal-backup-schedule', 30000)
   const hosts = values(useZoneHosts().data, 'vps')
   const install = useCommand()
   const placements: { site: Site; placement: Placement }[] = [
@@ -442,7 +442,7 @@ function Collectors({
   deployments: Deployment[]
   manage: boolean
 }) {
-  const query = useResource<Collector[]>(zonePath(zone.id) + '/collectors', 2000),
+  const query = useResource<Collector[]>(zonePath(zone.id) + '/collectors', 15000),
     hostsQuery = useZoneHosts(),
     hosts = values(hostsQuery.data, 'vps'),
     cmd = useCommand(),

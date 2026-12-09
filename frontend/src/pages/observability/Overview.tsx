@@ -23,7 +23,7 @@ function LoadProjectMonitor({ id }: { id: string }) {
   const session = useUnit($session)
   const { read, readAlerts } = projectMonitorRights(session, id)
   useResource<ProjectZoneAssignment>(read ? projectZonePath(id) : null)
-  useResource<AlertRule[]>(readAlerts ? projectObservabilityPath(id) + '/alerts' : null, 10000)
+  useResource<AlertRule[]>(readAlerts ? projectObservabilityPath(id) + '/alerts' : null, 15000)
   return null
 }
 
