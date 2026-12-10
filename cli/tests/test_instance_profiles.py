@@ -53,8 +53,9 @@ def test_api_update_reuses_dependencies_only_for_identical_manifests(tmp_path, s
     archive = tmp_path/'source.tgz';archive.write_bytes(b'archive')
     update.stage(Node(),'/rollout',archive,'a'*40,['api'],'old-api')
     build = next(c for c in calls if 'build' in c)
-    assert ('--build-arg' in build) is same_dependencies
-    assert ('--target=installation' in build) is not same_dependencies
+    assert '--build-arg' in build
+    assert '--target=installation' not in build
+    assert ('DEPENDENCY_OPTIONS=--no-deps' in build) is same_dependencies
 
 
 def test_local_access_stays_private_and_only_saves_password_file_reference(tmp_path):

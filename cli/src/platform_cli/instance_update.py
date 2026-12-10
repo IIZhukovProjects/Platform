@@ -78,9 +78,11 @@ def stage(node, root, archive, source, roles, api_image=None):
             except ClientError:
                 previous = {}
             current = {p: hashlib.sha256(node.read(root + '/source/' + p)).hexdigest() for p in paths}
-            if previous == current:
-                print('Reusing the running API image dependencies', flush=True)
-                build = ['--build-arg', 'BASE_IMAGE=' + base, '-f', root + '/source/deploy/installation/api-update.Dockerfile']
+            same = previous == current
+            print('Reusing API base; ' + ('dependencies unchanged' if same else 'resolving changed dependencies'), flush=True)
+            build = ['--build-arg', 'BASE_IMAGE=' + base, '--build-arg',
+                'DEPENDENCY_OPTIONS=' + ('--no-deps' if same else ''),
+                '-f', root + '/source/deploy/installation/api-update.Dockerfile']
         node.command('env', 'DOCKER_BUILDKIT=0', 'docker', 'build', '--memory=1g', '--cpu-quota=100000', '--label', 'platform.source=' + source,
             '-t', tag, *build, root + '/source', timeout=1800)
         node.command('docker', 'run', '--rm', '--network=none', '--memory=768m',
