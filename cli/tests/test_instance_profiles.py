@@ -35,6 +35,28 @@ def test_installed_cli_does_not_require_existing_checkout():
     assert args.repo is None and args.repository is None
 
 
+@pytest.mark.parametrize('same_dependencies', [True, False])
+def test_api_update_reuses_dependencies_only_for_identical_manifests(tmp_path, same_dependencies):
+    import hashlib
+    contents = b'test dependency manifest'
+    calls = []
+    class Node:
+        def put(self, *args): pass
+        def read(self, path): return contents
+        def command(self, *args, **kwargs):
+            calls.append(args)
+            if args[:3] == ('docker', 'image', 'inspect'): return 'sha256:' + 'b'*64
+            if args[:2] == ('docker', 'run') and '--entrypoint=python' in args:
+                digest = hashlib.sha256(contents).hexdigest() if same_dependencies else 'changed'
+                return json.dumps({p:digest for p in ['agent/pyproject.toml','backend/pyproject.toml']})
+            return ''
+    archive = tmp_path/'source.tgz';archive.write_bytes(b'archive')
+    update.stage(Node(),'/rollout',archive,'a'*40,['api'],'old-api')
+    build = next(c for c in calls if 'build' in c)
+    assert ('--build-arg' in build) is same_dependencies
+    assert ('--target=installation' in build) is not same_dependencies
+
+
 def test_local_access_stays_private_and_only_saves_password_file_reference(tmp_path):
     p=tmp_path/'root-password';p.write_text('test-only-password')
     profile=AccessProfile(tmp_path,'prod')

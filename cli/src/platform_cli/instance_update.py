@@ -45,7 +45,7 @@ def ui_url(spec):
     raise ClientError('UI has no published HTTP port')
 
 
-def stage(node, root, archive, source, roles):
+def stage(node, root, archive, source, roles, api_image=None):
     node.command('mkdir', '-p', '-m', '0700', root)
     node.put(archive, root + '/source.tgz')
     expected = hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -60,13 +60,29 @@ def stage(node, root, archive, source, roles):
                      '-t', tag, root + '/source/frontend', timeout=1200)
         node.command('docker', 'run', '--rm', '--network=none', '--memory=64m', '--user=nginx',
             '--entrypoint=/bin/sh', tag, '-c', 'test -r /usr/share/nginx/html/index.html && test -x /usr/share/nginx/html/assets && for f in /usr/share/nginx/html/assets/*; do test -r "$f" || exit 1; done')
+        node.command('docker', 'run', '--rm', '--network=none', '--memory=64m',
+            '--env', 'PLATFORM_API_UPSTREAM=127.0.0.1:8000', tag, 'nginx', '-t')
         images['ui'] = tag
     backend = [r for r in roles if r != 'ui']
     if backend:
         tag = 'platform-install-control:' + source
         print('Building control-plane image', flush=True)
-        node.command('env', 'DOCKER_BUILDKIT=0', 'docker', 'build', '--memory=1g', '--cpu-quota=100000', '--target=installation', '--label', 'platform.source=' + source,
-            '-t', tag, '-f', root + '/source/backend/Dockerfile', root + '/source', timeout=1800)
+        build = ['--target=installation', '-f', root + '/source/backend/Dockerfile']
+        if backend == ['api'] and api_image:
+            base = node.command('docker', 'image', 'inspect', api_image, '--format', '{{.Id}}').strip()
+            paths = ['agent/pyproject.toml', 'backend/pyproject.toml']
+            script = 'import hashlib,json,pathlib;print(json.dumps({p:hashlib.sha256(pathlib.Path("/app",p).read_bytes()).hexdigest() for p in '+repr(paths)+'}))'
+            try:
+                previous = json.loads(node.command('docker', 'run', '--rm', '--network=none',
+                    '--entrypoint=python', base, '-c', script))
+            except ClientError:
+                previous = {}
+            current = {p: hashlib.sha256(node.read(root + '/source/' + p)).hexdigest() for p in paths}
+            if previous == current:
+                print('Reusing the running API image dependencies', flush=True)
+                build = ['--build-arg', 'BASE_IMAGE=' + base, '-f', root + '/source/deploy/installation/api-update.Dockerfile']
+        node.command('env', 'DOCKER_BUILDKIT=0', 'docker', 'build', '--memory=1g', '--cpu-quota=100000', '--label', 'platform.source=' + source,
+            '-t', tag, *build, root + '/source', timeout=1800)
         node.command('docker', 'run', '--rm', '--network=none', '--memory=768m',
             '--tmpfs', '/tmp:rw,size=64m', '--env', 'PLATFORM_TRACING_ENABLED=false', tag,
             'python', '-c', "import tempfile;from pathlib import Path;from cryptography.fernet import Fernet;from platform_backend.modules.vps.repository import Store;from platform_backend.app import create_app;p=Path(tempfile.mkdtemp());s=Store('sqlite:///'+str(p/'qa.db'),Fernet.generate_key(),p);assert create_app(s,'offline-test-control-token');s.engine.dispose()")
@@ -165,7 +181,8 @@ def redeploy(args, topology, state, profile, source, archive):
                 profile.save()
             if not roles: continue
             root = topology.root + '/cli-rollouts/' + run_id
-            images = stage(node, root, archive, source, roles)
+            images = stage(node, root, archive, source, roles,
+                           placement['services'].get('api', {}).get('image'))
             request = {'live': live, 'project': 'pd-' + runtime_id, 'source': source,
                 'images': images, 'removeOverrides': args.remove_source_overrides,
                 'uiUrl': ui_url(placement['services']['ui']) if 'ui' in roles else ''}
