@@ -1,3 +1,4 @@
+import { ButtonLink } from '../../shared/ui/controls'
 import { projectMonitorRights } from '../../entities/observability/access'
 import { Activity, ArrowRight, Bell, ChevronRight, Layers, TriangleAlert } from 'lucide-react'
 import { useUnit } from 'effector-react'
@@ -135,10 +136,10 @@ export function ObservabilityOverview() {
       <div className="obs-monitor-heading">
         <h1>Наблюдаемость</h1>
         {(zoneRead || manageChannels) && (
-          <Link className="btn" to="/observability/zones">
+          <ButtonLink className="btn" to="/observability/zones">
             <Layers size={16} aria-hidden="true" />
             {manageZones ? 'Настройка зон' : zoneRead ? 'Зоны' : 'Настройки уведомлений'}
-          </Link>
+          </ButtonLink>
         )}
       </div>
       <ErrorNotice error={projects.error} retry={projects.reload} />

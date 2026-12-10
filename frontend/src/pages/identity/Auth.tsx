@@ -1,3 +1,4 @@
+import { ButtonLink, ControlInput } from '../../shared/ui/controls'
 import { useEffect, useState, useRef } from 'react'
 import { useUnit } from 'effector-react'
 import { Link, Navigate, useLocation } from 'react-router-dom'
@@ -65,9 +66,9 @@ export function AuthPage({ invite = false }: { invite?: boolean }) {
             : 'Ваши серверы, доступы и операции.'}
         </p>
         {accepted ? (
-          <Link className="btn primary" to="/login">
+          <ButtonLink className="btn primary" to="/login">
             Перейти ко входу
-          </Link>
+          </ButtonLink>
         ) : (
           <form
             className="form"
@@ -96,10 +97,10 @@ export function AuthPage({ invite = false }: { invite?: boolean }) {
             {invite && (
               <>
                 <Field label="Имя">
-                  <input name="name" required maxLength={100} autoComplete="name" />
+                  <ControlInput name="name" required maxLength={100} autoComplete="name" />
                 </Field>
                 <Field label="Email">
-                  <input name="email" type="email" required autoComplete="email" />
+                  <ControlInput name="email" type="email" required autoComplete="email" />
                 </Field>
               </>
             )}
@@ -109,7 +110,7 @@ export function AuthPage({ invite = false }: { invite?: boolean }) {
                 invite ? '3–64 символа: латиница, цифры, точка, дефис, подчёркивание.' : undefined
               }
             >
-              <input
+              <ControlInput
                 name="login"
                 required
                 autoComplete="username"
@@ -117,7 +118,7 @@ export function AuthPage({ invite = false }: { invite?: boolean }) {
               />
             </Field>
             <Field label="Пароль" hint={invite ? 'От 12 до 128 символов.' : undefined}>
-              <input
+              <ControlInput
                 name="password"
                 type="password"
                 required

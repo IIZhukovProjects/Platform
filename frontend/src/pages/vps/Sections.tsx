@@ -1,3 +1,10 @@
+import { confirmAction } from '../../shared/ui/Confirmations'
+import {
+  ControlButton,
+  ControlInput,
+  ControlSelect,
+  ControlTextarea,
+} from '../../shared/ui/controls'
 import { Link } from 'react-router-dom'
 import { EditorDialog } from '../../shared/ui/EditorDialog'
 import { MetricChart } from '../../shared/ui/Metrics'
@@ -51,7 +58,7 @@ export function SshPage({ host }: { host: Vps }) {
         title="Параметры подключения"
         action={
           host.allowedActions.includes('vps.update') && (
-            <button
+            <ControlButton
               className="btn desktop-control"
               onClick={() => {
                 patch.reset()
@@ -59,7 +66,7 @@ export function SshPage({ host }: { host: Vps }) {
               }}
             >
               Редактировать
-            </button>
+            </ControlButton>
           )
         }
       >
@@ -74,7 +81,7 @@ export function SshPage({ host }: { host: Vps }) {
           <code className="mono">{host.ssh.hostKeyFingerprint ?? 'Не подтверждён'}</code>
         </KV>
         <div className="form desktop-control">
-          <button
+          <ControlButton
             className="btn"
             disabled={cmd.busy}
             onClick={() =>
@@ -86,7 +93,7 @@ export function SshPage({ host }: { host: Vps }) {
             }
           >
             Проверить SSH и ключ сервера
-          </button>
+          </ControlButton>
           <CommandFeedback command={cmd} />
         </div>
       </Panel>
@@ -99,7 +106,7 @@ export function SshPage({ host }: { host: Vps }) {
                 Сверьте fingerprint с ключом на сервере по независимому каналу.
               </p>
               <code className="fingerprint">{challenge.presentedFingerprint}</code>
-              <button
+              <ControlButton
                 className="btn primary desktop-control"
                 disabled={confirm.busy}
                 onClick={() =>
@@ -113,7 +120,7 @@ export function SshPage({ host }: { host: Vps }) {
                 }
               >
                 Подтвердить этот fingerprint
-              </button>
+              </ControlButton>
               <CommandFeedback command={confirm} />
               {confirm.result && (
                 <p className="success-text" role="status">
@@ -148,11 +155,11 @@ export function SshPage({ host }: { host: Vps }) {
             }}
           >
             <Field label="Host">
-              <input name="host" required defaultValue={sshEdit.ssh.host} />
+              <ControlInput name="host" required defaultValue={sshEdit.ssh.host} />
             </Field>
             <div className="form-row">
               <Field label="Порт">
-                <input
+                <ControlInput
                   name="port"
                   type="number"
                   min={1}
@@ -162,20 +169,20 @@ export function SshPage({ host }: { host: Vps }) {
                 />
               </Field>
               <Field label="Пользователь">
-                <input name="username" defaultValue={sshEdit.ssh.username} required />
+                <ControlInput name="username" defaultValue={sshEdit.ssh.username} required />
               </Field>
             </div>
             <Field label="Авторизация">
-              <select value={auth} onChange={(e) => setAuth(e.target.value)}>
+              <ControlSelect value={auth} onChange={(e) => setAuth(e.target.value)}>
                 <option value="password">Пароль</option>
                 <option value="privateKey">Приватный ключ</option>
-              </select>
+              </ControlSelect>
             </Field>
             <Field label="Новые данные доступа" hint="Оставьте пустым, чтобы сохранить текущие.">
               {auth === 'password' ? (
-                <input name="credential" type="password" autoComplete="new-password" />
+                <ControlInput name="credential" type="password" autoComplete="new-password" />
               ) : (
-                <textarea name="credential" rows={5} spellCheck={false} />
+                <ControlTextarea name="credential" rows={5} spellCheck={false} />
               )}
             </Field>
             <CommandFeedback command={patch} />
@@ -185,14 +192,14 @@ export function SshPage({ host }: { host: Vps }) {
               </p>
             )}
             <div className="row-actions">
-              <button
+              <ControlButton
                 type="button"
                 className="btn"
                 onClick={() => setSshEdit(undefined)}
                 disabled={patch.busy}
               >
                 Отмена
-              </button>
+              </ControlButton>
               <Submit busy={patch.busy} />
             </div>
           </form>
@@ -256,7 +263,7 @@ export function ConfigurationPage({ host, versions = false }: { host: Vps; versi
             action={
               editable &&
               config.desired && (
-                <button
+                <ControlButton
                   className="btn"
                   onClick={() => {
                     cmd.reset()
@@ -264,7 +271,7 @@ export function ConfigurationPage({ host, versions = false }: { host: Vps; versi
                   }}
                 >
                   Редактировать
-                </button>
+                </ControlButton>
               )
             }
           >
@@ -342,49 +349,54 @@ export function ConfigurationPage({ host, versions = false }: { host: Vps; versi
                 >
                   <legend>Пакеты и возможности</legend>
                   {Object.entries(revision.desired.spec.packages).map(([name, enabled]) => (
-                    <label key={name} className="check-field">
-                      <input type="checkbox" name={'pkg-' + name} defaultChecked={enabled} />
-                      {name}
-                    </label>
-                  ))}
-                  <label className="check-field">
-                    <input
+                    <ControlInput
                       type="checkbox"
-                      name="ingress"
-                      defaultChecked={revision.desired.spec.ingress.enabled}
-                    />
+                      name={'pkg-' + name}
+                      defaultChecked={enabled}
+                      key={name}
+                      className="check-field"
+                    >
+                      {name}
+                    </ControlInput>
+                  ))}
+                  <ControlInput
+                    type="checkbox"
+                    name="ingress"
+                    defaultChecked={revision.desired.spec.ingress.enabled}
+                    className="check-field"
+                  >
                     Приватный ingress
-                  </label>
+                  </ControlInput>
                   <Field label="Порты ingress" hint="Через запятую. Порт 1111 занят агентом.">
-                    <input
+                    <ControlInput
                       name="ports"
                       required
                       defaultValue={String(revision.desired.spec.ingress.listenPorts ?? '80')}
                       pattern="[0-9 ,]+"
                     />
                   </Field>
-                  <label className="check-field">
-                    <input
-                      type="checkbox"
-                      name="terminal"
-                      defaultChecked={revision.desired.spec.agent.terminalEnabled}
-                    />
+                  <ControlInput
+                    type="checkbox"
+                    name="terminal"
+                    defaultChecked={revision.desired.spec.agent.terminalEnabled}
+                    className="check-field"
+                  >
                     Браузерный терминал
-                  </label>
+                  </ControlInput>
                   {cmd.error && (
                     <p className="text-red" role="alert">
                       {cmd.error.message}
                     </p>
                   )}
                   <div className="row-actions">
-                    <button
+                    <ControlButton
                       className="btn"
                       type="button"
                       disabled={cmd.busy}
                       onClick={() => setRevision(undefined)}
                     >
                       Отмена
-                    </button>
+                    </ControlButton>
                     <Submit busy={cmd.busy}>Применить конфигурацию</Submit>
                   </div>
                 </fieldset>
@@ -436,14 +448,14 @@ export function AgentPage({ host }: { host: Vps }) {
           <div className="form desktop-control">
             <div className="row-actions">
               {actions.map(([action, label]) => (
-                <button
+                <ControlButton
                   key={action}
                   className={'btn ' + (action === 'revoke' ? 'danger' : '')}
                   disabled={cmd.busy}
-                  onClick={() => {
+                  onClick={async () => {
                     if (
                       ['restart', 'revoke', 're-enroll'].includes(action) &&
-                      !window.confirm(label + ' агента на ' + host.name + '?')
+                      !(await confirmAction(label + ' агента на ' + host.name + '?'))
                     )
                       return
                     void cmd.run(
@@ -458,7 +470,7 @@ export function AgentPage({ host }: { host: Vps }) {
                   }}
                 >
                   {label}
-                </button>
+                </ControlButton>
               ))}
             </div>
             <CommandFeedback command={cmd} />
@@ -484,14 +496,18 @@ export function MetricsPage({ host }: { host: Vps }) {
   return (
     <>
       <div className="filters">
-        <select aria-label="Период метрик" value={range} onChange={(e) => setRange(e.target.value)}>
+        <ControlSelect
+          aria-label="Период метрик"
+          value={range}
+          onChange={(e) => setRange(e.target.value)}
+        >
           <option value="3600">Последний час</option>
           <option value="21600">6 часов</option>
           <option value="86400">24 часа</option>
-        </select>
-        <button className="btn" onClick={query.reload}>
+        </ControlSelect>
+        <ControlButton className="btn" onClick={query.reload}>
           Обновить период
-        </button>
+        </ControlButton>
       </div>
       <ErrorNotice error={query.error} retry={query.reload} />
       {query.loading && !query.data ? (
@@ -568,15 +584,16 @@ export function ProjectsPage({ host }: { host: Vps }) {
               <legend>Проекты с доступом</legend>
               {choices.size === 0 && <Empty>Нет доступных проектов</Empty>}
               {[...choices].map(([id, name]) => (
-                <label className="check-field" key={id}>
-                  <input
-                    type="checkbox"
-                    name="projectIds"
-                    value={id}
-                    defaultChecked={boundIds.includes(id)}
-                  />
+                <ControlInput
+                  type="checkbox"
+                  name="projectIds"
+                  value={id}
+                  defaultChecked={boundIds.includes(id)}
+                  className="check-field"
+                  key={id}
+                >
                   {name}
-                </label>
+                </ControlInput>
               ))}
             </fieldset>
             <CommandFeedback command={cmd} />
@@ -629,7 +646,7 @@ export function DetachPage({ host }: { host: Vps }) {
               Сначала получите план с актуальным списком проектов. Подтверждение остановит
               управление VPS платформой.
             </p>
-            <button
+            <ControlButton
               className="btn"
               disabled={plan.busy || host.preparationState !== 'ready'}
               onClick={async () => {
@@ -642,7 +659,7 @@ export function DetachPage({ host }: { host: Vps }) {
               }}
             >
               Получить план отсоединения
-            </button>
+            </ControlButton>
             <CommandFeedback command={plan} />
           </div>
         </Panel>
@@ -679,19 +696,19 @@ export function DetachPage({ host }: { host: Vps }) {
               }}
             >
               <Field label="Приложения">
-                <select name="disposition">
+                <ControlSelect name="disposition">
                   {currentPlan.allowedDispositions.map((d) => (
                     <option key={d} value={d}>
                       {d === 'retain' ? 'Оставить работающими' : 'Остановить проекты платформы'}
                     </option>
                   ))}
-                </select>
+                </ControlSelect>
               </Field>
               <Field label={'Введите имя сервера: ' + host.name}>
-                <input name="name" required pattern={host.name.replaceAll('-', '\\-')} />
+                <ControlInput name="name" required pattern={host.name.replaceAll('-', '\\-')} />
               </Field>
               <CommandFeedback command={cmd} />
-              <button
+              <ControlButton
                 className="btn danger"
                 disabled={
                   cmd.busy ||
@@ -701,7 +718,7 @@ export function DetachPage({ host }: { host: Vps }) {
                 }
               >
                 Подтвердить отсоединение
-              </button>
+              </ControlButton>
             </form>
           </Panel>
         )}

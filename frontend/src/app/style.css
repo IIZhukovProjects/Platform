@@ -5,10 +5,7 @@ html {
 body {
   min-width: 320px;
 }
-button,
-input,
-textarea,
-select {
+button {
   font: inherit;
 }
 button {
@@ -16,57 +13,6 @@ button {
 }
 button:disabled {
   opacity: 0.45;
-}
-.btn[aria-busy='true'] {
-  cursor: wait;
-}
-.btn.submit-button {
-  position: relative;
-  padding-inline: 32px;
-}
-.submit-button .submit-spinner {
-  position: absolute;
-  left: 10px;
-  top: calc(50% - 7px);
-  width: 14px;
-  height: 14px;
-  visibility: hidden;
-}
-.submit-button[aria-busy='true'] .submit-spinner {
-  visibility: visible;
-}
-input,
-textarea,
-select {
-  border: 1px solid #dfe4eb;
-  border-radius: 6px;
-  background: white;
-  color: var(--text);
-  padding: 10px 11px;
-  min-height: 38px;
-  max-width: 100%;
-  min-width: 0;
-}
-input:focus,
-textarea:focus,
-select:focus {
-  outline: 2px solid #aec7ff;
-  outline-offset: 1px;
-  border-color: #a6bdec;
-}
-textarea {
-  resize: vertical;
-  min-height: 85px;
-}
-input[type='checkbox'] {
-  width: 15px;
-  height: 15px;
-  min-height: 0;
-  accent-color: var(--blue);
-  flex-shrink: 0;
-}
-input[readonly] {
-  background: #f7f9fc;
 }
 fieldset {
   border: 0;
@@ -102,7 +48,7 @@ form {
   padding: 22px;
   max-width: 720px;
 }
-.form > .btn {
+.form > .ui-button {
   align-self: flex-start;
 }
 .form .notice {
@@ -113,7 +59,7 @@ form {
   flex-direction: column;
   gap: 8px;
   font-size: 12px;
-  color: #667080;
+  color: #727175;
   min-width: 0;
 }
 .field small {
@@ -156,13 +102,6 @@ form {
 }
 .form .row-actions {
   margin: 0;
-}
-.btn.danger {
-  color: var(--red);
-  border-color: #edcecc;
-}
-.btn.danger:hover {
-  background: #fff5f4;
 }
 .error-notice {
   background: #fdf3f2;
@@ -225,12 +164,6 @@ form {
 .filters select {
   font-size: 11px;
 }
-.development {
-  padding: 42px 22px;
-}
-.development p {
-  margin-top: 12px;
-}
 .auth-page {
   min-height: 100dvh;
   display: grid;
@@ -255,50 +188,22 @@ form {
   padding: 25px 0 0;
   gap: 18px;
 }
-.auth-card .btn {
+.auth-card .ui-button {
   width: 100%;
   margin-top: 4px;
 }
-.auth-card > .btn {
+.auth-card > .ui-button {
   margin-top: 24px;
 }
 .auth-card .subtitle {
   margin-top: 8px;
-}
-.navigation-dialog {
-  border: 0;
-  border-right: 1px solid var(--line);
-  margin: 0;
-  width: min(320px, 88vw);
-  height: 100dvh;
-  max-height: 100dvh;
-  padding: 22px 16px;
-  background: white;
-  color: var(--text);
-  overflow: auto;
-}
-.navigation-dialog[open] {
-  display: flex;
-  flex-direction: column;
-}
-.navigation-dialog::backdrop {
-  background: #1d2d4840;
-}
-.navigation-dialog .profile {
-  margin-top: auto;
-}
-.top-right {
-  gap: 4px;
-}
-.mock-badge {
-  margin-right: 12px;
 }
 .content > div > .notice:empty {
   display: none;
 }
 .fingerprint {
   font-size: 12px;
-  background: #f7f9fc;
+  background: #fcf9f7;
   border: 1px solid var(--line);
   padding: 15px;
   border-radius: 6px;
@@ -312,7 +217,7 @@ form {
   flex-wrap: wrap;
 }
 .terminal-surface {
-  background: #192231;
+  background: #242426;
   padding: 16px;
   height: 430px;
   overflow: hidden;
@@ -341,10 +246,7 @@ form {
 .kv > span:first-child {
   flex-shrink: 0;
 }
-.topbar .breadcrumb {
-  overflow: hidden;
-}
-.panel .table-wrap .btn {
+.panel .table-wrap .ui-button {
   min-height: 30px;
   font-size: 10px;
 }
@@ -368,7 +270,7 @@ form {
   margin-top: 15px;
   margin-bottom: 15px;
 }
-.form fieldset > .btn {
+.form fieldset > .ui-button {
   margin-top: 18px;
 }
 .form fieldset > .notice {
@@ -377,21 +279,15 @@ form {
 .responsive-table td .mono {
   overflow-wrap: anywhere;
 }
-.panel-head .btn {
+.panel-head .ui-button {
   display: inline-flex;
 }
 @media (max-width: 900px) {
-  .navigation-dialog .brand {
-    font-size: 22px;
-  }
   .content {
     max-width: 100%;
   }
   .tabs {
     gap: 20px;
-  }
-  .topbar .breadcrumb {
-    max-width: 45vw;
   }
 }
 @media (max-width: 600px) {
@@ -411,9 +307,6 @@ form {
   }
   .page-heading .actions {
     flex-wrap: wrap;
-  }
-  .page-heading .actions .badge {
-    font-size: 10px;
   }
   .page-heading .actions .mobile-create {
     display: flex;
@@ -435,7 +328,7 @@ form {
     width: 17px;
     height: 17px;
   }
-  .form .btn {
+  .form .ui-button {
     min-height: 40px;
   }
   .form .check-field {
@@ -462,7 +355,7 @@ form {
     max-width: 150px;
     min-height: 40px;
   }
-  .filters .btn {
+  .filters .ui-button {
     min-height: 40px;
   }
   .filters input,
@@ -472,7 +365,7 @@ form {
   .responsive-table td .row-actions {
     gap: 6px;
   }
-  .responsive-table .row-actions .btn {
+  .responsive-table .row-actions .ui-button {
     min-height: 36px;
     font-size: 11px;
   }
@@ -483,11 +376,11 @@ form {
     white-space: normal;
     overflow-wrap: anywhere;
   }
-  .panel-footer .btn {
+  .panel-footer .ui-button {
     min-height: 32px;
     font-size: 10px;
   }
-  .panel-head .btn {
+  .panel-head .ui-button {
     display: inline-flex;
     min-height: 30px;
     font-size: 10px;
@@ -526,25 +419,11 @@ form {
   .auth-card .brand {
     padding-bottom: 32px;
   }
-  .auth-card .btn {
+  .auth-card .ui-button {
     min-height: 44px;
-  }
-  .mock-badge {
-    font-size: 9px;
-    margin-right: 1px;
-    padding: 4px 5px;
-  }
-  .top-right {
-    gap: 0;
-  }
-  .notification-trigger {
-    width: 38px;
   }
   .content .tabs {
     scrollbar-width: none;
-  }
-  .topbar .icon-button {
-    width: 37px;
   }
   .panel .notice {
     margin: 14px;
@@ -579,14 +458,6 @@ form {
     animation: none;
   }
 }
-
-.nav-link {
-  gap: 9px;
-}
-.nav-link .count {
-  font-size: 8px;
-  padding: 2px 4px;
-}
 .form .field .fingerprint {
   line-height: 1.6;
 }
@@ -607,26 +478,6 @@ form {
 }
 
 /* Project catalog: the same panels and tables as the agreed application mockup. */
-.catalog-back {
-  display: inline-flex;
-  color: var(--blue);
-  font-size: 11px;
-  margin: 0 0 23px;
-  line-height: 1.6;
-}
-.catalog-context {
-  display: flex;
-  gap: 16px;
-  align-items: baseline;
-  margin-bottom: 18px;
-}
-.catalog-context .catalog-back {
-  margin: 0;
-}
-.catalog-environments {
-  display: flex;
-  gap: 7px;
-}
 .catalog-description {
   white-space: normal;
   line-height: 1.6;
@@ -652,7 +503,7 @@ form {
   color: var(--text);
 }
 .catalog-service-name:hover .name {
-  color: var(--blue);
+  color: var(--accent);
 }
 .catalog-note {
   font-size: 11px;
@@ -695,14 +546,6 @@ form {
   margin-bottom: 0;
 }
 @media (max-width: 600px) {
-  .catalog-back {
-    font-size: 11px;
-    margin-bottom: 18px;
-  }
-  .catalog-context {
-    margin-bottom: 16px;
-    gap: 12px;
-  }
   .catalog-note {
     padding: 12px 14px;
     font-size: 10px;
@@ -726,9 +569,6 @@ form {
   }
   .catalog-description {
     font-size: 11px;
-  }
-  .catalog-environments .env {
-    font-size: 9px;
   }
   .catalog-service-name {
     max-width: 100%;
@@ -912,11 +752,6 @@ button.text-link:hover {
   gap: 12px;
   overflow-wrap: anywhere;
 }
-.obs-credentials {
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  overflow-wrap: anywhere;
-}
 .obs-backup {
   padding: 20px;
   border-top: 1px solid var(--line);
@@ -952,8 +787,8 @@ button.text-link:hover {
   gap: 8px 14px;
   padding: 10px 14px;
   border-radius: 6px;
-  background: #edf0f3;
-  color: #555f6b;
+  background: #f0f0f0;
+  color: #5f5f61;
   font-size: 13px;
 }
 .widget-unavailable .text-link {
@@ -970,46 +805,6 @@ button.text-link:hover {
   gap: 8px;
   width: min(360px, calc(100vw - 32px));
   pointer-events: none;
-}
-.error-toast {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: start;
-  gap: 10px;
-  border: 1px solid #f1d6d4;
-  border-left: 3px solid var(--red);
-  border-radius: 8px;
-  background: #fff7f6;
-  padding: 12px;
-  color: #8d302c;
-  box-shadow: 0 6px 20px #24324622;
-  overflow-wrap: anywhere;
-  max-height: min(280px, 20vh);
-  overflow-y: auto;
-  pointer-events: auto;
-  font-size: 13px;
-  line-height: 1.45;
-}
-.error-toast p,
-.error-toast ul,
-.error-toast small {
-  display: block;
-  margin: 5px 0 0;
-}
-.error-toast ul {
-  padding-left: 16px;
-}
-.error-toast button {
-  display: grid;
-  place-items: center;
-  background: transparent;
-  border: 0;
-  border-radius: 4px;
-  padding: 3px;
-  cursor: pointer;
-}
-.error-toast button:hover {
-  background: #f6e0df;
 }
 input[aria-invalid='true'],
 select[aria-invalid='true'],

@@ -1,3 +1,10 @@
+import { confirmAction } from '../../shared/ui/Confirmations'
+import {
+  ControlButton,
+  ControlInput,
+  ControlSelect,
+  ControlTextarea,
+} from '../../shared/ui/controls'
 import { useState } from 'react'
 import { useResource } from '../../shared/api/model'
 import {
@@ -136,10 +143,10 @@ function Editor({ root, widget, onClose }: { root: string; widget?: Widget; onCl
       }}
     >
       <Field label="Название">
-        <input name="title" required maxLength={120} defaultValue={widget?.title} />
+        <ControlInput name="title" required maxLength={120} defaultValue={widget?.title} />
       </Field>
       <Field label="PromQL">
-        <textarea
+        <ControlTextarea
           name="query"
           required
           maxLength={4096}
@@ -149,7 +156,7 @@ function Editor({ root, widget, onClose }: { root: string; widget?: Widget; onCl
       </Field>
       <div className="form-row">
         <Field label="Период">
-          <select name="seconds" defaultValue={widget?.seconds ?? 3600}>
+          <ControlSelect name="seconds" defaultValue={widget?.seconds ?? 3600}>
             {Object.entries({
               900: '15 минут',
               3600: '1 час',
@@ -160,10 +167,10 @@ function Editor({ root, widget, onClose }: { root: string; widget?: Widget; onCl
                 {label}
               </option>
             ))}
-          </select>
+          </ControlSelect>
         </Field>
         <Field label="Шаг, секунд">
-          <input
+          <ControlInput
             name="step"
             type="number"
             required
@@ -175,27 +182,27 @@ function Editor({ root, widget, onClose }: { root: string; widget?: Widget; onCl
       </div>
       <div className="form-row">
         <Field label="Единица">
-          <select name="unit" defaultValue={widget?.unit ?? 'number'}>
+          <ControlSelect name="unit" defaultValue={widget?.unit ?? 'number'}>
             {Object.entries(units).map(([value, label]) => (
               <option key={value} value={value}>
                 {label}
               </option>
             ))}
-          </select>
+          </ControlSelect>
         </Field>
         <Field label="Отображение">
-          <select name="kind" defaultValue={widget?.kind ?? 'line'}>
+          <ControlSelect name="kind" defaultValue={widget?.kind ?? 'line'}>
             <option value="line">График</option>
             <option value="value">Значение</option>
-          </select>
+          </ControlSelect>
         </Field>
       </div>
       <ErrorNotice error={command.error} />
       <div className="row-actions">
         <Submit busy={command.busy} />
-        <button type="button" className="btn" onClick={onClose}>
+        <ControlButton type="button" className="btn" onClick={onClose}>
           Отмена
-        </button>
+        </ControlButton>
       </div>
     </form>
   )
@@ -209,9 +216,9 @@ export function MetricWidgets({ root, manage }: { root: string; manage: boolean 
       title="Метрики проекта"
       action={
         manage && (
-          <button className="btn" type="button" onClick={() => setEditor('new')}>
+          <ControlButton className="btn" type="button" onClick={() => setEditor('new')}>
             Добавить виджет
-          </button>
+          </ControlButton>
         )
       }
     >
@@ -235,22 +242,22 @@ export function MetricWidgets({ root, manage }: { root: string; manage: boolean 
             action={
               manage && (
                 <div className="row-actions">
-                  <button className="btn" type="button" onClick={() => setEditor(widget)}>
+                  <ControlButton className="btn" type="button" onClick={() => setEditor(widget)}>
                     Изменить
-                  </button>
-                  <button
+                  </ControlButton>
+                  <ControlButton
                     className="btn danger"
                     type="button"
                     disabled={remove.busy}
-                    onClick={() => {
-                      if (window.confirm('Удалить виджет «' + widget.title + '»?'))
+                    onClick={async () => {
+                      if (await confirmAction('Удалить виджет «' + widget.title + '»?'))
                         void remove.run(root + '/' + widget.id + '?revision=' + widget.revision, {
                           method: 'DELETE',
                         })
                     }}
                   >
                     Удалить
-                  </button>
+                  </ControlButton>
                 </div>
               )
             }

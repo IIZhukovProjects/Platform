@@ -8,11 +8,11 @@
 }
 
 .catalog-section-link > svg {
-  color: #58739c;
+  color: #78777d;
 }
 
 .catalog-section-link:hover {
-  background: var(--pale);
+  background: var(--accent-soft);
 }
 
 .catalog-section-link + .catalog-section-link,
@@ -42,5 +42,5 @@
 }
 
 .catalog-project-links > a:hover {
-  background: var(--pale);
+  background: var(--accent-soft);
 }

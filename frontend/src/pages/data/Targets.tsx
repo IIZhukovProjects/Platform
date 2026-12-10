@@ -1,3 +1,4 @@
+import { ControlButton, ControlInput, ControlSelect } from '../../shared/ui/controls'
 import { useState } from 'react'
 import { useUnit } from 'effector-react'
 import { EditorDialog } from '../../shared/ui/EditorDialog'
@@ -40,34 +41,36 @@ export function TargetChoices({
       {targets
         .filter((t) => t.status === 'active' && !exclude.includes(t.id))
         .map((t) => (
-          <label className="check-field" key={t.id}>
-            <input
-              type="checkbox"
-              checked={value.includes(t.id)}
-              disabled={!value.includes(t.id) && value.length >= 8}
-              onChange={(e) =>
-                onChange(e.target.checked ? [...value, t.id] : value.filter((id) => id !== t.id))
-              }
-            />
+          <ControlInput
+            type="checkbox"
+            checked={value.includes(t.id)}
+            disabled={!value.includes(t.id) && value.length >= 8}
+            onChange={(e) =>
+              onChange(e.target.checked ? [...value, t.id] : value.filter((id) => id !== t.id))
+            }
+            className="check-field"
+            key={t.id}
+          >
             <span>
               {t.name}
               <small className="secondary">
                 {t.kind === 'vps' ? 'VPS · ' + t.directory : 'S3 · ' + t.prefix}
               </small>
             </span>
-          </label>
+          </ControlInput>
         ))}
       {value
         .filter((id) => !targets.some((t) => t.id === id && t.status === 'active'))
         .map((id) => (
-          <label className="check-field" key={id}>
-            <input
-              type="checkbox"
-              checked
-              onChange={() => onChange(value.filter((v) => v !== id))}
-            />
+          <ControlInput
+            type="checkbox"
+            checked
+            onChange={() => onChange(value.filter((v) => v !== id))}
+            className="check-field"
+            key={id}
+          >
             <span>{id} · недоступно</span>
-          </label>
+          </ControlInput>
         ))}
       {!value.length && (
         <p className="form-hint">{optional ? optionalHint : 'Выберите хотя бы одно назначение.'}</p>
@@ -99,9 +102,9 @@ export function TargetForm({ onClose }: { onClose: () => void }) {
       title="Новое назначение"
       className="catalog-editor desktop-control"
       action={
-        <button className="btn" onClick={onClose}>
+        <ControlButton className="btn" onClick={onClose}>
           Закрыть
-        </button>
+        </ControlButton>
       }
     >
       <form
@@ -119,18 +122,18 @@ export function TargetForm({ onClose }: { onClose: () => void }) {
         }}
       >
         <Field label="Название">
-          <input autoFocus required name="name" maxLength={128} />
+          <ControlInput autoFocus required name="name" maxLength={128} />
         </Field>
         <Field label="Тип">
-          <select value={kind} onChange={(e) => setKind(e.target.value as 'vps' | 's3')}>
+          <ControlSelect value={kind} onChange={(e) => setKind(e.target.value as 'vps' | 's3')}>
             <option value="vps">Диск VPS</option>
             <option value="s3">S3 bucket</option>
-          </select>
+          </ControlSelect>
         </Field>
         {kind === 'vps' ? (
           <>
             <Field label="VPS">
-              <select name="vpsId" required defaultValue="">
+              <ControlSelect name="vpsId" required defaultValue="">
                 <option value="" disabled>
                   Выберите ready VPS
                 </option>
@@ -139,13 +142,13 @@ export function TargetForm({ onClose }: { onClose: () => void }) {
                     {v.name}
                   </option>
                 ))}
-              </select>
+              </ControlSelect>
             </Field>
             <Field
               label="Каталог"
               hint="Подкаталог в data-runtime/backups агента. Буквы, цифры, _ и -."
             >
-              <input
+              <ControlInput
                 name="directory"
                 defaultValue="platform-backups"
                 required
@@ -161,7 +164,7 @@ export function TargetForm({ onClose }: { onClose: () => void }) {
         ) : (
           <>
             <Field label="Bucket resource">
-              <select name="resourceId" required defaultValue="">
+              <ControlSelect name="resourceId" required defaultValue="">
                 <option value="" disabled>
                   Выберите существующий bucket
                 </option>
@@ -171,10 +174,10 @@ export function TargetForm({ onClose }: { onClose: () => void }) {
                     {r.name}
                   </option>
                 ))}
-              </select>
+              </ControlSelect>
             </Field>
             <Field label="Prefix">
-              <input
+              <ControlInput
                 name="prefix"
                 defaultValue="platform-backups"
                 required
@@ -222,12 +225,12 @@ export function TargetsPage() {
         actions={
           <>
             {can && (
-              <button
+              <ControlButton
                 className="btn primary desktop-control"
                 onClick={() => setCreating(!creating)}
               >
                 Создать назначение
-              </button>
+              </ControlButton>
             )}
           </>
         }
@@ -254,7 +257,7 @@ export function TargetsPage() {
                     : `${buckets.data?.find((r) => r.id === t.resourceId)?.name ?? t.resourceId} / ${t.prefix}`,
                   t.status === 'active' ? 'Активно' : 'В архиве',
                   can && t.status === 'active' && (
-                    <button
+                    <ControlButton
                       className="text-link desktop-control"
                       onClick={() => {
                         cmd.reset()
@@ -262,7 +265,7 @@ export function TargetsPage() {
                       }}
                     >
                       Архивировать
-                    </button>
+                    </ControlButton>
                   ),
                 ])}
               />
@@ -292,10 +295,9 @@ export function TargetsPage() {
                   {archive.name}: сначала отключите использующие его политики и удалите
                   verified-копии. Сервер проверит ограничения.
                 </p>
-                <label className="check-field">
-                  <input type="checkbox" required />
+                <ControlInput type="checkbox" required className="check-field">
                   Подтверждаю архивирование назначения
-                </label>
+                </ControlInput>
                 {cmd.error && (
                   <p className="text-red" role="alert">
                     {cmd.error.message}
@@ -303,9 +305,9 @@ export function TargetsPage() {
                 )}
                 <div className="row-actions">
                   <Submit busy={cmd.busy}>Архивировать</Submit>
-                  <button type="button" className="btn" onClick={() => setArchive(null)}>
+                  <ControlButton type="button" className="btn" onClick={() => setArchive(null)}>
                     Отмена
-                  </button>
+                  </ControlButton>
                 </div>
               </form>
             </EditorDialog>

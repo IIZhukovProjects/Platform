@@ -1,3 +1,4 @@
+import { ButtonAnchor, ControlInput, ControlSelect } from '../../shared/ui/controls'
 import { useUnit } from 'effector-react'
 import { $session, allows } from '../../entities/session/model'
 import { useResource } from '../../shared/api/model'
@@ -19,9 +20,14 @@ export function useZoneRead() {
 }
 export function GrafanaLink({ url }: { url?: string | null }) {
   return url ? (
-    <a className="btn" href={url + '/login/generic_oauth'} target="_blank" rel="noreferrer">
+    <ButtonAnchor
+      className="btn"
+      href={url + '/login/generic_oauth'}
+      target="_blank"
+      rel="noreferrer"
+    >
       Открыть Grafana
-    </a>
+    </ButtonAnchor>
   ) : null
 }
 export function useReadyHosts(enabled = true) {
@@ -49,7 +55,7 @@ export function PlacementFields({
     <fieldset className="obs-placement">
       <legend>{label}</legend>
       <Field label="VPS">
-        <select
+        <ControlSelect
           required
           value={value.vpsId}
           onChange={(e) => onChange({ ...value, vpsId: e.target.value })}
@@ -62,13 +68,13 @@ export function PlacementFields({
                 {v.name}
               </option>
             ))}
-        </select>
+        </ControlSelect>
       </Field>
       <Field
         label="Домен отказа"
         hint="Операторское имя площадки. Строчные латинские буквы, цифры и дефис."
       >
-        <input
+        <ControlInput
           required
           maxLength={63}
           pattern="[a-z0-9][a-z0-9\-]{0,62}"

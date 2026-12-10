@@ -1,3 +1,4 @@
+import { ControlButton, ControlInput, ControlSelect } from '../../shared/ui/controls'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useUnit } from 'effector-react'
@@ -63,7 +64,7 @@ export function OperationsList({
         <Panel>
           <div className="section-filters">
             <Field label="Статус">
-              <select
+              <ControlSelect
                 aria-label="Статус операций"
                 value={status}
                 onChange={(e) => {
@@ -77,11 +78,11 @@ export function OperationsList({
                     {label}
                   </option>
                 ))}
-              </select>
+              </ControlSelect>
             </Field>
             {servers.length > 0 && (
               <Field label="Сервер">
-                <select
+                <ControlSelect
                   aria-label="Сервер операций"
                   value={serverId}
                   onChange={(e) => {
@@ -95,7 +96,7 @@ export function OperationsList({
                       {server.name}
                     </option>
                   ))}
-                </select>
+                </ControlSelect>
               </Field>
             )}
           </div>
@@ -149,7 +150,7 @@ export function OperationsList({
                   : `Страница ${previous.length + 1}`}
               </span>
               <div className="row-actions">
-                <button
+                <ControlButton
                   className="btn"
                   disabled={query.loading || !previous.length}
                   onClick={() => {
@@ -158,8 +159,8 @@ export function OperationsList({
                   }}
                 >
                   Назад
-                </button>
-                <button
+                </ControlButton>
+                <ControlButton
                   className="btn"
                   disabled={query.loading || !query.data?.page?.nextCursor}
                   onClick={() => {
@@ -170,7 +171,7 @@ export function OperationsList({
                   }}
                 >
                   Далее
-                </button>
+                </ControlButton>
               </div>
             </div>
           )}
@@ -207,7 +208,7 @@ function CommandForm({ vpsId }: { vpsId: string }) {
           }}
         >
           <Field label="argv" hint="Аргументы передаются без shell-интерпретации.">
-            <input
+            <ControlInput
               name="argv"
               required
               onInput={(e) => validateJson(e, 'arguments')}
@@ -215,10 +216,17 @@ function CommandForm({ vpsId }: { vpsId: string }) {
             />
           </Field>
           <Field label="Рабочая директория">
-            <input name="cwd" placeholder="/opt" />
+            <ControlInput name="cwd" placeholder="/opt" />
           </Field>
           <Field label="Таймаут (секунды)">
-            <input name="timeout" type="number" min={1} max={3600} defaultValue={60} required />
+            <ControlInput
+              name="timeout"
+              type="number"
+              min={1}
+              max={3600}
+              defaultValue={60}
+              required
+            />
           </Field>
           <CommandFeedback command={cmd} />
           <Submit busy={cmd.busy}>Выполнить</Submit>

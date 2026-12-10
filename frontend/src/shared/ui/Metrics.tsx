@@ -1,3 +1,4 @@
+import { ControlSelect } from './controls'
 import { useState } from 'react'
 import { useResource } from '../api/model'
 import { values, type Envelope, type MetricSeries } from '../api/types'
@@ -82,7 +83,7 @@ export function ResourceMetrics({ path }: { path: string }) {
       <Panel
         title="Метрики"
         action={
-          <select
+          <ControlSelect
             aria-label="Период метрик"
             value={period}
             onChange={(event) => setPeriod(event.target.value)}
@@ -90,7 +91,7 @@ export function ResourceMetrics({ path }: { path: string }) {
             <option value="3600">Последний час</option>
             <option value="21600">6 часов</option>
             <option value="86400">24 часа</option>
-          </select>
+          </ControlSelect>
         }
       >
         <ErrorNotice error={query.error} retry={query.reload} stale={!!query.data} />

@@ -1,3 +1,5 @@
+import { confirmAction } from '../../shared/ui/Confirmations'
+import { ButtonLabel, ControlButton, ControlInput, ControlTextarea } from '../../shared/ui/controls'
 import { useEffect, useState } from 'react'
 import { FileUp } from 'lucide-react'
 import { isMap, parseDocument, stringify } from 'yaml'
@@ -102,9 +104,9 @@ export function YamlEditor({
       >
         <div className="proxy-editor-toolbar">
           <span>Версия {baseline.revision}</span>
-          <label className="btn proxy-import-button">
+          <ButtonLabel className="btn proxy-import-button">
             <FileUp size={15} aria-hidden="true" /> Загрузить YAML / JSON
-            <input
+            <ControlInput
               type="file"
               accept=".yaml,.yml,.json"
               aria-label="Загрузить YAML / JSON"
@@ -118,7 +120,7 @@ export function YamlEditor({
                   setError('Размер файла превышает 512 КиБ.')
                   return
                 }
-                if (dirty && !window.confirm('Заменить черновик содержимым файла?')) return
+                if (dirty && !(await confirmAction('Заменить черновик содержимым файла?'))) return
                 setReadingFile(true)
                 try {
                   change(await file.text())
@@ -129,7 +131,7 @@ export function YamlEditor({
                 }
               }}
             />
-          </label>
+          </ButtonLabel>
         </div>
         {stale && (
           <div className="proxy-revision-conflict" role="status">
@@ -141,17 +143,17 @@ export function YamlEditor({
             <span>Черновик сохранён. Сверьте изменения перед отправкой.</span>
             <div className="row-actions">
               {currentAvailable ? (
-                <button
+                <ControlButton
                   type="button"
                   className="btn"
                   onClick={() => setComparing((value) => !value)}
                 >
                   {comparing ? 'Закрыть актуальный YAML' : 'Сверить с актуальным YAML'}
-                </button>
+                </ControlButton>
               ) : (
-                <button type="button" className="btn" onClick={() => void reload()}>
+                <ControlButton type="button" className="btn" onClick={() => void reload()}>
                   Загрузить актуальную версию
-                </button>
+                </ControlButton>
               )}
             </div>
           </div>
@@ -159,7 +161,7 @@ export function YamlEditor({
         <div className={comparing && currentAvailable ? 'proxy-yaml-compare' : undefined}>
           <label className="proxy-yaml-field">
             {comparing && currentAvailable && <strong>Черновик</strong>}
-            <textarea
+            <ControlTextarea
               aria-label="YAML конфигурации"
               aria-invalid={Boolean(errorMessage)}
               aria-describedby={errorMessage ? 'proxy-yaml-error' : undefined}
@@ -175,7 +177,7 @@ export function YamlEditor({
           {comparing && currentAvailable && (
             <label className="proxy-yaml-field">
               <strong>Актуальная версия {pool.revision}</strong>
-              <textarea
+              <ControlTextarea
                 aria-label="Актуальный YAML"
                 readOnly
                 spellCheck={false}
@@ -186,7 +188,7 @@ export function YamlEditor({
         </div>
         {comparing && currentAvailable && (
           <div className="row-actions">
-            <button
+            <ControlButton
               type="button"
               className="btn"
               onClick={() => {
@@ -196,12 +198,13 @@ export function YamlEditor({
               }}
             >
               Сверил, оставить черновик
-            </button>
-            <button
+            </ControlButton>
+            <ControlButton
               type="button"
               className="btn"
-              onClick={() => {
-                if (dirty && !window.confirm('Заменить черновик актуальной конфигурацией?')) return
+              onClick={async () => {
+                if (dirty && !(await confirmAction('Заменить черновик актуальной конфигурацией?')))
+                  return
                 const text = configYaml(pool.spec)
                 setBaseline({ revision: pool.revision, text })
                 setContent(text)
@@ -211,7 +214,7 @@ export function YamlEditor({
               }}
             >
               Загрузить актуальный YAML в редактор
-            </button>
+            </ControlButton>
           </div>
         )}
         {errorMessage && (
@@ -232,16 +235,16 @@ export function YamlEditor({
           <Submit busy={busy} disabled={!dirty || stale}>
             Сохранить и применить
           </Submit>
-          <button
+          <ControlButton
             type="button"
             className="btn"
             disabled={busy}
-            onClick={() => {
-              if (!dirty || window.confirm('Закрыть редактор без сохранения?')) onClose()
+            onClick={async () => {
+              if (!dirty || (await confirmAction('Закрыть редактор без сохранения?'))) onClose()
             }}
           >
             Отмена
-          </button>
+          </ControlButton>
         </div>
       </form>
     </Panel>

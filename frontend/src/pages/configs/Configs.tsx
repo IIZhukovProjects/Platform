@@ -1,3 +1,11 @@
+import { confirmAction } from '../../shared/ui/Confirmations'
+import {
+  ButtonLink,
+  ControlButton,
+  ControlInput,
+  ControlSelect,
+  ControlTextarea,
+} from '../../shared/ui/controls'
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ChevronRight, History, SlidersHorizontal } from 'lucide-react'
@@ -83,7 +91,7 @@ export function ConfigListPage() {
         <Panel>
           <div className="section-filters config-filters">
             <Field label="Поиск">
-              <input
+              <ControlInput
                 type="search"
                 aria-label="Поиск конфигураций"
                 placeholder="Сервис или приложение"
@@ -92,7 +100,7 @@ export function ConfigListPage() {
               />
             </Field>
             <Field label="Окружение">
-              <select
+              <ControlSelect
                 aria-label="Окружение"
                 value={environment}
                 onChange={(event) => setEnvironment(event.target.value)}
@@ -101,7 +109,7 @@ export function ConfigListPage() {
                 {environments.map((name) => (
                   <option key={name}>{name}</option>
                 ))}
-              </select>
+              </ControlSelect>
             </Field>
           </div>
           <ErrorNotice error={configs.error} retry={configs.reload} />
@@ -227,7 +235,7 @@ function ConfigEditor({
       <div>
         <Panel title="JSON">
           <div className="form">
-            <textarea
+            <ControlTextarea
               className="config-json-input"
               aria-label="Конфигурация JSON"
               aria-invalid={errors.length > 0}
@@ -256,34 +264,34 @@ function ConfigEditor({
                 <span className="text-red" role="alert">
                   Ревизия конфигурации изменилась.
                 </span>
-                <button type="button" className="btn" onClick={reload}>
+                <ControlButton type="button" className="btn" onClick={reload}>
                   Загрузить текущую ревизию
-                </button>
+                </ControlButton>
               </div>
             )}
             <div className="row-actions">
               <Submit busy={command.busy} disabled={conflict}>
                 Предпросмотр
               </Submit>
-              <button
+              <ControlButton
                 type="button"
                 className="btn"
                 disabled={command.busy}
                 onClick={() => prepare('format')}
               >
                 Форматировать
-              </button>
-              <button
+              </ControlButton>
+              <ControlButton
                 type="button"
                 className="btn"
                 disabled={command.busy}
                 onClick={() => prepare('defaults')}
               >
                 Заполнить по умолчанию
-              </button>
-              <Link className="btn" to={path}>
+              </ControlButton>
+              <ButtonLink className="btn" to={path}>
                 Отмена
-              </Link>
+              </ButtonLink>
             </div>
           </div>
         </Panel>
@@ -299,7 +307,7 @@ function ConfigEditor({
               {unchanged ? (
                 <p className="secondary">Изменений нет.</p>
               ) : (
-                <button
+                <ControlButton
                   type="button"
                   className="btn primary"
                   disabled={command.busy || conflict}
@@ -314,7 +322,7 @@ function ConfigEditor({
                   }}
                 >
                   Опубликовать
-                </button>
+                </ControlButton>
               )}
             </div>
           </Panel>
@@ -372,12 +380,12 @@ function ConfigHistory({
               <pre className="config-values">{JSON.stringify(row.values, null, 2)}</pre>
             </details>,
             canPublish && row.revision !== detail.published?.revision && (
-              <button
+              <ControlButton
                 type="button"
                 className="btn"
                 disabled={rollback.busy}
-                onClick={() => {
-                  if (window.confirm(`Восстановить значения из ревизии ${row.revision}?`)) {
+                onClick={async () => {
+                  if (await confirmAction(`Восстановить значения из ревизии ${row.revision}?`)) {
                     void rollback.run(path + '/rollback', {
                       method: 'POST',
                       body: {
@@ -389,7 +397,7 @@ function ConfigHistory({
                 }}
               >
                 Восстановить
-              </button>
+              </ControlButton>
             ),
           ])}
         />
@@ -425,9 +433,9 @@ export function ConfigPage() {
         actions={
           !view &&
           canPublish && (
-            <Link className="btn primary" to={path + '/edit'}>
+            <ButtonLink className="btn primary" to={path + '/edit'}>
               Редактировать
-            </Link>
+            </ButtonLink>
           )
         }
       />

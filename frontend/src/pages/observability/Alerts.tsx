@@ -1,3 +1,9 @@
+import {
+  ControlButton,
+  ControlInput,
+  ControlSelect,
+  ControlTextarea,
+} from '../../shared/ui/controls'
 import type { AlertRule } from '../../entities/observability/types'
 import { useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
@@ -56,9 +62,9 @@ export function ProjectAlerts({
       title="Алерты по метрикам"
       action={
         manage && (
-          <button className="btn primary" type="button" onClick={() => setEditing('new')}>
+          <ControlButton className="btn primary" type="button" onClick={() => setEditing('new')}>
             Добавить правило
-          </button>
+          </ControlButton>
         )
       }
     >
@@ -79,7 +85,7 @@ export function ProjectAlerts({
                   </Link>
                 </p>
               )}
-              <button
+              <ControlButton
                 className="btn"
                 type="button"
                 disabled={
@@ -93,7 +99,7 @@ export function ProjectAlerts({
                 }
               >
                 {subscription.data.subscribed ? 'Отписаться' : 'Подписаться'}
-              </button>
+              </ControlButton>
             </>
           )}
           <CommandFeedback command={subscribe} />
@@ -126,10 +132,10 @@ export function ProjectAlerts({
             rule.value ?? '—',
             manage && (
               <div className="row-actions">
-                <button className="btn" type="button" onClick={() => setEditing(rule)}>
+                <ControlButton className="btn" type="button" onClick={() => setEditing(rule)}>
                   Изменить
-                </button>
-                <button
+                </ControlButton>
+                <ControlButton
                   className="btn"
                   type="button"
                   onClick={() => {
@@ -138,7 +144,7 @@ export function ProjectAlerts({
                   }}
                 >
                   Удалить
-                </button>
+                </ControlButton>
               </div>
             ),
           ])}
@@ -150,7 +156,7 @@ export function ProjectAlerts({
         <div className="form">
           <p>Удалить правило «{removing.name}»?</p>
           <div className="row-actions">
-            <button
+            <ControlButton
               className="btn danger"
               type="button"
               disabled={remove.busy}
@@ -165,10 +171,10 @@ export function ProjectAlerts({
               }}
             >
               Удалить правило
-            </button>
-            <button className="btn" type="button" onClick={() => setRemoving(null)}>
+            </ControlButton>
+            <ControlButton className="btn" type="button" onClick={() => setRemoving(null)}>
               Отмена
-            </button>
+            </ControlButton>
           </div>
           <CommandFeedback command={remove} />
         </div>
@@ -221,10 +227,10 @@ function RuleForm({
       }}
     >
       <Field label="Название">
-        <input name="name" required maxLength={120} defaultValue={rule?.name} />
+        <ControlInput name="name" required maxLength={120} defaultValue={rule?.name} />
       </Field>
       <Field label="PromQL" hint="Порог проверяется по любому числовому ряду результата.">
-        <textarea
+        <ControlTextarea
           name="query"
           required
           maxLength={4096}
@@ -236,16 +242,16 @@ function RuleForm({
       </Field>
       <div className="obs-columns">
         <Field label="Сравнение">
-          <select name="comparison" defaultValue={rule?.comparison ?? 'gt'}>
+          <ControlSelect name="comparison" defaultValue={rule?.comparison ?? 'gt'}>
             {Object.entries(symbols).map(([key, label]) => (
               <option key={key} value={key}>
                 {label}
               </option>
             ))}
-          </select>
+          </ControlSelect>
         </Field>
         <Field label="Порог">
-          <input
+          <ControlInput
             name="threshold"
             type="number"
             step="any"
@@ -254,7 +260,7 @@ function RuleForm({
           />
         </Field>
         <Field label="Длительность условия, с">
-          <input
+          <ControlInput
             name="forSeconds"
             type="number"
             min={0}
@@ -264,7 +270,7 @@ function RuleForm({
           />
         </Field>
         <Field label="Интервал проверки, с">
-          <input
+          <ControlInput
             name="intervalSeconds"
             type="number"
             min={30}
@@ -274,16 +280,20 @@ function RuleForm({
           />
         </Field>
       </div>
-      <label className="check-field">
-        <input name="enabled" type="checkbox" defaultChecked={rule?.enabled ?? true} />
+      <ControlInput
+        name="enabled"
+        type="checkbox"
+        defaultChecked={rule?.enabled ?? true}
+        className="check-field"
+      >
         Правило включено
-      </label>
+      </ControlInput>
       <ErrorNotice error={save.error} />
       <div className="row-actions">
         <Submit busy={save.busy}>Сохранить правило</Submit>
-        <button className="btn" type="button" onClick={onClose}>
+        <ControlButton className="btn" type="button" onClick={onClose}>
           Отмена
-        </button>
+        </ControlButton>
       </div>
     </form>
   )
@@ -348,7 +358,7 @@ export function AlertTelegramChannel() {
             </p>
           )}
           {channel.configured && (
-            <button
+            <ControlButton
               className="btn"
               type="button"
               aria-busy={toggle.busy || channel.pending}
@@ -362,7 +372,7 @@ export function AlertTelegramChannel() {
               }}
             >
               {nextEnabled ? 'Включить уведомления' : 'Приостановить уведомления'}
-            </button>
+            </ControlButton>
           )}
           <ErrorNotice error={toggle.error} retry={config.reload} widget={false} />
         </div>
@@ -395,7 +405,7 @@ export function AlertTelegramChannel() {
             label="Токен бота от BotFather"
             hint="Используйте бота, выделенного для уведомлений платформы."
           >
-            <input
+            <ControlInput
               name="token"
               type="password"
               required
@@ -408,7 +418,7 @@ export function AlertTelegramChannel() {
             label="Прокси Telegram"
             hint="Укажите HTTP CONNECT-прокси, если VPS не может обратиться к api.telegram.org."
           >
-            <input
+            <ControlInput
               name="proxyUrl"
               type="password"
               maxLength={1024}
@@ -441,7 +451,7 @@ export function AlertTelegramProfile() {
           (chat.data.connected ? (
             <>
               <p>Подключён @{chat.data.botUsername}. Подписки настраиваются в проектах.</p>
-              <button
+              <ControlButton
                 className="btn"
                 type="button"
                 disabled={unlink.busy}
@@ -451,7 +461,7 @@ export function AlertTelegramProfile() {
                 }}
               >
                 Отключить уведомления
-              </button>
+              </ControlButton>
               <CommandFeedback command={unlink} />
             </>
           ) : chat.data.available ? (
@@ -462,7 +472,7 @@ export function AlertTelegramProfile() {
                   Открыть бота @{chat.data.botUsername}
                 </a>
               )}
-              <button
+              <ControlButton
                 className="btn"
                 type="button"
                 disabled={loading}
@@ -482,7 +492,7 @@ export function AlertTelegramProfile() {
                 }}
               >
                 {link ? 'Обновить ссылку' : 'Подключить Telegram'}
-              </button>
+              </ControlButton>
             </>
           ) : (
             <p>Администратор ещё не подключил бота для алертов.</p>

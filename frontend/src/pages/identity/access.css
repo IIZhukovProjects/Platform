@@ -22,14 +22,14 @@
 
 .access-navigation a > svg,
 .access-user-link > svg {
-  color: #58739c;
+  color: #78777d;
 }
 
 .access-navigation a:hover,
 .access-navigation a[aria-current='page'],
 .access-user-link:hover {
-  background: var(--pale);
-  color: var(--blue);
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .access-navigation a[aria-current='page'] {

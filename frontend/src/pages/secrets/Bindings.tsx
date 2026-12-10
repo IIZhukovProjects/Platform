@@ -1,3 +1,4 @@
+import { ControlButton, ControlInput, ControlSelect } from '../../shared/ui/controls'
 import { useUnit } from 'effector-react'
 import { $session, allows } from '../../entities/session/model'
 import type { Binding } from '../../entities/secret/types'
@@ -35,7 +36,7 @@ export function BindingRule({
       <legend>Правило {index + 1}</legend>
       <div className="secret-rule-grid">
         <Field label="Проект">
-          <select
+          <ControlSelect
             required
             value={value.projectId}
             onChange={(e) => onChange({ projectId: e.target.value })}
@@ -49,10 +50,10 @@ export function BindingRule({
             {value.projectId && !available.some((p) => p.id === value.projectId) && (
               <option value={value.projectId}>{value.projectId} · недоступен</option>
             )}
-          </select>
+          </ControlSelect>
         </Field>
         <Field label="Приложение">
-          <select
+          <ControlSelect
             disabled={!value.projectId || apps.loading || !!apps.error}
             value={value.applicationId ?? ''}
             onChange={(e) =>
@@ -70,10 +71,10 @@ export function BindingRule({
               !apps.data.some((a) => a.id === value.applicationId) && (
                 <option value={value.applicationId}>{value.applicationId} · удалено</option>
               )}
-          </select>
+          </ControlSelect>
         </Field>
         <Field label="Окружение">
-          <select
+          <ControlSelect
             disabled={!value.applicationId || envs.loading || !!envs.error}
             value={value.environmentId ?? ''}
             onChange={(e) =>
@@ -95,10 +96,10 @@ export function BindingRule({
               !envs.data.some((a) => a.id === value.environmentId) && (
                 <option value={value.environmentId}>{value.environmentId} · удалено</option>
               )}
-          </select>
+          </ControlSelect>
         </Field>
         <Field label="Сервис">
-          <select
+          <ControlSelect
             disabled={!value.applicationId || services.loading || !!services.error}
             value={value.serviceId ?? ''}
             onChange={(e) =>
@@ -121,24 +122,24 @@ export function BindingRule({
               !services.data.some((a) => a.id === value.serviceId) && (
                 <option value={value.serviceId}>{value.serviceId} · удалён</option>
               )}
-          </select>
+          </ControlSelect>
         </Field>
       </div>
       {canReadAtRuntime && (
-        <label className="secret-runtime-access">
-          <input
-            type="checkbox"
-            checked={value.runtime ?? false}
-            onChange={(e) => onChange({ ...value, runtime: e.target.checked })}
-          />
+        <ControlInput
+          type="checkbox"
+          checked={value.runtime ?? false}
+          onChange={(e) => onChange({ ...value, runtime: e.target.checked })}
+          className="secret-runtime-access"
+        >
           Сервис может читать секрет во время работы
-        </label>
+        </ControlInput>
       )}
       <ErrorNotice error={projects.error || apps.error || envs.error || services.error} />
       {projects.loading && <Busy />}
-      <button className="text-link text-red" type="button" onClick={onRemove}>
+      <ControlButton className="text-link text-red" type="button" onClick={onRemove}>
         Удалить правило {index + 1}
-      </button>
+      </ControlButton>
     </fieldset>
   )
 }
@@ -164,14 +165,14 @@ export function BindingsEditor({
           onRemove={() => onChange(value.filter((_, j) => i !== j))}
         />
       ))}
-      <button
+      <ControlButton
         type="button"
         className="btn"
         disabled={value.length >= 100}
         onClick={() => onChange([...value, { projectId: '' }])}
       >
         Добавить правило
-      </button>
+      </ControlButton>
     </div>
   )
 }

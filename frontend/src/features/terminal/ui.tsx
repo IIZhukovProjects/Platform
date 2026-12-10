@@ -1,3 +1,4 @@
+import { ControlButton } from '../../shared/ui/controls'
 import { useEffect, useRef, useState } from 'react'
 import { useUnit } from 'effector-react'
 import { Terminal } from '@xterm/xterm'
@@ -58,7 +59,7 @@ export function TerminalPanel({ host }: { host: Vps }) {
       <div className="desktop-control">
         <Panel title="Терминал" action={<Status value={status} />}>
           <div className="terminal-toolbar">
-            <button
+            <ControlButton
               className="btn primary"
               disabled={
                 busy || status === 'connected' || !host.allowedActions.includes('terminal.create')
@@ -77,14 +78,14 @@ export function TerminalPanel({ host }: { host: Vps }) {
               }}
             >
               Подключить
-            </button>
-            <button
+            </ControlButton>
+            <ControlButton
               className="btn"
               disabled={status === 'idle' || status === 'closed'}
               onClick={() => void disconnectFx().catch(setCleanupError)}
             >
               Отключить
-            </button>
+            </ControlButton>
             <span className="subtitle">Содержимое терминала не записывается платформой.</span>
           </div>
           <ErrorNotice error={error ?? cleanupError} />

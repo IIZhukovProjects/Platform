@@ -1,3 +1,5 @@
+import { confirmAction } from '../../shared/ui/Confirmations'
+import { ButtonLink, ControlButton } from '../../shared/ui/controls'
 import { useEffect, useRef, useState } from 'react'
 import {
   Activity,
@@ -43,9 +45,9 @@ export function ProxyPoolsPage() {
       <div className="proxy-page-header">
         <h1>Публичный прокси</h1>
         {canRead && canManage && (
-          <button className="btn primary" onClick={() => setCreating(true)}>
+          <ControlButton className="btn primary" onClick={() => setCreating(true)}>
             <Plus size={16} /> Создать пул
-          </button>
+          </ControlButton>
         )}
       </div>
       {!canRead ? (
@@ -175,9 +177,9 @@ function ProxyPoolDetail({ poolId, section }: { poolId: string; section?: string
   const remove = async () => {
     closeMenu()
     if (
-      !window.confirm(
+      !(await confirmAction(
         'Остановить публичные прокси и удалить пул? Убедитесь, что DNS уже переключён.',
-      )
+      ))
     )
       return
     if (await cmd.run(path, { method: 'DELETE', body: { revision: current.revision } })) {
@@ -209,9 +211,9 @@ function ProxyPoolDetail({ poolId, section }: { poolId: string; section?: string
         {!section && (
           <div className="row-actions">
             {canManage && !deleting && (
-              <Link className="btn primary" to={root + '/edit'}>
+              <ButtonLink className="btn primary" to={root + '/edit'}>
                 <Pencil size={15} /> Редактировать
-              </Link>
+              </ButtonLink>
             )}
             <details className="proxy-menu" ref={menu}>
               <summary className="btn" aria-label="Действия пула">
@@ -221,7 +223,7 @@ function ProxyPoolDetail({ poolId, section }: { poolId: string; section?: string
                 <Link to={root + '/metrics'}>
                   <Activity size={15} /> Метрики
                 </Link>
-                <button
+                <ControlButton
                   type="button"
                   onClick={() => {
                     closeMenu()
@@ -229,8 +231,8 @@ function ProxyPoolDetail({ poolId, section }: { poolId: string; section?: string
                   }}
                 >
                   <Download size={15} /> Скачать YAML
-                </button>
-                <button
+                </ControlButton>
+                <ControlButton
                   type="button"
                   onClick={() => {
                     closeMenu()
@@ -238,20 +240,20 @@ function ProxyPoolDetail({ poolId, section }: { poolId: string; section?: string
                   }}
                 >
                   <Download size={15} /> Скачать JSON
-                </button>
+                </ControlButton>
                 {canManage && !deleting && (
                   <>
-                    <button type="button" disabled={cmd.busy} onClick={() => void retry()}>
+                    <ControlButton type="button" disabled={cmd.busy} onClick={() => void retry()}>
                       <RefreshCw size={15} /> Повторить применение
-                    </button>
-                    <button
+                    </ControlButton>
+                    <ControlButton
                       className="proxy-inline-error"
                       type="button"
                       disabled={cmd.busy}
                       onClick={() => void remove()}
                     >
                       <Trash2 size={15} /> Удалить пул
-                    </button>
+                    </ControlButton>
                   </>
                 )}
               </div>

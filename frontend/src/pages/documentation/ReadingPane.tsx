@@ -1,3 +1,5 @@
+import { ModalSurface, type ModalHandle } from '../../shared/ui/ModalSurface'
+import { ControlButton, ControlInput } from '../../shared/ui/controls'
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { ArrowLeft, ArrowRight, ChevronRight, FileText, ListTree, Search, X } from 'lucide-react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
@@ -46,7 +48,7 @@ function PageTree({
             <li key={page.id}>
               <div className="docs-tree-row">
                 {hasChildren && page.path && (
-                  <button
+                  <ControlButton
                     type="button"
                     className="docs-tree-caret"
                     aria-label={page.name}
@@ -54,7 +56,7 @@ function PageTree({
                     onClick={toggle}
                   >
                     <ChevronRight size={15} />
-                  </button>
+                  </ControlButton>
                 )}
                 {page.path ? (
                   <Link
@@ -66,7 +68,7 @@ function PageTree({
                     {page.name}
                   </Link>
                 ) : (
-                  <button
+                  <ControlButton
                     type="button"
                     className="docs-tree-group"
                     aria-expanded={open}
@@ -74,7 +76,7 @@ function PageTree({
                   >
                     <ChevronRight size={15} />
                     {page.name}
-                  </button>
+                  </ControlButton>
                 )}
               </div>
               {hasChildren && open && branching(page.children, filter && !matches(page))}
@@ -106,7 +108,7 @@ function Contents({
     <>
       <label className="documentation-search">
         <Search aria-hidden="true" />
-        <input
+        <ControlInput
           aria-label="Поиск по оглавлению"
           placeholder="Найти страницу"
           value={query}
@@ -136,7 +138,7 @@ export function MobileContents({
   navigation: DocumentationPage[]
   selected?: string
 }) {
-  const mobile = useRef<HTMLDialogElement>(null)
+  const mobile = useRef<ModalHandle>(null)
   useEffect(() => {
     const layout = window.matchMedia('(min-width: 761px)')
     const closeOnDesktop = (event: MediaQueryListEvent) => {
@@ -149,7 +151,7 @@ export function MobileContents({
   const [mobileOpen, setMobileOpen] = useState(false)
   return (
     <>
-      <button
+      <ControlButton
         className="btn docs-mobile-contents"
         type="button"
         onClick={() => {
@@ -158,8 +160,9 @@ export function MobileContents({
         }}
       >
         <ListTree size={16} aria-hidden="true" /> Оглавление
-      </button>
-      <dialog
+      </ControlButton>
+      <ModalSurface
+        size="s"
         ref={mobile}
         className="docs-mobile-dialog"
         aria-labelledby="docs-contents-title"
@@ -167,14 +170,14 @@ export function MobileContents({
       >
         <div className="docs-mobile-dialog-header">
           <h2 id="docs-contents-title">Оглавление</h2>
-          <button
+          <ControlButton
             type="button"
             className="btn"
             aria-label="Закрыть оглавление"
             onClick={() => mobile.current?.close()}
           >
             <X size={17} />
-          </button>
+          </ControlButton>
         </div>
         {mobileOpen && (
           <Contents
@@ -184,7 +187,7 @@ export function MobileContents({
             close={() => mobile.current?.close()}
           />
         )}
-      </dialog>
+      </ModalSurface>
     </>
   )
 }

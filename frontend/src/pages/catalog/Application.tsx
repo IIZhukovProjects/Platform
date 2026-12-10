@@ -1,26 +1,19 @@
+import { Label } from '@gravity-ui/uikit'
+import { confirmAction } from '../../shared/ui/Confirmations'
+import { ApplicationOverview } from './ApplicationOverview'
+import { ControlButton } from '../../shared/ui/controls'
 import { DeliveryWorkspace } from '../../widgets/delivery/Workspace'
 import { ObservabilityIdentities } from '../observability/Identities'
 import { useState } from 'react'
 import { useUnit } from 'effector-react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import {
-  Plus,
-  FileCode2,
-  Pencil,
-  Trash2,
-  ChevronRight,
-  GitBranch,
-  Rocket,
-  Settings2,
-  Activity,
-} from 'lucide-react'
+import { Plus, FileCode2, Pencil, Trash2, ChevronRight, Rocket } from 'lucide-react'
 import { $session, allows } from '../../entities/session/model'
 import {
   catalogPath,
   type Application,
   type Environment,
   type Project,
-  type Repository,
   type Service,
 } from '../../entities/catalog/types'
 import { useResource } from '../../shared/api/model'
@@ -79,9 +72,10 @@ function ApplicationContent({
     environments = useResource<Environment[]>(root + '/environments')
   const [editing, setEditing] = useState<Application | null>(null)
   const canUpdate = allows(session, 'project.update', [app.projectId])
-  const overview = !tab || tab === 'services'
+  const overview = !tab
   const section = (
     {
+      services: 'Сервисы',
       repository: 'Репозиторий',
       environments: 'Окружения',
       delivery: 'Деплой',
@@ -94,6 +88,7 @@ function ApplicationContent({
     { label: project.data?.name ?? 'Проект', to: catalogPath('projects', app.projectId) },
     ...(!overview ? [{ label: app.name, to: root }] : []),
   ]
+  if (!tab) return <ApplicationOverview app={app} />
   return (
     <>
       <PageBreadcrumb items={breadcrumbs} />
@@ -103,32 +98,8 @@ function ApplicationContent({
       />
       <ErrorNotice error={project.error} retry={project.reload} />
       <ErrorNotice error={environments.error} retry={environments.reload} />
-      {overview ? (
-        <div className="section-columns">
-          <div>
-            <Services application={app} />
-          </div>
-          <div>
-            <ApplicationRepository application={app} />
-            <ApplicationEnvironments
-              application={app}
-              environments={environments.data}
-              loading={environments.loading}
-            />
-            <Panel>
-              <Link className="catalog-section-link" to={root + '/settings'}>
-                <Settings2 size={16} aria-hidden="true" /> Настройки приложения{' '}
-                <ChevronRight size={14} aria-hidden="true" />
-              </Link>
-              {allows(session, 'application.deploy', [app.projectId]) && (
-                <Link className="catalog-section-link" to={root + '/observability'}>
-                  <Activity size={16} aria-hidden="true" /> Сервисные аккаунты наблюдаемости{' '}
-                  <ChevronRight size={14} aria-hidden="true" />
-                </Link>
-              )}
-            </Panel>
-          </div>
-        </div>
+      {tab === 'services' ? (
+        <Services application={app} />
       ) : tab === 'repository' ? (
         <RepositoryPanel application={app} />
       ) : tab === 'environments' ? (
@@ -147,13 +118,13 @@ function ApplicationContent({
             title="Параметры приложения"
             action={
               canUpdate && (
-                <button
+                <ControlButton
                   className="btn desktop-control"
                   disabled={!environments.data || !!environments.error}
                   onClick={() => setEditing(app)}
                 >
                   Изменить
-                </button>
+                </ControlButton>
               )
             }
           >
@@ -193,18 +164,20 @@ function ApplicationContent({
                   Будут удалены записи каталога и задачи синхронизации. GitHub-репозиторий
                   останется.
                 </p>
-                <button
+                <ControlButton
                   className="btn danger"
                   disabled={cmd.busy}
                   onClick={async () => {
-                    if (!window.confirm('Удалить приложение «' + app.name + '» из каталога?'))
+                    if (
+                      !(await confirmAction('Удалить приложение «' + app.name + '» из каталога?'))
+                    )
                       return
                     if (await cmd.run(root, { method: 'DELETE', revision: app.revision }))
                       navigate(catalogPath('projects', app.projectId))
                   }}
                 >
                   Удалить приложение
-                </button>
+                </ControlButton>
                 <CommandFeedback command={cmd} />
               </div>
             </Panel>
@@ -216,33 +189,6 @@ function ApplicationContent({
     </>
   )
 }
-function ApplicationRepository({ application }: { application: Application }) {
-  const repo = useResource<Repository>(catalogPath('repositories', application.repositoryId), 10000)
-  const path = catalogPath('applications', application.id) + '/repository'
-  return (
-    <Panel>
-      <Link className="catalog-section-link" to={path}>
-        <GitBranch size={16} aria-hidden="true" /> Репозиторий{' '}
-        <ChevronRight size={14} aria-hidden="true" />
-      </Link>
-      <ErrorNotice error={repo.error} retry={repo.reload} />
-      {repo.loading && !repo.data && <Busy />}
-      {repo.data && (
-        <div className="catalog-repo-summary">
-          <strong>{repo.data.url.replace('https://github.com/', '')}</strong>
-          <small className="secondary">
-            {' '}
-            {repo.data.ref ?? 'Основная ветка'}
-            {repo.data.lastCommit && ' · ' + repo.data.lastCommit.slice(0, 10)}
-          </small>
-          <Status value={repo.data.syncStatus} />
-          {repo.data.syncError && <p className="text-red">{repo.data.syncError}</p>}
-        </div>
-      )}
-    </Panel>
-  )
-}
-
 function ApplicationEnvironments({
   application,
   environments,
@@ -329,9 +275,13 @@ function Services({ application }: { application: Application }) {
         title="Сервисы"
         action={
           <div className="row-actions">
-            {query.data && <span className="pill">{query.data.length}</span>}
+            {query.data && (
+              <Label size="xs" theme="normal">
+                {query.data.length}
+              </Label>
+            )}
             {canUpdate && (
-              <button
+              <ControlButton
                 className="btn desktop-control"
                 onClick={() => {
                   setCreating(true)
@@ -340,7 +290,7 @@ function Services({ application }: { application: Application }) {
               >
                 <Plus />
                 Ручной сервис
-              </button>
+              </ControlButton>
             )}
           </div>
         }
@@ -351,7 +301,7 @@ function Services({ application }: { application: Application }) {
           <Table
             heads={['Сервис', 'Источник', 'Наличие', 'Файл / путь', '']}
             rows={(query.data ?? []).map((s) => [
-              <button
+              <ControlButton
                 type="button"
                 className="catalog-service-name"
                 onClick={() => setSelected(selected === s.id ? '' : s.id)}
@@ -363,13 +313,15 @@ function Services({ application }: { application: Application }) {
                   {s.name}
                   <span className="secondary mono">{s.key}</span>
                 </span>
-              </button>,
-              <span className="pill">{s.source === 'manifest' ? 'service.yaml' : 'Ручной'}</span>,
+              </ControlButton>,
+              <Label size="xs" theme="normal">
+                {s.source === 'manifest' ? 'service.yaml' : 'Ручной'}
+              </Label>,
               <Status value={s.discoveryStatus} />,
               <span className="mono catalog-path">{s.manifestPath ?? s.sourcePath ?? '—'}</span>,
               s.source === 'manual' && canUpdate ? (
                 <div className="row-actions desktop-control">
-                  <button
+                  <ControlButton
                     className="btn"
                     aria-label={'Изменить сервис ' + s.name}
                     onClick={() => {
@@ -378,13 +330,13 @@ function Services({ application }: { application: Application }) {
                     }}
                   >
                     <Pencil />
-                  </button>
-                  <button
+                  </ControlButton>
+                  <ControlButton
                     className="btn danger"
                     aria-label={'Удалить сервис ' + s.name}
                     disabled={cmd.busy}
                     onClick={async () => {
-                      if (!window.confirm('Удалить ручной сервис «' + s.name + '»?')) return
+                      if (!(await confirmAction('Удалить ручной сервис «' + s.name + '»?'))) return
                       const removed = await cmd.run(catalogPath('services', s.id), {
                         method: 'DELETE',
                         revision: s.revision,
@@ -396,7 +348,7 @@ function Services({ application }: { application: Application }) {
                     }}
                   >
                     <Trash2 />
-                  </button>
+                  </ControlButton>
                 </div>
               ) : (
                 <span className="secondary">
@@ -412,9 +364,9 @@ function Services({ application }: { application: Application }) {
         <Panel
           title={service.name}
           action={
-            <button className="btn" onClick={() => setSelected('')}>
+            <ControlButton className="btn" onClick={() => setSelected('')}>
               Закрыть
-            </button>
+            </ControlButton>
           }
         >
           <KV label="Ключ">

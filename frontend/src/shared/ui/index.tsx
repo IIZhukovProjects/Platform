@@ -1,8 +1,20 @@
-import { useId, type ReactNode, type FormEvent } from 'react'
+import { Button, Card, Label, Loader, Tab, TabList, TabProvider } from '@gravity-ui/uikit'
+import { DataTable } from './DataTable'
+export { DataTable } from './DataTable'
+import type { ColumnDef } from '@gravity-ui/table/tanstack'
+import { ControlButton } from './controls'
+import {
+  useId,
+  cloneElement,
+  isValidElement,
+  type ReactElement,
+  type ReactNode,
+  type FormEvent,
+} from 'react'
 import { useCommand } from '../api/commands'
 export { useCommand } from '../api/commands'
-import { Link, NavLink } from 'react-router-dom'
-import { ArrowRight, RefreshCw, LoaderCircle } from 'lucide-react'
+import { Link, useLocation } from 'react-router-dom'
+import { ArrowRight, RefreshCw } from 'lucide-react'
 import { ErrorNotice } from './feedback'
 export { ErrorNotice, Notifications } from './feedback'
 export { FormValidation } from './validation'
@@ -45,7 +57,7 @@ export function Panel({
   className?: string
 }) {
   return (
-    <section className={'panel ' + className}>
+    <Card view="outlined" className={'panel ' + className}>
       {title && (
         <div className="panel-head">
           <h2>{title}</h2>
@@ -53,7 +65,7 @@ export function Panel({
         </div>
       )}
       {children}
-    </section>
+    </Card>
   )
 }
 export function Empty({ children = 'Пока нет данных' }: { children?: ReactNode }) {
@@ -62,7 +74,7 @@ export function Empty({ children = 'Пока нет данных' }: { children?
 export function Busy() {
   return (
     <div role="status" className="empty">
-      <LoaderCircle size={18} className="spin" /> Загрузка…
+      <Loader size="s" /> Загрузка…
     </div>
   )
 }
@@ -110,32 +122,27 @@ export function Status({ value }: { value?: string | null }) {
     connected: 'Подключён',
     closed: 'Закрыт',
   }
+  const theme = ['failed', 'disabled', 'revoked'].includes(value ?? '')
+    ? 'danger'
+    : ['never', 'superseded', 'expired', 'archived', 'draft', 'stopped'].includes(value ?? '')
+      ? 'normal'
+      : ['queued', 'running', 'preparing'].includes(value ?? '')
+        ? 'info'
+        : [
+              'unknown',
+              'stale',
+              'needs_attention',
+              'cancel_requested',
+              'missing',
+              'degraded',
+              'outcome-unknown',
+            ].includes(value ?? '')
+          ? 'warning'
+          : 'success'
   return (
-    <span
-      className={
-        'badge ' +
-        (['failed', 'disabled', 'revoked'].includes(value ?? '')
-          ? 'red'
-          : ['never', 'superseded', 'expired', 'archived', 'draft', 'stopped'].includes(value ?? '')
-            ? 'gray'
-            : ['queued', 'running', 'preparing'].includes(value ?? '')
-              ? 'blue'
-              : [
-                    'unknown',
-                    'stale',
-                    'needs_attention',
-                    'cancel_requested',
-                    'missing',
-                    'degraded',
-                    'outcome-unknown',
-                  ].includes(value ?? '')
-                ? 'amber'
-                : '')
-      }
-    >
-      <i className="dot" />
+    <Label size="xs" theme={theme}>
       {value ? (labels[value] ?? value) : 'Нет данных'}
-    </span>
+    </Label>
   )
 }
 export function KV({ label, children }: { label: string; children: ReactNode }) {
@@ -147,19 +154,17 @@ export function KV({ label, children }: { label: string; children: ReactNode }) 
   )
 }
 export function Tabs({ items }: { items: [string, string][] }) {
+  const location = useLocation()
   return (
-    <nav className="tabs" aria-label="Разделы страницы">
-      {items.map(([to, label]) => (
-        <NavLink
-          key={to}
-          to={to}
-          end
-          className={({ isActive }) => 'tab ' + (isActive ? 'active' : '')}
-        >
-          {label}
-        </NavLink>
-      ))}
-    </nav>
+    <TabProvider value={location.pathname}>
+      <TabList className="ui-tabs" contentOverflow="scroll" aria-label="Разделы страницы">
+        {items.map(([to, label]) => (
+          <Tab key={to} value={to} component={Link} to={to}>
+            {label}
+          </Tab>
+        ))}
+      </TabList>
+    </TabProvider>
   )
 }
 export function Table({
@@ -171,34 +176,13 @@ export function Table({
   rows: ReactNode[][]
   rowKeys?: (string | number)[]
 }) {
-  return rows.length ? (
-    <div className="table-wrap responsive-table">
-      <table>
-        <thead>
-          <tr>
-            {heads.map((h) => (
-              <th key={h} scope="col">
-                {h}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((cells, i) => (
-            <tr key={rowKeys?.[i] ?? i}>
-              {cells.map((cell, j) => (
-                <td key={j} data-label={heads[j]}>
-                  {cell}
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  ) : (
-    <Empty />
-  )
+  const columns: ColumnDef<ReactNode[]>[] = heads.map((header, index) => ({
+    id: String(index),
+    header,
+    cell: (context) => context.row.original[index],
+    enableSorting: false,
+  }))
+  return rows.length ? <DataTable columns={columns} data={rows} rowKeys={rowKeys} /> : <Empty />
 }
 export function Field({
   label,
@@ -209,14 +193,23 @@ export function Field({
   children: ReactNode
   hint?: string
 }) {
-  const errorId = useId()
+  const generated = useId(),
+    errorId = generated + '-error',
+    hintId = generated + '-hint'
+  const child = isValidElement(children)
+    ? (children as ReactElement<{ id?: string; 'aria-describedby'?: string }>)
+    : null
+  const id = child?.props.id ?? generated
+  const description = [child?.props['aria-describedby'], hint ? hintId : undefined, errorId]
+    .filter(Boolean)
+    .join(' ')
   return (
-    <label className="field">
-      <span>{label}</span>
-      {children}
-      {hint && <small>{hint}</small>}
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      {child ? cloneElement(child, { id, 'aria-describedby': description }) : children}
+      {hint && <small id={hintId}>{hint}</small>}
       <small id={errorId} className="field-error" data-field-error aria-live="polite" />
-    </label>
+    </div>
   )
 }
 export function JsonView({ value }: { value: unknown }) {
@@ -232,10 +225,10 @@ export function ActionLink({ to, children }: { to: string; children: ReactNode }
 }
 export function Refresh({ onClick, busy = false }: { onClick: () => void; busy?: boolean }) {
   return (
-    <button type="button" className="btn" onClick={onClick} disabled={busy} aria-busy={busy}>
-      <RefreshCw className={busy ? 'spin' : undefined} aria-hidden="true" />
+    <ControlButton type="button" className="btn" onClick={onClick} disabled={busy} aria-busy={busy}>
+      <RefreshCw />
       Обновить
-    </button>
+    </ControlButton>
   )
 }
 export const date = (v?: string | number | null) =>
@@ -266,15 +259,9 @@ export function Submit({
   children?: ReactNode
 }) {
   return (
-    <button
-      className="btn primary submit-button"
-      disabled={busy || disabled}
-      aria-busy={busy}
-      type="submit"
-    >
-      <LoaderCircle size={14} className="spin submit-spinner" aria-hidden="true" />
+    <Button className="ui-button" view="action" loading={busy} disabled={disabled} type="submit">
       {children}
-    </button>
+    </Button>
   )
 }
 export function formData(event: FormEvent<HTMLFormElement>) {

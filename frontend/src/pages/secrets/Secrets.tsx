@@ -1,3 +1,12 @@
+import { Label } from '@gravity-ui/uikit'
+import { ModalSurface, type ModalHandle } from '../../shared/ui/ModalSurface'
+import {
+  ButtonLink,
+  ControlButton,
+  ControlInput,
+  ControlSelect,
+  ControlTextarea,
+} from '../../shared/ui/controls'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useUnit } from 'effector-react'
@@ -51,9 +60,9 @@ function useVault() {
 }
 function State({ value }: { value: ManagedSecret['status'] }) {
   return (
-    <span className={'badge ' + (value === 'archived' ? 'gray' : '')}>
+    <Label size="xs" theme={value === 'archived' ? 'normal' : 'success'}>
       {value === 'active' ? 'Активен' : 'В архиве'}
-    </span>
+    </Label>
   )
 }
 function Rules({ bindings }: { bindings: Binding[] }) {
@@ -105,17 +114,17 @@ export function SecretsPage() {
         title="Секреты"
         actions={
           allows(session, 'secret.create', []) && (
-            <Link className="btn primary desktop-control" to="/secrets/new">
+            <ButtonLink className="btn primary desktop-control" to="/secrets/new">
               <Plus />
               Создать секрет
-            </Link>
+            </ButtonLink>
           )
         }
       />
       <Panel className="secret-catalog">
         <div className="secret-filters">
           <Field label="Поиск">
-            <input
+            <ControlInput
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -123,7 +132,7 @@ export function SecretsPage() {
             />
           </Field>
           <Field label="Проект">
-            <select
+            <ControlSelect
               aria-label="Проект"
               value={selectedProject}
               onChange={(e) => setProjectId(e.target.value)}
@@ -134,14 +143,14 @@ export function SecretsPage() {
                   {label(id)}
                 </option>
               ))}
-            </select>
+            </ControlSelect>
           </Field>
           <Field label="Статус">
-            <select value={status} onChange={(e) => setStatus(e.target.value)}>
+            <ControlSelect value={status} onChange={(e) => setStatus(e.target.value)}>
               <option value="active">Активные</option>
               <option value="archived">Архив</option>
               <option value="all">Все</option>
-            </select>
+            </ControlSelect>
           </Field>
         </div>
         <ErrorNotice error={resource.error} retry={resource.reload} />
@@ -238,9 +247,9 @@ export function NewSecretPage() {
           <ErrorNotice error={secure.error} />
           <div className="row-actions">
             <Submit busy={secure.pending}>Создать секрет</Submit>
-            <Link className="btn" to="/secrets">
+            <ButtonLink className="btn" to="/secrets">
               Отмена
-            </Link>
+            </ButtonLink>
           </div>
         </form>
       </Panel>
@@ -252,10 +261,10 @@ function MetadataFields({ record }: { record?: ManagedSecret }) {
   return (
     <>
       <Field label="Название" hint="Метаданные открыты. Не указывайте здесь чувствительные данные.">
-        <input autoFocus required name="name" maxLength={128} defaultValue={record?.name} />
+        <ControlInput autoFocus required name="name" maxLength={128} defaultValue={record?.name} />
       </Field>
       <Field label="Описание">
-        <textarea name="description" maxLength={4096} defaultValue={record?.description} />
+        <ControlTextarea name="description" maxLength={4096} defaultValue={record?.description} />
       </Field>
     </>
   )
@@ -263,7 +272,7 @@ function MetadataFields({ record }: { record?: ManagedSecret }) {
 function ValueField({ label }: { label: string }) {
   return (
     <Field label={label}>
-      <textarea
+      <ControlTextarea
         className="secret-input"
         name="value"
         required
@@ -304,14 +313,14 @@ function SecretEditDialog({
   busy: boolean
   children: ReactNode
 }) {
-  const dialog = useRef<HTMLDialogElement>(null)
+  const dialog = useRef<ModalHandle>(null)
   useEffect(() => {
     const element = dialog.current
     element?.showModal()
     return () => element?.close()
   }, [])
   return (
-    <dialog
+    <ModalSurface
       ref={dialog}
       className="secret-editor-dialog"
       aria-labelledby="secret-editor-title"
@@ -322,7 +331,7 @@ function SecretEditDialog({
     >
       <h2 id="secret-editor-title">{title}</h2>
       {children}
-    </dialog>
+    </ModalSurface>
   )
 }
 
@@ -406,7 +415,7 @@ function SecretCard({ id, tab }: { id: string; tab: string }) {
                 title="Значение"
                 action={
                   canReveal && (
-                    <button
+                    <ControlButton
                       className="btn"
                       disabled={secure.pending}
                       onClick={() =>
@@ -415,7 +424,7 @@ function SecretCard({ id, tab }: { id: string; tab: string }) {
                     >
                       {secure.value ? <EyeOff /> : <Eye />}
                       {secure.value ? 'Скрыть' : 'Раскрыть значение'}
-                    </button>
+                    </ControlButton>
                   )
                 }
               >
@@ -440,13 +449,13 @@ function SecretCard({ id, tab }: { id: string; tab: string }) {
                     </p>
                   )}
                   {active && global('secret.update') && (
-                    <button
+                    <ControlButton
                       disabled={secure.pending || cmd.busy}
                       className="text-link desktop-control"
                       onClick={() => open('value')}
                     >
                       Изменить значение
-                    </button>
+                    </ControlButton>
                   )}
                   {!editor && <ErrorNotice error={secure.error} />}
                 </div>
@@ -456,13 +465,13 @@ function SecretCard({ id, tab }: { id: string; tab: string }) {
                 action={
                   active &&
                   canBind && (
-                    <button
+                    <ControlButton
                       disabled={secure.pending || cmd.busy}
                       className="btn desktop-control"
                       onClick={() => open('bindings')}
                     >
                       Изменить привязки
-                    </button>
+                    </ControlButton>
                   )
                 }
               >
@@ -483,13 +492,13 @@ function SecretCard({ id, tab }: { id: string; tab: string }) {
                 action={
                   active &&
                   global('secret.update') && (
-                    <button
+                    <ControlButton
                       disabled={secure.pending || cmd.busy}
                       className="btn desktop-control"
                       onClick={() => open('metadata')}
                     >
                       Редактировать
-                    </button>
+                    </ControlButton>
                   )
                 }
               >
@@ -516,13 +525,13 @@ function SecretCard({ id, tab }: { id: string; tab: string }) {
               </Panel>
               {active && global('secret.delete') && (
                 <div className="row-actions desktop-control">
-                  <button
+                  <ControlButton
                     disabled={secure.pending || cmd.busy}
                     className="btn danger"
                     onClick={() => open('archive')}
                   >
                     Архивировать секрет
-                  </button>
+                  </ControlButton>
                 </div>
               )}
             </div>
@@ -591,10 +600,9 @@ function SecretCard({ id, tab }: { id: string; tab: string }) {
                       </p>
                     )}
                     <ValueField label="Новое значение" />
-                    <label className="check-field">
-                      <input type="checkbox" required />
+                    <ControlInput type="checkbox" required className="check-field">
                       Подтверждаю изменение общего значения
-                    </label>
+                    </ControlInput>
                   </>
                 )}
                 {editor === 'archive' && (
@@ -603,10 +611,9 @@ function SecretCard({ id, tab }: { id: string; tab: string }) {
                       Секрет «{snapshot.name}» станет недоступен для раскрытия и изменений. Версии и
                       аудит сохранятся.
                     </p>
-                    <label className="check-field">
-                      <input type="checkbox" required />
+                    <ControlInput type="checkbox" required className="check-field">
                       Подтверждаю архивирование
-                    </label>
+                    </ControlInput>
                   </>
                 )}
                 {editorError && (
@@ -620,27 +627,27 @@ function SecretCard({ id, tab }: { id: string; tab: string }) {
                 )}
                 {editor !== 'value' && <ErrorNotice error={editorError} widget={false} />}
                 {isRevisionError(editorError) && (
-                  <button type="button" className="text-link" onClick={reload}>
+                  <ControlButton type="button" className="text-link" onClick={reload}>
                     Обновить карточку
-                  </button>
+                  </ControlButton>
                 )}
                 <div className="row-actions">
-                  <button
+                  <ControlButton
                     type="button"
                     className="btn"
                     onClick={close}
                     disabled={secure.pending || cmd.busy}
                   >
                     Отмена
-                  </button>
+                  </ControlButton>
                   {editor === 'archive' ? (
-                    <button
+                    <ControlButton
                       type="submit"
                       className="btn danger"
                       disabled={cmd.busy || isRevisionError(editorError)}
                     >
                       Архивировать
-                    </button>
+                    </ControlButton>
                   ) : (
                     <Submit
                       busy={secure.pending || cmd.busy}
@@ -671,7 +678,7 @@ function SecretCard({ id, tab }: { id: string; tab: string }) {
                 date(v.createdAt),
                 v.createdBy,
                 canReveal ? (
-                  <button
+                  <ControlButton
                     className="btn"
                     disabled={secure.pending}
                     onClick={() => {
@@ -680,7 +687,7 @@ function SecretCard({ id, tab }: { id: string; tab: string }) {
                     }}
                   >
                     Раскрыть v{v.version}
-                  </button>
+                  </ControlButton>
                 ) : (
                   'Скрыто'
                 ),
@@ -691,9 +698,9 @@ function SecretCard({ id, tab }: { id: string; tab: string }) {
             <div className="secret-card-body">
               <div className="row-actions">
                 <strong>Версия {secure.value.version}</strong>
-                <button className="btn" onClick={() => secure.vault.clear()}>
+                <ControlButton className="btn" onClick={() => secure.vault.clear()}>
                   Скрыть
-                </button>
+                </ControlButton>
               </div>
               <pre className="secret-plaintext" aria-label="Раскрытое значение">
                 {secure.value.value}

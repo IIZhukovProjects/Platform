@@ -1,3 +1,4 @@
+import { ButtonLink, ControlButton, ControlInput, ControlSelect } from '../../shared/ui/controls'
 import { $session, allows } from '../../entities/session/model'
 import { useUnit } from 'effector-react'
 import { useState, type ReactNode } from 'react'
@@ -57,13 +58,16 @@ export function ZonesPage() {
         title="Зоны наблюдаемости"
         actions={
           <>
-            <Link className="btn" to="/observability">
+            <ButtonLink className="btn" to="/observability">
               К обзору
-            </Link>
+            </ButtonLink>
             {manage && (
-              <button className="btn primary desktop-control" onClick={() => setCreating(true)}>
+              <ControlButton
+                className="btn primary desktop-control"
+                onClick={() => setCreating(true)}
+              >
                 Создать зону
-              </button>
+              </ControlButton>
             )}
           </>
         }
@@ -113,9 +117,9 @@ function CreateZone({ onClose, onSaved }: { onClose: () => void; onSaved: (z: Zo
       title="Новая зона"
       className="catalog-editor desktop-control"
       action={
-        <button className="btn" onClick={onClose}>
+        <ControlButton className="btn" onClick={onClose}>
           Закрыть
-        </button>
+        </ControlButton>
       }
     >
       <form
@@ -135,17 +139,17 @@ function CreateZone({ onClose, onSaved }: { onClose: () => void; onSaved: (z: Zo
         }}
       >
         <Field label="Название">
-          <input name="name" required maxLength={120} />
+          <ControlInput name="name" required maxLength={120} />
         </Field>
         <PlacementFields label="Основная площадка" value={primary} onChange={setPrimary} />
-        <label className="check-field">
-          <input
-            type="checkbox"
-            checked={hasRecovery}
-            onChange={(e) => setHasRecovery(e.target.checked)}
-          />
+        <ControlInput
+          type="checkbox"
+          checked={hasRecovery}
+          onChange={(e) => setHasRecovery(e.target.checked)}
+          className="check-field"
+        >
           Добавить резервную площадку
-        </label>
+        </ControlInput>
         {hasRecovery && (
           <PlacementFields
             label="Резервная площадка"
@@ -160,9 +164,9 @@ function CreateZone({ onClose, onSaved }: { onClose: () => void; onSaved: (z: Zo
           </p>
         )}
         <ErrorNotice error={cmd.error} />
-        <button className="btn primary" disabled={cmd.busy || conflict} type="submit">
+        <ControlButton className="btn primary" disabled={cmd.busy || conflict} type="submit">
           Создать и установить
-        </button>
+        </ControlButton>
       </form>
     </Panel>
   )
@@ -286,13 +290,13 @@ function ZoneOverview({
         )}
         {manage && deployments.data?.length === 0 && (
           <div className="obs-zone-install">
-            <button
+            <ControlButton
               className="btn desktop-control"
               disabled={install.busy}
               onClick={() => void install.run(path + '/deployments', { method: 'POST' })}
             >
               Запустить установку
-            </button>
+            </ControlButton>
             <ErrorNotice error={install.error} />
           </div>
         )}
@@ -410,7 +414,7 @@ function SiteRow({
         </div>
         <Status value={deployment?.status ?? 'pending'} />
         {manage && deployment && retryableInstallation.includes(deployment.status) && (
-          <button
+          <ControlButton
             className="btn desktop-control"
             disabled={cmd.busy}
             onClick={() =>
@@ -418,7 +422,7 @@ function SiteRow({
             }
           >
             Повторить установку
-          </button>
+          </ControlButton>
         )}
       </div>
       {deployment && failed && <OperationState id={deployment.operationId} inlineError />}
@@ -479,7 +483,7 @@ function Collectors({
               </>,
               ...(manage
                 ? [
-                    <button
+                    <ControlButton
                       className="btn desktop-control"
                       disabled={cmd.busy || ['queued', 'running'].includes(c.status)}
                       onClick={() =>
@@ -493,7 +497,7 @@ function Collectors({
                       }
                     >
                       {c.enabled ? 'Отключить' : 'Включить'}
-                    </button>,
+                    </ControlButton>,
                   ]
                 : []),
             ])}
@@ -512,7 +516,7 @@ function Collectors({
             }}
           >
             <Field label="Подключить VPS">
-              <select required value={vpsId} onChange={(e) => setVpsId(e.target.value)}>
+              <ControlSelect required value={vpsId} onChange={(e) => setVpsId(e.target.value)}>
                 <option value="">Выберите VPS</option>
                 {hosts
                   .filter((v) => v.preparationState === 'ready' && !!v.addresses.privateIpv4)
@@ -524,7 +528,7 @@ function Collectors({
                       {v.name}
                     </option>
                   ))}
-              </select>
+              </ControlSelect>
             </Field>
             <ErrorNotice error={hostsQuery.error} retry={hostsQuery.reload} />
             <Submit busy={cmd.busy}>Включить сборщик</Submit>

@@ -18,11 +18,11 @@
 }
 
 .overview-links a:hover {
-  background: var(--pale);
+  background: var(--accent-soft);
 }
 
 .overview-links a > svg {
-  color: #58739c;
+  color: #78777d;
 }
 
 .overview-links a > svg:last-child {

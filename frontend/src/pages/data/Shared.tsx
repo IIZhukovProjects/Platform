@@ -1,3 +1,4 @@
+import { ControlInput } from '../../shared/ui/controls'
 import { useEffect, useRef, useState } from 'react'
 import { useUnit } from 'effector-react'
 import { $session, allows } from '../../entities/session/model'
@@ -105,7 +106,7 @@ export function InfraReceipt({ initial }: { initial: InfrastructureJob }) {
                 откатывает действия и не означает успех.
               </p>
               <Field label="Название кластера для подтверждения">
-                <input
+                <ControlInput
                   name="confirmName"
                   required
                   placeholder={cluster.data.name}
@@ -118,10 +119,9 @@ export function InfraReceipt({ initial }: { initial: InfrastructureJob }) {
                   }
                 />
               </Field>
-              <label className="check-field">
-                <input type="checkbox" required />
+              <ControlInput type="checkbox" required className="check-field">
                 Фактическое состояние проверено, оставляю задачу незавершённой
-              </label>
+              </ControlInput>
               <ErrorNotice error={resolve.error} />
               <Submit busy={resolve.busy}>Подтвердить проверку</Submit>
             </form>

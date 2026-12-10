@@ -1,3 +1,4 @@
+import { Confirmations } from '../shared/ui/Confirmations'
 import {
   DeploymentsPage,
   DeploymentOperationPage,
@@ -106,6 +107,7 @@ export function App() {
       <FormValidation />
       <Boundary>
         <BrowserRouter>
+          <Confirmations />
           <Routes>
             <Route path="/login" element={<AuthPage />} />
             <Route path="/invite" element={<AuthPage invite />} />
@@ -124,7 +126,10 @@ export function App() {
                 <Route path="vps/:id/:tab" element={<VpsDetailPage />} />
                 <Route path="profile/:view?" element={<ProfilePage />} />
                 <Route path="oidc-clients" element={<OIDCClientsPage />} />
-                <Route path="users/:id" element={<AccessPage key="user-detail" section="users" />} />
+                <Route
+                  path="users/:id"
+                  element={<AccessPage key="user-detail" section="users" />}
+                />
                 {(['users', 'invitations', 'roles', 'memberships'] as const).map((section) => (
                   <Route
                     path={section}
@@ -133,7 +138,10 @@ export function App() {
                   />
                 ))}
                 <Route path="documentation" element={<DocumentationListPage />} />
-                <Route path="documentation/:sourceId/:section?" element={<DocumentationReaderPage />} />
+                <Route
+                  path="documentation/:sourceId/:section?"
+                  element={<DocumentationReaderPage />}
+                />
                 <Route
                   path="traffic"
                   element={
@@ -152,7 +160,10 @@ export function App() {
                 />
                 <Route path="observability" element={<ObservabilityOverview />} />
                 <Route path="observability/zones" element={<ZonesPage />} />
-                <Route path="projects/:projectId/observability/:section?" element={<ProjectMonitorPage />} />
+                <Route
+                  path="projects/:projectId/observability/:section?"
+                  element={<ProjectMonitorPage />}
+                />
                 <Route path="observability/:zoneId" element={<ZonePage />} />
                 <Route path="observability/:zoneId/:tab" element={<ZonePage />} />
                 <Route path="data" element={<DataPage />} />
@@ -160,7 +171,10 @@ export function App() {
                 <Route path="data/targets" element={<TargetsPage />} />
                 <Route path="data/:id" element={<DataClusterPage />} />
                 <Route path="data/:id/:tab" element={<DataClusterPage />} />
-                <Route path="data/:id/resources/:resourceId/:view?" element={<DataResourcePage />} />
+                <Route
+                  path="data/:id/resources/:resourceId/:view?"
+                  element={<DataResourcePage />}
+                />
                 <Route path="configurations" element={<ConfigListPage />} />
                 <Route path="configurations/:id/:view?" element={<ConfigPage />} />
                 <Route path="secrets" element={<SecretsPage />} />
@@ -170,7 +184,10 @@ export function App() {
                 <Route path="operations" element={<OperationsPage />} />
                 <Route path="operations/:id" element={<OperationPage />} />
                 <Route path="deployments" element={<DeploymentsPage />} />
-                <Route path="projects/:projectId/deployments" element={<ProjectDeploymentsPage />} />
+                <Route
+                  path="projects/:projectId/deployments"
+                  element={<ProjectDeploymentsPage />}
+                />
                 <Route
                   path="projects/:projectId/deployments/:applicationId/:environmentId/:section?"
                   element={<EnvironmentDeploymentPage />}

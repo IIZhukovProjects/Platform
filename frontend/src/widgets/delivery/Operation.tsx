@@ -1,3 +1,5 @@
+import { confirmAction } from '../../shared/ui/Confirmations'
+import { ButtonLink, ControlButton } from '../../shared/ui/controls'
 import { useEffect } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { ChevronRight, RotateCcw } from 'lucide-react'
@@ -56,14 +58,14 @@ export function OperationJournal({
       {!compact && services.length > 1 && (
         <nav className="delivery-operation-services" aria-label="Сервисы операции">
           {services.map((service) => (
-            <Link
+            <ButtonLink
               className="btn"
               key={service}
               aria-current={component === service ? 'page' : undefined}
               to={deliveryServiceLink(link, service)}
             >
               {service}
-            </Link>
+            </ButtonLink>
           ))}
         </nav>
       )}
@@ -101,12 +103,12 @@ export function Recovery({
           Платформа попытается вернуть реплики и маршруты до неудачной выкладки.
         </p>
         <ErrorNotice error={command.error} />
-        <button
+        <ControlButton
           type="button"
           className="btn primary"
           disabled={command.busy}
-          onClick={() => {
-            if (retry || window.confirm('Запустить восстановление окружения?'))
+          onClick={async () => {
+            if (retry || (await confirmAction('Запустить восстановление окружения?')))
               void command.run(
                 deliveryRoot(applicationId) +
                   '/delivery/operations/' +
@@ -119,7 +121,7 @@ export function Recovery({
         >
           <RotateCcw />
           {retry ? 'Повторить запрос восстановления' : 'Восстановить окружение'}
-        </button>
+        </ControlButton>
       </div>
     </Panel>
   )

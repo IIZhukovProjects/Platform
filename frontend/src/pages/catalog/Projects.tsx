@@ -1,3 +1,6 @@
+import { Label } from '@gravity-ui/uikit'
+import { confirmAction } from '../../shared/ui/Confirmations'
+import { ButtonLink, ControlButton, ControlInput } from '../../shared/ui/controls'
 import { projectDeploymentLink } from '../../entities/delivery/types'
 import { projectMonitorRights } from '../../entities/observability/access'
 import { useState } from 'react'
@@ -44,10 +47,13 @@ export function ProjectsPage() {
           <>
             <Refresh onClick={query.reload} busy={query.loading} />
             {allows(session, 'project.create', []) && (
-              <button className="btn primary desktop-control" onClick={() => setCreating(true)}>
+              <ControlButton
+                className="btn primary desktop-control"
+                onClick={() => setCreating(true)}
+              >
                 <Plus />
                 Создать проект
-              </button>
+              </ControlButton>
             )}
           </>
         }
@@ -60,7 +66,7 @@ export function ProjectsPage() {
         />
       )}
       <div className="filters">
-        <input
+        <ControlInput
           type="search"
           aria-label="Поиск проектов"
           placeholder="Найти проект"
@@ -70,7 +76,13 @@ export function ProjectsPage() {
       </div>
       <Panel
         title="Все проекты"
-        action={query.data && <span className="pill">{query.data.length}</span>}
+        action={
+          query.data && (
+            <Label size="xs" theme="normal">
+              {query.data.length}
+            </Label>
+          )
+        }
       >
         <ErrorNotice error={query.error} retry={query.reload} stale={!!query.data} />
         {query.error && !query.data ? null : query.loading && !query.data ? (
@@ -193,25 +205,31 @@ function ProjectDetails({ projectId }: { projectId: string }) {
               }}
             />
             {project.data && can('application.read') && (
-              <Link className="btn" to={projectDeploymentLink(projectId)}>
+              <ButtonLink className="btn" to={projectDeploymentLink(projectId)}>
                 Деплои
-              </Link>
+              </ButtonLink>
             )}
             {projectMonitorRights(session, projectId).readAlerts && (
-              <Link className="btn" to={root + '/observability'}>
+              <ButtonLink className="btn" to={root + '/observability'}>
                 Наблюдаемость
-              </Link>
+              </ButtonLink>
             )}
             {project.data && can('documentation.read') && (
-              <Link className="btn" to={'/documentation?project=' + encodeURIComponent(projectId)}>
+              <ButtonLink
+                className="btn"
+                to={'/documentation?project=' + encodeURIComponent(projectId)}
+              >
                 Документация
-              </Link>
+              </ButtonLink>
             )}
             {!tab && can('project.update') && (
-              <button className="btn primary desktop-control" onClick={() => setAdding(true)}>
+              <ControlButton
+                className="btn primary desktop-control"
+                onClick={() => setAdding(true)}
+              >
                 <Plus />
                 Добавить приложение
-              </button>
+              </ControlButton>
             )}
           </>
         }
@@ -248,7 +266,13 @@ function ProjectDetails({ projectId }: { projectId: string }) {
                 <ErrorNotice error={repos.error} retry={repos.reload} />
                 <Panel
                   title="Приложения"
-                  action={apps.data && <span className="pill">{apps.data.length}</span>}
+                  action={
+                    apps.data && (
+                      <Label size="xs" theme="normal">
+                        {apps.data.length}
+                      </Label>
+                    )
+                  }
                 >
                   {apps.loading && !apps.data ? (
                     <Busy />
@@ -305,12 +329,12 @@ function ProjectDetails({ projectId }: { projectId: string }) {
                   title="Параметры проекта"
                   action={
                     can('project.update') && (
-                      <button
+                      <ControlButton
                         className="btn desktop-control"
                         onClick={() => setEditing(project.data!)}
                       >
                         Изменить
-                      </button>
+                      </ControlButton>
                     )
                   }
                 >
@@ -340,12 +364,14 @@ function ProjectDetails({ projectId }: { projectId: string }) {
                   <Panel title="Удаление проекта" className="desktop-control">
                     <div className="form">
                       <p className="subtitle">Можно удалить только пустой проект.</p>
-                      <button
+                      <ControlButton
                         className="btn danger"
                         disabled={cmd.busy || !apps.data || !!apps.error || !!apps.data.length}
                         onClick={async () => {
                           if (
-                            !window.confirm('Удалить пустой проект «' + project.data!.name + '»?')
+                            !(await confirmAction(
+                              'Удалить пустой проект «' + project.data!.name + '»?',
+                            ))
                           )
                             return
                           if (
@@ -358,7 +384,7 @@ function ProjectDetails({ projectId }: { projectId: string }) {
                         }}
                       >
                         Удалить проект
-                      </button>
+                      </ControlButton>
                       <CommandFeedback command={cmd} />
                     </div>
                   </Panel>

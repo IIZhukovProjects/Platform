@@ -1,3 +1,12 @@
+import { confirmAction } from '../../shared/ui/Confirmations'
+import { ModalSurface, type ModalHandle } from '../../shared/ui/ModalSurface'
+import {
+  ButtonLink,
+  ControlButton,
+  ControlInput,
+  ControlSelect,
+  ControlTextarea,
+} from '../../shared/ui/controls'
 import {
   ArrowLeft,
   List,
@@ -67,9 +76,9 @@ export function PostgreSQL({
             <div className="postgres-titlebar">
               <h1>SQL</h1>
               {canRead && (
-                <Link className="btn" to={tableUrl || root} title={label}>
+                <ButtonLink className="btn" to={tableUrl || root} title={label}>
                   <ArrowLeft size={15} /> {label ? 'К таблице' : 'Таблицы'}
-                </Link>
+                </ButtonLink>
               )}
             </div>
             <SQLConsole
@@ -97,14 +106,14 @@ export function PostgreSQL({
             <h1>{label ?? resource.name}</h1>
             <div className="row-actions">
               {table && (
-                <Link className="btn postgres-mobile-tables" to={root}>
+                <ButtonLink className="btn postgres-mobile-tables" to={root}>
                   <List size={15} /> Таблицы
-                </Link>
+                </ButtonLink>
               )}
               {canSql && (
-                <Link className="btn" to={root + '/sql' + (table ? tableSearch(table) : '')}>
+                <ButtonLink className="btn" to={root + '/sql' + (table ? tableSearch(table) : '')}>
                   <Terminal size={15} /> SQL
-                </Link>
+                </ButtonLink>
               )}
             </div>
           </div>
@@ -156,7 +165,7 @@ function TableList({
       title="Таблицы"
       className="postgres-catalog"
       action={
-        <button
+        <ControlButton
           type="button"
           className="btn postgres-icon-button"
           aria-label="Обновить список таблиц"
@@ -165,12 +174,12 @@ function TableList({
           onClick={() => void load('introspections', { tablesOnly: true })}
         >
           <RefreshCw size={15} />
-        </button>
+        </ControlButton>
       }
     >
       <div className="postgres-search">
         <Search size={15} aria-hidden="true" />
-        <input
+        <ControlInput
           type="search"
           aria-label="Поиск по таблицам"
           placeholder="Поиск по таблицам"
@@ -233,7 +242,7 @@ function TableRows({
   const canWrite = resource.allowedActions.includes('data.content.write')
   const canDelete = canWrite && resource.allowedActions.includes('data.content.delete')
   const displayed = rows.busy ? undefined : rows.data
-  const dialog = useRef<HTMLDialogElement>(null)
+  const dialog = useRef<ModalHandle>(null)
   const limit = 100
   useEffect(() => {
     void load('rows', { schema: schemaName, table: tableName, limit })
@@ -274,7 +283,7 @@ function TableRows({
         action={
           <div className="row-actions">
             {canWrite && (
-              <button
+              <ControlButton
                 type="button"
                 className="btn"
                 onClick={() => {
@@ -284,9 +293,9 @@ function TableRows({
                 }}
               >
                 <Plus size={15} /> Добавить строку
-              </button>
+              </ControlButton>
             )}
-            <button
+            <ControlButton
               className="btn postgres-icon-button"
               type="button"
               aria-label="Обновить строки"
@@ -295,7 +304,7 @@ function TableRows({
               onClick={() => openPage(cursors)}
             >
               <RefreshCw size={15} />
-            </button>
+            </ControlButton>
           </div>
         }
       >
@@ -305,7 +314,7 @@ function TableRows({
             data={displayed}
             compact
             action={(values, index) => (
-              <button
+              <ControlButton
                 type="button"
                 className="btn postgres-icon-button"
                 title="Открыть запись"
@@ -317,7 +326,7 @@ function TableRows({
                 }}
               >
                 <PanelRightOpen size={15} />
-              </button>
+              </ControlButton>
             )}
           />
         )}
@@ -326,15 +335,15 @@ function TableRows({
             <span>Строк на странице: {displayed.rows.length}</span>
             {hasPages && (
               <div className="row-actions">
-                <button
+                <ControlButton
                   type="button"
                   className="btn"
                   disabled={!cursors.length}
                   onClick={() => openPage(cursors.slice(0, -1))}
                 >
                   Назад
-                </button>
-                <button
+                </ControlButton>
+                <ControlButton
                   type="button"
                   className="btn"
                   disabled={!displayed.nextKey}
@@ -343,7 +352,7 @@ function TableRows({
                   }}
                 >
                   Далее
-                </button>
+                </ControlButton>
               </div>
             )}
           </div>
@@ -356,7 +365,7 @@ function TableRows({
         )}
       </Panel>
       {record && (
-        <dialog
+        <ModalSurface
           className="postgres-record"
           ref={dialog}
           aria-labelledby="postgres-record-title"
@@ -377,7 +386,7 @@ function TableRows({
                 {schemaName}.{tableName}
               </span>
             </div>
-            <button
+            <ControlButton
               type="button"
               className="btn postgres-icon-button"
               aria-label="Закрыть запись"
@@ -385,7 +394,7 @@ function TableRows({
               onClick={() => dialog.current?.close()}
             >
               <X size={17} />
-            </button>
+            </ControlButton>
           </div>
           {values && displayed && (
             <dl className="postgres-record-fields">
@@ -411,7 +420,7 @@ function TableRows({
             (editing ? (
               <form
                 className="form postgres-record-form"
-                onSubmit={(event) => {
+                onSubmit={async (event) => {
                   const form = event.currentTarget
                   event.preventDefault()
                   const meta =
@@ -426,7 +435,7 @@ function TableRows({
                       : undefined
                   if (
                     operation === 'delete' &&
-                    (!canDelete || !window.confirm('Удалить выбранную строку?'))
+                    (!canDelete || !(await confirmAction('Удалить выбранную строку?')))
                   )
                     return
                   const changes =
@@ -443,14 +452,14 @@ function TableRows({
               >
                 {!isNew && canDelete && (
                   <Field label="Действие">
-                    <select
+                    <ControlSelect
                       value={operation}
                       disabled={mutate.busy}
                       onChange={(event) => setOperation(event.target.value)}
                     >
                       <option value="update">Изменить строку</option>
                       <option value="delete">Удалить строку</option>
-                    </select>
+                    </ControlSelect>
                   </Field>
                 )}
                 {operation !== 'delete' && (
@@ -458,7 +467,7 @@ function TableRows({
                     label="Значения (JSON)"
                     hint={isNew ? undefined : 'Укажите изменяемые столбцы.'}
                   >
-                    <textarea
+                    <ControlTextarea
                       name="values"
                       defaultValue="{}"
                       disabled={mutate.busy}
@@ -473,12 +482,12 @@ function TableRows({
               </form>
             ) : (
               <div className="postgres-record-form">
-                <button type="button" className="btn" onClick={() => setEditing(true)}>
+                <ControlButton type="button" className="btn" onClick={() => setEditing(true)}>
                   Изменить строку
-                </button>
+                </ControlButton>
               </div>
             ))}
-        </dialog>
+        </ModalSurface>
       )}
     </div>
   )
@@ -503,26 +512,26 @@ function SQLConsole({
       className="postgres-sql"
       action={
         table && (
-          <button className="btn" type="button" onClick={() => setQuery(tableQuery(table))}>
+          <ControlButton className="btn" type="button" onClick={() => setQuery(tableQuery(table))}>
             SELECT из выбранной таблицы
-          </button>
+          </ControlButton>
         )
       }
     >
       <form
         className="form"
-        onSubmit={(event) => {
+        onSubmit={async (event) => {
           const form = event.currentTarget
           const data = formData(event)
           const params = json(form.elements.namedItem('parameters') as HTMLTextAreaElement, 'array')
           if (params === undefined) return
           const write = canExecute && (!canQuery || data.mode === 'write')
-          if (write && !window.confirm('Разрешить SQL-запросу изменить данные?')) return
+          if (write && !(await confirmAction('Разрешить SQL-запросу изменить данные?'))) return
           void sql.run('queries', { sql: query, params, limit: Number(data.limit), write })
         }}
       >
         <Field label="Запрос" hint="Ctrl / ⌘ + Enter для выполнения">
-          <textarea
+          <ControlTextarea
             name="query"
             className="sql-editor"
             value={query}
@@ -540,23 +549,30 @@ function SQLConsole({
         </Field>
         {canQuery && canExecute && (
           <Field label="Режим">
-            <select name="mode">
+            <ControlSelect name="mode">
               <option value="read">Чтение</option>
               <option value="write">Изменение данных</option>
-            </select>
+            </ControlSelect>
           </Field>
         )}
         <details className="sql-options">
           <summary>Параметры запроса</summary>
           <Field label="Параметры (JSON)">
-            <textarea
+            <ControlTextarea
               name="parameters"
               defaultValue="[]"
               onInput={(event) => event.currentTarget.setCustomValidity('')}
             />
           </Field>
           <Field label="Предел строк">
-            <input name="limit" type="number" min={1} max={1000} required defaultValue={200} />
+            <ControlInput
+              name="limit"
+              type="number"
+              min={1}
+              max={1000}
+              required
+              defaultValue={200}
+            />
           </Field>
         </details>
         <Submit busy={sql.busy}>Выполнить</Submit>
@@ -566,13 +582,13 @@ function SQLConsole({
       {sql.data?.truncated && <p className="padded secondary">Достигнут предел результата.</p>}
       {sql.data?.nextOffset != null && (
         <div className="padded">
-          <button
+          <ControlButton
             type="button"
             className="btn"
             onClick={() => sql.setOffset(sql.data!.nextOffset!)}
           >
             Следующая страница
-          </button>
+          </ControlButton>
         </div>
       )}
     </Panel>

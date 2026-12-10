@@ -1,15 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createElement } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
 import {
   createGrafanaReveal,
   logsInterval,
   metricsInterval,
 } from '../src/features/observability/model'
-import { $responses, clearCache, loadFx } from '../src/shared/api/model'
+import { $responses, clearCache } from '../src/shared/api/model'
 import { $commands } from '../src/shared/api/commands'
-import { AlertTelegramChannel } from '../src/pages/observability/Alerts'
 
 test('query intervals enforce API units and bounds', () => {
   const start = '2026-11-12T00:00:00Z',
@@ -60,71 +57,4 @@ test('Grafana plaintext never enters shared command/cache state and late respons
   }
 })
 
-test('native Telegram delivery toggle reports paused, pending and failed states without a token form', async () => {
-  const original = globalThis.fetch
-  try {
-    for (const [enabled, pending, error, status, action] of [
-      [true, false, null, 'Telegram-уведомления включены.', 'Приостановить уведомления'],
-      [false, false, null, 'Telegram-уведомления приостановлены.', 'Включить уведомления'],
-      [false, true, null, 'Применяется приостановка уведомлений…', 'Приостановить уведомления'],
-      [
-        false,
-        false,
-        'apply-failed',
-        'Не удалось применить изменение.',
-        'Приостановить уведомления',
-      ],
-    ] as const) {
-      clearCache()
-      globalThis.fetch = async () =>
-        Response.json({
-          mode: 'alertmanager',
-          configured: true,
-          revision: 3,
-          enabled,
-          pending,
-          error,
-          botUsername: null,
-          usesProxy: false,
-        })
-      await loadFx('/observability/alert-channels/telegram')
-      const html = renderToStaticMarkup(createElement(AlertTelegramChannel))
-      assert.ok(html.includes(status))
-      assert.ok(html.includes(action))
-      assert.ok(html.includes('Сбор метрик и проверка правил продолжаются.'))
-      assert.equal((html.match(/<button/g) ?? []).length, 1)
-      assert.ok(!html.includes('<form'))
-      assert.ok(!html.includes('name="token"'))
-      assert.equal(html.includes('disabled=""'), pending)
-    }
-  } finally {
-    globalThis.fetch = original
-    clearCache()
-  }
-})
-
-test('an unconfigured legacy Telegram channel retains setup without a delivery toggle', async () => {
-  const original = globalThis.fetch
-  try {
-    globalThis.fetch = async () =>
-      Response.json({
-        mode: 'legacy',
-        configured: false,
-        revision: 0,
-        enabled: false,
-        pending: false,
-        error: null,
-        botUsername: null,
-        usesProxy: false,
-      })
-    await loadFx('/observability/alert-channels/telegram')
-    const html = renderToStaticMarkup(createElement(AlertTelegramChannel))
-    assert.ok(html.includes('Telegram-уведомления не настроены.'))
-    assert.ok(html.includes('name="token"'))
-    assert.ok(html.includes('Подключить бота'))
-    assert.ok(!html.includes('Включить уведомления'))
-  } finally {
-    globalThis.fetch = original
-    clearCache()
-  }
-})
+// Telegram channel rendering and controls are exercised in browser/gravity.spec.ts.

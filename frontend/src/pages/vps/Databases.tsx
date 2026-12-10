@@ -1,3 +1,4 @@
+import { ControlButton } from '../../shared/ui/controls'
 import { ArrowRight, Database } from 'lucide-react'
 import { useUnit } from 'effector-react'
 import { Link } from 'react-router-dom'
@@ -43,7 +44,7 @@ export function HostDatabases({ hostId }: { hostId: string }) {
           <span>
             Не удалось проверить размещение: {failed.map((cluster) => cluster.name).join(', ')}
           </span>
-          <button
+          <ControlButton
             type="button"
             className="text-link"
             onClick={() => {
@@ -51,7 +52,7 @@ export function HostDatabases({ hostId }: { hostId: string }) {
             }}
           >
             Повторить
-          </button>
+          </ControlButton>
         </div>
       )}
       {local.map(({ cluster, nodes }) => (

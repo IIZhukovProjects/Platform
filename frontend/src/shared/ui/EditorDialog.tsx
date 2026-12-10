@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react'
+import { useId, type ReactNode } from 'react'
+import { Dialog } from '@gravity-ui/uikit'
 import './section.css'
 
 export function EditorDialog({
@@ -13,24 +14,23 @@ export function EditorDialog({
   children: ReactNode
 }) {
   const id = useId()
-  const ref = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
-    const dialog = ref.current
-    dialog?.showModal()
-    return () => dialog?.close()
-  }, [])
   return (
-    <dialog
-      ref={ref}
-      className="section-editor-dialog"
-      aria-labelledby={id}
-      onCancel={(event) => {
-        event.preventDefault()
-        if (!busy) close()
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !busy) close()
       }}
+      disableEscapeKeyDown={busy}
+      disableOutsideClick={busy}
+      hasCloseButton={!busy}
+      className="ui-editor-dialog"
+      aria-labelledby={id}
+      maxWidth="m"
+      fullWidth
+      contentOverflow="auto"
     >
-      <h2 id={id}>{title}</h2>
-      {children}
-    </dialog>
+      <Dialog.Header caption={title} id={id} />
+      <Dialog.Body>{children}</Dialog.Body>
+    </Dialog>
   )
 }

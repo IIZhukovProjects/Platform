@@ -1,3 +1,10 @@
+import { confirmAction } from '../../shared/ui/Confirmations'
+import {
+  ControlButton,
+  ControlInput,
+  ControlSelect,
+  ControlTextarea,
+} from '../../shared/ui/controls'
 import { useSearchParams } from 'react-router-dom'
 import { useEffect, useState } from 'react'
 import type { DataResource } from '../../entities/data/types'
@@ -69,7 +76,7 @@ export function KVBrowser({ resource }: { resource: DataResource }) {
         title="Ключи"
         action={
           canWrite && (
-            <button
+            <ControlButton
               type="button"
               className="btn desktop-control"
               onClick={() => {
@@ -78,7 +85,7 @@ export function KVBrowser({ resource }: { resource: DataResource }) {
               }}
             >
               Добавить ключ
-            </button>
+            </ControlButton>
           )
         }
       >
@@ -90,7 +97,7 @@ export function KVBrowser({ resource }: { resource: DataResource }) {
           }}
         >
           <Field label="Поиск по ключу" hint="Регулярное выражение, например ^session:[0-9]+$">
-            <input
+            <ControlInput
               aria-label="Поиск по ключу"
               value={pattern}
               placeholder="Все ключи"
@@ -109,7 +116,7 @@ export function KVBrowser({ resource }: { resource: DataResource }) {
               heads={['Ключ', 'Тип', 'Значение']}
               rows={scan.data.rows.map(([key, kind, value]) => [
                 typeof key === 'string' ? (
-                  <button
+                  <ControlButton
                     type="button"
                     className="text-link"
                     disabled={read.busy}
@@ -117,7 +124,7 @@ export function KVBrowser({ resource }: { resource: DataResource }) {
                     onClick={() => navigateKey(key)}
                   >
                     {key}
-                  </button>
+                  </ControlButton>
                 ) : (
                   render(key)
                 ),
@@ -137,22 +144,22 @@ export function KVBrowser({ resource }: { resource: DataResource }) {
           (cursors.length > 0 || (scan.data.cursor && scan.data.cursor !== '0')) && (
             <div className="padded row-actions">
               {cursors.length > 0 && (
-                <button
+                <ControlButton
                   type="button"
                   className="btn"
                   onClick={() => scanKeys(applied, cursors.slice(0, -1))}
                 >
                   Назад
-                </button>
+                </ControlButton>
               )}
               {scan.data.cursor && scan.data.cursor !== '0' && (
-                <button
+                <ControlButton
                   type="button"
                   className="btn"
                   onClick={() => scanKeys(applied, [...cursors, scan.data!.cursor!])}
                 >
                   {scan.data.rows.length ? 'Далее' : 'Продолжить поиск'}
-                </button>
+                </ControlButton>
               )}
             </div>
           )}
@@ -163,9 +170,13 @@ export function KVBrowser({ resource }: { resource: DataResource }) {
           !!data?.editable &&
           !editing &&
           canWrite && (
-            <button type="button" className="btn desktop-control" onClick={() => setEditing(true)}>
+            <ControlButton
+              type="button"
+              className="btn desktop-control"
+              onClick={() => setEditing(true)}
+            >
               Редактировать
-            </button>
+            </ControlButton>
           )
         }
       >
@@ -203,7 +214,7 @@ export function KVBrowser({ resource }: { resource: DataResource }) {
             }}
           >
             <Field label="Ключ">
-              <input
+              <ControlInput
                 name="key"
                 required
                 maxLength={1024}
@@ -212,14 +223,14 @@ export function KVBrowser({ resource }: { resource: DataResource }) {
               />
             </Field>
             <Field label="Тип">
-              <select name="type" defaultValue={kind && kind !== 'none' ? kind : 'string'}>
+              <ControlSelect name="type" defaultValue={kind && kind !== 'none' ? kind : 'string'}>
                 {['string', 'hash', 'list', 'set', 'zset'].map((type) => (
                   <option key={type}>{type}</option>
                 ))}
-              </select>
+              </ControlSelect>
             </Field>
             <Field label="Значение (JSON)">
-              <textarea
+              <ControlTextarea
                 name="value"
                 required
                 defaultValue={JSON.stringify(current, null, 2)}
@@ -227,11 +238,11 @@ export function KVBrowser({ resource }: { resource: DataResource }) {
               />
             </Field>
             <Field label="TTL, секунд" hint="Пустое поле сохраняет текущий TTL.">
-              <input name="ttl" type="number" min={0} max={315360000} />
+              <ControlInput name="ttl" type="number" min={0} max={315360000} />
             </Field>
             <div className="row-actions">
               <Submit busy={write.busy}>{selected ? 'Обновить ключ' : 'Добавить ключ'}</Submit>
-              <button
+              <ControlButton
                 type="button"
                 className="btn"
                 onClick={() => {
@@ -240,14 +251,14 @@ export function KVBrowser({ resource }: { resource: DataResource }) {
                 }}
               >
                 Отмена
-              </button>
+              </ControlButton>
               {canDelete && data?.token && (
-                <button
+                <ControlButton
                   type="button"
                   className="btn danger"
                   disabled={write.busy}
-                  onClick={() => {
-                    if (window.confirm('Удалить ключ «' + data.key + '»?'))
+                  onClick={async () => {
+                    if (await confirmAction('Удалить ключ «' + data.key + '»?'))
                       void write.run('keys/mutations', {
                         operation: 'delete',
                         key: data.key,
@@ -256,7 +267,7 @@ export function KVBrowser({ resource }: { resource: DataResource }) {
                   }}
                 >
                   Удалить ключ
-                </button>
+                </ControlButton>
               )}
             </div>
           </form>

@@ -47,8 +47,8 @@
 
 .operation-step:hover,
 .operation-step[aria-pressed='true'] {
-  background: var(--pale);
-  color: var(--blue);
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .operation-step-name {

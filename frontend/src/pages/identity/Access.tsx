@@ -1,3 +1,11 @@
+import { confirmAction } from '../../shared/ui/Confirmations'
+import { Avatar } from '@gravity-ui/uikit'
+import {
+  ControlButton,
+  ControlInput,
+  ControlSelect,
+  ControlTextarea,
+} from '../../shared/ui/controls'
 import { useState } from 'react'
 import { Link, useNavigate, useLocation, useParams } from 'react-router-dom'
 import { ChevronRight, KeyRound, Mail, Shield, Users } from 'lucide-react'
@@ -84,7 +92,7 @@ function ScopeFields({
   return (
     <>
       <Field label="Роль">
-        <select
+        <ControlSelect
           required={!optional}
           value={roleId}
           onChange={(e) => {
@@ -98,21 +106,21 @@ function ScopeFields({
               {r.name}
             </option>
           ))}
-        </select>
+        </ControlSelect>
       </Field>
       <Field label="Область">
-        <select value={scope} onChange={(e) => setScope(e.target.value as Scope['type'])}>
+        <ControlSelect value={scope} onChange={(e) => setScope(e.target.value as Scope['type'])}>
           {(role?.scopeTypes ?? ['platform', 'project']).map((s) => (
             <option key={s} value={s}>
               {s === 'platform' ? 'Платформа' : 'Проект'}
             </option>
           ))}
-        </select>
+        </ControlSelect>
       </Field>
       {scope === 'project' && (
         <>
           <Field label="Проект">
-            <select
+            <ControlSelect
               name="projectId"
               value={project}
               onChange={(e) => setProject(e.target.value)}
@@ -129,7 +137,7 @@ function ScopeFields({
                   {row.name}
                 </option>
               ))}
-            </select>
+            </ControlSelect>
           </Field>
           <ErrorNotice error={projects.error} retry={projects.reload} />
         </>
@@ -259,7 +267,7 @@ export function AccessPage({
           manage &&
           (selectedId ? (
             account.data && (
-              <button
+              <ControlButton
                 className="btn"
                 onClick={() => {
                   setEditUser(account.data!)
@@ -268,10 +276,10 @@ export function AccessPage({
                 }}
               >
                 Редактировать
-              </button>
+              </ControlButton>
             )
           ) : (
-            <button
+            <ControlButton
               className={
                 'btn primary ' + (section === 'users' ? 'mobile-create' : 'desktop-control')
               }
@@ -290,7 +298,7 @@ export function AccessPage({
               ) : (
                 'Пригласить'
               )}
-            </button>
+            </ControlButton>
           ))
         }
       />
@@ -404,7 +412,7 @@ export function AccessPage({
               {section === 'users' && (
                 <>
                   <Field label="Имя">
-                    <input
+                    <ControlInput
                       autoFocus
                       name="name"
                       defaultValue={editUser?.name}
@@ -414,18 +422,18 @@ export function AccessPage({
                   </Field>
                   {!editUser && (
                     <Field label="Email">
-                      <input name="email" type="email" required />
+                      <ControlInput name="email" type="email" required />
                     </Field>
                   )}
                   {editUser && (
                     <Field label="Статус">
-                      <select name="status" defaultValue={editUser.status}>
+                      <ControlSelect name="status" defaultValue={editUser.status}>
                         {editUser.status === 'invited' && (
                           <option value="invited">Приглашён</option>
                         )}
                         <option value="active">Активен</option>
                         <option value="disabled">Отключён</option>
-                      </select>
+                      </ControlSelect>
                     </Field>
                   )}
                   {!editUser && (
@@ -438,10 +446,15 @@ export function AccessPage({
               {section === 'roles' && (
                 <>
                   <Field label="Название">
-                    <input name="name" defaultValue={editing?.name} required maxLength={100} />
+                    <ControlInput
+                      name="name"
+                      defaultValue={editing?.name}
+                      required
+                      maxLength={100}
+                    />
                   </Field>
                   <Field label="Ключ">
-                    <input
+                    <ControlInput
                       name="key"
                       defaultValue={editing?.key}
                       required
@@ -449,10 +462,10 @@ export function AccessPage({
                     />
                   </Field>
                   <Field label="Описание">
-                    <textarea name="description" defaultValue={editing?.description} />
+                    <ControlTextarea name="description" defaultValue={editing?.description} />
                   </Field>
                   <Field label="Область">
-                    <select
+                    <ControlSelect
                       value={roleScope}
                       onChange={(e) => {
                         const s = e.target.value as Scope['type']
@@ -466,17 +479,17 @@ export function AccessPage({
                     >
                       <option value="platform">Платформа</option>
                       <option value="project">Проект</option>
-                    </select>
+                    </ControlSelect>
                   </Field>
                   {roleScope === 'project' && (
-                    <label className="check-field">
-                      <input
-                        type="checkbox"
-                        name="both"
-                        defaultChecked={editing?.scopeTypes.length === 2}
-                      />
+                    <ControlInput
+                      type="checkbox"
+                      name="both"
+                      defaultChecked={editing?.scopeTypes.length === 2}
+                      className="check-field"
+                    >
                       Также разрешить назначение на платформу
-                    </label>
+                    </ControlInput>
                   )}
                   <fieldset className="permission-grid">
                     <legend>Разрешения</legend>
@@ -484,20 +497,21 @@ export function AccessPage({
                     {(permissions.data ?? [])
                       .filter((p) => p.scopeTypes.includes(roleScope))
                       .map((p) => (
-                        <label className="check-field" key={p.key}>
-                          <input
-                            type="checkbox"
-                            checked={selected.includes(p.key)}
-                            onChange={(e) =>
-                              setSelected(
-                                e.target.checked
-                                  ? [...selected, p.key]
-                                  : selected.filter((x) => x !== p.key),
-                              )
-                            }
-                          />
+                        <ControlInput
+                          type="checkbox"
+                          checked={selected.includes(p.key)}
+                          onChange={(e) =>
+                            setSelected(
+                              e.target.checked
+                                ? [...selected, p.key]
+                                : selected.filter((x) => x !== p.key),
+                            )
+                          }
+                          className="check-field"
+                          key={p.key}
+                        >
                           <span className="mono">{p.key}</span>
-                        </label>
+                        </ControlInput>
                       ))}
                   </fieldset>
                 </>
@@ -506,7 +520,7 @@ export function AccessPage({
                 <>
                   {section === 'memberships' ? (
                     <Field label="Пользователь">
-                      <select
+                      <ControlSelect
                         required
                         disabled={!!editGrant}
                         value={userId}
@@ -521,7 +535,7 @@ export function AccessPage({
                             {u.email}
                           </option>
                         ))}
-                      </select>
+                      </ControlSelect>
                     </Field>
                   ) : (
                     <>
@@ -529,7 +543,7 @@ export function AccessPage({
                         label="Пользователь"
                         hint="Для сброса пароля выберите существующего пользователя."
                       >
-                        <select
+                        <ControlSelect
                           name="userId"
                           defaultValue={new URLSearchParams(location.search).get('userId') ?? ''}
                         >
@@ -542,19 +556,19 @@ export function AccessPage({
                               {u.email} · {u.status}
                             </option>
                           ))}
-                        </select>
+                        </ControlSelect>
                       </Field>
                       <Field label="Email (необязательно для ссылки)">
-                        <input name="email" type="email" />
+                        <ControlInput name="email" type="email" />
                       </Field>
                       <Field label="Доставка">
-                        <select name="delivery">
+                        <ControlSelect name="delivery">
                           <option value="link">Ссылка</option>
                           <option value="email">Email</option>
-                        </select>
+                        </ControlSelect>
                       </Field>
                       <Field label="Назначение">
-                        <select
+                        <ControlSelect
                           name="purpose"
                           defaultValue={
                             new URLSearchParams(location.search).get('purpose') === 'reset'
@@ -564,7 +578,7 @@ export function AccessPage({
                         >
                           <option value="enroll">Регистрация</option>
                           <option value="reset">Сброс пароля</option>
-                        </select>
+                        </ControlSelect>
                       </Field>
                     </>
                   )}
@@ -590,19 +604,19 @@ export function AccessPage({
                   ) : (
                     <div>
                       <strong>Ссылка доступна только сейчас</strong>
-                      <input
+                      <ControlInput
                         aria-label="Ссылка приглашения"
                         readOnly
                         value={inviteLink}
                         onFocus={(e) => e.currentTarget.select()}
                       />
-                      <button
+                      <ControlButton
                         type="button"
                         className="text-link"
                         onClick={() => void navigator.clipboard.writeText(inviteLink)}
                       >
                         Копировать ссылку
-                      </button>
+                      </ControlButton>
                     </div>
                   )}
                 </div>
@@ -613,7 +627,7 @@ export function AccessPage({
                 </p>
               )}
               <div className="row-actions">
-                <button
+                <ControlButton
                   type="button"
                   className="btn"
                   disabled={cmd.busy}
@@ -623,7 +637,7 @@ export function AccessPage({
                   }}
                 >
                   Закрыть
-                </button>
+                </ControlButton>
                 <Submit busy={cmd.busy}>
                   {section === 'invitations'
                     ? 'Выдать приглашение'
@@ -673,7 +687,7 @@ export function AccessPage({
                 <>
                   <div className="section-filters access-filters">
                     <Field label="Поиск">
-                      <input
+                      <ControlInput
                         type="search"
                         aria-label="Поиск пользователей"
                         placeholder="Имя, логин или email"
@@ -682,7 +696,7 @@ export function AccessPage({
                       />
                     </Field>
                     <Field label="Статус">
-                      <select
+                      <ControlSelect
                         aria-label="Статус пользователя"
                         value={userStatus}
                         onChange={(event) => setUserStatus(event.target.value)}
@@ -691,7 +705,7 @@ export function AccessPage({
                         <option value="active">Активен</option>
                         <option value="invited">Приглашён</option>
                         <option value="disabled">Отключён</option>
-                      </select>
+                      </ControlSelect>
                     </Field>
                   </div>
                   {users.data &&
@@ -700,9 +714,11 @@ export function AccessPage({
                         heads={['Пользователь', 'Логин', 'Статус', 'Последняя активность']}
                         rows={filteredUsers.map((user) => [
                           <Link className="cell-title" to={'/users/' + encodeURIComponent(user.id)}>
-                            <span className="avatar">
-                              {(user.name || user.email).slice(0, 2).toUpperCase()}
-                            </span>
+                            <Avatar
+                              text={(user.name || user.email).slice(0, 2).toUpperCase()}
+                              size="s"
+                              theme="brand"
+                            />
                             <span className="name">
                               {user.name || user.email}
                               {user.name && <span className="secondary">{user.email}</span>}
@@ -744,7 +760,7 @@ export function AccessPage({
                         }
                       />,
                       !i.revoked && !i.consumedAt && (
-                        <button
+                        <ControlButton
                           className="btn"
                           disabled={mutate.busy}
                           onClick={() =>
@@ -754,7 +770,7 @@ export function AccessPage({
                           }
                         >
                           Отозвать
-                        </button>
+                        </ControlButton>
                       ),
                     ])}
                 />
@@ -783,7 +799,7 @@ export function AccessPage({
                     </details>,
                     manage && !r.builtIn && (
                       <span className="row-actions desktop-control">
-                        <button
+                        <ControlButton
                           className="btn"
                           onClick={() => {
                             setEditing(r)
@@ -794,19 +810,19 @@ export function AccessPage({
                           }}
                         >
                           Изменить
-                        </button>
-                        <button
+                        </ControlButton>
+                        <ControlButton
                           className="btn"
                           disabled={mutate.busy}
-                          onClick={() => {
-                            if (window.confirm('Удалить роль «' + r.name + '»?'))
+                          onClick={async () => {
+                            if (await confirmAction('Удалить роль «' + r.name + '»?'))
                               void mutate.run('/roles/' + r.id, {
                                 method: 'DELETE',
                               })
                           }}
                         >
                           Удалить
-                        </button>
+                        </ControlButton>
                       </span>
                     ),
                   ])}
@@ -824,7 +840,7 @@ export function AccessPage({
                       <Status value={m.status} />,
                       manage && (
                         <span className="row-actions desktop-control">
-                          <button
+                          <ControlButton
                             className="btn"
                             onClick={() => {
                               setEditGrant(m)
@@ -837,19 +853,19 @@ export function AccessPage({
                             }}
                           >
                             Изменить
-                          </button>
-                          <button
+                          </ControlButton>
+                          <ControlButton
                             className="btn"
                             disabled={mutate.busy}
-                            onClick={() => {
-                              if (window.confirm('Отозвать назначение?'))
+                            onClick={async () => {
+                              if (await confirmAction('Отозвать назначение?'))
                                 void mutate.run('/memberships/' + m.id, {
                                   method: 'DELETE',
                                 })
                             }}
                           >
                             Отозвать
-                          </button>
+                          </ControlButton>
                         </span>
                       ),
                     ])}
@@ -913,9 +929,9 @@ function UserRoles({
       title="Назначенные роли"
       action={
         canManage && (
-          <button className="btn" onClick={() => open('new')}>
+          <ControlButton className="btn" onClick={() => open('new')}>
             Назначить роль
-          </button>
+          </ControlButton>
         )
       }
     >
@@ -934,21 +950,21 @@ function UserRoles({
                 ? [
                     grant.status === 'active' && (
                       <div className="row-actions">
-                        <button className="btn" onClick={() => open(grant)}>
+                        <ControlButton className="btn" onClick={() => open(grant)}>
                           Изменить
-                        </button>
-                        <button
+                        </ControlButton>
+                        <ControlButton
                           className="btn danger"
                           disabled={revoke.busy}
-                          onClick={() => {
-                            if (window.confirm('Отозвать назначение?'))
+                          onClick={async () => {
+                            if (await confirmAction('Отозвать назначение?'))
                               void revoke.run('/memberships/' + encodeURIComponent(grant.id), {
                                 method: 'DELETE',
                               })
                           }}
                         >
                           Отозвать
-                        </button>
+                        </ControlButton>
                       </div>
                     ),
                   ]
@@ -999,14 +1015,14 @@ function UserRoles({
               </p>
             )}
             <div className="row-actions">
-              <button
+              <ControlButton
                 type="button"
                 className="btn"
                 disabled={command.busy}
                 onClick={() => setEditing(null)}
               >
                 Отмена
-              </button>
+              </ControlButton>
               <Submit busy={command.busy}>Сохранить</Submit>
             </div>
           </form>

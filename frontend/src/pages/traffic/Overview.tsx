@@ -1,3 +1,5 @@
+import { Label } from '@gravity-ui/uikit'
+import { ControlButton } from '../../shared/ui/controls'
 import { useEffect } from 'react'
 import { ArrowRight, ChevronRight, Globe, Server, ShieldCheck } from 'lucide-react'
 import { Link } from 'react-router-dom'
@@ -110,9 +112,14 @@ export function ProxyOverview({
         <div className="proxy-section-header">
           <h2 id="proxy-domains">Домены и маршруты</h2>
           {canManage && canIssue && !deleting && (
-            <button type="button" className="btn" disabled={retryBusy} onClick={onCertificates}>
+            <ControlButton
+              type="button"
+              className="btn"
+              disabled={retryBusy}
+              onClick={onCertificates}
+            >
               Выпустить / продлить TLS
-            </button>
+            </ControlButton>
           )}
         </div>
         {certificates?.error && (
@@ -145,9 +152,9 @@ export function ProxyOverview({
               <div className="proxy-domain-heading">
                 <Globe size={18} aria-hidden="true" />
                 <h3>{host}</h3>
-                <span className={'badge ' + (automatic ? 'blue' : 'gray')}>
+                <Label size="xs" theme={automatic ? 'info' : 'normal'}>
                   {automatic ? 'HTTPS' : 'HTTP'}
-                </span>
+                </Label>
               </div>
               {automatic && (
                 <p className="proxy-certificate">
@@ -216,9 +223,9 @@ export function ProxyOverview({
         <div className="proxy-section-header">
           <h2 id="proxy-nodes">Узлы и применение</h2>
           {canManage && (staleNodes || deleting) && (
-            <button type="button" className="btn" disabled={retryBusy} onClick={onRetry}>
+            <ControlButton type="button" className="btn" disabled={retryBusy} onClick={onRetry}>
               {deleting ? 'Повторить остановку' : 'Повторить применение'}
-            </button>
+            </ControlButton>
           )}
         </div>
         {deploymentLoading && !deployments.length && (

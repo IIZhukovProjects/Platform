@@ -1,3 +1,4 @@
+import { ButtonLink, ControlButton } from '../../shared/ui/controls'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowRight, GitCommitHorizontal, Hammer, History, Settings2 } from 'lucide-react'
@@ -68,14 +69,14 @@ export function DeliveryWorkspace({
         <>
           <nav className="delivery-environment-switch" aria-label="Окружения приложения">
             {(environments.data ?? []).map((item) => (
-              <Link
+              <ButtonLink
                 className="btn"
                 key={item.id}
                 aria-current={item.id === environment.id ? 'page' : undefined}
                 to={environmentDeploymentLink(application.projectId, application.id, item.id)}
               >
                 {item.kind}
-              </Link>
+              </ButtonLink>
             ))}
             {!query.data.canDeploy && <span className="secondary">Только чтение</span>}
           </nav>
@@ -149,20 +150,20 @@ function EnvironmentContent({
       <nav className="delivery-section-links" aria-label="Разделы окружения">
         {page === 'overview' ? (
           <>
-            <Link className="btn" to={url('builds')}>
+            <ButtonLink className="btn" to={url('builds')}>
               <Hammer size={15} /> Сборки и релизы
-            </Link>
-            <Link className="btn" to={url('history')}>
+            </ButtonLink>
+            <ButtonLink className="btn" to={url('history')}>
               <History size={15} /> История выкладок
-            </Link>
-            <Link className="btn" to={url('settings')}>
+            </ButtonLink>
+            <ButtonLink className="btn" to={url('settings')}>
               <Settings2 size={15} /> Настройки окружения
-            </Link>
+            </ButtonLink>
           </>
         ) : (
-          <Link className="btn" to={url()}>
+          <ButtonLink className="btn" to={url()}>
             К окружению <ArrowRight size={15} />
-          </Link>
+          </ButtonLink>
         )}
       </nav>
       {state.needsAttention && (
@@ -492,7 +493,7 @@ function Builds({ application, delivery }: { application: Application; delivery:
       title="Сборки"
       action={
         delivery.canDeploy && (
-          <button
+          <ControlButton
             type="button"
             className="btn primary"
             disabled={command.busy || (!retry && !repo.data)}
@@ -506,7 +507,7 @@ function Builds({ application, delivery }: { application: Application; delivery:
           >
             <Hammer />
             {retry ? 'Повторить запрос сборки' : 'Запустить сборку'}
-          </button>
+          </ControlButton>
         )
       }
     >
@@ -596,23 +597,23 @@ function Releases({
             ...(delivery.canDeploy
               ? [
                   <div className="row-actions">
-                    <button
+                    <ControlButton
                       type="button"
                       className="btn"
                       disabled={blocked || !enabled}
                       onClick={() => showPlan(release.id, false)}
                     >
                       План выкладки
-                    </button>
+                    </ControlButton>
                     {state.active && !active && prior.has(release.id) && (
-                      <button
+                      <ControlButton
                         type="button"
                         className="btn"
                         disabled={blocked || !enabled}
                         onClick={() => showPlan(release.id, true)}
                       >
                         План отката
-                      </button>
+                      </ControlButton>
                     )}
                     {!enabled && <small className="secondary">Окружение отключено</small>}
                   </div>,

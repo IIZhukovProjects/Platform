@@ -1,3 +1,4 @@
+import { ControlButton, ControlInput } from '../../shared/ui/controls'
 import { ChevronRight, KeyRound, Laptop, Send } from 'lucide-react'
 import { Link, useParams } from 'react-router-dom'
 import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
@@ -115,7 +116,7 @@ export function ProfilePage() {
             }}
           >
             <Field label="Текущий пароль">
-              <input
+              <ControlInput
                 type="password"
                 name="currentPassword"
                 required
@@ -123,7 +124,7 @@ export function ProfilePage() {
               />
             </Field>
             <Field label="Новый пароль">
-              <input
+              <ControlInput
                 type="password"
                 name="newPassword"
                 minLength={12}
@@ -183,7 +184,7 @@ export function ProfilePage() {
                 date(s.expiresAt),
                 <Status value={s.revoked ? 'revoked' : 'active'} />,
                 !s.revoked && (
-                  <button
+                  <ControlButton
                     className="btn"
                     disabled={cmd.busy}
                     onClick={async () => {
@@ -193,7 +194,7 @@ export function ProfilePage() {
                     }}
                   >
                     Завершить
-                  </button>
+                  </ControlButton>
                 ),
               ])}
             />
@@ -241,7 +242,7 @@ export function ProfilePage() {
                 }}
               >
                 <Field label="Текущий пароль">
-                  <input
+                  <ControlInput
                     name="currentPassword"
                     type="password"
                     autoComplete="current-password"
@@ -260,12 +261,12 @@ export function ProfilePage() {
                   </div>
                 )}
                 <CommandFeedback command={telegram} />
-                <button
+                <ControlButton
                   className="btn primary"
                   disabled={telegram.busy || (!session.user.telegram && !proof)}
                 >
                   {session.user.telegram ? 'Отвязать Telegram' : 'Привязать Telegram'}
-                </button>
+                </ControlButton>
               </form>
             )}
           </Panel>

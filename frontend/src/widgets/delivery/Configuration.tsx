@@ -1,3 +1,4 @@
+import { ControlButton, ControlInput, ControlSelect } from '../../shared/ui/controls'
 import { useState } from 'react'
 import { Plus, Trash2 } from 'lucide-react'
 import type { Application, Environment, Service } from '../../entities/catalog/types'
@@ -255,7 +256,7 @@ export function ConfigurationEditor({
             <p className="subtitle">
               Конфигурация изменилась. Загрузите актуальную версию перед сохранением.
             </p>
-            <button
+            <ControlButton
               className="btn"
               type="button"
               disabled={reloading}
@@ -277,7 +278,7 @@ export function ConfigurationEditor({
               }}
             >
               Загрузить актуальную
-            </button>
+            </ControlButton>
           </div>
         )}
         {locked && (
@@ -297,37 +298,38 @@ export function ConfigurationEditor({
                 ].map((host) => [host.id, host]),
               ).values(),
             ].map((host) => (
-              <label className="delivery-check" key={host.id}>
-                <input
-                  type="checkbox"
-                  checked={draft.hosts.includes(host.id)}
-                  disabled={!draft.hosts.includes(host.id) && draft.hosts.length >= 32}
-                  onChange={(event) =>
-                    setDraft((current) => ({
-                      ...current,
-                      hosts: event.target.checked
-                        ? [...current.hosts, host.id]
-                        : current.hosts.filter((id) => id !== host.id),
-                    }))
-                  }
-                />
+              <ControlInput
+                type="checkbox"
+                checked={draft.hosts.includes(host.id)}
+                disabled={!draft.hosts.includes(host.id) && draft.hosts.length >= 32}
+                onChange={(event) =>
+                  setDraft((current) => ({
+                    ...current,
+                    hosts: event.target.checked
+                      ? [...current.hosts, host.id]
+                      : current.hosts.filter((id) => id !== host.id),
+                  }))
+                }
+                className="delivery-check"
+                key={host.id}
+              >
                 {host.name}
-              </label>
+              </ControlInput>
             ))}
           </div>
           {hosts.data?.page?.nextCursor && (
-            <button
+            <ControlButton
               type="button"
               className="btn"
               onClick={() => setCursor(hosts.data?.page?.nextCursor ?? null)}
             >
               Следующие VPS
-            </button>
+            </ControlButton>
           )}
           {cursor && (
-            <button type="button" className="btn" onClick={() => setCursor(null)}>
+            <ControlButton type="button" className="btn" onClick={() => setCursor(null)}>
               К первым VPS
-            </button>
+            </ControlButton>
           )}
         </fieldset>
         <fieldset disabled={command.busy || locked} className="delivery-fields">
@@ -340,7 +342,7 @@ export function ConfigurationEditor({
           {resources.map((row) => (
             <div className="delivery-binding" key={row.id}>
               <Field label="Ключ из манифеста">
-                <input
+                <ControlInput
                   required
                   list="delivery-resource-keys"
                   placeholder="postgres/demo"
@@ -349,28 +351,28 @@ export function ConfigurationEditor({
                 />
               </Field>
               <Field label="Ресурс или кластер">
-                <select
+                <ControlSelect
                   required
                   value={row.value}
                   onChange={(e) => changeRow(setResources, row, { value: e.target.value })}
                 >
                   <Options items={availableResources(row.key)} value={row.value} />
-                </select>
+                </ControlSelect>
               </Field>
-              <button
+              <ControlButton
                 className="btn"
                 type="button"
                 aria-label="Удалить привязку ресурса"
                 onClick={() => setResources((rows) => rows.filter((item) => item.id !== row.id))}
               >
                 <Trash2 />
-              </button>
+              </ControlButton>
             </div>
           ))}
-          <button className="btn" type="button" onClick={() => add(setResources)}>
+          <ControlButton className="btn" type="button" onClick={() => add(setResources)}>
             <Plus />
             Привязать ресурс
-          </button>
+          </ControlButton>
         </fieldset>
         <fieldset disabled={command.busy || locked} className="delivery-fields">
           <legend>Секреты</legend>
@@ -382,7 +384,7 @@ export function ConfigurationEditor({
           {secrets.map((row) => (
             <div className="delivery-binding" key={row.id}>
               <Field label="Сервис/ENV">
-                <input
+                <ControlInput
                   required
                   list="delivery-secret-keys"
                   placeholder="api/API_TOKEN"
@@ -391,7 +393,7 @@ export function ConfigurationEditor({
                 />
               </Field>
               <Field label="ID секрета">
-                <select
+                <ControlSelect
                   required
                   value={row.value}
                   onChange={(e) => changeRow(setSecrets, row, { value: e.target.value })}
@@ -403,28 +405,28 @@ export function ConfigurationEditor({
                     }))}
                     value={row.value}
                   />
-                </select>
+                </ControlSelect>
               </Field>
-              <button
+              <ControlButton
                 className="btn"
                 type="button"
                 aria-label="Удалить сопоставление секрета"
                 onClick={() => setSecrets((rows) => rows.filter((item) => item.id !== row.id))}
               >
                 <Trash2 />
-              </button>
+              </ControlButton>
             </div>
           ))}
-          <button className="btn" type="button" onClick={() => add(setSecrets)}>
+          <ControlButton className="btn" type="button" onClick={() => add(setSecrets)}>
             <Plus />
             Сопоставить секрет
-          </button>
+          </ControlButton>
         </fieldset>
         <fieldset disabled={command.busy || locked} className="delivery-fields">
           <legend>Сеть и наблюдаемость</legend>
           <div className="delivery-selectors">
             <Field label="Ingress-пул">
-              <select
+              <ControlSelect
                 value={draft.ingressPoolId ?? ''}
                 onChange={(e) =>
                   setDraft({
@@ -440,28 +442,28 @@ export function ConfigurationEditor({
                     .map((pool) => ({ id: pool.id, name: pool.spec.name }))}
                   value={draft.ingressPoolId ?? ''}
                 />
-              </select>
+              </ControlSelect>
             </Field>
             <Field label="Observability-зона">
-              <select
+              <ControlSelect
                 value={draft.observabilityZoneId ?? ''}
                 onChange={(e) =>
                   setDraft({ ...draft, observabilityZoneId: e.target.value || null })
                 }
               >
                 <Options items={zones.data ?? []} value={draft.observabilityZoneId ?? ''} />
-              </select>
+              </ControlSelect>
             </Field>
           </div>
-          <label className="delivery-check">
-            <input
-              type="checkbox"
-              disabled={!draft.ingressPoolId}
-              checked={draft.publicIpIngress}
-              onChange={(e) => setDraft({ ...draft, publicIpIngress: e.target.checked })}
-            />
+          <ControlInput
+            type="checkbox"
+            disabled={!draft.ingressPoolId}
+            checked={draft.publicIpIngress}
+            onChange={(e) => setDraft({ ...draft, publicIpIngress: e.target.checked })}
+            className="delivery-check"
+          >
             Публичный вход по IP (HTTP)
-          </label>
+          </ControlInput>
         </fieldset>
         <div className="row-actions">
           <Submit

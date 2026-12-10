@@ -7,22 +7,28 @@
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1",
-    "test": "tsx --test tests/client.test.ts tests/cache.test.ts tests/commands.test.ts tests/catalog-sync.test.ts tests/secret-value.test.ts tests/backups.test.ts tests/observability.test.ts tests/traffic.test.ts tests/config-json.test.ts",
-    "test:mock": "tsx --test --test-concurrency=1 tests/mock.integration.test.ts tests/projects.integration.test.ts tests/secrets.integration.test.ts tests/backups.integration.test.ts tests/observability.integration.test.ts tests/traffic.integration.test.ts tests/documentation.integration.test.ts",
+    "test": "node --import tsx --test tests/client.test.ts tests/cache.test.ts tests/commands.test.ts tests/catalog-sync.test.ts tests/secret-value.test.ts tests/backups.test.ts tests/observability.test.ts tests/traffic.test.ts tests/config-json.test.ts",
+    "test:mock": "node --import tsx --test --test-concurrency=1 tests/mock.integration.test.ts tests/projects.integration.test.ts tests/secrets.integration.test.ts tests/backups.integration.test.ts tests/observability.integration.test.ts tests/traffic.integration.test.ts tests/documentation.integration.test.ts",
     "format": "prettier --write src tests vite.config.ts index.html",
-    "test:projects": "tsx --test tests/projects.integration.test.ts",
-    "test:secrets": "tsx --test tests/secrets.integration.test.ts",
-    "test:backups": "tsx --test tests/backups.integration.test.ts",
-    "test:observability": "tsx --test tests/observability.integration.test.ts",
-    "test:traffic": "tsx --test tests/traffic.integration.test.ts",
-    "test:documentation": "tsx --test tests/documentation.integration.test.ts"
+    "test:projects": "node --import tsx --test tests/projects.integration.test.ts",
+    "test:secrets": "node --import tsx --test tests/secrets.integration.test.ts",
+    "test:backups": "node --import tsx --test tests/backups.integration.test.ts",
+    "test:observability": "node --import tsx --test tests/observability.integration.test.ts",
+    "test:traffic": "node --import tsx --test tests/traffic.integration.test.ts",
+    "test:documentation": "node --import tsx --test tests/documentation.integration.test.ts",
+    "test:ui": "playwright test --config tests/browser.config.ts"
   },
   "engines": {
     "node": ">=22.12.0"
   },
   "dependencies": {
+    "@bem-react/classname": "^1.8.0",
     "@fontsource/ibm-plex-mono": "^5.3.0",
     "@fontsource/inter": "^5.3.0",
+    "@gravity-ui/icons": "^2.2.0",
+    "@gravity-ui/navigation": "^8.1.1",
+    "@gravity-ui/table": "^2.0.2",
+    "@gravity-ui/uikit": "8.3.0",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "effector": "^23.4.4",
@@ -34,6 +40,7 @@
     "yaml": "^2.9.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "@types/node": "26.6.6",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",

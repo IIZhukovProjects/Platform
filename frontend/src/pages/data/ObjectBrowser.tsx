@@ -1,3 +1,6 @@
+import { confirmAction } from '../../shared/ui/Confirmations'
+import { ModalSurface, type ModalHandle } from '../../shared/ui/ModalSurface'
+import { ButtonLink, ControlButton, ControlInput } from '../../shared/ui/controls'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowLeft, Download, File, Folder, RefreshCw, Settings2, Upload, X } from 'lucide-react'
 import { useUnit } from 'effector-react'
@@ -14,6 +17,7 @@ import {
   Heading,
   Panel,
   Submit,
+  Table,
   bytes,
   date,
   useCommand,
@@ -85,9 +89,9 @@ export function ObjectBrowser({
           <Heading
             title="Настройки бакета"
             actions={
-              <Link className="btn" to={root}>
+              <ButtonLink className="btn" to={root}>
                 К файлам
-              </Link>
+              </ButtonLink>
             }
           />
           {canManage ? (
@@ -127,16 +131,16 @@ function BucketSettings({ resource, reload }: { resource: DataResource; reload: 
         </p>
         <ErrorNotice error={publish.error} retry={reload} widget={false} />
         <div className="row-actions">
-          <button
+          <ControlButton
             type="button"
             className={resource.publicRead ? 'btn' : 'btn danger'}
             disabled={publish.busy}
             onClick={async () => {
               if (
                 !resource.publicRead &&
-                !window.confirm(
+                !(await confirmAction(
                   'Открыть публичное чтение всех объектов в бакете «' + resource.name + '»?',
-                )
+                ))
               )
                 return
               if (
@@ -150,7 +154,7 @@ function BucketSettings({ resource, reload }: { resource: DataResource; reload: 
             }}
           >
             {resource.publicRead ? 'Закрыть публичное чтение' : 'Открыть публичное чтение'}
-          </button>
+          </ControlButton>
         </div>
       </div>
     </Panel>
@@ -206,23 +210,23 @@ function BucketFolder({
         </div>
         <div className="row-actions">
           {prefix && (
-            <Link className="btn" to={parent}>
+            <ButtonLink className="btn" to={parent}>
               <ArrowLeft size={15} aria-hidden="true" /> На уровень выше
-            </Link>
+            </ButtonLink>
           )}
           {canManage && (
-            <Link className="btn" to={root + '/settings'}>
+            <ButtonLink className="btn" to={root + '/settings'}>
               <Settings2 size={15} aria-hidden="true" /> Настройки
-            </Link>
+            </ButtonLink>
           )}
           {canWrite && (
-            <button
+            <ControlButton
               type="button"
               className="btn primary desktop-control"
               onClick={() => setUploading(true)}
             >
               <Upload size={15} aria-hidden="true" /> Загрузить
-            </button>
+            </ControlButton>
           )}
         </div>
       </div>
@@ -231,7 +235,7 @@ function BucketFolder({
           title="Объекты"
           className="s3-list"
           action={
-            <button
+            <ControlButton
               className="btn postgres-icon-button"
               type="button"
               title="Обновить"
@@ -240,51 +244,34 @@ function BucketFolder({
               onClick={() => openPage(cursors)}
             >
               <RefreshCw size={15} />
-            </button>
+            </ControlButton>
           }
         >
           <JobState job={list} />
           {!list.busy &&
             list.data &&
             (rows.length ? (
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th scope="col">Имя</th>
-                      <th scope="col">Размер</th>
-                      <th scope="col" className="s3-modified">
-                        Изменён
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rows.map(([rawKey, size, , modified, kind]) => {
-                      const key = String(rawKey)
-                      const directory = kind === 'prefix'
-                      const name = directory
-                        ? key.slice(prefix.length, -1)
-                        : key.slice(prefix.length)
-                      const Icon = directory ? Folder : File
-                      return (
-                        <tr key={kind + ':' + key}>
-                          <td>
-                            <Link
-                              className={directory ? 's3-entry s3-folder' : 's3-entry'}
-                              to={directory ? folderUrl(root, key) : folderUrl(root, prefix, key)}
-                              state={directory ? undefined : { bucketFolder: folder }}
-                            >
-                              <Icon size={17} aria-hidden="true" /> <span>{name || '/'}</span>
-                            </Link>
-                          </td>
-                          <td>{size == null ? '—' : fileSize(Number(size))}</td>
-                          <td className="s3-modified">{modified ? date(String(modified)) : '—'}</td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              <Table
+                heads={['Имя', 'Размер', 'Изменён']}
+                rows={rows.map(([rawKey, size, , modified, kind]) => {
+                  const key = String(rawKey),
+                    directory = kind === 'prefix',
+                    name = directory ? key.slice(prefix.length, -1) : key.slice(prefix.length),
+                    Icon = directory ? Folder : File
+                  return [
+                    <Link
+                      className={directory ? 's3-entry s3-folder' : 's3-entry'}
+                      to={directory ? folderUrl(root, key) : folderUrl(root, prefix, key)}
+                      state={directory ? undefined : { bucketFolder: folder }}
+                    >
+                      <Icon size={17} aria-hidden="true" />
+                      <span>{name || '/'}</span>
+                    </Link>,
+                    size == null ? '—' : fileSize(Number(size)),
+                    <span className="s3-modified">{modified ? date(String(modified)) : '—'}</span>,
+                  ]
+                })}
+              />
             ) : (
               <Empty>Папка пуста</Empty>
             ))}
@@ -292,15 +279,15 @@ function BucketFolder({
             <div className="postgres-row-footer">
               <span>Страница {cursors.length + 1}</span>
               <div className="row-actions">
-                <button
+                <ControlButton
                   className="btn"
                   type="button"
                   disabled={!cursors.length}
                   onClick={() => openPage(cursors.slice(0, -1))}
                 >
                   Назад
-                </button>
-                <button
+                </ControlButton>
+                <ControlButton
                   className="btn"
                   type="button"
                   disabled={!list.data.cursor}
@@ -309,7 +296,7 @@ function BucketFolder({
                   }}
                 >
                   Далее
-                </button>
+                </ControlButton>
               </div>
             </div>
           )}
@@ -345,9 +332,9 @@ function FileError({ error, retry }: { error: unknown; retry?: () => void }) {
     <div role="alert" className="s3-error">
       <span>{typeof error === 'string' ? error : errorText(error)}</span>
       {retry && (
-        <button className="text-link" type="button" onClick={retry}>
+        <ControlButton className="text-link" type="button" onClick={retry}>
           Повторить
-        </button>
+        </ControlButton>
       )}
     </div>
   )
@@ -381,7 +368,7 @@ function BucketDialog({
   onClose: () => void
   children: ReactNode
 }) {
-  const dialog = useRef<HTMLDialogElement>(null)
+  const dialog = useRef<ModalHandle>(null)
   useEffect(() => {
     if (!dialog.current?.open) dialog.current?.showModal()
   }, [])
@@ -390,7 +377,7 @@ function BucketDialog({
     onClose()
   }
   return (
-    <dialog
+    <ModalSurface
       ref={dialog}
       className="s3-file-panel"
       aria-labelledby="s3-panel-title"
@@ -404,7 +391,7 @@ function BucketDialog({
           <h2 id="s3-panel-title">{title}</h2>
           {subtitle && <small>{subtitle}</small>}
         </div>
-        <button
+        <ControlButton
           type="button"
           className="btn postgres-icon-button"
           aria-label="Закрыть панель"
@@ -412,10 +399,10 @@ function BucketDialog({
           onClick={close}
         >
           <X size={17} />
-        </button>
+        </ControlButton>
       </div>
       {children}
-    </dialog>
+    </ModalSurface>
   )
 }
 
@@ -468,7 +455,7 @@ function ObjectDetails({
         <div className="row-actions">
           <DownloadObject resource={resource} fileKey={fileKey} />
           {canWrite && info && (
-            <button
+            <ControlButton
               type="button"
               className="btn desktop-control"
               disabled={write.busy || replaceBusy}
@@ -478,15 +465,15 @@ function ObjectDetails({
               }}
             >
               {replacing ? 'Отменить замену' : 'Заменить'}
-            </button>
+            </ControlButton>
           )}
           {canDelete && info?.etag && !replacing && (
-            <button
+            <ControlButton
               type="button"
               className="btn danger desktop-control"
               disabled={write.busy}
-              onClick={() => {
-                if (window.confirm('Удалить объект «' + fileKey + '»?'))
+              onClick={async () => {
+                if (await confirmAction('Удалить объект «' + fileKey + '»?'))
                   void write.run('objects/mutations', {
                     operation: 'delete',
                     key: fileKey,
@@ -495,7 +482,7 @@ function ObjectDetails({
               }}
             >
               Удалить
-            </button>
+            </ControlButton>
           )}
         </div>
         <FileJobState job={write} />
@@ -616,9 +603,14 @@ function DownloadObject({ resource, fileKey }: { resource: DataResource; fileKey
   }
   return (
     <>
-      <button className="btn primary" type="button" disabled={busy} onClick={() => void download()}>
+      <ControlButton
+        className="btn primary"
+        type="button"
+        disabled={busy}
+        onClick={() => void download()}
+      >
         <Download size={15} aria-hidden="true" /> {busy ? 'Готовим скачивание…' : 'Скачать'}
-      </button>
+      </ControlButton>
       <FileError error={error} />
     </>
   )
@@ -701,9 +693,9 @@ function UploadForm({
         const etag = target?.etag ?? undefined
         if (
           !etag &&
-          !window.confirm(
+          !(await confirmAction(
             'Записать объект по ключу «' + key + '»? Существующий объект будет заменён.',
-          )
+          ))
         )
           return
         setReadError(undefined)
@@ -727,7 +719,7 @@ function UploadForm({
       }}
     >
       <Field label="Файл до 1 МиБ">
-        <input
+        <ControlInput
           type="file"
           name="file"
           required
@@ -741,7 +733,7 @@ function UploadForm({
       </Field>
       {!target && (
         <Field label="Ключ объекта">
-          <input
+          <ControlInput
             required
             maxLength={1024}
             value={key}

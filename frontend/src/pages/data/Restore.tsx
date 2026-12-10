@@ -1,3 +1,4 @@
+import { ControlButton, ControlInput, ControlSelect } from '../../shared/ui/controls'
 import { useState } from 'react'
 import { useUnit } from 'effector-react'
 import { $session, allows } from '../../entities/session/model'
@@ -71,9 +72,9 @@ export function RestoreForm({
       title="Восстановление из бэкапа"
       className="catalog-editor desktop-control"
       action={
-        <button className="btn" onClick={onClose}>
+        <ControlButton className="btn" onClick={onClose}>
           Закрыть
-        </button>
+        </ControlButton>
       }
     >
       {!plan ? (
@@ -84,7 +85,7 @@ export function RestoreForm({
               узлов. Исходный кластер не заменяется.
             </p>
             <Field label="Целевой кластер">
-              <select
+              <ControlSelect
                 value={targetId}
                 onChange={(e) => {
                   setTargetId(e.target.value)
@@ -101,18 +102,18 @@ export function RestoreForm({
                 {newCluster && !available.some((c) => c.id === newCluster.id) && (
                   <option value={newCluster.id}>{newCluster.name}</option>
                 )}
-              </select>
+              </ControlSelect>
             </Field>
             {allows(session, 'data.cluster.create', []) && (
               <div className="backup-new-cluster">
                 <Field label="Название нового кластера">
-                  <input
+                  <ControlInput
                     value={newName}
                     onChange={(e) => setNewName(e.target.value)}
                     maxLength={128}
                   />
                 </Field>
-                <button
+                <ControlButton
                   className="btn"
                   disabled={create.busy || !newName.trim()}
                   onClick={async () => {
@@ -135,7 +136,7 @@ export function RestoreForm({
                   }}
                 >
                   Создать пустой кластер
-                </button>
+                </ControlButton>
                 <ErrorNotice error={create.error} />
               </div>
             )}
@@ -177,36 +178,37 @@ export function RestoreForm({
                   HA/replicated — три.
                 </p>
                 {readyHosts.map((v) => (
-                  <label className="check-field" key={v.id}>
-                    <input
-                      type="checkbox"
-                      checked={machines.includes(v.id)}
-                      onChange={(e) =>
-                        setMachines(
-                          e.target.checked
-                            ? [...machines, v.id]
-                            : machines.filter((id) => id !== v.id),
-                        )
-                      }
-                    />
+                  <ControlInput
+                    type="checkbox"
+                    checked={machines.includes(v.id)}
+                    onChange={(e) =>
+                      setMachines(
+                        e.target.checked
+                          ? [...machines, v.id]
+                          : machines.filter((id) => id !== v.id),
+                      )
+                    }
+                    className="check-field"
+                    key={v.id}
+                  >
                     {v.name}
-                  </label>
+                  </ControlInput>
                 ))}
               </fieldset>
               <ErrorNotice error={vps.error} retry={vps.reload} />
               <Field label="Зона размещения">
-                <select name="zone">
+                <ControlSelect name="zone">
                   <option value="">Любая доступная зона</option>
                   {zones.map((zone) => (
                     <option key={zone} value={zone}>
                       {zone === 'unknown' ? 'Без указанной зоны' : zone}
                     </option>
                   ))}
-                </select>
+                </ControlSelect>
               </Field>
               <div className="backup-sizing">
                 <Field label="CPU на узел">
-                  <input
+                  <ControlInput
                     name="cpu"
                     type="number"
                     required
@@ -217,7 +219,7 @@ export function RestoreForm({
                   />
                 </Field>
                 <Field label="RAM, ГиБ">
-                  <input
+                  <ControlInput
                     name="memory"
                     type="number"
                     required
@@ -227,7 +229,7 @@ export function RestoreForm({
                   />
                 </Field>
                 <Field label="Диск, ГиБ">
-                  <input name="disk" type="number" required min={1} defaultValue={10} />
+                  <ControlInput name="disk" type="number" required min={1} defaultValue={10} />
                 </Field>
               </div>
               <TargetChoices
@@ -237,7 +239,7 @@ export function RestoreForm({
                 optional
               />
               <ErrorNotice error={cmd.error} />
-              <button
+              <ControlButton
                 className="btn primary"
                 type="submit"
                 disabled={
@@ -249,7 +251,7 @@ export function RestoreForm({
                 }
               >
                 {cmd.busy ? 'Подготовка…' : 'Подготовить placement plan'}
-              </button>
+              </ControlButton>
             </form>
           )}
         </>
@@ -298,20 +300,19 @@ export function RestoreForm({
           <p className="form-hint">
             Источник выбирает сервер из verified-копий с fallback между VPS и S3.
           </p>
-          <label className="check-field">
-            <input type="checkbox" required />
+          <ControlInput type="checkbox" required className="check-field">
             Подтверждаю размещение и восстановление, предупреждения прочитаны
-          </label>
+          </ControlInput>
           <ErrorNotice error={apply.error} />
           <div className="row-actions">
-            <button
+            <ControlButton
               className="btn primary"
               disabled={!canApprove || apply.busy || Date.parse(plan.expiresAt) <= Date.now()}
               type="submit"
             >
               Подтвердить восстановление
-            </button>
-            <button
+            </ControlButton>
+            <ControlButton
               type="button"
               className="btn"
               onClick={() => {
@@ -321,7 +322,7 @@ export function RestoreForm({
               }}
             >
               Пересоздать план
-            </button>
+            </ControlButton>
           </div>
           {!canApprove && (
             <p className="form-hint">Для подтверждения требуется data.placement.approve.</p>

@@ -1,3 +1,4 @@
+import { ButtonLink, ControlInput, ControlSelect } from '../../shared/ui/controls'
 import { projectMonitorRights } from '../../entities/observability/access'
 import { useState } from 'react'
 import { Activity, ArrowRight, Bell, ChevronRight, FileText, Layers, Route } from 'lucide-react'
@@ -104,9 +105,9 @@ function ProjectMonitor({ projectId, section }: { projectId: string; section?: s
         <div className="row-actions">
           <GrafanaLink url={assignment.data?.grafanaPublicUrl} />
           {allows(session, 'project.read', [projectId]) && (
-            <Link className="btn" to={catalogPath('projects', projectId)}>
+            <ButtonLink className="btn" to={catalogPath('projects', projectId)}>
               К проекту
-            </Link>
+            </ButtonLink>
           )}
         </div>
       </div>
@@ -257,7 +258,7 @@ function ZoneAssignment({
                 }}
               >
                 <Field label="Зона">
-                  <select
+                  <ControlSelect
                     required
                     value={zoneId}
                     onChange={(event) => setZoneId(event.target.value)}
@@ -268,14 +269,14 @@ function ZoneAssignment({
                         {zone.name}
                       </option>
                     ))}
-                  </select>
+                  </ControlSelect>
                 </Field>
                 <p className="form-hint">
                   Проект закрепляется за одной зоной. Сменить назначенную зону нельзя.
                 </p>
-                <label className="check-field">
-                  <input required type="checkbox" /> Подтверждаю назначение зоны проекту
-                </label>
+                <ControlInput required type="checkbox" className="check-field">
+                  Подтверждаю назначение зоны проекту
+                </ControlInput>
                 <ErrorNotice error={zones.error} retry={zones.reload} />
                 <ErrorNotice error={command.error} />
                 <Submit busy={command.busy}>Назначить зону</Submit>

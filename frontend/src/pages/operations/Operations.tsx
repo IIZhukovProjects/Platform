@@ -1,3 +1,4 @@
+import { ControlButton } from '../../shared/ui/controls'
 import { useEffect, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { useUnit } from 'effector-react'
@@ -105,7 +106,7 @@ export function OperationPage() {
               </div>
               {cancel && (
                 <div className="desktop-control">
-                  <button
+                  <ControlButton
                     className="btn danger"
                     disabled={cmd.busy}
                     onClick={() =>
@@ -116,7 +117,7 @@ export function OperationPage() {
                     }
                   >
                     Отменить операцию
-                  </button>
+                  </ControlButton>
                 </div>
               )}
             </dl>
@@ -130,18 +131,18 @@ export function OperationPage() {
           <div className={op.steps.length ? 'operation-workspace' : undefined}>
             {op.steps.length > 0 && (
               <Panel title="Этапы">
-                <button
+                <ControlButton
                   type="button"
                   className="operation-step"
                   aria-pressed={!selected}
                   onClick={() => selectStep('')}
                 >
                   Логи всей операции
-                </button>
+                </ControlButton>
                 <ol className="section-rows">
                   {op.steps.map((item, index) => (
                     <li key={item.id}>
-                      <button
+                      <ControlButton
                         type="button"
                         className="operation-step"
                         aria-pressed={selected?.id === item.id}
@@ -153,7 +154,7 @@ export function OperationPage() {
                         </span>
                         <Status value={item.status} />
                         {item.error && <small className="text-red">{item.error.message}</small>}
-                      </button>
+                      </ControlButton>
                     </li>
                   ))}
                 </ol>

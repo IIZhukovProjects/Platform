@@ -32,7 +32,7 @@
 .delivery-fields legend {
   font-weight: 600;
 }
-.delivery-fields > .btn {
+.delivery-fields > .ui-button {
   justify-self: start;
 }
 .delivery-binding {
@@ -41,7 +41,7 @@
   gap: 10px;
   align-items: end;
 }
-.delivery-binding .btn {
+.delivery-binding .ui-button {
   min-height: 38px;
 }
 .delivery-check,
@@ -113,13 +113,13 @@
 .delivery-breadcrumb {
   margin-bottom: 12px;
   font-size: 12px;
-  color: #536275;
+  color: #636266;
   overflow-wrap: anywhere;
 }
 
 .delivery-breadcrumb [aria-current],
 .delivery-breadcrumb a:hover {
-  color: var(--blue);
+  color: var(--accent);
 }
 
 .delivery-breadcrumb svg,
@@ -133,11 +133,11 @@
   margin-bottom: 13px;
 }
 
-.delivery-environment-switch .btn[aria-current='page'],
-.delivery-operation-services .btn[aria-current='page'] {
-  border-color: #c1d2f5;
-  color: var(--blue);
-  background: var(--pale);
+.delivery-environment-switch .ui-button[aria-current='page'],
+.delivery-operation-services .ui-button[aria-current='page'] {
+  border-color: #f5d7c1;
+  color: var(--accent);
+  background: var(--accent-soft);
   font-weight: 650;
 }
 
@@ -155,11 +155,11 @@
   align-items: center;
   gap: 8px;
   margin: 0 0 10px;
-  color: #405978;
+  color: #5a5a5e;
 }
 
 .delivery-board-project-title:hover {
-  color: var(--blue);
+  color: var(--accent);
 }
 
 .delivery-board-project-title h2 {
@@ -181,7 +181,7 @@
 .delivery-board-kind .panel-head {
   min-height: 40px;
   padding: 8px 12px;
-  background: #f3f7ff;
+  background: #fef8f4;
 }
 
 .delivery-board-prod .panel-head {
@@ -215,13 +215,13 @@
   display: inline-flex;
   gap: 5px;
   align-items: center;
-  color: var(--blue);
+  color: var(--accent);
   font-weight: 650;
   overflow-wrap: anywhere;
 }
 
 .delivery-board-app-meta {
-  color: #52647c;
+  color: #65646a;
   font-size: 11px;
   overflow-wrap: anywhere;
 }
@@ -232,7 +232,7 @@
 
 .delivery-board-op:hover,
 .delivery-board-services a:hover {
-  color: var(--blue);
+  color: var(--accent);
 }
 
 .delivery-board-services,
@@ -258,7 +258,7 @@
 }
 
 .delivery-board-services small {
-  color: #52647c;
+  color: #65646a;
 }
 
 .delivery-board-services svg {
@@ -278,12 +278,12 @@
 }
 
 .delivery-board-attention li a:hover {
-  background: var(--pale);
+  background: var(--accent-soft);
 }
 
 .delivery-board-attention li small {
   display: block;
-  color: #536275;
+  color: #636266;
   overflow-wrap: anywhere;
 }
 
@@ -351,13 +351,13 @@
 }
 
 .delivery-pipeline-rail a:hover {
-  border-color: #abc0f4;
-  color: var(--blue);
+  border-color: #f4c9ab;
+  color: var(--accent);
 }
 
 .delivery-pipeline-rail small,
 .delivery-step-row small {
-  color: #536275;
+  color: #636266;
   display: block;
   font-size: 11px;
   margin-top: 1px;
@@ -365,7 +365,7 @@
 }
 
 .delivery-pipeline-arrow {
-  color: #74869f;
+  color: #88878c;
   flex: none;
 }
 
@@ -377,13 +377,13 @@
   height: 24px;
   width: 24px;
   border-radius: 50%;
-  background: #f2f4f7;
-  color: #52647c;
+  background: #f4f4f5;
+  color: #65646a;
 }
 
 .delivery-pipeline-marker.running {
-  color: var(--blue);
-  background: var(--pale);
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .delivery-pipeline-marker.succeeded {
@@ -409,7 +409,7 @@
 .delivery-pipeline-details summary {
   cursor: pointer;
   padding: 8px 10px;
-  color: #405978;
+  color: #5a5a5e;
   overflow-wrap: anywhere;
 }
 
@@ -440,7 +440,7 @@
 }
 
 .delivery-step-row time {
-  color: #52647c;
+  color: #65646a;
   text-align: right;
   font-size: 11px;
 }

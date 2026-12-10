@@ -1,3 +1,4 @@
+import { ControlButton, ControlInput, ControlTextarea } from '../../shared/ui/controls'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import {
   Field,
@@ -29,9 +30,9 @@ function Editor({
       title={title}
       className="catalog-editor desktop-control"
       action={
-        <button className="btn" type="button" onClick={onClose}>
+        <ControlButton className="btn" type="button" onClick={onClose}>
           Закрыть
-        </button>
+        </ControlButton>
       }
     >
       {children}
@@ -41,7 +42,7 @@ function Editor({
 function Labels({ value = {} }: { value?: Record<string, string> }) {
   return (
     <Field label="Метки" hint="JSON-объект со строковыми значениями.">
-      <textarea
+      <ControlTextarea
         name="labels"
         rows={3}
         defaultValue={JSON.stringify(value, null, 2)}
@@ -54,13 +55,13 @@ function Metadata({ record, description = true }: { record?: Project; descriptio
   return (
     <>
       <Field label="Название">
-        <input autoFocus name="name" required maxLength={256} defaultValue={record?.name} />
+        <ControlInput autoFocus name="name" required maxLength={256} defaultValue={record?.name} />
       </Field>
       <Field
         label="Slug"
         hint={record ? undefined : 'Оставьте пустым при создании для автоматического значения.'}
       >
-        <input
+        <ControlInput
           name="slug"
           required={!!record}
           maxLength={80}
@@ -70,7 +71,11 @@ function Metadata({ record, description = true }: { record?: Project; descriptio
       </Field>
       {description && (
         <Field label="Описание">
-          <textarea name="description" maxLength={10000} defaultValue={record?.description} />
+          <ControlTextarea
+            name="description"
+            maxLength={10000}
+            defaultValue={record?.description}
+          />
         </Field>
       )}
     </>
@@ -87,20 +92,21 @@ export function EnvironmentChoices({
       <legend>Окружения</legend>
       <div className="row-actions">
         {(['prod', 'test'] as const).map((kind) => (
-          <label className="check-field" key={kind}>
-            <input
-              type="checkbox"
-              required={kind === 'prod' && !selected.length}
-              name={kind}
-              checked={selected.includes(kind)}
-              onChange={(e) =>
-                setSelected(
-                  e.target.checked ? [...selected, kind] : selected.filter((k) => k !== kind),
-                )
-              }
-            />
+          <ControlInput
+            type="checkbox"
+            required={kind === 'prod' && !selected.length}
+            name={kind}
+            checked={selected.includes(kind)}
+            onChange={(e) =>
+              setSelected(
+                e.target.checked ? [...selected, kind] : selected.filter((k) => k !== kind),
+              )
+            }
+            className="check-field"
+            key={kind}
+          >
             <span className={'env ' + (kind === 'prod' ? 'prod' : '')}>{kind}</span>
-          </label>
+          </ControlInput>
         ))}
       </div>
       {!selected.length && (
@@ -225,7 +231,7 @@ export function ApplicationForm({
         {!record && (
           <>
             <Field label="GitHub URL">
-              <input
+              <ControlInput
                 name="url"
                 type="url"
                 required
@@ -235,7 +241,7 @@ export function ApplicationForm({
               />
             </Field>
             <Field label="Ref" hint="Ветка, тег или commit. Пустое поле — текущая default branch.">
-              <input name="ref" maxLength={256} placeholder="Default branch" />
+              <ControlInput name="ref" maxLength={256} placeholder="Default branch" />
             </Field>
           </>
         )}
@@ -296,22 +302,30 @@ export function ServiceForm({
         }}
       >
         <Field label="Ключ сервиса" hint="Уникальный в пределах приложения.">
-          <input autoFocus name="key" required maxLength={256} defaultValue={record?.key} />
+          <ControlInput autoFocus name="key" required maxLength={256} defaultValue={record?.key} />
         </Field>
         <Field label="Название">
-          <input name="name" required maxLength={256} defaultValue={record?.name} />
+          <ControlInput name="name" required maxLength={256} defaultValue={record?.name} />
         </Field>
         <Field label="Описание">
-          <textarea name="description" maxLength={10000} defaultValue={record?.description} />
+          <ControlTextarea
+            name="description"
+            maxLength={10000}
+            defaultValue={record?.description}
+          />
         </Field>
         <Field label="Путь исходников">
-          <input name="sourcePath" maxLength={2048} defaultValue={record?.sourcePath ?? ''} />
+          <ControlInput
+            name="sourcePath"
+            maxLength={2048}
+            defaultValue={record?.sourcePath ?? ''}
+          />
         </Field>
         <details className="advanced-fields">
           <summary>Дополнительно</summary>
           <Labels value={record?.labels} />
           <Field label="Определение сервиса" hint="JSON-описание; сохранение ничего не запускает.">
-            <textarea
+            <ControlTextarea
               name="definition"
               rows={6}
               defaultValue={JSON.stringify(record?.definition ?? {}, null, 2)}

@@ -1,3 +1,4 @@
+import { Label } from '@gravity-ui/uikit'
 import { Link } from 'react-router-dom'
 import { catalogPath } from '../../entities/catalog/types'
 import {
@@ -42,10 +43,9 @@ export function OperationLink({ operation }: { operation: DeliveryOperation }) {
 }
 export function DeliveryStatus({ value }: { value: string }) {
   return value === 'needs_attention' ? (
-    <span className="badge amber">
-      <i className="dot" />
+    <Label size="xs" theme="warning">
       Требуется восстановление
-    </span>
+    </Label>
   ) : (
     <Status value={value} />
   )

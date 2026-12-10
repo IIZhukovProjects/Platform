@@ -1,3 +1,5 @@
+import { confirmAction } from '../../shared/ui/Confirmations'
+import { ControlButton } from '../../shared/ui/controls'
 import { ArrowUpRight, Box } from 'lucide-react'
 import { useUnit } from 'effector-react'
 import { Link } from 'react-router-dom'
@@ -75,11 +77,15 @@ export function HostComposeProjects({
                 <div className="vps-workload-title">
                   <h3>{project.projectId}</h3>
                   {manage && canStop && (
-                    <button
+                    <ControlButton
                       className="btn danger desktop-control"
                       disabled={stop.busy}
-                      onClick={() => {
-                        if (window.confirm('Остановить Compose-проект ' + project.projectId + '?'))
+                      onClick={async () => {
+                        if (
+                          await confirmAction(
+                            'Остановить Compose-проект ' + project.projectId + '?',
+                          )
+                        )
                           void stop.run(
                             path + '/' + encodeURIComponent(project.projectId) + '/down',
                             { method: 'POST', body: {} },
@@ -88,7 +94,7 @@ export function HostComposeProjects({
                       }}
                     >
                       Остановить проект
-                    </button>
+                    </ControlButton>
                   )}
                 </div>
                 <ul className="vps-workload-list">

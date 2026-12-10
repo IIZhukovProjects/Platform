@@ -22,7 +22,7 @@
   align-items: center;
   gap: 6px 8px;
   margin-bottom: 13px;
-  color: #536275;
+  color: #636266;
   font-size: 12px;
   overflow-wrap: anywhere;
 }
@@ -32,7 +32,7 @@
 }
 
 .proxy-breadcrumb a:hover {
-  color: var(--blue);
+  color: var(--accent);
   text-decoration: underline;
 }
 
@@ -54,7 +54,7 @@
 }
 
 .proxy-pool-card:hover {
-  border-color: #a5bdf4;
+  border-color: #f4c6a5;
 }
 
 .proxy-pool-title,
@@ -75,7 +75,7 @@
 .proxy-domain-heading > svg,
 .proxy-node-heading > svg {
   flex: none;
-  color: #597399;
+  color: #77767c;
 }
 
 .proxy-pool-counts {
@@ -83,7 +83,7 @@
   gap: 6px 12px;
   margin-top: 10px;
   font-size: 11px;
-  color: #536275;
+  color: #636266;
 }
 
 .proxy-pool-counts span {
@@ -94,7 +94,7 @@
 
 .proxy-pool-card p {
   overflow-wrap: anywhere;
-  color: #536275;
+  color: #636266;
   margin: 8px 0 0;
 }
 
@@ -140,8 +140,8 @@
 }
 
 .proxy-menu-items :is(a, button):hover {
-  background: var(--pale);
-  color: var(--blue);
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .proxy-menu-items button:disabled {
@@ -206,7 +206,7 @@
   gap: 6px;
   padding: 0 14px 10px;
   margin: -3px 0 0;
-  color: #536275;
+  color: #636266;
   font-size: 11px;
 }
 
@@ -226,11 +226,11 @@
 }
 
 .proxy-route summary:hover {
-  background: #f7f9fd;
+  background: #fdfaf7;
 }
 
 .proxy-route summary > svg {
-  color: #5b7092;
+  color: #757479;
   flex: none;
 }
 
@@ -256,7 +256,7 @@
 
 .proxy-route-target small,
 .proxy-replica-count {
-  color: #536275;
+  color: #636266;
   font-size: 11px;
 }
 
@@ -277,7 +277,7 @@
   gap: 8px;
   padding: 7px 8px;
   border-top: 1px solid var(--line);
-  color: #536275;
+  color: #636266;
   font-size: 11px;
 }
 
@@ -299,7 +299,7 @@
 }
 
 .proxy-node dt {
-  color: #536275;
+  color: #636266;
 }
 
 .proxy-node dd {
@@ -327,7 +327,7 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
-  color: #536275;
+  color: #636266;
 }
 
 .proxy-import-button {
@@ -343,7 +343,7 @@
 }
 
 .proxy-import-button:focus-within {
-  outline: 2px solid var(--blue);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -358,8 +358,8 @@
   min-height: min(55dvh, 560px);
   resize: vertical;
   padding: 12px 14px;
-  background: #f8fafd;
-  color: #20314a;
+  background: #fdfaf8;
+  color: #343436;
   font:
     12px/1.6 'IBM Plex Mono',
     monospace;

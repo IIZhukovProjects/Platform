@@ -1,3 +1,4 @@
+import { Label } from '@gravity-ui/uikit'
 import { AlertCircle, ArrowRight, Check, Circle, LoaderCircle } from 'lucide-react'
 import { date } from '../../shared/ui'
 import {
@@ -138,7 +139,12 @@ function groupStatus(steps: DeliveryStep[], operation: DeliveryOperation) {
   return statuses.size === 1 ? [...statuses][0] : 'unknown'
 }
 function StepStatus({ value }: { value: string }) {
-  if (value === 'interrupted') return <span className="badge gray">Прервано</span>
+  if (value === 'interrupted')
+    return (
+      <Label size="xs" theme="normal">
+        Прервано
+      </Label>
+    )
   return <DeliveryStatus value={value} />
 }
 function Marker({ status }: { status: string }) {

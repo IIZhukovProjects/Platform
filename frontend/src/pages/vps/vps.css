@@ -13,7 +13,7 @@
 }
 
 .vps-crumbs a:hover {
-  color: var(--blue);
+  color: var(--accent);
 }
 
 .vps-section-link {
@@ -29,13 +29,13 @@
 }
 
 .vps-section-link:hover {
-  background: var(--pale);
+  background: var(--accent-soft);
 }
 
 .vps-section-link svg,
 .vps-workload-list li > svg {
   flex: none;
-  color: #58739c;
+  color: #78777d;
 }
 
 .vps-section-link svg:last-child {
@@ -174,9 +174,9 @@
 .vps-history-link {
   display: block;
   padding: 10px 14px;
-  color: var(--blue);
+  color: var(--accent);
 }
 
 .vps-history-link:hover {
-  background: var(--pale);
+  background: var(--accent-soft);
 }

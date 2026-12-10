@@ -1,7 +1,8 @@
+import { Alert } from '@gravity-ui/uikit'
+import { ControlButton } from './controls'
 import { useEffect, useRef } from 'react'
 import { createEvent, createStore } from 'effector'
 import { useUnit } from 'effector-react'
-import { AlertCircle, X } from 'lucide-react'
 import { ApiError } from '../api/client'
 import { clearCache, errorText, isRevisionError } from '../api/model'
 import { showServerErrors } from './validation'
@@ -55,9 +56,9 @@ export function ErrorNotice({
       <>
         <span ref={anchor} hidden />
         {retry && isRevisionError(error) && (
-          <button className="text-link" type="button" onClick={retry}>
+          <ControlButton className="text-link" type="button" onClick={retry}>
             Обновить данные
-          </button>
+          </ControlButton>
         )}
       </>
     )
@@ -69,9 +70,9 @@ export function ErrorNotice({
           : 'Не удалось загрузить данные'}
       </span>
       {retry && (
-        <button className="text-link" type="button" onClick={retry}>
+        <ControlButton className="text-link" type="button" onClick={retry}>
           Повторить
-        </button>
+        </ControlButton>
       )}
     </div>
   )
@@ -84,31 +85,28 @@ function ErrorToast({ notification }: { notification: Notification }) {
     return () => clearTimeout(timer)
   }, [notification])
   return (
-    <div className="error-toast">
-      <AlertCircle size={18} aria-hidden="true" />
-      <div>
-        <strong>{errorText(error)}</strong>
-        {isRevisionError(error) && <p>Обновите данные перед повторным сохранением.</p>}
-        {error instanceof ApiError && error.fields.length > 0 && (
-          <ul>
-            {error.fields.map((field, i) => (
-              <li key={i}>
-                {field.path ? field.path + ': ' : ''}
-                {field.message}
-              </li>
-            ))}
-          </ul>
-        )}
-        {error instanceof ApiError && error.requestId && <small>Запрос: {error.requestId}</small>}
-      </div>
-      <button
-        type="button"
-        aria-label="Закрыть уведомление"
-        onClick={() => dismissError(notification)}
-      >
-        <X size={16} />
-      </button>
-    </div>
+    <Alert
+      className="ui-error-toast"
+      theme="danger"
+      title={errorText(error)}
+      onClose={() => dismissError(notification)}
+      message={
+        <>
+          {isRevisionError(error) && <p>Обновите данные перед повторным сохранением.</p>}
+          {error instanceof ApiError && error.fields.length > 0 && (
+            <ul>
+              {error.fields.map((field, i) => (
+                <li key={i}>
+                  {field.path ? field.path + ': ' : ''}
+                  {field.message}
+                </li>
+              ))}
+            </ul>
+          )}
+          {error instanceof ApiError && error.requestId && <small>Запрос: {error.requestId}</small>}
+        </>
+      }
+    />
   )
 }
 

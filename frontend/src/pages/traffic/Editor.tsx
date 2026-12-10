@@ -1,3 +1,9 @@
+import {
+  ControlButton,
+  ControlInput,
+  ControlSelect,
+  ControlTextarea,
+} from '../../shared/ui/controls'
 import { useId, useState } from 'react'
 import { useUnit } from 'effector-react'
 import { $session, allows } from '../../entities/session/model'
@@ -41,9 +47,9 @@ export function PoolEditor({
     <Panel
       title="Новый публичный прокси"
       action={
-        <button className="btn" onClick={onClose}>
+        <ControlButton className="btn" onClick={onClose}>
           Закрыть
-        </button>
+        </ControlButton>
       }
     >
       <form
@@ -60,7 +66,7 @@ export function PoolEditor({
         <ErrorNotice error={query.error} retry={query.reload} />
         <ErrorNotice error={cmd.error} />
         <Field label="Название">
-          <input
+          <ControlInput
             name="name"
             required
             value={spec.name}
@@ -69,7 +75,7 @@ export function PoolEditor({
           />
         </Field>
         <Field label="Email для сертификатов Let's Encrypt">
-          <input
+          <ControlInput
             name="acmeEmail"
             type="email"
             required
@@ -81,18 +87,18 @@ export function PoolEditor({
         <p className="subtitle">
           Показывается при открытии главной страницы домена, если сервис вернул 502.
         </p>
-        <label className="check-field">
-          <input
-            type="checkbox"
-            checked={Boolean(spec.unavailablePage)}
-            onChange={(e) => patch({ unavailablePage: e.target.checked ? defaultPage : null })}
-          />
+        <ControlInput
+          type="checkbox"
+          checked={Boolean(spec.unavailablePage)}
+          onChange={(e) => patch({ unavailablePage: e.target.checked ? defaultPage : null })}
+          className="check-field"
+        >
           Задать текст для этого пула
-        </label>
+        </ControlInput>
         {spec.unavailablePage && (
           <>
             <Field label="Заголовок">
-              <input
+              <ControlInput
                 data-field-path="spec.unavailablePage.title"
                 required
                 maxLength={120}
@@ -103,7 +109,7 @@ export function PoolEditor({
               />
             </Field>
             <Field label="Сообщение">
-              <textarea
+              <ControlTextarea
                 data-field-path="spec.unavailablePage.message"
                 required
                 maxLength={1000}
@@ -123,7 +129,7 @@ export function PoolEditor({
         {spec.nodes.map((node, index) => (
           <div className="form-grid" key={index}>
             <Field label="VPS">
-              <select
+              <ControlSelect
                 required
                 data-field-path={`spec.nodes.${index}.vpsId`}
                 value={node.vpsId}
@@ -148,10 +154,10 @@ export function PoolEditor({
                     {h.name}
                   </option>
                 ))}
-              </select>
+              </ControlSelect>
             </Field>
             <Field label="IP внешнего интерфейса">
-              <input
+              <ControlInput
                 required
                 data-field-path={`spec.nodes.${index}.bindAddress`}
                 list={bindList + index}
@@ -171,22 +177,22 @@ export function PoolEditor({
                 <option value={publicIps.get(node.vpsId)?.publicIpv4 ?? ''} />
               )}
             </datalist>
-            <button
+            <ControlButton
               type="button"
               className="btn"
               onClick={() => patch({ nodes: spec.nodes.filter((_, i) => i !== index) })}
             >
               Убрать узел
-            </button>
+            </ControlButton>
           </div>
         ))}
-        <button
+        <ControlButton
           type="button"
           className="btn"
           onClick={() => patch({ nodes: [...spec.nodes, { vpsId: '', bindAddress: '' }] })}
         >
           Добавить VPS
-        </button>
+        </ControlButton>
         <h3>Сервисы и реплики</h3>
         {spec.backends.map((backend, index) => (
           <BackendEditor
@@ -206,7 +212,7 @@ export function PoolEditor({
             }
           />
         ))}
-        <button
+        <ControlButton
           type="button"
           className="btn"
           onClick={() =>
@@ -227,12 +233,12 @@ export function PoolEditor({
           }
         >
           Добавить сервис
-        </button>
+        </ControlButton>
         <h3>Маршруты по доменам</h3>
         {spec.routes.map((route, index) => (
           <div className="form" key={route.id}>
             <Field label="Домен">
-              <input
+              <ControlInput
                 required
                 value={route.hostname}
                 placeholder="api.example.com"
@@ -246,7 +252,7 @@ export function PoolEditor({
               />
             </Field>
             <Field label="Префикс пути">
-              <input
+              <ControlInput
                 required
                 value={route.pathPrefix}
                 onChange={(e) =>
@@ -259,7 +265,7 @@ export function PoolEditor({
               />
             </Field>
             <Field label="Целевой сервис">
-              <select
+              <ControlSelect
                 required
                 value={route.backendPoolId}
                 onChange={(e) =>
@@ -276,10 +282,10 @@ export function PoolEditor({
                     Сервис {i + 1} · {b.serviceId || 'не выбран'}
                   </option>
                 ))}
-              </select>
+              </ControlSelect>
             </Field>
             <Field label="HTTPS">
-              <select
+              <ControlSelect
                 value={route.tls}
                 onChange={(e) =>
                   patch({
@@ -291,18 +297,18 @@ export function PoolEditor({
               >
                 <option value="automatic">Автоматический сертификат и redirect с HTTP</option>
                 <option value="disabled">Только HTTP</option>
-              </select>
+              </ControlSelect>
             </Field>
-            <button
+            <ControlButton
               type="button"
               className="btn"
               onClick={() => patch({ routes: spec.routes.filter((_, i) => i !== index) })}
             >
               Удалить маршрут
-            </button>
+            </ControlButton>
           </div>
         ))}
-        <button
+        <ControlButton
           type="button"
           className="btn"
           onClick={() =>
@@ -321,7 +327,7 @@ export function PoolEditor({
           }
         >
           Добавить маршрут
-        </button>
+        </ControlButton>
         <p className="subtitle">
           Новая версия доставляется на все узлы. Пока сертификат не выпущен, HTTPS-маршрут
           возвращает 503 по HTTP; приватный ingress не изменяется.
@@ -361,15 +367,15 @@ function BackendEditor({
     <Panel
       title="Целевой сервис"
       action={
-        <button type="button" className="btn" onClick={onRemove}>
+        <ControlButton type="button" className="btn" onClick={onRemove}>
           Убрать сервис
-        </button>
+        </ControlButton>
       }
     >
       <div className="form">
         <ErrorNotice error={projects.error || apps.error || envs.error || services.error} />
         <Field label="Проект">
-          <select
+          <ControlSelect
             required
             value={b.projectId}
             onChange={(e) =>
@@ -387,10 +393,10 @@ function BackendEditor({
                 {p.name}
               </option>
             ))}
-          </select>
+          </ControlSelect>
         </Field>
         <Field label="Приложение">
-          <select
+          <ControlSelect
             required
             value={b.applicationId}
             onChange={(e) =>
@@ -407,10 +413,10 @@ function BackendEditor({
                 {p.name}
               </option>
             ))}
-          </select>
+          </ControlSelect>
         </Field>
         <Field label="Окружение">
-          <select
+          <ControlSelect
             required
             value={b.environmentId}
             onChange={(e) => patch({ environmentId: e.target.value })}
@@ -421,10 +427,10 @@ function BackendEditor({
                 {p.kind}
               </option>
             ))}
-          </select>
+          </ControlSelect>
         </Field>
         <Field label="Сервис">
-          <select
+          <ControlSelect
             required
             value={b.serviceId}
             onChange={(e) => patch({ serviceId: e.target.value })}
@@ -435,21 +441,21 @@ function BackendEditor({
                 {p.name}
               </option>
             ))}
-          </select>
+          </ControlSelect>
         </Field>
         <Field label="Балансировка">
-          <select
+          <ControlSelect
             value={b.algorithm}
             onChange={(e) => patch({ algorithm: e.target.value as Backend['algorithm'] })}
           >
             <option value="round_robin">Round robin</option>
             <option value="least_conn">Least connections</option>
-          </select>
+          </ControlSelect>
         </Field>
         {b.replicas.map((replica, index) => (
           <div className="form-grid" key={replica.id}>
             <Field label="VPS реплики">
-              <select
+              <ControlSelect
                 required
                 value={replica.vpsId}
                 onChange={(e) =>
@@ -466,10 +472,10 @@ function BackendEditor({
                     {h.name}
                   </option>
                 ))}
-              </select>
+              </ControlSelect>
             </Field>
             <Field label="Порт в WireGuard">
-              <input
+              <ControlInput
                 type="number"
                 required
                 min={1}
@@ -485,7 +491,7 @@ function BackendEditor({
               />
             </Field>
             <Field label="Вес">
-              <input
+              <ControlInput
                 type="number"
                 required
                 min={1}
@@ -501,7 +507,7 @@ function BackendEditor({
               />
             </Field>
             <Field label="Состояние">
-              <select
+              <ControlSelect
                 value={replica.state}
                 onChange={(e) =>
                   patch({
@@ -514,18 +520,18 @@ function BackendEditor({
                 <option value="ready">Принимает трафик</option>
                 <option value="draining">Выводится из балансировки</option>
                 <option value="disabled">Отключена</option>
-              </select>
+              </ControlSelect>
             </Field>
-            <button
+            <ControlButton
               type="button"
               className="btn"
               onClick={() => patch({ replicas: b.replicas.filter((_, i) => i !== index) })}
             >
               Убрать реплику
-            </button>
+            </ControlButton>
           </div>
         ))}
-        <button
+        <ControlButton
           type="button"
           className="btn"
           onClick={() =>
@@ -538,7 +544,7 @@ function BackendEditor({
           }
         >
           Добавить реплику
-        </button>
+        </ControlButton>
       </div>
     </Panel>
   )

@@ -1,3 +1,4 @@
+import { ButtonLink, ControlButton, ControlInput, ControlSelect } from '../../shared/ui/controls'
 import {
   ArrowRight,
   ChartNoAxesCombined,
@@ -72,14 +73,14 @@ export function DataPage() {
           <>
             {(allows(session, 'data.backup-target.read', []) ||
               allows(session, 'data.backup-target.manage', [])) && (
-              <Link className="btn" to="/data/targets">
+              <ButtonLink className="btn" to="/data/targets">
                 Назначения бэкапов
-              </Link>
+              </ButtonLink>
             )}
             {allows(session, 'data.cluster.create', []) && (
-              <Link className="btn primary desktop-control" to="/data/new">
+              <ButtonLink className="btn primary desktop-control" to="/data/new">
                 Создать кластер
-              </Link>
+              </ButtonLink>
             )}
           </>
         }
@@ -88,7 +89,7 @@ export function DataPage() {
       <Panel>
         <div className="section-filters data-filters">
           <Field label="Поиск">
-            <input
+            <ControlInput
               type="search"
               aria-label="Поиск кластеров"
               value={search}
@@ -97,7 +98,7 @@ export function DataPage() {
             />
           </Field>
           <Field label="Тип">
-            <select
+            <ControlSelect
               aria-label="Тип кластера"
               value={engine}
               onChange={(event) => setEngine(event.target.value)}
@@ -106,7 +107,7 @@ export function DataPage() {
               <option value="postgresql">PostgreSQL</option>
               <option value="s3">S3</option>
               <option value="kv">KV</option>
-            </select>
+            </ControlSelect>
           </Field>
         </div>
         {!resource.data && resource.loading ? (
@@ -149,7 +150,7 @@ export function DataPage() {
                 ...(hasActions
                   ? [
                       c.allowedActions.includes('data.cluster.delete') && (
-                        <button
+                        <ControlButton
                           type="button"
                           className="btn desktop-control"
                           disabled={Boolean(
@@ -158,7 +159,7 @@ export function DataPage() {
                           onClick={() => setSelected(c)}
                         >
                           {status && jobActive(status) ? 'Деактивация…' : 'Деактивировать'}
-                        </button>
+                        </ControlButton>
                       ),
                     ]
                   : []),
@@ -457,7 +458,7 @@ function PolicyForm({
   return (
     <>
       {!editing ? (
-        <button
+        <ControlButton
           className="btn desktop-control data-schedule-edit"
           onClick={() => {
             setSelected(policy?.targetIds ?? [])
@@ -465,7 +466,7 @@ function PolicyForm({
           }}
         >
           Изменить расписание
-        </button>
+        </ControlButton>
       ) : (
         <Panel title="Расписание и назначения" className="desktop-control">
           <form
@@ -488,28 +489,32 @@ function PolicyForm({
               if (result) setEditing(false)
             }}
           >
-            <label className="check-field">
-              <input name="enabled" type="checkbox" defaultChecked={policy?.enabled ?? true} />
+            <ControlInput
+              name="enabled"
+              type="checkbox"
+              defaultChecked={policy?.enabled ?? true}
+              className="check-field"
+            >
               Ежедневное резервное копирование
-            </label>
+            </ControlInput>
             <div className="backup-sizing">
               <Field label="Час запуска">
-                <select name="hour" defaultValue={policy?.hour ?? 3}>
+                <ControlSelect name="hour" defaultValue={policy?.hour ?? 3}>
                   {Array.from({ length: 24 }, (_, h) => (
                     <option key={h} value={h}>
                       {String(h).padStart(2, '0')}:00
                     </option>
                   ))}
-                </select>
+                </ControlSelect>
               </Field>
               <Field label="Часовой пояс">
                 <TimezoneSelect initial={policy?.timezone} />
               </Field>
               <Field label="Хранить последних">
-                <select name="keepLast" defaultValue={policy?.keepLast ?? 3}>
+                <ControlSelect name="keepLast" defaultValue={policy?.keepLast ?? 3}>
                   <option value={2}>2 бэкапа</option>
                   <option value={3}>3 бэкапа</option>
-                </select>
+                </ControlSelect>
               </Field>
             </div>
             <TargetChoices targets={eligibleTargets} value={selected} onChange={setSelected} />
@@ -519,10 +524,14 @@ function PolicyForm({
             </p>
             <ErrorNotice error={cmd.error} />
             <div className="row-actions">
-              <button className="btn primary" type="submit" disabled={cmd.busy || !selected.length}>
+              <ControlButton
+                className="btn primary"
+                type="submit"
+                disabled={cmd.busy || !selected.length}
+              >
                 {cmd.busy ? 'Сохранение…' : 'Сохранить расписание'}
-              </button>
-              <button
+              </ControlButton>
+              <ControlButton
                 className="btn"
                 type="button"
                 onClick={() => {
@@ -532,10 +541,10 @@ function PolicyForm({
                 }}
               >
                 Отмена
-              </button>
-              <button className="btn" type="button" onClick={() => setCreating(true)}>
+              </ControlButton>
+              <ControlButton className="btn" type="button" onClick={() => setCreating(true)}>
                 Создать назначение
-              </button>
+              </ControlButton>
             </div>
           </form>
         </Panel>
@@ -576,7 +585,7 @@ function Backups({
           title="Точки восстановления"
           action={
             canRequest && (
-              <button
+              <ControlButton
                 className="btn primary desktop-control"
                 disabled={
                   request.busy ||
@@ -586,7 +595,7 @@ function Backups({
                 onClick={() => void request.run(path + '/backups', { method: 'POST' }, true)}
               >
                 Создать бэкап
-              </button>
+              </ControlButton>
             )
           }
         >
@@ -634,7 +643,7 @@ function Backups({
       {selected && (
         <>
           <ErrorNotice error={query.error} retry={query.reload} />
-          <button
+          <ControlButton
             type="button"
             className="text-link backup-return"
             onClick={() => {
@@ -643,7 +652,7 @@ function Backups({
             }}
           >
             Все точки восстановления
-          </button>
+          </ControlButton>
           {query.loading && !query.data && <Busy />}
           {query.data && !current && (
             <Panel>
@@ -666,9 +675,12 @@ function Backups({
           <Copies key={current.id} backup={current} targets={targets} canManage={canManage} />
           <div className="form">
             {canPlan && canRestore(current) && (
-              <button className="btn desktop-control" onClick={() => setRestoringId(current.id)}>
+              <ControlButton
+                className="btn desktop-control"
+                onClick={() => setRestoringId(current.id)}
+              >
                 Восстановить через план
-              </button>
+              </ControlButton>
             )}
             <details>
               <summary>Manifest</summary>
@@ -720,7 +732,7 @@ function Copies({
           targets.find((t) => t.id === id)?.name ?? id,
           <Status value={status} />,
           canManage && status === 'verified' && (
-            <button
+            <ControlButton
               className="text-link text-red desktop-control"
               onClick={() => {
                 remove.reset()
@@ -728,7 +740,7 @@ function Copies({
               }}
             >
               Удалить копию
-            </button>
+            </ControlButton>
           ),
         ])}
       />
@@ -745,7 +757,7 @@ function Copies({
           }}
         >
           <Field label="Копировать в назначение">
-            <select
+            <ControlSelect
               value={copyTo}
               required
               onChange={(e) => {
@@ -759,7 +771,7 @@ function Copies({
                   {t.name} · {t.kind}
                 </option>
               ))}
-            </select>
+            </ControlSelect>
           </Field>
           <ErrorNotice error={copy.error} />
           <Submit busy={copy.busy}>Создать копию</Submit>
@@ -784,22 +796,20 @@ function Copies({
         >
           <strong>{last ? 'Удаляется последняя verified-копия' : 'Удалить копию бэкапа'}</strong>
           <p>{targets.find((t) => t.id === deleting)?.name ?? deleting}</p>
-          <label className="check-field">
-            <input name="confirm" type="checkbox" required />
+          <ControlInput name="confirm" type="checkbox" required className="check-field">
             Подтверждаю удаление копии без возможности отмены
-          </label>
+          </ControlInput>
           {last && (
-            <label className="check-field">
-              <input name="allowLast" type="checkbox" required />
+            <ControlInput name="allowLast" type="checkbox" required className="check-field">
               Подтверждаю удаление последней копии: восстановление этого бэкапа станет недоступно
-            </label>
+            </ControlInput>
           )}
           <ErrorNotice error={remove.error} />
           <div className="row-actions">
             <Submit busy={remove.busy}>Удалить копию</Submit>
-            <button type="button" className="btn" onClick={() => setDeleting(null)}>
+            <ControlButton type="button" className="btn" onClick={() => setDeleting(null)}>
               Отмена
-            </button>
+            </ControlButton>
           </div>
         </form>
       )}
@@ -818,12 +828,12 @@ function TimezoneSelect({ initial }: { initial?: string }) {
     ]),
   ].sort()
   return (
-    <select name="timezone" defaultValue={initial ?? local}>
+    <ControlSelect name="timezone" defaultValue={initial ?? local}>
       {zones.map((zone) => (
         <option key={zone} value={zone}>
           {zone}
         </option>
       ))}
-    </select>
+    </ControlSelect>
   )
 }

@@ -1,3 +1,5 @@
+import { ModalSurface, type ModalHandle } from '../../shared/ui/ModalSurface'
+import { ControlButton, ControlInput, ControlSelect } from '../../shared/ui/controls'
 import { useEffect, useRef, useState } from 'react'
 import { Check, Copy, X } from 'lucide-react'
 import { Link } from 'react-router-dom'
@@ -43,7 +45,7 @@ function ClientCredentialDialog({
   credential: ClientCredential
   onClose: () => void
 }) {
-  const dialog = useRef<HTMLDialogElement>(null)
+  const dialog = useRef<ModalHandle>(null)
   const input = useRef<HTMLInputElement>(null)
   const [copy, setCopy] = useState<'idle' | 'done' | 'failed'>('idle')
 
@@ -62,7 +64,8 @@ function ClientCredentialDialog({
   }
 
   return (
-    <dialog
+    <ModalSurface
+      size="s"
       ref={dialog}
       className="oidc-credential-dialog"
       aria-labelledby="oidc-credential-title"
@@ -74,22 +77,22 @@ function ClientCredentialDialog({
         <Link to={secretPath(credential.secretId)}>секретнице</Link>.
       </p>
       <Field label="Секрет OIDC-клиента">
-        <input ref={input} value={credential.secret} readOnly spellCheck={false} />
+        <ControlInput ref={input} value={credential.secret} readOnly spellCheck={false} />
       </Field>
       {copy === 'failed' && (
         <p role="alert">Не удалось скопировать автоматически. Скопируйте выделенный секрет.</p>
       )}
       <div className="oidc-credential-actions">
-        <button className="btn primary" type="button" onClick={copySecret}>
+        <ControlButton className="btn primary" type="button" onClick={copySecret}>
           {copy === 'done' ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
           <span aria-live="polite">{copy === 'done' ? 'Скопировано' : 'Скопировать'}</span>
-        </button>
-        <button className="btn" type="button" onClick={() => dialog.current?.close()}>
+        </ControlButton>
+        <ControlButton className="btn" type="button" onClick={() => dialog.current?.close()}>
           <X aria-hidden="true" />
           Закрыть
-        </button>
+        </ControlButton>
       </div>
-    </dialog>
+    </ModalSurface>
   )
 }
 
@@ -108,7 +111,7 @@ export function OIDCClientsPage() {
         title="OIDC-клиенты"
         actions={
           admin && (
-            <button
+            <ControlButton
               className="btn primary"
               onClick={() => {
                 setCreateError(undefined)
@@ -116,7 +119,7 @@ export function OIDCClientsPage() {
               }}
             >
               Зарегистрировать приложение
-            </button>
+            </ControlButton>
           )
         }
       />
@@ -137,7 +140,7 @@ export function OIDCClientsPage() {
                   client.admins_only ? 'Администраторы' : 'Активные пользователи',
                   client.enabled ? 'Активен' : 'Отключён',
                   client.enabled && (
-                    <button
+                    <ControlButton
                       className="btn"
                       type="button"
                       disabled={disable.busy}
@@ -147,7 +150,7 @@ export function OIDCClientsPage() {
                       }}
                     >
                       Отключить
-                    </button>
+                    </ControlButton>
                   ),
                 ])}
               />
@@ -194,7 +197,7 @@ export function OIDCClientsPage() {
                 }}
               >
                 <Field label="Client ID">
-                  <input
+                  <ControlInput
                     name="client_id"
                     required
                     maxLength={64}
@@ -203,7 +206,7 @@ export function OIDCClientsPage() {
                   />
                 </Field>
                 <Field label="HTTPS callback URL">
-                  <input
+                  <ControlInput
                     name="redirect_uri"
                     type="url"
                     required
@@ -212,10 +215,10 @@ export function OIDCClientsPage() {
                   />
                 </Field>
                 <Field label="Доступ">
-                  <select name="access">
+                  <ControlSelect name="access">
                     <option value="active">Все активные пользователи</option>
                     <option value="admin">Только администраторы</option>
-                  </select>
+                  </ControlSelect>
                 </Field>
                 {createError instanceof Error && (
                   <p role="alert" className="text-red">
@@ -223,14 +226,14 @@ export function OIDCClientsPage() {
                   </p>
                 )}
                 <div className="row-actions">
-                  <button
+                  <ControlButton
                     type="button"
                     className="btn"
                     disabled={creating}
                     onClick={() => setShowForm(false)}
                   >
                     Отмена
-                  </button>
+                  </ControlButton>
                   <Submit busy={creating}>Зарегистрировать</Submit>
                 </div>
               </form>

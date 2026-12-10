@@ -1,3 +1,4 @@
+import { ButtonLink } from '../../shared/ui/controls'
 import { ChevronRight } from 'lucide-react'
 import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom'
 import { catalogPath, type Application, type Project } from '../../entities/catalog/types'
@@ -56,9 +57,9 @@ export function ProjectDeploymentsPage() {
       <Heading
         title={project.data?.name ?? 'Деплои проекта'}
         actions={
-          <Link className="btn" to={path}>
+          <ButtonLink className="btn" to={path}>
             К проекту
-          </Link>
+          </ButtonLink>
         }
       />
       <ErrorNotice error={project.error} retry={project.reload} />

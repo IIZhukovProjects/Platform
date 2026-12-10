@@ -1,3 +1,5 @@
+import type { ColumnDef } from '@gravity-ui/table/tanstack'
+import { DataTable } from '../../shared/ui/DataTable'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { dataPath, type DataResource } from '../../entities/data/types'
 import { discardResponse, useResource } from '../../shared/api/model'
@@ -102,41 +104,25 @@ export function Grid({
       </Empty>
     )
   if (!data.rows.length) return <Empty>Нет строк</Empty>
+  const columns: ColumnDef<unknown[]>[] = data.columns.map(({ name }, index) => ({
+    id: String(index),
+    header: name,
+    cell: ({ row }) =>
+      row.original[index] == null ? (
+        <span className="secondary">NULL</span>
+      ) : (
+        <span className="data-grid-value">{render(row.original[index])}</span>
+      ),
+  }))
+  if (action)
+    columns.push({ id: 'action', header: '', cell: ({ row }) => action(row.original, row.index) })
   return (
-    <div
-      className={'table-wrap data-result-grid' + (compact ? ' postgres-grid' : '')}
-      tabIndex={0}
-      aria-label="Результаты"
-    >
-      <table>
-        <thead>
-          <tr>
-            {data.columns.map(({ name }, index) => (
-              <th key={index} scope="col">
-                {name}
-              </th>
-            ))}
-            {action && <th className="data-grid-action" scope="col" aria-label="Запись" />}
-          </tr>
-        </thead>
-        <tbody>
-          {data.rows.map((row, index) => (
-            <tr key={index}>
-              {row.map((value, column) => (
-                <td key={column}>
-                  {value == null ? (
-                    <span className="secondary">NULL</span>
-                  ) : (
-                    <span className="data-grid-value">{render(value)}</span>
-                  )}
-                </td>
-              ))}
-              {action && <td className="data-grid-action">{action(row, index)}</td>}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <DataTable
+      data={data.rows}
+      columns={columns}
+      responsive={false}
+      className={'data-result-grid' + (compact ? ' postgres-grid' : '')}
+    />
   )
 }
 

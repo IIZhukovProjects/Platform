@@ -1,3 +1,5 @@
+import { Label } from '@gravity-ui/uikit'
+import { ControlButton, ControlInput } from '../../shared/ui/controls'
 import { useState } from 'react'
 import { useUnit } from 'effector-react'
 import { RefreshCw, GitBranch } from 'lucide-react'
@@ -90,26 +92,26 @@ export function RepositoryPanel({ application }: { application: Application }) {
                     })
                   }}
                 >
-                  <button
+                  <ControlButton
                     type="submit"
                     className="btn primary"
                     disabled={cmd.busy || (!!job && syncActive(job))}
                   >
                     <RefreshCw className={cmd.busy ? 'spin' : ''} />
                     Обновить репозиторий
-                  </button>
-                  <label className="check-field">
-                    <input
-                      type="checkbox"
-                      checked={force}
-                      onChange={(e) => setForce(e.target.checked)}
-                    />
+                  </ControlButton>
+                  <ControlInput
+                    type="checkbox"
+                    checked={force}
+                    onChange={(e) => setForce(e.target.checked)}
+                    className="check-field"
+                  >
                     Force · без SHA-кеша
-                  </label>
+                  </ControlInput>
                 </form>
               )}
               {canUpdate && (
-                <button
+                <ControlButton
                   type="button"
                   className="btn"
                   onClick={() => {
@@ -119,7 +121,7 @@ export function RepositoryPanel({ application }: { application: Application }) {
                 >
                   <GitBranch />
                   Изменить ref
-                </button>
+                </ControlButton>
               )}
               <ErrorNotice error={cmd.error} retry={repository.reload} widget={false} />
             </div>
@@ -135,9 +137,9 @@ export function RepositoryPanel({ application }: { application: Application }) {
           title="Изменить ref"
           className="desktop-control"
           action={
-            <button className="btn" onClick={() => setEditing(null)}>
+            <ControlButton className="btn" onClick={() => setEditing(null)}>
               Закрыть
-            </button>
+            </ControlButton>
           }
         >
           <form
@@ -156,7 +158,7 @@ export function RepositoryPanel({ application }: { application: Application }) {
               label="Ref"
               hint="Ветка, тег или commit. Пустое поле — default branch. Сохранение запускает синхронизацию."
             >
-              <input autoFocus name="ref" defaultValue={editing.ref ?? ''} maxLength={256} />
+              <ControlInput autoFocus name="ref" defaultValue={editing.ref ?? ''} maxLength={256} />
             </Field>
             <ErrorNotice
               error={update.error}
@@ -186,7 +188,14 @@ export function RepositoryPanel({ application }: { application: Application }) {
           ))}
         </Panel>
       )}
-      <Panel title="История синхронизации" action={<span className="pill">Последние 50</span>}>
+      <Panel
+        title="История синхронизации"
+        action={
+          <Label size="xs" theme="normal">
+            Последние 50
+          </Label>
+        }
+      >
         <ErrorNotice error={history.error} retry={history.reload} />
         {history.loading && !history.data ? (
           <Busy />

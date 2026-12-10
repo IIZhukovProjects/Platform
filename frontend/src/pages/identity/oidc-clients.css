@@ -1,15 +1,7 @@
 .oidc-credential-dialog {
   box-sizing: border-box;
-  width: min(460px, calc(100% - 32px));
-  padding: 24px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
   color: var(--text);
   background: #fff;
-}
-
-.oidc-credential-dialog::backdrop {
-  background: #1d2d4860;
 }
 
 .oidc-credential-dialog h2 {
@@ -23,7 +15,7 @@
 }
 
 .oidc-credential-dialog a {
-  color: var(--blue);
+  color: var(--accent);
   text-decoration: underline;
 }
 
@@ -39,7 +31,7 @@
   margin-top: 20px;
 }
 
-.oidc-credential-actions .btn {
+.oidc-credential-actions .ui-button {
   min-height: 40px;
   padding-inline: 14px;
   font-size: 13px;

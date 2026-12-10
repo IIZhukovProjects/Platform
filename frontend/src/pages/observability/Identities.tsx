@@ -1,3 +1,4 @@
+import { ControlButton, ControlInput } from '../../shared/ui/controls'
 import { useState } from 'react'
 import { useUnit } from 'effector-react'
 import { $session, allows } from '../../entities/session/model'
@@ -40,7 +41,7 @@ export function ObservabilityIdentities({ application }: { application: Applicat
               i.zoneId,
               i.revoked ? 'Отозвана' : 'Активна',
               !i.revoked && (
-                <button
+                <ControlButton
                   className="btn danger"
                   onClick={() => {
                     cmd.reset()
@@ -48,7 +49,7 @@ export function ObservabilityIdentities({ application }: { application: Applicat
                   }}
                 >
                   Отозвать
-                </button>
+                </ControlButton>
               ),
             ])}
           />
@@ -72,16 +73,15 @@ export function ObservabilityIdentities({ application }: { application: Applicat
             }}
           >
             <code>{revoking.id}</code>
-            <label className="check-field">
-              <input type="checkbox" required />
+            <ControlInput type="checkbox" required className="check-field">
               Подтверждаю отзыв учётной записи
-            </label>
+            </ControlInput>
             <ErrorNotice error={cmd.error} />
             <div className="row-actions">
               <Submit busy={cmd.busy}>Отозвать</Submit>
-              <button className="btn" type="button" onClick={() => setRevoking(null)}>
+              <ControlButton className="btn" type="button" onClick={() => setRevoking(null)}>
                 Отмена
-              </button>
+              </ControlButton>
             </div>
           </form>
         </Panel>

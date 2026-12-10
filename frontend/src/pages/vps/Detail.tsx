@@ -1,3 +1,4 @@
+import { ControlButton, ControlInput, ControlTextarea } from '../../shared/ui/controls'
 import { lazy, Suspense } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import {
@@ -239,7 +240,7 @@ function Overview({ host }: { host: Vps }) {
         {host.maintenance && <span>Режим обслуживания</span>}
         {!!metrics.error && <span role="status">Метрики недоступны</span>}
         {canReadMetrics && host.preparationState === 'ready' && (
-          <button
+          <ControlButton
             className="text-link desktop-control"
             disabled={cmd.busy}
             onClick={() =>
@@ -247,7 +248,7 @@ function Overview({ host }: { host: Vps }) {
             }
           >
             Обновить наблюдения
-          </button>
+          </ControlButton>
         )}
       </div>
       <CommandFeedback command={cmd} />
@@ -332,7 +333,7 @@ function ServerSettings({ host, root }: { host: Vps; root: string }) {
       </nav>
       <div className="desktop-control row-actions">
         {host.allowedActions.includes('vps.prepare') && (
-          <button
+          <ControlButton
             className="btn"
             disabled={cmd.busy}
             onClick={() =>
@@ -340,7 +341,7 @@ function ServerSettings({ host, root }: { host: Vps; root: string }) {
             }
           >
             Подготовить заново
-          </button>
+          </ControlButton>
         )}
       </div>
       <CommandFeedback command={cmd} />
@@ -366,7 +367,7 @@ function ServerSettings({ host, root }: { host: Vps; root: string }) {
               }}
             >
               <Field label="Название">
-                <input
+                <ControlInput
                   name="name"
                   defaultValue={host.name}
                   pattern="[a-z][a-z0-9\-]{0,48}"
@@ -374,25 +375,29 @@ function ServerSettings({ host, root }: { host: Vps; root: string }) {
                 />
               </Field>
               <Field label="Метки (JSON)">
-                <textarea
+                <ControlTextarea
                   name="labels"
                   onInput={validateJson}
                   defaultValue={JSON.stringify(host.labels, null, 2)}
                   required
                 />
               </Field>
-              <label className="check-field">
-                <input type="checkbox" name="maintenance" defaultChecked={host.maintenance} />
+              <ControlInput
+                type="checkbox"
+                name="maintenance"
+                defaultChecked={host.maintenance}
+                className="check-field"
+              >
                 Обслуживание
-              </label>
-              <label className="check-field">
-                <input
-                  type="checkbox"
-                  name="schedulingEnabled"
-                  defaultChecked={host.schedulingEnabled}
-                />
+              </ControlInput>
+              <ControlInput
+                type="checkbox"
+                name="schedulingEnabled"
+                defaultChecked={host.schedulingEnabled}
+                className="check-field"
+              >
                 Разрешить размещение
-              </label>
+              </ControlInput>
               <CommandFeedback command={metadata} />
               {metadata.result && (
                 <p className="success-text" role="status">

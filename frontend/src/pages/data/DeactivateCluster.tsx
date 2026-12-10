@@ -1,3 +1,5 @@
+import { ModalSurface, type ModalHandle } from '../../shared/ui/ModalSurface'
+import { ControlButton, ControlInput } from '../../shared/ui/controls'
 import { useEffect, useRef, useState } from 'react'
 import type { DataCluster } from '../../entities/data/types'
 import { dataPath } from '../../entities/data/types'
@@ -25,7 +27,7 @@ export function DeactivateCluster({
   onClose: () => void
   onRefresh: () => void
 }) {
-  const dialog = useRef<HTMLDialogElement>(null)
+  const dialog = useRef<ModalHandle>(null)
   const cmd = useCommand()
   const [confirmation, setConfirmation] = useState('')
   const managed = cluster.management === 'managed'
@@ -39,7 +41,7 @@ export function DeactivateCluster({
   }, [])
 
   return (
-    <dialog
+    <ModalSurface
       ref={dialog}
       className="data-deactivate-dialog"
       aria-labelledby="data-deactivate-title"
@@ -76,7 +78,7 @@ export function DeactivateCluster({
         </p>
         {managed && (
           <Field label="Введите название кластера">
-            <input
+            <ControlInput
               value={confirmation}
               onChange={(event) => setConfirmation(event.target.value)}
               autoComplete="off"
@@ -92,24 +94,24 @@ export function DeactivateCluster({
           </p>
         )}
         <div className="row-actions">
-          <button type="button" className="btn" disabled={cmd.busy} onClick={onClose}>
+          <ControlButton type="button" className="btn" disabled={cmd.busy} onClick={onClose}>
             Отмена
-          </button>
+          </ControlButton>
           {needsRefresh ? (
-            <button type="button" className="btn" onClick={onRefresh}>
+            <ControlButton type="button" className="btn" onClick={onRefresh}>
               Обновить список
-            </button>
+            </ControlButton>
           ) : (
-            <button
+            <ControlButton
               className="btn danger"
               type="submit"
               disabled={cmd.busy || (managed && confirmation !== cluster.name)}
             >
               {cmd.busy ? 'Отправка…' : 'Деактивировать'}
-            </button>
+            </ControlButton>
           )}
         </div>
       </form>
-    </dialog>
+    </ModalSurface>
   )
 }

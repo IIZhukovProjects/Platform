@@ -1,3 +1,4 @@
+import { ControlInput, ControlTextarea } from '../../shared/ui/controls'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Route } from 'lucide-react'
@@ -68,7 +69,7 @@ export function Telemetry({
       >
         {kind === 'traces' ? (
           <Field label="Trace ID">
-            <input
+            <ControlInput
               required
               name="traceId"
               defaultValue={traceId}
@@ -80,26 +81,26 @@ export function Telemetry({
         ) : (
           <>
             <Field label={kind === 'metrics' ? 'PromQL' : 'LogQL'}>
-              <textarea required maxLength={4096} name="query" rows={3} spellCheck={false} />
+              <ControlTextarea required maxLength={4096} name="query" rows={3} spellCheck={false} />
             </Field>
             {kind === 'metrics' && (
-              <label className="check-field">
-                <input
-                  type="checkbox"
-                  checked={range}
-                  onChange={(e) => {
-                    setRange(e.target.checked)
-                    cmd.reset()
-                  }}
-                />
+              <ControlInput
+                type="checkbox"
+                checked={range}
+                onChange={(e) => {
+                  setRange(e.target.checked)
+                  cmd.reset()
+                }}
+                className="check-field"
+              >
                 Запрос за период
-              </label>
+              </ControlInput>
             )}
             {(kind === 'logs' || range) && (
               <>
                 <div className="obs-columns">
                   <Field label="Начало">
-                    <input
+                    <ControlInput
                       required
                       type="datetime-local"
                       name="start"
@@ -107,7 +108,7 @@ export function Telemetry({
                     />
                   </Field>
                   <Field label="Конец">
-                    <input
+                    <ControlInput
                       required
                       type="datetime-local"
                       name="end"
@@ -117,7 +118,7 @@ export function Telemetry({
                 </div>
                 {kind === 'logs' ? (
                   <Field label="Лимит записей">
-                    <input
+                    <ControlInput
                       name="limit"
                       type="number"
                       required
@@ -128,7 +129,7 @@ export function Telemetry({
                   </Field>
                 ) : (
                   <Field label="Шаг, секунд">
-                    <input
+                    <ControlInput
                       name="step"
                       type="number"
                       required

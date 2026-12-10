@@ -13,7 +13,7 @@
 .config-list-name > svg,
 .config-section-link > svg {
   flex: none;
-  color: #58739c;
+  color: #78777d;
 }
 
 .config-section-link {
@@ -22,7 +22,7 @@
 }
 
 .config-section-link:hover {
-  background: var(--pale);
+  background: var(--accent-soft);
 }
 
 .config-section-link svg:last-child {

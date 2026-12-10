@@ -1,3 +1,4 @@
+import { ControlButton, ControlInput } from '../../shared/ui/controls'
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Play, RefreshCw } from 'lucide-react'
@@ -114,9 +115,9 @@ export function DeploymentPlanner({
       <Panel
         title={rollback ? 'План отката' : 'План выкладки'}
         action={
-          <button className="btn" disabled={busy} onClick={onClose}>
+          <ControlButton className="btn" disabled={busy} onClick={onClose}>
             Закрыть
-          </button>
+          </ControlButton>
         }
       >
         <KV label="Релиз">
@@ -127,15 +128,15 @@ export function DeploymentPlanner({
           {requiresSchema && (
             <fieldset className="delivery-fields">
               <legend>Совместимость схемы PostgreSQL</legend>
-              <label className="delivery-check">
-                <input
-                  type="checkbox"
-                  checked={compatible}
-                  disabled={busy || retry}
-                  onChange={(e) => setCompatible(e.target.checked)}
-                />
+              <ControlInput
+                type="checkbox"
+                checked={compatible}
+                disabled={busy || retry}
+                onChange={(e) => setCompatible(e.target.checked)}
+                className="delivery-check"
+              >
                 <span>Подтверждаю совместимость схемы с активным и выбранным релизами</span>
-              </label>
+              </ControlInput>
             </fieldset>
           )}
           {rollback && (
@@ -170,7 +171,7 @@ export function DeploymentPlanner({
             </p>
           )}
           <div className="row-actions">
-            <button
+            <ControlButton
               className="btn"
               disabled={busy || blocked || retry}
               onClick={() => {
@@ -184,9 +185,9 @@ export function DeploymentPlanner({
             >
               <RefreshCw />
               {preview.busy ? 'Расчёт…' : plan || conflict ? 'Пересчитать план' : 'Рассчитать план'}
-            </button>
+            </ControlButton>
             {plan && (
-              <button
+              <ControlButton
                 className="btn primary"
                 disabled={
                   busy ||
@@ -214,7 +215,7 @@ export function DeploymentPlanner({
                     : rollback
                       ? 'Подтвердить откат'
                       : 'Запустить выкладку'}
-              </button>
+              </ControlButton>
             )}
           </div>
         </div>

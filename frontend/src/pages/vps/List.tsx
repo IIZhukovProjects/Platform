@@ -1,3 +1,12 @@
+import type { ColumnDef } from '@gravity-ui/table/tanstack'
+import { DataTable } from '../../shared/ui/DataTable'
+import {
+  ButtonLink,
+  ControlButton,
+  ControlInput,
+  ControlSelect,
+  ControlTextarea,
+} from '../../shared/ui/controls'
 import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
@@ -5,14 +14,7 @@ import { useUnit } from 'effector-react'
 import { Server, Plus } from 'lucide-react'
 import { $session, allows } from '../../entities/session/model'
 import { useResource } from '../../shared/api/model'
-import {
-  single,
-  values,
-  type Envelope,
-  type MetricSeries,
-  type Operation,
-  type Vps,
-} from '../../shared/api/types'
+import { single, values, type Envelope, type Operation, type Vps, type MetricSeries } from '../../shared/api/types'
 import {
   Heading,
   Panel,
@@ -32,62 +34,12 @@ import {
   date,
 } from '../../shared/ui'
 
-type HostMetricSeries = MetricSeries & { target: { type: 'vps'; id: string } }
-type HostMetricsBatch = Envelope<HostMetricSeries> & {
+type HostMetricsBatch = Envelope<MetricSeries & { target: { type: 'vps'; id: string } }> & {
   errors: Record<string, { code: string; message: string }>
 }
-
-function VpsRow({
-  v,
-  metrics,
-  metricError,
-}: {
-  v: Vps
-  metrics?: Map<string, number | null | undefined>
-  metricError?: string
-}) {
-  const heads = ['Сервер', 'Статус', 'CPU', 'RAM', 'Диск', 'Наблюдение']
-  const row = [
-    <Link to={'/vps/' + v.id} className="cell-title">
-      <span className="app-icon">
-        <Server />
-      </span>
-      <span className="name">
-        {v.name}
-        <span className="secondary mono">
-          {v.ssh.host} · {v.region?.name ?? v.os?.name ?? 'VPS'}
-        </span>
-      </span>
-    </Link>,
-    <Status value={v.preparationState === 'ready' ? v.availability : v.preparationState} />,
-    <span title={metricError} aria-label={metricError}>
-      {percent(metrics?.get('cpu_usage_ratio'))}
-    </span>,
-    <span title={metricError} aria-label={metricError}>
-      {bytes(metrics?.get('memory_used_bytes'))}
-    </span>,
-    <span title={metricError} aria-label={metricError}>
-      {bytes(metrics?.get('disk_used_bytes'))}
-    </span>,
-    <span>
-      <Status value={v.observation.freshness} />
-      <span className="secondary">{date(v.lastSeenAt)}</span>
-    </span>,
-  ]
-  return (
-    <tr>
-      {row.map((cell, index) => (
-        <td key={heads[index]} data-label={heads[index]}>
-          {cell}
-        </td>
-      ))}
-    </tr>
-  )
-}
-
 function VpsTable({ hosts }: { hosts: Vps[] }) {
-  const session = useUnit($session)
-  const readMetrics = allows(session, 'vps.metrics.read')
+  const session = useUnit($session),
+    readMetrics = allows(session, 'vps.metrics.read')
   const ids = hosts
     .filter((v) => readMetrics && v.preparationState === 'ready')
     .map((v) => v.id)
@@ -103,42 +55,78 @@ function VpsTable({ hosts }: { hosts: Vps[] }) {
     metrics.set(series.metric, series.points.at(-1)?.[1])
     byHost.set(series.target.id, metrics)
   }
-  if (!hosts.length) return <Empty />
+  const metric = (v: Vps, kind: 'cpu' | 'memory' | 'disk') => {
+    const error = query.data?.errors[v.id],
+      message =
+        error?.code === 'FORBIDDEN'
+          ? 'Нет доступа к метрикам сервера'
+          : error || query.error
+            ? 'Метрики временно недоступны'
+            : undefined
+    const value = byHost
+      .get(v.id)
+      ?.get(
+        kind === 'cpu'
+          ? 'cpu_usage_ratio'
+          : kind === 'memory'
+            ? 'memory_used_bytes'
+            : 'disk_used_bytes',
+      )
+    return (
+      <span title={message} aria-label={message}>
+        {kind === 'cpu' ? percent(value) : bytes(value)}
+      </span>
+    )
+  }
+  const columns: ColumnDef<Vps>[] = [
+    {
+      id: 'name',
+      header: 'Сервер',
+      cell: ({ row: { original: v } }) => (
+        <Link to={'/vps/' + v.id} className="cell-title">
+          <span className="app-icon">
+            <Server />
+          </span>
+          <span className="name">
+            {v.name}
+            <span className="secondary mono">
+              {v.ssh.host} · {v.region?.name ?? v.os?.name ?? 'VPS'}
+            </span>
+          </span>
+        </Link>
+      ),
+    },
+    {
+      id: 'status',
+      header: 'Статус',
+      cell: ({ row: { original: v } }) => (
+        <Status value={v.preparationState === 'ready' ? v.availability : v.preparationState} />
+      ),
+    },
+    ...(['cpu', 'memory', 'disk'] as const).map((kind) => ({
+      id: kind,
+      header: kind === 'cpu' ? 'CPU' : kind === 'memory' ? 'RAM' : 'Диск',
+      cell: ({ row: { original: v } }: { row: { original: Vps } }) => metric(v, kind),
+    })),
+    {
+      id: 'observation',
+      header: 'Наблюдение',
+      cell: ({ row: { original: v } }) => (
+        <span>
+          <Status value={v.observation.freshness} />
+          <span className="secondary">{date(v.lastSeenAt)}</span>
+        </span>
+      ),
+    },
+  ]
   return (
     <>
       <ErrorNotice error={query.error} retry={query.reload} stale={!!query.data} />
-      <div className="table-wrap responsive-table">
-        <table>
-          <thead>
-            <tr>
-              {['Сервер', 'Статус', 'CPU', 'RAM', 'Диск', 'Наблюдение'].map((column) => (
-                <th key={column} scope="col">
-                  {column}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {hosts.map((v) => {
-              const error = query.data?.errors[v.id]
-              return (
-                <VpsRow
-                  key={v.id}
-                  v={v}
-                  metrics={byHost.get(v.id)}
-                  metricError={
-                    error?.code === 'FORBIDDEN'
-                      ? 'Нет доступа к метрикам сервера'
-                      : error || query.error
-                        ? 'Метрики временно недоступны'
-                        : undefined
-                  }
-                />
-              )
-            })}
-          </tbody>
-        </table>
-      </div>
+      {hosts.length ? (
+        <DataTable data={hosts} columns={columns} rowKeys={hosts.map((v) => v.id)} />
+      ) : (
+        <Empty />
+      )}
     </>
   )
 }
@@ -165,10 +153,10 @@ export function VpsListPage() {
           <>
             <Refresh onClick={query.reload} busy={query.loading} />
             {allows(session, 'vps.create', []) && (
-              <Link className="btn primary desktop-control" to="/vps/new">
+              <ButtonLink className="btn primary desktop-control" to="/vps/new">
                 <Plus />
                 Добавить сервер
-              </Link>
+              </ButtonLink>
             )}
           </>
         }
@@ -192,7 +180,7 @@ export function VpsListPage() {
             }}
           >
             <Field label="Поиск">
-              <input
+              <ControlInput
                 type="search"
                 name="q"
                 aria-label="Поиск серверов"
@@ -200,15 +188,15 @@ export function VpsListPage() {
               />
             </Field>
             <Field label="Состояние">
-              <select name="status" aria-label="Состояние подготовки">
+              <ControlSelect name="status" aria-label="Состояние подготовки">
                 <option value="">Все состояния</option>
                 <option value="ready">Готов</option>
                 <option value="preparing">Подготовка</option>
                 <option value="failed">Ошибка</option>
                 <option value="unprepared">Не подготовлен</option>
-              </select>
+              </ControlSelect>
             </Field>
-            <button className="btn">Найти</button>
+            <ControlButton className="btn">Найти</ControlButton>
           </form>
 
           {(!query.error || query.data) &&
@@ -221,7 +209,7 @@ export function VpsListPage() {
                   : `В выборке: ${hosts.length}`}
               </span>
               <span className="row-actions">
-                <button
+                <ControlButton
                   className="btn"
                   disabled={query.loading || !history.length}
                   onClick={() => {
@@ -230,8 +218,8 @@ export function VpsListPage() {
                   }}
                 >
                   Назад
-                </button>
-                <button
+                </ControlButton>
+                <ControlButton
                   className="btn"
                   disabled={query.loading || !query.data?.page?.nextCursor}
                   onClick={() => {
@@ -240,7 +228,7 @@ export function VpsListPage() {
                   }}
                 >
                   Далее
-                </button>
+                </ControlButton>
               </span>
             </div>
           )}
@@ -290,7 +278,7 @@ export function AddVpsPage() {
             }}
           >
             <Field label="Название">
-              <input
+              <ControlInput
                 name="name"
                 required
                 pattern="[a-z][a-z0-9\-]{0,48}"
@@ -299,7 +287,7 @@ export function AddVpsPage() {
             </Field>
             <div className="form-row">
               <Field label="Адрес SSH">
-                <input
+                <ControlInput
                   name="host"
                   required
                   autoComplete="off"
@@ -308,33 +296,45 @@ export function AddVpsPage() {
                 />
               </Field>
               <Field label="Порт">
-                <input name="port" type="number" min={1} max={65535} defaultValue={22} required />
+                <ControlInput
+                  name="port"
+                  type="number"
+                  min={1}
+                  max={65535}
+                  defaultValue={22}
+                  required
+                />
               </Field>
             </div>
             <Field label="Пользователь SSH">
-              <input name="username" defaultValue="root" required autoComplete="off" />
+              <ControlInput name="username" defaultValue="root" required autoComplete="off" />
             </Field>
             <Field label="Авторизация">
-              <select value={auth} onChange={(e) => setAuth(e.target.value)}>
+              <ControlSelect value={auth} onChange={(e) => setAuth(e.target.value)}>
                 <option value="password">Пароль</option>
                 <option value="privateKey">Приватный ключ</option>
-              </select>
+              </ControlSelect>
             </Field>
             <Field label={auth === 'password' ? 'Пароль SSH' : 'Приватный ключ'}>
               {auth === 'password' ? (
-                <input name="credential" type="password" required autoComplete="new-password" />
+                <ControlInput
+                  name="credential"
+                  type="password"
+                  required
+                  autoComplete="new-password"
+                />
               ) : (
-                <textarea name="credential" required rows={5} spellCheck={false} />
+                <ControlTextarea name="credential" required rows={5} spellCheck={false} />
               )}
             </Field>
             <Field
               label="Ожидаемый fingerprint"
               hint="Проверьте ключ по независимому каналу. Если ключ неизвестен, подтвердите его на странице SSH."
             >
-              <input name="fingerprint" placeholder="SHA256:…" autoComplete="off" />
+              <ControlInput name="fingerprint" placeholder="SHA256:…" autoComplete="off" />
             </Field>
             <Field label="Метки (JSON, необязательно)">
-              <input
+              <ControlInput
                 name="labels"
                 onInput={validateJson}
                 placeholder={'{"environment":"production"}'}

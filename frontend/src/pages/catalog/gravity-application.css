@@ -1,0 +1,489 @@
+.ga-page {
+  font-size: 13px;
+}
+.ga-page > .g-breadcrumbs {
+  margin-bottom: 27px;
+  font-size: 12px;
+}
+.ga-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 26px;
+}
+.ga-title {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  min-width: 0;
+}
+.ga-app-symbol {
+  width: 48px;
+  height: 48px;
+  border: 1px solid #f1d8c6;
+  background: #fff4ea;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  color: #ad4900;
+  flex-shrink: 0;
+}
+.ga-eyebrow {
+  color: #8a8b91;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 1px;
+  margin-bottom: 5px;
+}
+.ga-title h1 {
+  font-size: 26px;
+  letter-spacing: -0.8px;
+  line-height: 30px;
+  margin: 0;
+  font-weight: 600;
+}
+.ga-heading-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.ga-description {
+  color: #77797f;
+  margin: -12px 0 24px;
+}
+.ga-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 310px;
+  gap: 22px;
+  align-items: start;
+}
+.ga-primary,
+.ga-secondary {
+  min-width: 0;
+}
+.ga-section-heading {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 2px 0 13px;
+}
+.ga-page h2 {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  letter-spacing: -0.2px;
+  margin: 0;
+}
+.ga-count {
+  display: inline-flex;
+  height: 20px;
+  min-width: 21px;
+  align-items: center;
+  justify-content: center;
+  background: #ededef;
+  color: #73767d;
+  border-radius: 5px;
+  padding: 0 5px;
+  font-size: 11px;
+}
+.ga-environments {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 14px;
+  margin-bottom: 23px;
+}
+.ga-env {
+  padding: 18px 19px;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+.ga-env-link:hover .ga-env {
+  border-color: #d7b69d;
+  box-shadow: 0 2px 8px #34251106;
+}
+.ga-env-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 16px;
+  color: #a7a9af;
+}
+.ga-env-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  color: #787982;
+  background: #f2f2f3;
+}
+.ga-env-icon.prod {
+  color: #a44c0c;
+  background: #fff0e3;
+}
+.ga-env h3 {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.25px;
+  margin: 0 0 8px;
+}
+.ga-env-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: #888a90;
+  font-size: 11px;
+}
+.ga-inline-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: #ad4900;
+  white-space: nowrap;
+}
+.ga-services {
+  overflow: hidden;
+}
+.ga-card-heading {
+  min-height: 58px;
+  padding: 16px 19px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ga-card-heading > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ga-card-heading > .g-icon {
+  color: #92949c;
+}
+.ga-table-tools {
+  padding: 0 19px 15px;
+}
+.ga-table-tools > .g-text-input {
+  width: 248px;
+  max-width: 100%;
+}
+.ga-table-scroll {
+  overflow-x: auto;
+}
+.ga-services table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: auto;
+}
+.ga-services table th {
+  background: #fafafb;
+  color: #898b92;
+  font-size: 11px;
+  font-weight: 400;
+  padding: 10px 19px;
+  text-align: left;
+  border-top: 1px solid #efeff1;
+  border-bottom: 1px solid #efeff1;
+  white-space: nowrap;
+}
+.ga-services table td {
+  padding: 14px 19px;
+  border-bottom: 1px solid #efeff1;
+  font-size: 12px;
+  vertical-align: middle;
+}
+.ga-services table tr:last-child td {
+  border-bottom: 0;
+}
+.ga-services table td:last-child,
+.ga-services table th:last-child {
+  padding-left: 0;
+  width: 36px;
+}
+.ga-services table tbody tr:hover {
+  background: #fcfcfd;
+}
+.ga-service-open {
+  display: flex;
+  gap: 11px;
+  align-items: center;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  text-align: left;
+  color: #303238;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.ga-service-open:hover {
+  color: #ad4900;
+}
+.ga-service-open small {
+  display: block;
+  color: #93959b;
+  font-size: 11px;
+  line-height: 16px;
+  margin-top: 3px;
+  max-width: 230px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ga-service-symbol {
+  width: 32px;
+  height: 34px;
+  background: #f4f4f6;
+  color: #858790;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.ga-table-footer {
+  min-height: 39px;
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  padding: 10px 19px;
+  font-size: 11px;
+  color: #96989e;
+  border-top: 1px solid #efeff1;
+}
+.ga-secondary {
+  padding-top: 35px;
+}
+.ga-repository {
+  overflow: hidden;
+}
+.ga-repository .ga-card-heading {
+  border-bottom: 1px solid #efeff1;
+  min-height: 56px;
+}
+.ga-repo-body {
+  padding: 18px 19px;
+}
+.ga-repo-url {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  color: #ad4900;
+  overflow-wrap: anywhere;
+  margin-bottom: 24px;
+}
+.ga-repo-url:hover {
+  color: #863900;
+}
+.ga-page dl {
+  margin: 0;
+}
+.ga-page dl > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.ga-page dt {
+  color: #898b92;
+  font-size: 12px;
+}
+.ga-page dd {
+  margin: 0;
+  font-size: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ga-mono {
+  font-family: 'IBM Plex Mono', monospace;
+}
+.ga-page dl > .ga-repo-timestamp {
+  display: block;
+  padding-top: 16px;
+  margin-top: 18px;
+  border-top: 1px solid #efeff1;
+}
+.ga-repo-timestamp dd {
+  margin-top: 7px;
+  color: #5b5e66;
+}
+.ga-repo-note {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 11px;
+  color: #989aa0;
+  margin: 22px 0 15px;
+}
+.ga-sync-error {
+  color: #a54b24;
+  margin-bottom: 16px;
+  font-size: 12px;
+}
+.ga-links {
+  margin-top: 16px;
+  padding: 4px 0;
+}
+.ga-links a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 18px;
+  font-size: 12px;
+}
+.ga-links a:hover {
+  color: #ad4900;
+  background: #fffbf7;
+}
+.ga-links a > .g-icon:first-child {
+  color: #989aa0;
+}
+.ga-links a > .g-icon:last-child {
+  margin-left: auto;
+  color: #a7a9af;
+}
+.ga-app-id {
+  margin: 18px 4px;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 10px;
+  color: #a1a3a9;
+}
+.ga-app-id > span {
+  white-space: nowrap;
+  letter-spacing: 0.5px;
+}
+.ga-app-id > code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ga-empty {
+  padding: 26px;
+  color: #8a8c94;
+  text-align: center;
+}
+.ga-service-detail {
+  display: grid;
+  gap: 20px;
+}
+.ga-service-detail dl > div {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  margin: 12px 0;
+}
+.ga-service-detail dt {
+  color: #8a8c94;
+}
+.ga-service-detail dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.ga-service-detail pre {
+  margin: 0;
+  background: #f6f6f6;
+  padding: 16px;
+  border-radius: 8px;
+  overflow: auto;
+  max-height: 320px;
+  font-size: 12px;
+}
+@media (min-width: 1500px) {
+  .ga-layout {
+    grid-template-columns: minmax(0, 1fr) 340px;
+    gap: 26px;
+  }
+}
+@media (max-width: 1120px) {
+  .ga-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ga-secondary {
+    padding-top: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+  }
+  .ga-links {
+    margin: 0;
+  }
+  .ga-app-id {
+    grid-column: 1 / -1;
+    margin: 0;
+  }
+}
+@media (max-width: 760px) {
+  .ga-heading {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    margin-bottom: 24px;
+  }
+  .ga-heading-actions {
+    width: 100%;
+  }
+  .ga-heading-actions > .g-button:first-child {
+    flex: 1;
+  }
+  .ga-page > .g-breadcrumbs {
+    margin-bottom: 21px;
+  }
+  .ga-title h1 {
+    font-size: 24px;
+  }
+  .ga-environments {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .ga-env {
+    padding: 16px;
+  }
+  .ga-env-top {
+    margin-bottom: 10px;
+  }
+  .ga-secondary {
+    display: block;
+  }
+  .ga-links {
+    margin-top: 14px;
+  }
+  .ga-app-id {
+    margin: 16px 0;
+  }
+  .ga-services table th,
+  .ga-services table td {
+    padding: 12px;
+  }
+  .ga-services table th:nth-child(2),
+  .ga-services table td:nth-child(2) {
+    display: none;
+  }
+  .ga-service-open {
+    gap: 8px;
+    font-size: 12px;
+    white-space: normal;
+  }
+  .ga-service-open small {
+    max-width: 115px;
+  }
+  .ga-service-symbol {
+    display: none;
+  }
+  .ga-services table td:last-child {
+    padding-right: 6px;
+  }
+  .ga-table-footer {
+    font-size: 10px;
+  }
+}
+
+.ga-service-open .g-button__text {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  text-align: left;
+  padding-inline: 0;
+}

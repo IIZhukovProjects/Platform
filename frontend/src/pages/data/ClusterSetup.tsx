@@ -1,5 +1,12 @@
+import {
+  ButtonLink,
+  ControlButton,
+  ControlInput,
+  ControlSelect,
+  ControlTextarea,
+} from '../../shared/ui/controls'
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import { useUnit } from 'effector-react'
 import type {
   BackupTarget,
@@ -85,10 +92,10 @@ export function NewClusterPage() {
             }}
           >
             <Field label="Название">
-              <input name="name" required maxLength={128} pattern=".*\S.*" />
+              <ControlInput name="name" required maxLength={128} pattern=".*\S.*" />
             </Field>
             <Field label="Тип">
-              <select
+              <ControlSelect
                 value={kind}
                 onChange={(event) => {
                   setKind(event.target.value as DataCluster['kind'])
@@ -100,19 +107,19 @@ export function NewClusterPage() {
                     {item.label}
                   </option>
                 ))}
-              </select>
+              </ControlSelect>
             </Field>
             <Field label="Профиль">
-              <select
+              <ControlSelect
                 value={profile}
                 onChange={(event) => setProfile(event.target.value as DataCluster['profile'])}
               >
                 <option value="single">Один узел</option>
                 <option value={option.profile}>{option.profileLabel} · 3 узла</option>
-              </select>
+              </ControlSelect>
             </Field>
             <Field label="Описание">
-              <textarea name="description" rows={2} maxLength={4096} />
+              <ControlTextarea name="description" rows={2} maxLength={4096} />
             </Field>
             <p className="form-hint">
               После создания выберите размещение и запустите установку в карточке кластера.
@@ -120,9 +127,9 @@ export function NewClusterPage() {
             <ErrorNotice error={cmd.error} />
             <div className="row-actions">
               <Submit busy={cmd.busy}>Создать кластер</Submit>
-              <Link className="btn" to="/data">
+              <ButtonLink className="btn" to="/data">
                 Отмена
-              </Link>
+              </ButtonLink>
             </div>
           </form>
         </Panel>
@@ -152,9 +159,9 @@ export function ClusterSetup({
       className="catalog-editor desktop-control"
       action={
         nodes.data && (
-          <button className="btn" onClick={() => setEditing(!editing)}>
+          <ControlButton className="btn" onClick={() => setEditing(!editing)}>
             {editing ? 'Закрыть' : 'Настроить размещение'}
-          </button>
+          </ControlButton>
         )
       }
     >
@@ -242,28 +249,29 @@ function PlacementForm({
               Выберите {count === 1 ? 'одну VPS' : 'три VPS'} или оставьте автоматический подбор.
             </p>
             {ready.map((host) => (
-              <label className="check-field" key={host.id}>
-                <input
-                  type="checkbox"
-                  checked={machines.includes(host.id)}
-                  disabled={!machines.includes(host.id) && machines.length >= count}
-                  onChange={(event) =>
-                    setMachines(
-                      event.target.checked
-                        ? [...machines, host.id]
-                        : machines.filter((id) => id !== host.id),
-                    )
-                  }
-                />
+              <ControlInput
+                type="checkbox"
+                checked={machines.includes(host.id)}
+                disabled={!machines.includes(host.id) && machines.length >= count}
+                onChange={(event) =>
+                  setMachines(
+                    event.target.checked
+                      ? [...machines, host.id]
+                      : machines.filter((id) => id !== host.id),
+                  )
+                }
+                className="check-field"
+                key={host.id}
+              >
                 {host.name}
-              </label>
+              </ControlInput>
             ))}
             <ErrorNotice error={vps.error} retry={vps.reload} />
           </fieldset>
         )}
         <div className="backup-sizing">
           <Field label="CPU на узел">
-            <input
+            <ControlInput
               name="cpu"
               type="number"
               required
@@ -274,10 +282,17 @@ function PlacementForm({
             />
           </Field>
           <Field label="RAM, ГиБ">
-            <input name="memory" type="number" required min={0.125} step={0.125} defaultValue={1} />
+            <ControlInput
+              name="memory"
+              type="number"
+              required
+              min={0.125}
+              step={0.125}
+              defaultValue={1}
+            />
           </Field>
           <Field label="Диск, ГиБ">
-            <input name="disk" type="number" required min={1} defaultValue={10} />
+            <ControlInput name="disk" type="number" required min={1} defaultValue={10} />
           </Field>
         </div>
         {availableTargets.some((t) => t.status === 'active') && (
@@ -295,13 +310,13 @@ function PlacementForm({
             {request.error.message}
           </p>
         )}
-        <button
+        <ControlButton
           className="btn primary"
           disabled={request.busy || (machines.length > 0 && machines.length !== count)}
           type="submit"
         >
           {request.busy ? 'Расчёт…' : 'Рассчитать план'}
-        </button>
+        </ControlButton>
       </form>
       {plan && (
         <form
@@ -341,10 +356,9 @@ function PlacementForm({
           )}
           <Warnings values={plan.warnings} targets={targets} />
           {canApply && (
-            <label className="check-field">
-              <input type="checkbox" required />
+            <ControlInput type="checkbox" required className="check-field">
               Подтверждаю размещение
-            </label>
+            </ControlInput>
           )}
           {!canApply && (
             <p className="form-hint">Для запуска требуется право подтверждать размещение.</p>
@@ -359,22 +373,22 @@ function PlacementForm({
           )}
           <div className="row-actions">
             {canApply && (
-              <button
+              <ControlButton
                 className="btn primary"
                 type="submit"
                 disabled={apply.busy || Boolean(expired)}
               >
                 Запустить установку
-              </button>
+              </ControlButton>
             )}
-            <button
+            <ControlButton
               className="btn"
               type="button"
               disabled={apply.busy}
               onClick={() => setPlan(null)}
             >
               Изменить размещение
-            </button>
+            </ControlButton>
           </div>
         </form>
       )}

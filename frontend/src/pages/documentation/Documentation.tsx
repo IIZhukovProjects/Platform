@@ -1,3 +1,5 @@
+import { confirmAction } from '../../shared/ui/Confirmations'
+import { ButtonLink, ControlButton, ControlInput, ControlSelect } from '../../shared/ui/controls'
 import { useRef, useState } from 'react'
 import {
   BookOpen,
@@ -77,7 +79,7 @@ function SourceForm({
         }}
       >
         <Field label="Проект">
-          <select
+          <ControlSelect
             required
             disabled={!!source}
             value={projectId}
@@ -94,10 +96,10 @@ function SourceForm({
                   {p.name}
                 </option>
               ))}
-          </select>
+          </ControlSelect>
         </Field>
         <Field label="Приложение / репозиторий">
-          <select
+          <ControlSelect
             required
             disabled={!!source}
             value={repositoryId}
@@ -109,11 +111,11 @@ function SourceForm({
                 {a.name}
               </option>
             ))}
-          </select>
+          </ControlSelect>
         </Field>
         <ErrorNotice error={projects.error || applications.error} />
         <Field label="Папка в репозитории">
-          <input
+          <ControlInput
             required
             value={path}
             onChange={(e) => setPath(e.target.value)}
@@ -121,7 +123,7 @@ function SourceForm({
           />
         </Field>
         <Field label="YAML-файл структуры">
-          <input required value={manifest} onChange={(e) => setManifest(e.target.value)} />
+          <ControlInput required value={manifest} onChange={(e) => setManifest(e.target.value)} />
         </Field>
         <p className="subtitle">
           Ветка main. Файл структуры находится в корне выбранной папки. После изменения пути
@@ -130,9 +132,9 @@ function SourceForm({
         <CommandFeedback command={cmd} />
         <div className="actions">
           <Submit busy={cmd.busy} />
-          <button className="btn" type="button" onClick={onClose}>
+          <ControlButton className="btn" type="button" onClick={onClose}>
             Отмена
-          </button>
+          </ControlButton>
         </div>
       </form>
     </Panel>
@@ -181,7 +183,7 @@ export function DocumentationListPage() {
         <div className="row-actions">
           <label className="documentation-search">
             <Search aria-hidden="true" />
-            <input
+            <ControlInput
               aria-label="Поиск документации"
               placeholder="Проект или репозиторий"
               type="search"
@@ -190,9 +192,12 @@ export function DocumentationListPage() {
             />
           </label>
           {canManage && (
-            <button className="btn primary docs-admin-action" onClick={() => setCreating(true)}>
+            <ControlButton
+              className="btn primary docs-admin-action"
+              onClick={() => setCreating(true)}
+            >
               <Plus /> Подключить репозиторий
-            </button>
+            </ControlButton>
           )}
         </div>
       </div>
@@ -349,7 +354,7 @@ function DocumentationReader({ sourceId, section }: { sourceId: string; section?
               </summary>
               <div className="docs-menu-items">
                 {canManage && (
-                  <button
+                  <ControlButton
                     type="button"
                     disabled={cmd.busy || building}
                     onClick={() => {
@@ -358,7 +363,7 @@ function DocumentationReader({ sourceId, section }: { sourceId: string; section?
                     }}
                   >
                     <RefreshCw size={15} /> Обновить из GitHub
-                  </button>
+                  </ControlButton>
                 )}
                 <Link to={root + '/history' + pageSearch}>
                   <History size={15} /> История сборок
@@ -377,9 +382,9 @@ function DocumentationReader({ sourceId, section }: { sourceId: string; section?
             </details>
           </div>
         ) : (
-          <Link className="btn" to={articleUrl}>
+          <ButtonLink className="btn" to={articleUrl}>
             <ArrowLeft size={15} /> К чтению
-          </Link>
+          </ButtonLink>
         )}
       </div>
       <ErrorNotice error={source.error} retry={source.reload} />
@@ -433,11 +438,11 @@ function DocumentationReader({ sourceId, section }: { sourceId: string; section?
             <p className="subtitle">
               Документация и история станут недоступны в платформе. Файлы в репозитории сохранятся.
             </p>
-            <button
+            <ControlButton
               className="btn danger"
               disabled={cmd.busy}
               onClick={async () => {
-                if (!window.confirm('Отключить документацию этого репозитория?')) return
+                if (!(await confirmAction('Отключить документацию этого репозитория?'))) return
                 const result = await cmd.run(base, {
                   method: 'DELETE',
                   body: { revision: info.revision },
@@ -446,7 +451,7 @@ function DocumentationReader({ sourceId, section }: { sourceId: string; section?
               }}
             >
               Отключить
-            </button>
+            </ControlButton>
           </Panel>
         </>
       )}
@@ -459,7 +464,7 @@ function DocumentationReader({ sourceId, section }: { sourceId: string; section?
           <ErrorNotice error={workflow.error} retry={workflow.reload} />
           {workflow.data ? (
             <>
-              <button
+              <ControlButton
                 className="btn"
                 onClick={() => {
                   const url = URL.createObjectURL(
@@ -473,7 +478,7 @@ function DocumentationReader({ sourceId, section }: { sourceId: string; section?
                 }}
               >
                 <Download /> Скачать workflow
-              </button>
+              </ControlButton>
               <pre className="documentation-workflow">{workflow.data.content}</pre>
             </>
           ) : (

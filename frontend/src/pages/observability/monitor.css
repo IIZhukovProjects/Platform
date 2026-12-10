@@ -18,13 +18,13 @@
 
 .obs-monitor-crumbs {
   margin-bottom: 11px;
-  color: #52647c;
+  color: #65646a;
   font-size: 12px;
   overflow-wrap: anywhere;
 }
 
 .obs-monitor-crumbs a:hover {
-  color: var(--blue);
+  color: var(--accent);
 }
 
 .obs-monitor-crumbs svg,
@@ -74,7 +74,7 @@
 .obs-attention-list a:hover,
 .obs-project-list li > a:hover,
 .obs-monitor-links a:hover {
-  background: var(--pale);
+  background: var(--accent-soft);
 }
 
 .obs-project-list li + li,
@@ -97,7 +97,7 @@
   display: block;
   margin-top: 3px;
   font-size: 11px;
-  color: #52647c;
+  color: #65646a;
   overflow-wrap: anywhere;
 }
 
@@ -139,8 +139,8 @@
 }
 
 .obs-alert-selected {
-  color: var(--blue);
-  background: var(--pale);
+  color: var(--accent);
+  background: var(--accent-soft);
   border-radius: 4px;
   padding: 2px 4px;
 }
@@ -166,7 +166,7 @@
 .obs-project-list svg,
 .obs-attention-list svg,
 .obs-monitor-links svg {
-  color: #58739c;
+  color: #78777d;
 }
 
 .obs-monitor .chart-grid {
@@ -198,7 +198,7 @@
   align-items: center;
   gap: 5px 10px;
   margin-bottom: 5px;
-  color: #52647c;
+  color: #65646a;
   font-size: 11px;
   overflow-wrap: anywhere;
 }
@@ -213,7 +213,7 @@
 .obs-log-results summary {
   cursor: pointer;
   font-size: 11px;
-  color: #52647c;
+  color: #65646a;
 }
 
 @media (max-width: 600px) {
@@ -277,7 +277,7 @@
 .obs-zone-summary small {
   display: block;
   margin-top: 3px;
-  color: #52647c;
+  color: #65646a;
   font-size: 12px;
 }
 
@@ -288,7 +288,7 @@
 .obs-zone-site-details {
   margin-top: 6px;
   font-size: 12px;
-  color: #52647c;
+  color: #65646a;
 }
 
 .obs-zone-site-details summary {
@@ -310,7 +310,7 @@
 }
 
 .obs-zone-section:hover {
-  background: var(--pale);
+  background: var(--accent-soft);
 }
 
 .obs-zone-section .obs-zone-summary {
@@ -325,7 +325,7 @@
 .obs-zone-icon,
 .obs-zone-section > svg {
   flex: none;
-  color: #58739c;
+  color: #78777d;
 }
 
 @media (max-width: 520px) {

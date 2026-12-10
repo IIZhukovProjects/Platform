@@ -1,3 +1,4 @@
+import { ControlButton, ControlInput, ControlSelect } from '../../shared/ui/controls'
 import { useEffect, useState } from 'react'
 import { useUnit } from 'effector-react'
 import type {
@@ -37,13 +38,13 @@ function SiteSelect({
 }) {
   return (
     <Field label="Площадка">
-      <select value={value} onChange={(e) => onChange(e.target.value as Site)}>
+      <ControlSelect value={value} onChange={(e) => onChange(e.target.value as Site)}>
         {deployments.map((d) => (
           <option key={d.site} value={d.site} disabled={d.status !== 'succeeded'}>
             {siteLabel(d.site)} · {d.status}
           </option>
         ))}
-      </select>
+      </ControlSelect>
     </Field>
   )
 }
@@ -85,15 +86,15 @@ export function ZoneBackups({
         action={
           manage && (
             <div className="row-actions desktop-control">
-              <button
+              <ControlButton
                 className="btn"
                 disabled={schedule.loading && !schedule.data}
                 onClick={() => setEditing(!editing)}
               >
                 Настроить
-              </button>
+              </ControlButton>
               {schedule.data?.enabled && (
-                <button
+                <ControlButton
                   className="btn"
                   disabled={disableSchedule.busy}
                   onClick={() =>
@@ -108,7 +109,7 @@ export function ZoneBackups({
                   }
                 >
                   Отключить автоматические копии
-                </button>
+                </ControlButton>
               )}
             </div>
           )
@@ -177,10 +178,10 @@ export function ZoneBackups({
           >
             <SiteSelect deployments={deployments} value={site} onChange={setSite} />
             <Field label="Состав копии">
-              <select value={scope} onChange={(e) => setScope(e.target.value)}>
+              <ControlSelect value={scope} onChange={(e) => setScope(e.target.value)}>
                 <option value="journal">Снимок журнала</option>
                 <option value="history">Полная история и журнал</option>
-              </select>
+              </ControlSelect>
             </Field>
             {scope === 'history' && (
               <p className="notice">
@@ -200,13 +201,13 @@ export function ZoneBackups({
               </p>
             )}
             <ErrorNotice error={cmd.error} />
-            <button
+            <ControlButton
               type="submit"
               className="btn primary"
               disabled={cmd.busy || !ready || !independent}
             >
               Создать снимок
-            </button>
+            </ControlButton>
           </form>
         </Panel>
       )}
@@ -220,7 +221,7 @@ export function ZoneBackups({
           }}
         >
           <Field label="Найти копию по ID операции">
-            <input
+            <ControlInput
               name="operationId"
               value={lookup}
               required
@@ -228,9 +229,9 @@ export function ZoneBackups({
               onChange={(e) => setLookup(e.target.value)}
             />
           </Field>
-          <button className="btn" type="submit">
+          <ControlButton className="btn" type="submit">
             Показать копию
-          </button>
+          </ControlButton>
         </form>
         {!ids.length && (
           <Empty>
@@ -279,10 +280,14 @@ function ScheduleForm({
             onSaved()
         }}
       >
-        <label className="check-field">
-          <input name="enabled" type="checkbox" defaultChecked={initial?.enabled ?? true} />
+        <ControlInput
+          name="enabled"
+          type="checkbox"
+          defaultChecked={initial?.enabled ?? true}
+          className="check-field"
+        >
           Автоматически копировать журнал
-        </label>
+        </ControlInput>
         <SiteSelect deployments={deployments} value={site} onChange={setSite} />
         <PlacementFields
           label="VPS хранения"
@@ -295,12 +300,12 @@ function ScheduleForm({
         )}
         <ErrorNotice error={cmd.error} />
         <div className="row-actions">
-          <button className="btn primary" type="submit" disabled={cmd.busy || !independent}>
+          <ControlButton className="btn primary" type="submit" disabled={cmd.busy || !independent}>
             Сохранить
-          </button>
-          <button className="btn" type="button" onClick={onSaved}>
+          </ControlButton>
+          <ControlButton className="btn" type="button" onClick={onSaved}>
             Отмена
-          </button>
+          </ControlButton>
         </div>
       </form>
     </Panel>
@@ -346,7 +351,7 @@ function BackupCard({
           <KV label="Размер">{bytes(b.sizeBytes)}</KV>
           <OperationState id={b.operationId} />
           {manage && b.status === 'succeeded' && b.availability === 'available' && (
-            <button
+            <ControlButton
               className="btn desktop-control"
               onClick={() => {
                 cmd.reset()
@@ -354,7 +359,7 @@ function BackupCard({
               }}
             >
               Восстановить
-            </button>
+            </ControlButton>
           )}
           {manage && restoring && (
             <form
@@ -380,23 +385,26 @@ function BackupCard({
                     время замены приём может возвращать 503. Повторная доставка журнала может
                     создать дубли.
                   </p>
-                  <label className="check-field">
-                    <input type="checkbox" name="replaceHistory" required />
+                  <ControlInput
+                    type="checkbox"
+                    name="replaceHistory"
+                    required
+                    className="check-field"
+                  >
                     Явно подтверждаю замену истории выбранной площадки
-                  </label>
+                  </ControlInput>
                 </>
               ) : (
-                <label className="check-field">
-                  <input type="checkbox" required />
+                <ControlInput type="checkbox" required className="check-field">
                   Подтверждаю восстановление пакетов журнала
-                </label>
+                </ControlInput>
               )}
               <ErrorNotice error={cmd.error} />
               <div className="row-actions">
                 <Submit busy={cmd.busy}>Подтвердить восстановление</Submit>
-                <button className="btn" type="button" onClick={() => setRestoring(false)}>
+                <ControlButton className="btn" type="button" onClick={() => setRestoring(false)}>
                   Отмена
-                </button>
+                </ControlButton>
               </div>
             </form>
           )}
