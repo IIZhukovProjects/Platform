@@ -195,7 +195,10 @@ export function latestDeliveryOperation(operations: DeliveryOperation[]) {
   )
 }
 
-export function operationForEnvironment(delivery: Delivery, environment: DeliveryEnvironment) {
+export function operationForEnvironment(
+  delivery: Pick<Delivery, 'operations'>,
+  environment: Pick<DeliveryEnvironment, 'id' | 'operationId'>,
+) {
   return environment.operationId
     ? delivery.operations.find((operation) => operation.id === environment.operationId)
     : latestDeliveryOperation(

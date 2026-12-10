@@ -1,6 +1,6 @@
 import { confirmAction } from '../../shared/ui/Confirmations'
 import { ButtonLink, ControlButton, ControlInput, ControlSelect } from '../../shared/ui/controls'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   BookOpen,
   Search,
@@ -259,44 +259,53 @@ function DocumentationReader({ sourceId, section }: { sourceId: string; section?
   const menu = useRef<HTMLDetailsElement>(null)
   const base = documentationPath(sourceId)
   const root = sourceUrl(sourceId)
-  const source = useResource<DocumentationSource>(base, 5000)
-  const info = source.data
+  const [search] = useSearchParams()
+  const view = section ?? search.get('view') ?? 'reader'
+  const reading = view === 'reader'
+  const historyVisible = view === 'history'
+  const requestedPage = search.get('page')
+  const pageSearch = requestedPage ? '?page=' + encodeURIComponent(requestedPage) : ''
+  const articleUrl = root + pageSearch
+  const [poll, setPoll] = useState(30000)
+  const reader = useResource<{
+    source: DocumentationSource
+    build: DocumentationBuild | null
+    page: { id: string; html: string; commit: string; buildId: string } | null
+    requestedBuild: Omit<DocumentationBuild, 'navigation'> | null
+  }>(
+    reading
+      ? base + '/reader' + (requestedPage ? '?pageId=' + encodeURIComponent(requestedPage) : '')
+      : null,
+    poll,
+  )
+  const [cachedReader, setCachedReader] = useState<typeof reader.data>()
+  useEffect(() => {
+    if (reader.data) setCachedReader(reader.data)
+  }, [reader.data])
+  const currentReader = reader.data ?? (!reader.error ? cachedReader : undefined)
+  const details = useResource<DocumentationSource>(reading ? null : base, 30000)
+  const info = reading ? currentReader?.source : details.data
+  const source = reading ? { ...reader, data: info } : details
   const project = useResource<Project>(
     info && allows(session, 'project.read', [info.projectId])
       ? '/projects/' + encodeURIComponent(info.projectId)
       : null,
   )
-  const [search] = useSearchParams()
   const canManage = !!info && allows(session, 'documentation.manage', [info.projectId])
-  const view = section ?? search.get('view') ?? 'reader'
-  const reading = view === 'reader'
-  const historyVisible = view === 'history'
   const editing = view === 'settings' && canManage
   const workflowVisible = view === 'workflow' && canManage
-  const requestedPage = search.get('page')
-  const pageSearch = requestedPage ? '?page=' + encodeURIComponent(requestedPage) : ''
-  const articleUrl = root + pageSearch
-  const nav = useResource<DocumentationBuild>(
-    reading && info?.latestBuildId ? base + '/navigation' : null,
-    5000,
-  )
+  const nav = { ...reader, data: currentReader?.build }
   const pages = flattenPages(nav.data?.navigation ?? [])
-  const selected = pages.find((page) => page.id === requestedPage) ?? pages[0]
-  const page = useResource<{ html: string; commit: string; buildId: string }>(
-    reading && nav.data && selected
-      ? base +
-          '/pages/' +
-          encodeURIComponent(selected.id) +
-          '?buildId=' +
-          encodeURIComponent(nav.data.id)
-      : null,
-  )
+  const selected =
+    pages.find((page) => page.id === (reader.data?.page?.id ?? requestedPage)) ?? pages[0]
+  const page = { ...reader, data: reader.data?.page }
   const history = useResource<DocumentationBuild[]>(
-    info && (reading || historyVisible) ? base + '/builds' : null,
-    4000,
+    info && historyVisible ? base + '/builds' : null,
+    10000,
   )
-  const latest = history.data?.[0]
+  const latest = reading ? currentReader?.requestedBuild : history.data?.[0]
   const building = latest?.status === 'queued' || latest?.status === 'running'
+  useEffect(() => setPoll(building ? 3000 : 30000), [building])
   const workflow = useResource<{ filename: string; content: string }>(
     workflowVisible ? base + '/workflow' : null,
   )

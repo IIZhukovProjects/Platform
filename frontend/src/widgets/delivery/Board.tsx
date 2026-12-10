@@ -1,15 +1,10 @@
 import { ArrowRight, ChevronRight, Layers, Rocket } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import { useUnit } from 'effector-react'
 import { Link } from 'react-router-dom'
-import {
-  catalogPath,
-  type Application,
-  type Environment,
-  type Project,
-} from '../../entities/catalog/types'
+import { type Application, type Environment, type Project } from '../../entities/catalog/types'
 import {
   deliveryKinds,
-  deliveryRoot,
   deliveryServiceLink,
   deliveryStepComponent,
   deploymentOperationLink,
@@ -18,35 +13,33 @@ import {
   latestDeliveryOperation,
   operationForEnvironment,
   projectDeploymentLink,
-  type Delivery,
   type DeliveryEnvironment,
   type DeliveryOperation,
 } from '../../entities/delivery/types'
 import { $session, allows } from '../../entities/session/model'
-import { $responses, loadFx, useResource } from '../../shared/api/model'
+import { useResource } from '../../shared/api/model'
 import { Busy, Empty, ErrorNotice, Panel, date } from '../../shared/ui'
 import { DeliveryStatus } from './Shared'
 import './delivery.css'
 
-function LoadApplicationDelivery({ id }: { id: string }) {
-  const root = deliveryRoot(id)
-  useResource<Environment[]>(root + '/environments')
-  useResource<Delivery>(root + '/delivery', 15000)
-  return null
+type BoardEnvironment = Pick<DeliveryEnvironment, 'id' | 'operationId' | 'needsAttention'> & {
+  active: { releaseId: string; instances: { component: string }[] } | null
 }
-
-function LoadProjectDelivery({ id }: { id: string }) {
-  const session = useUnit($session)
-  const applications = useResource<Application[]>(catalogPath('projects', id) + '/applications')
-  return (applications.data ?? [])
-    .filter((application) => allows(session, 'application.read', [application.projectId]))
-    .map((application) => <LoadApplicationDelivery key={application.id} id={application.id} />)
+type BoardDelivery = {
+  environments: BoardEnvironment[]
+  operations: DeliveryOperation[]
+  releases: { id: string; commitSha: string }[]
+}
+type Overview = {
+  applications: Application[]
+  environments: Environment[]
+  deliveries: Record<string, BoardDelivery>
 }
 
 type DeliveryRow = {
   application: Application
   environment: Environment
-  state?: DeliveryEnvironment
+  state?: BoardEnvironment
   operation?: DeliveryOperation
   activeSha?: string
 }
@@ -59,41 +52,31 @@ export function DeliveryBoard({
   projectView?: boolean
 }) {
   const session = useUnit($session)
-  const cache = useUnit($responses)
+  const [poll, setPoll] = useState(30000)
+  const path =
+    '/deployments' +
+    (projectView && projects[0] ? '?projectId=' + encodeURIComponent(projects[0].id) : '')
+  const summary = useResource<Overview>(path, poll)
+  const running = Object.values(summary.data?.deliveries ?? {}).some((d) =>
+    d.operations.some(isDeliveryRunning),
+  )
+  useEffect(() => setPoll(running ? 5000 : 30000), [running])
   const visible = projects.filter((project) => allows(session, 'application.read', [project.id]))
   const boards = visible.map((project) => {
-    const applicationsPath = catalogPath('projects', project.id) + '/applications'
-    const applicationEntry = cache[applicationsPath]
-    const applications = (applicationEntry?.data as Application[] | undefined) ?? []
+    const applications = (summary.data?.applications ?? []).filter(
+      (a) => a.projectId === project.id,
+    )
     const rows: DeliveryRow[] = []
     const builds: { application: Application; operation: DeliveryOperation }[] = []
     const errors: { path: string; error: unknown; label: string }[] = []
-    if (applicationEntry?.error)
-      errors.push({ path: applicationsPath, error: applicationEntry.error, label: project.name })
-    let loading = !applicationEntry || (applicationEntry.loading && !applicationEntry.data)
+    if (summary.error) errors.push({ path, error: summary.error, label: project.name })
+    const loading = summary.loading
     for (const application of applications) {
       if (!allows(session, 'application.read', [application.projectId])) continue
-      const root = deliveryRoot(application.id)
-      const deliveryPath = root + '/delivery'
-      const environmentPath = root + '/environments'
-      const deliveryRecord = cache[deliveryPath]
-      const environmentRecord = cache[environmentPath]
-      const delivery = deliveryRecord?.data as Delivery | undefined
-      const environments = environmentRecord?.data as Environment[] | undefined
-      if (deliveryRecord?.error)
-        errors.push({ path: deliveryPath, error: deliveryRecord.error, label: application.name })
-      if (environmentRecord?.error)
-        errors.push({
-          path: environmentPath,
-          error: environmentRecord.error,
-          label: application.name,
-        })
-      loading ||=
-        !deliveryRecord ||
-        !environmentRecord ||
-        Boolean(
-          (deliveryRecord.loading && !delivery) || (environmentRecord.loading && !environments),
-        )
+      const delivery = summary.data?.deliveries[application.id]
+      const environments = summary.data?.environments.filter(
+        (e) => e.applicationId === application.id,
+      )
       for (const environment of environments ?? []) {
         const state = delivery?.environments.find((item) => item.id === environment.id)
         const operation = delivery && state && operationForEnvironment(delivery, state)
@@ -131,9 +114,6 @@ export function DeliveryBoard({
     })
   return (
     <>
-      {visible.map((project) => (
-        <LoadProjectDelivery key={project.id} id={project.id} />
-      ))}
       {attention.length > 0 && (
         <Panel title="Текущие операции и ошибки" className="delivery-board-attention">
           <ul>
@@ -174,10 +154,7 @@ export function DeliveryBoard({
           {errors.map((entry) => (
             <div key={entry.path} className="delivery-board-error">
               <span>{entry.label}</span>
-              <ErrorNotice
-                error={entry.error}
-                retry={() => void loadFx(entry.path).catch(() => {})}
-              />
+              <ErrorNotice error={entry.error} retry={summary.reload} />
             </div>
           ))}
           {loading && !rows.length ? (

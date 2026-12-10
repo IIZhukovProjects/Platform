@@ -475,3 +475,30 @@ test('configuration JSON validation and YAML import retain real editor controls'
     animations: 'disabled',
   })
 })
+
+test('deployment board and documentation avoid per-application and history waterfalls', async ({
+  page,
+}) => {
+  await login(page)
+  const calls: string[] = []
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (url.pathname.startsWith('/api/v1')) calls.push(url.pathname)
+  })
+  await page.goto('/deployments')
+  await expect(page.locator('.delivery-board-project').first()).toBeVisible()
+  await expect(page.locator('.delivery-board-application').first()).toBeVisible()
+  expect(calls.filter((path) => path === '/api/v1/deployments')).toHaveLength(1)
+  expect(
+    calls.filter((path) => /\/applications\/[^/]+\/(delivery|environments)$/.test(path)),
+  ).toHaveLength(0)
+  const sources = await get(page.request, '/documentation/sources')
+  calls.length = 0
+  await page.goto('/documentation/' + sources[0].id)
+  await expect(page.locator('article.documentation-content')).toBeVisible()
+  expect(calls.filter((path) => path.endsWith('/reader'))).toHaveLength(1)
+  expect(calls.filter((path) => /\/(navigation|builds|pages\/[^/]+)$/.test(path))).toHaveLength(0)
+  await page.locator('.documentation-pagination a').last().click()
+  await expect(page.locator('article.documentation-content')).toContainText('Авторизация')
+  expect(calls.filter((path) => path.endsWith('/reader'))).toHaveLength(2)
+})
