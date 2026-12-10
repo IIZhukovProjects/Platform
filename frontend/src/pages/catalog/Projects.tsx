@@ -1,4 +1,4 @@
-import { Label } from '@gravity-ui/uikit'
+import { Label, Skeleton, Tooltip } from '@gravity-ui/uikit'
 import { confirmAction } from '../../shared/ui/Confirmations'
 import { ButtonLink, ControlButton, ControlInput } from '../../shared/ui/controls'
 import { projectDeploymentLink } from '../../entities/delivery/types'
@@ -6,7 +6,7 @@ import { projectMonitorRights } from '../../entities/observability/access'
 import { useState } from 'react'
 import { useUnit } from 'effector-react'
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { ChevronRight, FolderKanban, GitBranch, Plus, Settings2 } from 'lucide-react'
+import { ChevronRight, Plus, Settings2, Rocket, Activity, BookOpen } from 'lucide-react'
 import { $session, allows } from '../../entities/session/model'
 import type { Project, Application, Repository } from '../../entities/catalog/types'
 import { catalogPath } from '../../entities/catalog/types'
@@ -20,7 +20,6 @@ import {
   ErrorNotice,
   Refresh,
   Status,
-  KV,
   date,
   useCommand,
   CommandFeedback,
@@ -28,6 +27,7 @@ import {
 import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
 import './catalog-navigation.css'
 import { ProjectForm, ApplicationForm } from './Forms'
+import { ProjectSettings } from './ProjectSettings'
 
 export function ProjectsPage() {
   const session = useUnit($session),
@@ -50,7 +50,7 @@ export function ProjectsPage() {
               <ControlButton
                 className="btn primary desktop-control"
                 onClick={() => setCreating(true)}
-              >
+               iconOnly>
                 <Plus />
                 Создать проект
               </ControlButton>
@@ -74,41 +74,33 @@ export function ProjectsPage() {
           onChange={(e) => setQ(e.target.value)}
         />
       </div>
-      <Panel
-        title="Все проекты"
-        action={
-          query.data && (
-            <Label size="xs" theme="normal">
-              {query.data.length}
-            </Label>
-          )
-        }
-      >
-        <ErrorNotice error={query.error} retry={query.reload} stale={!!query.data} />
-        {query.error && !query.data ? null : query.loading && !query.data ? (
-          <Busy />
-        ) : projects.length ? (
-          <Table
-            heads={['Проект', 'Описание', 'Обновлён']}
-            rowKeys={projects.map((p) => p.id)}
-            rows={projects.map((p) => [
-              <Link className="cell-title" to={catalogPath('projects', p.id)}>
-                <span className="app-icon">
-                  <FolderKanban />
-                </span>
-                <span className="name">
-                  {p.name}
-                  <span className="secondary mono">{p.slug}</span>
-                </span>
-              </Link>,
-              <span className="catalog-description">{p.description || '—'}</span>,
-              date(p.updatedAt),
-            ])}
-          />
-        ) : (
-          <Empty>{q ? 'Проекты не найдены.' : 'Пока нет доступных проектов.'}</Empty>
-        )}
-      </Panel>
+      <ErrorNotice error={query.error} retry={query.reload} stale={!!query.data} />
+      {query.error && !query.data ? null : query.loading && !query.data ? (
+        <div className="project-card-grid" role="status" aria-label="Загрузка проектов">
+          {[0, 1, 2, 3].map((key) => (
+            <div className="project-card project-card-skeleton" key={key} aria-hidden="true">
+              <Skeleton animation="pulse" width="55%" height={18} />
+              <Skeleton animation="pulse" width="90%" height={12} />
+              <Skeleton animation="pulse" width="70%" height={12} />
+            </div>
+          ))}
+        </div>
+      ) : projects.length ? (
+        <div className="project-card-grid">
+          {projects.map((p) => (
+            <Link className="project-card" key={p.id} to={catalogPath('projects', p.id)}>
+              <div className="project-card-heading">
+                <h2>{p.name}</h2>
+                <ChevronRight className="project-card-arrow" size={18} aria-hidden="true" />
+              </div>
+              <span className="secondary mono">{p.slug}</span>
+              {p.description && <p className="project-card-description">{p.description}</p>}
+            </Link>
+          ))}
+        </div>
+      ) : (
+        <Empty>{q ? 'Проекты не найдены.' : 'Пока нет доступных проектов.'}</Empty>
+      )}
     </>
   )
 }
@@ -120,43 +112,51 @@ export function ApplicationsTable({
   repositories: Repository[]
 }) {
   return (
-    <Table
-      heads={['Приложение', 'Репозиторий / ref', 'Синхронизация', 'Успешный commit']}
-      rowKeys={apps.map((app) => app.id)}
-      rows={apps.map((app) => {
+    <div className="project-app-list project-app-grid">
+      {apps.map((app) => {
         const repo = repositories.find((r) => r.id === app.repositoryId)
-        return [
-          <Link to={catalogPath('applications', app.id)} className="cell-title">
-            <span className="app-icon">{app.name.slice(0, 1).toUpperCase()}</span>
-            <span className="name">
-              {app.name}
-              <span className="secondary">{app.description || app.slug}</span>
-            </span>
-          </Link>,
-          repo ? (
-            <span className="catalog-repository">
-              {repo.url.replace('https://github.com/', '')}
-              <span className="secondary mono">{repo.ref ?? 'Default branch'}</span>
-            </span>
-          ) : (
-            '—'
-          ),
-          repo ? (
-            <Link to={catalogPath('applications', app.id) + '/repository'}>
-              <Status value={repo.syncStatus} />
-              {repo.syncError && <span className="secondary text-red">Ошибка синхронизации</span>}
+        return (
+          <article className="project-app-card" key={app.id}>
+            <Link to={catalogPath('applications', app.id)} className="project-app-title">
+              <h3>{app.name}</h3>
+              <ChevronRight size={16} aria-hidden="true" />
             </Link>
-          ) : (
-            '—'
-          ),
-          <code className="mono" title={repo?.lastCommit ?? undefined}>
-            {repo?.lastCommit?.slice(0, 10) ?? '—'}
-          </code>,
-        ]
+            {app.description && <p className="project-app-description">{app.description}</p>}
+            <div className="project-app-meta">
+              <div>
+                {repo ? (
+                  <Link
+                    className="text-link"
+                    to={catalogPath('applications', app.id) + '/repository'}
+                  >
+                    {repo.url.replace('https://github.com/', '')}
+                    <span className="secondary mono">{repo.ref ?? 'Default branch'}</span>
+                  </Link>
+                ) : (
+                  <span>—</span>
+                )}
+              </div>
+              <div>
+                <span className="secondary">Синхронизация репозитория</span>
+                {repo ? (
+                  <Link to={catalogPath('applications', app.id) + '/repository'}>
+                    <Status value={repo.syncStatus} />
+                    {repo.syncError && (
+                      <span className="secondary text-red">Ошибка синхронизации</span>
+                    )}
+                  </Link>
+                ) : (
+                  <span>—</span>
+                )}
+              </div>
+            </div>
+          </article>
+        )
       })}
-    />
+    </div>
   )
 }
+
 export function ProjectPage() {
   const { projectId = '' } = useParams()
   return <ProjectDetails key={projectId} projectId={projectId} />
@@ -170,88 +170,112 @@ function ProjectDetails({ projectId }: { projectId: string }) {
   const project = useResource<Project>(root),
     apps = useResource<Application[]>(project.data ? root + '/applications' : null),
     repos = useResource<Repository[]>(project.data ? root + '/repositories' : null, 10000)
-  const [editing, setEditing] = useState<Project | null>(null),
-    [adding, setAdding] = useState(false)
+  const [adding, setAdding] = useState(false),
+    [appSearch, setAppSearch] = useState('')
   const can = (action: string) => allows(session, action, [projectId])
   const reload = async () => {
     await project.reload()
-    setEditing(null)
   }
+  if (project.loading && !project.data) return <Busy page />
   return (
     <>
       <PageBreadcrumb
         items={[
           { label: 'Проекты', to: '/projects' },
-          ...(tab && project.data ? [{ label: project.data.name, to: root }] : []),
+          ...(project.data ? [{ label: project.data.name, to: root }] : []),
+          ...(tab
+            ? [
+                {
+                  label: tab === 'settings' ? 'Настройки проекта' : 'Репозитории',
+                  to: root + '/' + tab,
+                },
+              ]
+            : []),
         ]}
       />
-      <Heading
-        title={
-          tab === 'repositories'
-            ? 'Репозитории'
-            : tab === 'settings'
-              ? 'Настройки проекта'
-              : (project.data?.name ?? 'Проект')
-        }
-        subtitle={!tab ? project.data?.description || undefined : undefined}
-        actions={
-          <>
-            <Refresh
-              busy={project.loading || apps.loading || repos.loading}
-              onClick={() => {
-                void project.reload()
-                void apps.reload()
-                void repos.reload()
-              }}
-            />
-            {project.data && can('application.read') && (
-              <ButtonLink className="btn" to={projectDeploymentLink(projectId)}>
-                Деплои
-              </ButtonLink>
-            )}
-            {projectMonitorRights(session, projectId).readAlerts && (
-              <ButtonLink className="btn" to={root + '/observability'}>
-                Наблюдаемость
-              </ButtonLink>
-            )}
-            {project.data && can('documentation.read') && (
-              <ButtonLink
-                className="btn"
-                to={'/documentation?project=' + encodeURIComponent(projectId)}
-              >
-                Документация
-              </ButtonLink>
-            )}
-            {!tab && can('project.update') && (
-              <ControlButton
-                className="btn primary desktop-control"
-                onClick={() => setAdding(true)}
-              >
-                <Plus />
-                Добавить приложение
-              </ControlButton>
-            )}
-          </>
-        }
-      />
+      <div className="project-heading">
+        <Heading
+          title={
+            tab === 'repositories'
+              ? 'Репозитории'
+              : tab === 'settings'
+                ? 'Настройки проекта'
+                : (project.data?.name ?? 'Проект')
+          }
+          subtitle={!tab ? project.data?.description || undefined : undefined}
+          actions={
+            <>
+              <Refresh
+                iconOnly
+                busy={project.loading || apps.loading || repos.loading}
+                onClick={() => {
+                  void project.reload()
+                  void apps.reload()
+                  void repos.reload()
+                }}
+              />
+              {project.data && tab !== 'settings' && (
+                <Tooltip content="Настройки проекта" openDelay={150}>
+                  <span className="project-action-anchor">
+                    <ButtonLink
+                      className="btn project-action-icon"
+                      aria-label="Настройки проекта"
+                      to={root + '/settings'}
+                    >
+                      <Settings2 size={17} />
+                    </ButtonLink>
+                  </span>
+                </Tooltip>
+              )}
+              {project.data && can('application.read') && (
+                <Tooltip content="Деплои" openDelay={150}>
+                  <span className="project-action-anchor">
+                    <ButtonLink
+                      className="btn project-action-icon"
+                      aria-label="Деплои"
+                      to={projectDeploymentLink(projectId)}
+                    >
+                      <Rocket size={17} />
+                    </ButtonLink>
+                  </span>
+                </Tooltip>
+              )}
+              {projectMonitorRights(session, projectId).readAlerts && (
+                <Tooltip content="Наблюдаемость" openDelay={150}>
+                  <span className="project-action-anchor">
+                    <ButtonLink
+                      className="btn project-action-icon"
+                      aria-label="Наблюдаемость"
+                      to={root + '/observability'}
+                    >
+                      <Activity size={17} />
+                    </ButtonLink>
+                  </span>
+                </Tooltip>
+              )}
+              {project.data && can('documentation.read') && (
+                <Tooltip content="Документация" openDelay={150}>
+                  <span className="project-action-anchor">
+                    <ButtonLink
+                      className="btn project-action-icon"
+                      aria-label="Документация"
+                      to={'/documentation?project=' + encodeURIComponent(projectId)}
+                    >
+                      <BookOpen size={17} />
+                    </ButtonLink>
+                  </span>
+                </Tooltip>
+              )}
+            </>
+          }
+        />
+      </div>
       <ErrorNotice error={project.error} retry={project.reload} />
       {project.loading && !project.data ? (
         <Busy />
       ) : (
         project.data && (
           <>
-            {!tab && (
-              <div className="catalog-project-links">
-                <Link className="catalog-section-link" to={root + '/repositories'}>
-                  <GitBranch size={16} aria-hidden="true" /> Репозитории{' '}
-                  <ChevronRight size={14} aria-hidden="true" />
-                </Link>
-                <Link className="catalog-section-link" to={root + '/settings'}>
-                  <Settings2 size={16} aria-hidden="true" /> Настройки проекта{' '}
-                  <ChevronRight size={14} aria-hidden="true" />
-                </Link>
-              </div>
-            )}
             {adding && can('project.update') && (
               <ApplicationForm
                 projectId={projectId}
@@ -264,24 +288,58 @@ function ProjectDetails({ projectId }: { projectId: string }) {
               <>
                 <ErrorNotice error={apps.error} retry={apps.reload} />
                 <ErrorNotice error={repos.error} retry={repos.reload} />
-                <Panel
-                  title="Приложения"
-                  action={
-                    apps.data && (
-                      <Label size="xs" theme="normal">
-                        {apps.data.length}
-                      </Label>
-                    )
-                  }
-                >
+                <section className="project-app-section" aria-labelledby="project-apps-title">
+                  <div className="project-app-section-heading">
+                    <h2 id="project-apps-title">
+                      Приложения{' '}
+                      {apps.data && (
+                        <Label size="xs" theme="normal">
+                          {apps.data.length}
+                        </Label>
+                      )}
+                    </h2>
+                    {can('project.update') && (
+                      <ControlButton
+                        className="btn primary desktop-control project-action-icon"
+                        aria-label="Добавить приложение"
+                        title="Добавить приложение"
+                        onClick={() => setAdding(true)}
+                      >
+                        <Plus />
+                      </ControlButton>
+                    )}
+                  </div>
+                  <div className="filters">
+                    <ControlInput
+                      type="search"
+                      aria-label="Поиск приложений"
+                      placeholder="Найти приложение"
+                      value={appSearch}
+                      onChange={(e) => setAppSearch(e.target.value)}
+                    />
+                  </div>
                   {apps.loading && !apps.data ? (
                     <Busy />
+                  ) : apps.data?.length &&
+                    !apps.data.some((app) =>
+                      (app.name + ' ' + app.slug + ' ' + (app.description ?? ''))
+                        .toLocaleLowerCase()
+                        .includes(appSearch.toLocaleLowerCase()),
+                    ) ? (
+                    <Empty>Приложения не найдены.</Empty>
                   ) : apps.data?.length ? (
-                    <ApplicationsTable apps={apps.data} repositories={repos.data ?? []} />
+                    <ApplicationsTable
+                      apps={apps.data.filter((app) =>
+                        (app.name + ' ' + app.slug + ' ' + (app.description ?? ''))
+                          .toLocaleLowerCase()
+                          .includes(appSearch.toLocaleLowerCase()),
+                      )}
+                      repositories={repos.data ?? []}
+                    />
                   ) : (
                     <Empty>В проекте пока нет приложений.</Empty>
                   )}
-                </Panel>
+                </section>
               </>
             ) : tab === 'repositories' ? (
               <>
@@ -325,41 +383,11 @@ function ProjectDetails({ projectId }: { projectId: string }) {
               </>
             ) : tab === 'settings' ? (
               <>
-                <Panel
-                  title="Параметры проекта"
-                  action={
-                    can('project.update') && (
-                      <ControlButton
-                        className="btn desktop-control"
-                        onClick={() => setEditing(project.data!)}
-                      >
-                        Изменить
-                      </ControlButton>
-                    )
-                  }
-                >
-                  <KV label="Название">{project.data.name}</KV>
-                  <KV label="Slug">{project.data.slug}</KV>
-                  <KV label="Описание">{project.data.description || '—'}</KV>
-                  <KV label="ID проекта">
-                    <code className="mono">{project.data.id}</code>
-                  </KV>
-                  <KV label="Метки">
-                    {Object.entries(project.data.labels)
-                      .map(([k, v]) => k + '=' + v)
-                      .join(', ') || '—'}
-                  </KV>
-                  <KV label="Revision">{project.data.revision}</KV>
-                </Panel>
-                {editing && can('project.update') && (
-                  <ProjectForm
-                    key={editing.id + ':' + editing.revision}
-                    record={editing}
-                    onSaved={() => setEditing(null)}
-                    onClose={() => setEditing(null)}
-                    onReload={() => void reload()}
-                  />
-                )}{' '}
+                <ProjectSettings
+                  project={project.data}
+                  canEdit={can('project.update')}
+                  onReload={() => void reload()}
+                />
                 {can('project.delete') && (
                   <Panel title="Удаление проекта" className="desktop-control">
                     <div className="form">

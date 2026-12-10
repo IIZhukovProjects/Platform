@@ -1,3 +1,4 @@
+import { Dialog } from '@gravity-ui/uikit'
 import { ControlButton, ControlInput, ControlTextarea } from '../../shared/ui/controls'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import {
@@ -20,11 +21,33 @@ function Editor({
   title,
   children,
   onClose,
+  modal = false,
+  busy = false,
 }: {
+  modal?: boolean
+  busy?: boolean
   title: string
   children: ReactNode
   onClose: () => void
 }) {
+  if (modal)
+    return (
+      <Dialog
+        open
+        className="catalog-create-dialog"
+        maxWidth="m"
+        aria-label={title}
+        onOpenChange={(open) => {
+          if (!open && !busy) onClose()
+        }}
+        hasCloseButton={!busy}
+        disableEscapeKeyDown={busy}
+        disableOutsideClick={busy}
+      >
+        <Dialog.Header caption={title} />
+        <Dialog.Body>{children}</Dialog.Body>
+      </Dialog>
+    )
   return (
     <Panel
       title={title}
@@ -125,7 +148,12 @@ export function ProjectForm({
 }: FormProps & { record?: Project; onSaved: (project: Project) => void }) {
   const cmd = useCommand()
   return (
-    <Editor title={record ? 'Изменить проект' : 'Новый проект'} onClose={onClose}>
+    <Editor
+      title={record ? 'Изменить проект' : 'Новый проект'}
+      onClose={onClose}
+      modal
+      busy={cmd.busy}
+    >
       <form
         className="form"
         onSubmit={async (e) => {
@@ -189,7 +217,12 @@ export function ApplicationForm({
 }) {
   const cmd = useCommand()
   return (
-    <Editor title={record ? 'Изменить приложение' : 'Новое приложение'} onClose={onClose}>
+    <Editor
+      title={record ? 'Изменить приложение' : 'Новое приложение'}
+      onClose={onClose}
+      modal
+      busy={cmd.busy}
+    >
       <form
         className="form"
         onSubmit={async (e) => {
@@ -276,7 +309,12 @@ export function ServiceForm({
 }) {
   const cmd = useCommand()
   return (
-    <Editor title={record ? 'Изменить ручной сервис' : 'Новый ручной сервис'} onClose={onClose}>
+    <Editor
+      title={record ? 'Изменить ручной сервис' : 'Новый ручной сервис'}
+      onClose={onClose}
+      modal
+      busy={cmd.busy}
+    >
       <form
         className="form"
         onSubmit={async (e) => {

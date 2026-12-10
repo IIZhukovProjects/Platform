@@ -1,12 +1,19 @@
-import { ControlButton, ControlInput } from '../../shared/ui/controls'
+import { Button, Dialog, Icon, Label, Switch } from '@gravity-ui/uikit'
+import { TrashBin } from '@gravity-ui/icons'
 import { useState } from 'react'
 import { useUnit } from 'effector-react'
 import { $session, allows } from '../../entities/session/model'
 import type { Application, Environment, Service } from '../../entities/catalog/types'
 import type { Identity } from '../../entities/observability/types'
 import { useResource } from '../../shared/api/model'
-import { Panel, Empty, ErrorNotice, Table, Busy, Submit, useCommand } from '../../shared/ui'
-export function ObservabilityIdentities({ application }: { application: Application }) {
+import { Empty, ErrorNotice, Table, Busy, useCommand } from '../../shared/ui'
+export function ObservabilityIdentities({
+  application,
+  serviceId,
+}: {
+  application: Application
+  serviceId?: string
+}) {
   const session = useUnit($session),
     can = allows(session, 'application.deploy', [application.projectId]),
     root = '/applications/' + encodeURIComponent(application.id)
@@ -14,78 +21,108 @@ export function ObservabilityIdentities({ application }: { application: Applicat
   const envs = useResource<Environment[]>(can ? root + '/environments' : null),
     services = useResource<Service[]>(can ? root + '/services' : null)
   const [revoking, setRevoking] = useState<Identity | null>(null),
+    [showRevoked, setShowRevoked] = useState(false),
     cmd = useCommand()
-  if (!can)
-    return (
-      <Panel>
-        <Empty>Нет права application.deploy в проекте.</Empty>
-      </Panel>
-    )
+  const identities = (query.data ?? []).filter((i) => !serviceId || i.serviceId === serviceId)
+  const active = identities.filter((i) => !i.revoked),
+    revoked = identities.filter((i) => i.revoked)
+  if (!can) return <Empty>Нет права application.deploy в проекте.</Empty>
   return (
-    <>
-      <Panel title="Сервисные учётные записи observability">
-        <p className="form-hint padded">
-          После отзыва новые ключи не выдаются. Выданный OTLP-ключ действует до истечения срока, не
-          более пяти минут.
-        </p>
-        <ErrorNotice error={query.error} retry={query.reload} />
-        {query.loading && !query.data ? (
-          <Busy />
-        ) : (
-          <Table
-            heads={['Учётная запись', 'Окружение', 'Сервис', 'Зона', 'Состояние', '']}
-            rows={(query.data ?? []).map((i) => [
-              <code>{i.id}</code>,
-              envs.data?.find((e) => e.id === i.environmentId)?.kind ?? i.environmentId,
-              services.data?.find((s) => s.id === i.serviceId)?.name ?? i.serviceId,
-              i.zoneId,
-              i.revoked ? 'Отозвана' : 'Активна',
+    <section className="identity-page">
+      <div className="identity-heading">
+        <h2>
+          Учётные записи <Label size="xs">{active.length}</Label>
+        </h2>
+        <Switch checked={showRevoked} onUpdate={setShowRevoked}>
+          Показать отозванные ({revoked.length})
+        </Switch>
+      </div>
+      <p className="subtitle">
+        Доступ сервисов к сбору метрик, логов и трассировок. После отзыва выданный OTLP-ключ
+        действует до истечения срока, не более пяти минут.
+      </p>
+      <ErrorNotice error={query.error} retry={query.reload} stale={!!query.data} />
+      {query.loading && !query.data ? (
+        <Busy />
+      ) : identities.filter((i) => showRevoked || !i.revoked).length ? (
+        <Table
+          heads={['Сервис / окружение', 'Зона', 'Состояние', '']}
+          rows={identities
+            .filter((i) => showRevoked || !i.revoked)
+            .map((i) => [
+              <span>
+                {services.data?.find((s) => s.id === i.serviceId)?.name ?? i.serviceId}
+                <span className="secondary">
+                  {envs.data?.find((e) => e.id === i.environmentId)?.kind ?? i.environmentId}
+                </span>
+                <code className="secondary mono">{i.id}</code>
+              </span>,
+              i.zoneId ?? '—',
+              <Label size="xs" theme={i.revoked ? 'normal' : 'success'}>
+                {i.revoked ? 'Отозвана' : 'Активна'}
+              </Label>,
               !i.revoked && (
-                <ControlButton
-                  className="btn danger"
+                <Button
+                  view="flat-danger"
+                  aria-label={'Отозвать ' + i.id}
                   onClick={() => {
                     cmd.reset()
                     setRevoking(i)
                   }}
                 >
-                  Отозвать
-                </ControlButton>
+                  <Icon data={TrashBin} size={16} />
+                </Button>
               ),
             ])}
-          />
-        )}
-        <ErrorNotice error={envs.error} />
-        <ErrorNotice error={services.error} />
-      </Panel>
-      {revoking && (
-        <Panel title="Отозвать учётную запись">
-          <form
-            className="form"
-            onSubmit={async (e) => {
-              e.preventDefault()
-              if (
-                await cmd.run(
-                  root + '/observability-identities/' + encodeURIComponent(revoking.id),
-                  { method: 'DELETE' },
-                )
-              )
-                setRevoking(null)
-            }}
-          >
-            <code>{revoking.id}</code>
-            <ControlInput type="checkbox" required className="check-field">
-              Подтверждаю отзыв учётной записи
-            </ControlInput>
-            <ErrorNotice error={cmd.error} />
-            <div className="row-actions">
-              <Submit busy={cmd.busy}>Отозвать</Submit>
-              <ControlButton className="btn" type="button" onClick={() => setRevoking(null)}>
-                Отмена
-              </ControlButton>
-            </div>
-          </form>
-        </Panel>
+        />
+      ) : (
+        !query.error && (
+          <Empty>
+            {showRevoked ? 'Учётных записей пока нет.' : 'Активных учётных записей нет.'}
+          </Empty>
+        )
       )}
-    </>
+      <ErrorNotice error={envs.error} />
+      <ErrorNotice error={services.error} />
+      <Dialog
+        open={!!revoking}
+        className="identity-revoke-dialog"
+        aria-label="Отозвать учётную запись"
+        maxWidth="s"
+        hasCloseButton={!cmd.busy}
+        disableOutsideClick={cmd.busy}
+        disableEscapeKeyDown={cmd.busy}
+        onOpenChange={(open) => {
+          if (!open && !cmd.busy) setRevoking(null)
+        }}
+      >
+        <Dialog.Header caption="Отозвать учётную запись?" />
+        <Dialog.Body>
+          <p>Новые ключи для этой записи выдаваться не будут.</p>
+          <code className="mono">{revoking?.id}</code>
+          <ErrorNotice error={cmd.error} />
+        </Dialog.Body>
+        <Dialog.Footer
+          textButtonCancel="Отмена"
+          textButtonApply="Отозвать"
+          propsButtonApply={{ view: 'outlined-danger' }}
+          propsButtonCancel={{ disabled: cmd.busy }}
+          loading={cmd.busy}
+          onClickButtonCancel={() => setRevoking(null)}
+          onClickButtonApply={async () => {
+            if (
+              revoking &&
+              (await cmd.run(
+                root + '/observability-identities/' + encodeURIComponent(revoking.id),
+                { method: 'DELETE' },
+              ))
+            ) {
+              setRevoking(null)
+              void query.reload()
+            }
+          }}
+        />
+      </Dialog>
+    </section>
   )
 }

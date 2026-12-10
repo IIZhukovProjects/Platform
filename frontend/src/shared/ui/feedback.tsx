@@ -28,6 +28,73 @@ const $errors = createStore<Notification[]>([])
   .on(dismissError, (errors, notification) => errors.filter((error) => error !== notification))
   .reset(clearCache)
 
+export type SessionNotification = {
+  id: string
+  title: string
+  at: number
+  path: string
+  message: string
+  status?: number
+  code?: string
+  requestId?: string
+  traceId?: string
+  clientStack?: string
+}
+// Diagnostics remain in memory. Never retain response bodies, headers or query strings.
+function diagnosticText(text: string) {
+  return text
+    .replace(/https?:\/\/[^\s)]+/g, (value) => {
+      try {
+        const url = new URL(value)
+        return url.origin + url.pathname
+      } catch {
+        return '[URL]'
+      }
+    })
+    .replace(/(bearer\s+)[^\s]+/gi, '$1[скрыто]')
+    .replace(/((?:password|token|secret|authorization|cookie)\s*[=:]\s*)[^\s,;]+/gi, '$1[скрыто]')
+    .slice(0, 8000)
+}
+export const activityReported = createEvent<{
+  id: string
+  title: string
+  message: string
+  path: string
+}>()
+export const notificationsCleared = createEvent()
+export const notificationsSeen = createEvent()
+export const $notificationSeenAt = createStore(0)
+  .on(notificationsSeen, () => Date.now())
+  .reset(clearCache)
+export const $notificationHistory = createStore<SessionNotification[]>([])
+  .on(reportError, (history, error) => {
+    const at = Date.now(),
+      path = window.location.pathname
+    const title = error instanceof ApiError ? `Ошибка API (${error.status})` : 'Ошибка интерфейса'
+    if (history.some((item) => item.title === title && item.path === path && at - item.at < 15000))
+      return history
+    const api = error instanceof ApiError ? error : undefined
+    return [
+      {
+        id: crypto.randomUUID(),
+        title,
+        at,
+        path,
+        message: diagnosticText(error instanceof Error ? error.message : 'Неизвестная ошибка'),
+        status: api?.status,
+        code: api?.code,
+        requestId: api?.requestId,
+        traceId: api?.traceId,
+        clientStack: !api && error instanceof Error ? diagnosticText(error.stack ?? '') : undefined,
+      },
+      ...history,
+    ].slice(0, 40)
+  })
+  .on(activityReported, (history, item) =>
+    [{ ...item, at: Date.now() }, ...history.filter((row) => row.id !== item.id)].slice(0, 40),
+  )
+  .reset(clearCache, notificationsCleared)
+
 clearCache.watch(() => recent.clear())
 
 export function ErrorNotice({

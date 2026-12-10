@@ -1,7 +1,7 @@
 import { ModalSurface, type ModalHandle } from '../../shared/ui/ModalSurface'
 import { ControlButton, ControlInput } from '../../shared/ui/controls'
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
-import { ArrowLeft, ArrowRight, ChevronRight, FileText, ListTree, Search, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, ChevronRight, FileText, ListTree, X } from 'lucide-react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import type { DocumentationPage } from '../../entities/documentation/types'
 import { Busy, Empty, ErrorNotice } from '../../shared/ui'
@@ -107,7 +107,6 @@ function Contents({
   return (
     <>
       <label className="documentation-search">
-        <Search aria-hidden="true" />
         <ControlInput
           aria-label="Поиск по оглавлению"
           placeholder="Найти страницу"

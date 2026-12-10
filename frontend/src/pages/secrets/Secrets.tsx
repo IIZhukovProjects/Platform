@@ -1,3 +1,4 @@
+import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
 import { Label } from '@gravity-ui/uikit'
 import { ModalSurface, type ModalHandle } from '../../shared/ui/ModalSurface'
 import {
@@ -114,7 +115,7 @@ export function SecretsPage() {
         title="Секреты"
         actions={
           allows(session, 'secret.create', []) && (
-            <ButtonLink className="btn primary desktop-control" to="/secrets/new">
+            <ButtonLink className="btn primary desktop-control" to="/secrets/new" iconOnly>
               <Plus />
               Создать секрет
             </ButtonLink>
@@ -219,7 +220,7 @@ export function NewSecretPage() {
     )
   return (
     <>
-      <SecretBreadcrumb />
+      <SecretBreadcrumb current={{ title: 'Новый секрет', path: '/secrets/new' }} />
       <Heading title="Новый секрет" />
       <Panel className="catalog-editor desktop-control">
         <form
@@ -288,17 +289,21 @@ function ValueField({ label }: { label: string }) {
   )
 }
 
-function SecretBreadcrumb({ detail }: { detail?: { title: string; path: string } }) {
+function SecretBreadcrumb({
+  detail,
+  current,
+}: {
+  detail?: { title: string; path: string }
+  current: { title: string; path: string }
+}) {
   return (
-    <nav className="secret-crumbs" aria-label="Путь к секрету">
-      <Link to="/secrets">Секреты</Link>
-      {detail && (
-        <>
-          <ChevronRight size={13} aria-hidden="true" />
-          <Link to={detail.path}>{detail.title}</Link>
-        </>
-      )}
-    </nav>
+    <PageBreadcrumb
+      items={[
+        { label: 'Секреты', to: '/secrets' },
+        ...(detail ? [{ label: detail.title, to: detail.path }] : []),
+        { label: current.title, to: current.path },
+      ]}
+    />
   )
 }
 
@@ -400,7 +405,10 @@ function SecretCard({ id, tab }: { id: string; tab: string }) {
   const title = tab === 'versions' ? 'История версий' : tab === 'audit' ? 'Аудит' : record.name
   return (
     <>
-      <SecretBreadcrumb detail={tab ? { title: record.name, path } : undefined} />
+      <SecretBreadcrumb
+        detail={tab ? { title: record.name, path } : undefined}
+        current={{ title, path: tab ? path + '/' + tab : path }}
+      />
       <Heading
         title={title}
         subtitle={tab ? undefined : record.description}

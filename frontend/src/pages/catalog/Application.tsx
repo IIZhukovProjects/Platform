@@ -26,7 +26,6 @@ import {
   ErrorNotice,
   Status,
   KV,
-  JsonView,
   useCommand,
   CommandFeedback,
 } from '../../shared/ui'
@@ -49,7 +48,7 @@ export function ApplicationPage() {
           reload={() => void query.reload()}
         />
       ) : query.loading ? (
-        <Busy />
+        <Busy page />
       ) : (
         <Heading title="Приложение недоступно" />
       )}
@@ -86,7 +85,8 @@ function ApplicationContent({
   const breadcrumbs = [
     { label: 'Проекты', to: '/projects' },
     { label: project.data?.name ?? 'Проект', to: catalogPath('projects', app.projectId) },
-    ...(!overview ? [{ label: app.name, to: root }] : []),
+    { label: app.name, to: root },
+    ...(section ? [{ label: section, to: root + '/' + tab }] : []),
   ]
   if (!tab) return <ApplicationOverview app={app} />
   return (
@@ -141,29 +141,9 @@ function ApplicationContent({
                 .join(', ') || '—'}
             </KV>
             <KV label="Revision">{app.revision}</KV>
-          </Panel>
-          {editing && canUpdate && environments.data && (
-            <ApplicationForm
-              key={editing.id + ':' + editing.revision}
-              record={editing}
-              projectId={app.projectId}
-              environments={environments.data}
-              onSaved={() => setEditing(null)}
-              onClose={() => setEditing(null)}
-              onReload={() => {
-                reload()
-                void environments.reload()
-                setEditing(null)
-              }}
-            />
-          )}
-          {canUpdate && (
-            <Panel title="Удаление приложения" className="desktop-control">
-              <div className="form">
-                <p className="subtitle">
-                  Будут удалены записи каталога и задачи синхронизации. GitHub-репозиторий
-                  останется.
-                </p>
+            {canUpdate && (
+              <div className="application-delete-inline desktop-control">
+                {' '}
                 <ControlButton
                   className="btn danger"
                   disabled={cmd.busy}
@@ -180,7 +160,22 @@ function ApplicationContent({
                 </ControlButton>
                 <CommandFeedback command={cmd} />
               </div>
-            </Panel>
+            )}
+          </Panel>
+          {editing && canUpdate && environments.data && (
+            <ApplicationForm
+              key={editing.id + ':' + editing.revision}
+              record={editing}
+              projectId={app.projectId}
+              environments={environments.data}
+              onSaved={() => setEditing(null)}
+              onClose={() => setEditing(null)}
+              onReload={() => {
+                reload()
+                void environments.reload()
+                setEditing(null)
+              }}
+            />
           )}
         </>
       ) : (
@@ -236,17 +231,16 @@ function ApplicationEnvironments({
 }
 
 function Services({ application }: { application: Application }) {
+  const navigate = useNavigate()
   const session = useUnit($session),
     query = useResource<Service[]>(
       catalogPath('applications', application.id) + '/services',
       10000,
     ),
     cmd = useCommand()
-  const [selected, setSelected] = useState(''),
-    [editing, setEditing] = useState<Service | null>(null),
+  const [editing, setEditing] = useState<Service | null>(null),
     [creating, setCreating] = useState(false)
-  const canUpdate = allows(session, 'project.update', [application.projectId]),
-    service = query.data?.find((s) => s.id === selected)
+  const canUpdate = allows(session, 'project.update', [application.projectId])
   return (
     <>
       <ErrorNotice error={query.error} retry={query.reload} />
@@ -287,6 +281,7 @@ function Services({ application }: { application: Application }) {
                   setCreating(true)
                   setEditing(null)
                 }}
+                iconOnly
               >
                 <Plus />
                 Ручной сервис
@@ -304,7 +299,13 @@ function Services({ application }: { application: Application }) {
               <ControlButton
                 type="button"
                 className="catalog-service-name"
-                onClick={() => setSelected(selected === s.id ? '' : s.id)}
+                onClick={() =>
+                  navigate(
+                    catalogPath('applications', application.id) +
+                      '/services/' +
+                      encodeURIComponent(s.id),
+                  )
+                }
               >
                 <span className="app-icon">
                   <FileCode2 />
@@ -343,7 +344,6 @@ function Services({ application }: { application: Application }) {
                       })
                       if (removed) {
                         if (editing?.id === s.id) setEditing(null)
-                        if (selected === s.id) setSelected('')
                       }
                     }}
                   >
@@ -360,48 +360,6 @@ function Services({ application }: { application: Application }) {
         )}
         <CommandFeedback command={cmd} />
       </Panel>
-      {service && (
-        <Panel
-          title={service.name}
-          action={
-            <ControlButton className="btn" onClick={() => setSelected('')}>
-              Закрыть
-            </ControlButton>
-          }
-        >
-          <KV label="Ключ">
-            <code className="mono">{service.key}</code>
-          </KV>
-          <KV label="Источник">
-            {service.source === 'manifest' ? 'Манифест service.yaml' : 'Ручной сервис'}
-          </KV>
-          <KV label="Наличие">
-            <Status value={service.discoveryStatus} />
-          </KV>
-          {service.discoveryStatus === 'missing' && (
-            <div className="notice">
-              Сервис больше не найден в YAML. Сохранённое определение остаётся в каталоге.
-            </div>
-          )}
-          <KV label="Описание">{service.description || '—'}</KV>
-          <KV label="Манифест">
-            <code className="mono catalog-path">{service.manifestPath ?? '—'}</code>
-          </KV>
-          <KV label="Путь исходников">
-            <code className="mono catalog-path">{service.sourcePath ?? '—'}</code>
-          </KV>
-          <KV label="Метки">
-            {Object.entries(service.labels)
-              .map(([k, v]) => k + '=' + v)
-              .join(', ') || '—'}
-          </KV>
-          <KV label="Revision">{service.revision}</KV>
-          <div className="panel-head">
-            <h2>Определение сервиса</h2>
-          </div>
-          <JsonView value={service.definition} />
-        </Panel>
-      )}
     </>
   )
 }

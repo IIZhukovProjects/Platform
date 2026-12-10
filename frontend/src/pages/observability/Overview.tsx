@@ -136,7 +136,7 @@ export function ObservabilityOverview() {
       <div className="obs-monitor-heading">
         <h1>Наблюдаемость</h1>
         {(zoneRead || manageChannels) && (
-          <ButtonLink className="btn" to="/observability/zones">
+          <ButtonLink iconOnly className="btn" to="/observability/zones">
             <Layers size={16} aria-hidden="true" />
             {manageZones ? 'Настройка зон' : zoneRead ? 'Зоны' : 'Настройки уведомлений'}
           </ButtonLink>

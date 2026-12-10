@@ -1,3 +1,4 @@
+import { EditorDialog } from '../../shared/ui/EditorDialog'
 import {
   ControlButton,
   ControlInput,
@@ -44,14 +45,7 @@ export function PoolEditor({
   const bindList = useId()
   const patch = (values: Partial<PoolSpec>) => setSpec((s) => ({ ...s, ...values }))
   return (
-    <Panel
-      title="Новый публичный прокси"
-      action={
-        <ControlButton className="btn" onClick={onClose}>
-          Закрыть
-        </ControlButton>
-      }
-    >
+    <EditorDialog title="Новый публичный прокси" close={onClose} busy={cmd.busy}>
       <form
         className="form"
         onSubmit={async (e) => {
@@ -336,7 +330,7 @@ export function PoolEditor({
           Сохранить и применить
         </Submit>
       </form>
-    </Panel>
+    </EditorDialog>
   )
 }
 function BackendEditor({

@@ -17,7 +17,7 @@ function LoadNodes({ id }: { id: string }) {
   return null
 }
 
-export function HostDatabases({ hostId }: { hostId: string }) {
+export function HostDatabases({ hostId, compact = false }: { hostId: string; compact?: boolean }) {
   const clusters = useResource<DataCluster[]>('/data-clusters')
   const cache = useUnit($responses)
   const managed = (clusters.data ?? []).filter(
@@ -55,15 +55,48 @@ export function HostDatabases({ hostId }: { hostId: string }) {
           </ControlButton>
         </div>
       )}
-      {local.map(({ cluster, nodes }) => (
-        <ClusterOnHost key={cluster.id} cluster={cluster} nodes={nodes} />
-      ))}
-      {((!clusters.data && clusters.loading) || loading) && <Busy />}
-      {clusters.data && !loading && !clusters.error && !failed.length && !local.length && (
-        <Panel>
-          <Empty>На этом VPS нет доступных управляемых кластеров данных.</Empty>
+      {compact ? (
+        <Panel title="Кластеры данных на сервере">
+          <div className="vps-local-clusters">
+            {local.map(({ cluster, nodes }) => (
+              <Link
+                className="vps-local-cluster"
+                key={cluster.id}
+                to={dataPath('data', cluster.id)}
+              >
+                <div>
+                  <strong>{cluster.name}</strong>
+                  <span className="secondary">
+                    {engines[cluster.kind]} · узлов: {nodes.length}
+                  </span>
+                </div>
+                <Status value={cluster.phase} />
+                <ArrowRight size={15} />
+              </Link>
+            ))}
+            {!local.length &&
+              !loading &&
+              !clusters.loading &&
+              !clusters.error &&
+              !failed.length && <Empty>Кластеров данных не найдено.</Empty>}
+          </div>
         </Panel>
+      ) : (
+        local.map(({ cluster, nodes }) => (
+          <ClusterOnHost key={cluster.id} cluster={cluster} nodes={nodes} />
+        ))
       )}
+      {((!clusters.data && clusters.loading) || loading) && <Busy />}
+      {!compact &&
+        clusters.data &&
+        !loading &&
+        !clusters.error &&
+        !failed.length &&
+        !local.length && (
+          <Panel>
+            <Empty>На этом VPS нет доступных управляемых кластеров данных.</Empty>
+          </Panel>
+        )}
     </>
   )
 }

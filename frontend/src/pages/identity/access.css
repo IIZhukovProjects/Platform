@@ -50,3 +50,141 @@
 .access-user-link:first-child {
   border-top: 0;
 }
+.access-list-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--line);
+}
+.access-list-toolbar h2 {
+  margin: 0;
+  font-size: 15px;
+}
+.access-list-memberships td:last-child .row-actions {
+  justify-content: flex-end;
+  flex-wrap: nowrap;
+}
+.access-list-invitations .gt-table {
+  table-layout: fixed;
+}
+.access-list-invitations .gt-table th:first-child {
+  width: 36%;
+}
+.access-list-invitations .gt-table th:nth-child(2) {
+  width: 18%;
+}
+.access-list-invitations .gt-table th:nth-child(3) {
+  width: 23%;
+}
+.access-list-invitations .gt-table th:last-child {
+  width: 23%;
+}
+.access-list-invitations .gt-table th:last-child,
+.access-list-invitations .gt-table td:last-child {
+  text-align: right;
+  padding-right: 16px;
+}
+.invitation-status-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+}
+.profile-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(280px, 1fr);
+  gap: 20px;
+}
+.profile-identity {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  padding: 24px;
+}
+.profile-identity > div {
+  min-width: 0;
+}
+.profile-identity > .g-avatar {
+  flex-shrink: 0;
+}
+.profile-identity h2 {
+  margin: 0 0 5px;
+  font-size: 20px;
+}
+.profile-identity .g-label {
+  margin-top: 10px;
+}
+.profile-facts {
+  margin: 0;
+  padding: 0 24px 24px;
+  display: grid;
+  gap: 16px;
+}
+.profile-facts > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+}
+.profile-facts dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.profile-facts dd {
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+.profile-navigation a {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 18px 20px;
+}
+.profile-navigation a + a {
+  border-top: 1px solid var(--line);
+}
+.profile-navigation a > div {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.profile-navigation strong {
+  font-size: 13px;
+  font-weight: 500;
+}
+.profile-navigation a span {
+  font-size: 12px;
+  color: var(--muted);
+}
+.profile-navigation a:hover {
+  background: var(--accent-soft);
+}
+@media (max-width: 760px) {
+  .profile-overview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .profile-identity {
+    padding: 20px;
+  }
+  .profile-facts > div {
+    flex-wrap: wrap;
+  }
+}
+
+.access-filter-action {
+  order: 10;
+  align-self: flex-end;
+  padding-bottom: 18px;
+  margin-left: auto;
+}
+.access-filters {
+  align-items: end;
+}
+.access-filters > .field {
+  flex: 1;
+}

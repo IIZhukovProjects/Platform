@@ -29,6 +29,7 @@
     "@gravity-ui/navigation": "^8.1.1",
     "@gravity-ui/table": "^2.0.2",
     "@gravity-ui/uikit": "8.3.0",
+    "@hello-pangea/dnd": "^18.0.1",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "effector": "^23.4.4",

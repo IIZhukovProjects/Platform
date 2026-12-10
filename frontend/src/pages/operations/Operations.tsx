@@ -60,7 +60,15 @@ export function OperationPage() {
   }
   return (
     <>
-      <PageBreadcrumb items={[{ label: 'Операции', to: '/operations' }]} />
+      <PageBreadcrumb
+        items={[
+          { label: 'Операции', to: '/operations' },
+          {
+            label: op ? operationTitle(op.kind) : 'Операция',
+            to: '/operations/' + encodeURIComponent(id ?? ''),
+          },
+        ]}
+      />
       <Heading
         title={op ? operationTitle(op.kind) : 'Операция'}
         actions={op && <Status value={op.status} />}
@@ -173,11 +181,10 @@ export function OperationPage() {
             </Panel>
           </div>
           {Object.keys(op.result ?? {}).length > 0 && (
-            <Panel>
-              <details className="section-result">
-                <summary>Результат операции</summary>
+            <Panel title="Результат операции">
+              <div className="section-result">
                 <JsonView value={op.result} />
-              </details>
+              </div>
             </Panel>
           )}
         </>
@@ -191,7 +198,7 @@ function OperationLogs({ id, step, active }: { id: string; step: string; active:
     [clipped, setClipped] = useState(false)
   const params = new URLSearchParams({ cursor: String(cursor), limit: '65536' })
   if (step) params.set('stepId', step)
-  const path = '/operations/' + encodeURIComponent(id) + '/logs?' + params
+  const path = '/operations/' + encodeURIComponent(id ?? '') + '/logs?' + params
   const query = useResource<Logs>(path, active ? 1000 : 0)
   useEffect(
     () => () => {
@@ -222,7 +229,6 @@ function OperationLogs({ id, step, active }: { id: string; step: string; active:
       </pre>
       {query.data && (
         <div className="panel-footer">
-          <span>Источник: {query.data.source}</span>
           {query.data.truncated && <span>Вывод ограничен источником</span>}
         </div>
       )}

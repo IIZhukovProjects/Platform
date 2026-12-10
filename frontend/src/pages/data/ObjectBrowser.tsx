@@ -2,7 +2,20 @@ import { confirmAction } from '../../shared/ui/Confirmations'
 import { ModalSurface, type ModalHandle } from '../../shared/ui/ModalSurface'
 import { ButtonLink, ControlButton, ControlInput } from '../../shared/ui/controls'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowLeft, Download, File, Folder, RefreshCw, Settings2, Upload, X } from 'lucide-react'
+import {
+  Download,
+  File,
+  Folder,
+  FileImage,
+  FileAudio,
+  FileVideo,
+  FileText,
+  FileArchive,
+  RefreshCw,
+  Settings2,
+  Upload,
+  X,
+} from 'lucide-react'
 import { useUnit } from 'effector-react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { dataPath, type DataCluster, type DataResource } from '../../entities/data/types'
@@ -185,7 +198,6 @@ function BucketFolder({
   const [uploading, setUploading] = useState(false)
   const [cursors, setCursors] = useState<string[]>([])
   const folder = folderUrl(root, prefix)
-  const parent = folderUrl(root, prefix.replace(/[^/]*\/?$/, ''))
   useEffect(() => {
     if (canRead) void load('objects/list', { prefix, limit: 100 })
   }, [canRead, load, prefix])
@@ -209,13 +221,8 @@ function BucketFolder({
           {resource.publicRead && <small className="bucket-public">Публичное чтение открыто</small>}
         </div>
         <div className="row-actions">
-          {prefix && (
-            <ButtonLink className="btn" to={parent}>
-              <ArrowLeft size={15} aria-hidden="true" /> На уровень выше
-            </ButtonLink>
-          )}
           {canManage && (
-            <ButtonLink className="btn" to={root + '/settings'}>
+            <ButtonLink iconOnly className="btn" to={root + '/settings'}>
               <Settings2 size={15} aria-hidden="true" /> Настройки
             </ButtonLink>
           )}
@@ -223,6 +230,7 @@ function BucketFolder({
             <ControlButton
               type="button"
               className="btn primary desktop-control"
+              iconOnly
               onClick={() => setUploading(true)}
             >
               <Upload size={15} aria-hidden="true" /> Загрузить
@@ -253,11 +261,27 @@ function BucketFolder({
             (rows.length ? (
               <Table
                 heads={['Имя', 'Размер', 'Изменён']}
-                rows={rows.map(([rawKey, size, , modified, kind]) => {
+                rows={rows.map((row) => {
+                  const [rawKey, size, , modified, kind] = row
+                  const mimeIndex =
+                    list.data?.columns.findIndex((column) => column.name === 'contentType') ?? -1
+                  const mime = mimeIndex >= 0 ? row[mimeIndex] : ''
                   const key = String(rawKey),
                     directory = kind === 'prefix',
                     name = directory ? key.slice(prefix.length, -1) : key.slice(prefix.length),
-                    Icon = directory ? Folder : File
+                    Icon = directory
+                      ? Folder
+                      : /image|\.(png|jpe?g|gif|webp|svg|avif)$/i.test(String(mime) + key)
+                        ? FileImage
+                        : /audio|\.(mp3|wav|ogg|m4a|flac)$/i.test(String(mime) + key)
+                          ? FileAudio
+                          : /video|\.(mp4|webm|mov)$/i.test(String(mime) + key)
+                            ? FileVideo
+                            : /zip|gzip|\.(zip|gz|tar|7z)$/i.test(String(mime) + key)
+                              ? FileArchive
+                              : /text|json|pdf|\.(txt|md|csv|json|pdf)$/i.test(String(mime) + key)
+                                ? FileText
+                                : File
                   return [
                     <Link
                       className={directory ? 's3-entry s3-folder' : 's3-entry'}
@@ -268,7 +292,15 @@ function BucketFolder({
                       <span>{name || '/'}</span>
                     </Link>,
                     size == null ? '—' : fileSize(Number(size)),
-                    <span className="s3-modified">{modified ? date(String(modified)) : '—'}</span>,
+                    <span className="s3-modified">
+                      {modified
+                        ? date(
+                            typeof modified === 'number'
+                              ? new Date(modified < 1e12 ? modified * 1000 : modified).toISOString()
+                              : String(modified),
+                          )
+                        : '—'}
+                    </span>,
                   ]
                 })}
               />
@@ -441,8 +473,12 @@ function ObjectDetails({
 
   const contentType = info?.contentType?.split(';', 1)[0].trim().toLowerCase() ?? ''
   const content = info?.contentBase64
-  const text = content != null && /^(text\/|application\/(json|xml)$)/.test(contentType)
-  const image = content && !info?.truncated && /^image\/(png|jpeg|gif|webp|avif)$/.test(contentType)
+  const text =
+    content != null &&
+    (/^(text\/|application\/(json|xml|javascript|yaml)$)/.test(contentType) ||
+      /\.(md|txt|csv|json|yaml|yml|log)$/i.test(fileKey))
+  const image =
+    content && !info?.truncated && /^image\/(png|jpeg|gif|webp|avif|svg\+xml)$/.test(contentType)
 
   return (
     <BucketDialog
@@ -452,39 +488,6 @@ function ObjectDetails({
       onClose={onClose}
     >
       <div className="s3-panel-body">
-        <div className="row-actions">
-          <DownloadObject resource={resource} fileKey={fileKey} />
-          {canWrite && info && (
-            <ControlButton
-              type="button"
-              className="btn desktop-control"
-              disabled={write.busy || replaceBusy}
-              onClick={() => {
-                resetWrite()
-                setReplacing(!replacing)
-              }}
-            >
-              {replacing ? 'Отменить замену' : 'Заменить'}
-            </ControlButton>
-          )}
-          {canDelete && info?.etag && !replacing && (
-            <ControlButton
-              type="button"
-              className="btn danger desktop-control"
-              disabled={write.busy}
-              onClick={async () => {
-                if (await confirmAction('Удалить объект «' + fileKey + '»?'))
-                  void write.run('objects/mutations', {
-                    operation: 'delete',
-                    key: fileKey,
-                    expectedETag: info.etag,
-                  })
-              }}
-            >
-              Удалить
-            </ControlButton>
-          )}
-        </div>
         <FileJobState job={write} />
         <FileJobState
           job={preview}
@@ -520,12 +523,58 @@ function ObjectDetails({
                 alt={name}
                 src={`data:${contentType};base64,${content}`}
               />
+            ) : !info.truncated && content && contentType.startsWith('audio/') ? (
+              <audio controls preload="metadata" src={`data:${contentType};base64,${content}`} />
+            ) : !info.truncated && content && contentType.startsWith('video/') ? (
+              <video
+                controls
+                preload="metadata"
+                style={{ width: '100%', maxHeight: '60vh' }}
+                src={`data:${contentType};base64,${content}`}
+              />
             ) : (
-              <Empty>Для этого файла предпросмотр недоступен.</Empty>
+              <Empty>
+                {info.truncated
+                  ? 'Файл превышает лимит предпросмотра. Скачайте его для просмотра.'
+                  : 'Для этого формата предпросмотр недоступен.'}
+              </Empty>
             )}
             {info.truncated && <small>Предпросмотр ограничен 1 МиБ.</small>}
           </>
         )}
+        <div className="row-actions">
+          <DownloadObject resource={resource} fileKey={fileKey} />
+          {canWrite && info && (
+            <ControlButton
+              type="button"
+              className="btn desktop-control"
+              disabled={write.busy || replaceBusy}
+              onClick={() => {
+                resetWrite()
+                setReplacing(!replacing)
+              }}
+            >
+              {replacing ? 'Отменить замену' : 'Заменить'}
+            </ControlButton>
+          )}
+          {canDelete && info?.etag && !replacing && (
+            <ControlButton
+              type="button"
+              className="btn danger desktop-control"
+              disabled={write.busy}
+              onClick={async () => {
+                if (await confirmAction('Удалить объект «' + fileKey + '»?'))
+                  void write.run('objects/mutations', {
+                    operation: 'delete',
+                    key: fileKey,
+                    expectedETag: info.etag,
+                  })
+              }}
+            >
+              Удалить
+            </ControlButton>
+          )}
+        </div>
       </div>
       {replacing && canWrite && (
         <UploadForm

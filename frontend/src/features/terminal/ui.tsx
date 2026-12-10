@@ -39,8 +39,12 @@ export function TerminalPanel({ host }: { host: Vps }) {
     const output = terminalOutput.watch((data) => term.write(data)),
       input = term.onData((data) => terminalInput(data)),
       resize = term.onResize((size) => terminalResize({ columns: size.cols, rows: size.rows }))
+    let fitFrame = 0
     const observer = new ResizeObserver(() => {
-      if (element.current?.offsetWidth) addon.fit()
+      cancelAnimationFrame(fitFrame)
+      fitFrame = requestAnimationFrame(() => {
+        if (element.current?.offsetWidth) addon.fit()
+      })
     })
     observer.observe(element.current!)
     return () => {
@@ -49,6 +53,7 @@ export function TerminalPanel({ host }: { host: Vps }) {
       input.dispose()
       resize.dispose()
       observer.disconnect()
+      cancelAnimationFrame(fitFrame)
       term.dispose()
       terminal.current = null
     }

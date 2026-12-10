@@ -12,7 +12,7 @@ export default defineConfig({
   expect: { timeout: 15_000 },
   workers: 1,
   reporter: 'list',
-  outputDir: '../test-results',
+  outputDir: process.env.UI_TEST_OUTPUT ?? `../test-results/run-${process.pid}`,
   use: {
     baseURL,
     channel: 'chrome',

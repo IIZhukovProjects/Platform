@@ -91,3 +91,9 @@
   cursor: pointer;
   font-weight: 600;
 }
+.section-crumbs [aria-current='page'] {
+  font-weight: 600;
+}
+.section-crumbs [data-current='true'] {
+  font-weight: 600;
+}

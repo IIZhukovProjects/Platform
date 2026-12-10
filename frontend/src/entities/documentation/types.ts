@@ -4,6 +4,7 @@ export interface DocumentationSource {
   applicationId: string
   repositoryId: string
   repositoryName: string
+  meta?: { name?: string; description?: string }
   path: string
   manifest: string
   branch: 'main'

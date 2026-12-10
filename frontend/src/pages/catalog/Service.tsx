@@ -1,0 +1,246 @@
+import { useUnit } from 'effector-react'
+import { Link, useParams } from 'react-router-dom'
+import {
+  catalogPath,
+  type Application,
+  type Environment,
+  type Service,
+  type Project,
+} from '../../entities/catalog/types'
+import type { DataCluster } from '../../entities/data/types'
+import type { Delivery } from '../../entities/delivery/types'
+import { environmentDeploymentLink, deploymentOperationLink } from '../../entities/delivery/types'
+import { $session, allows } from '../../entities/session/model'
+import { useResource } from '../../shared/api/model'
+import { Busy, Empty, ErrorNotice, Heading, JsonView, Panel, Status, Table } from '../../shared/ui'
+import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
+import { ObservabilityIdentities } from '../observability/Identities'
+import { Telemetry } from '../observability/Telemetry'
+import { projectObservabilityPath } from '../../entities/observability/types'
+
+export function ServicePage() {
+  const { applicationId = '', serviceId = '', section = '' } = useParams()
+  const app = useResource<Application>(catalogPath('applications', applicationId))
+  const service = useResource<Service>(catalogPath('services', serviceId))
+  const project = useResource<Project>(
+    app.data ? '/projects/' + encodeURIComponent(app.data.projectId) : null,
+  )
+  const envs = useResource<Environment[]>(
+    app.data ? catalogPath('applications', applicationId) + '/environments' : null,
+  )
+  const delivery = useResource<Delivery>(
+    app.data ? catalogPath('applications', applicationId) + '/delivery' : null,
+    10000,
+  )
+  const session = useUnit($session)
+  const clusters = useResource<DataCluster[]>(
+    section === 'data' && app.data ? '/data-clusters' : null,
+  )
+  const root =
+    '/applications/' +
+    encodeURIComponent(applicationId) +
+    '/services/' +
+    encodeURIComponent(serviceId)
+  if (!app.data || !service.data)
+    return (
+      <>
+        <ErrorNotice
+          error={app.error ?? service.error}
+          retry={() => {
+            void app.reload()
+            void service.reload()
+          }}
+        />
+        {app.loading || service.loading ? <Busy page /> : <Empty>Сервис недоступен.</Empty>}
+      </>
+    )
+  const application = app.data,
+    record = service.data
+  if (record.applicationId !== application.id)
+    return <Empty>Сервис не принадлежит приложению.</Empty>
+  const tabs = [
+    { id: '', label: 'Окружения и деплои' },
+    { id: 'metrics', label: 'Метрики' },
+    { id: 'logs', label: 'Логи' },
+    { id: 'traces', label: 'Трассировки' },
+    { id: 'data', label: 'Кластеры данных' },
+    { id: 'accounts', label: 'Учётные записи' },
+    { id: 'definition', label: 'Определение' },
+  ]
+  const current = tabs.find((tab) => tab.id === section)
+  const readTelemetry = allows(session, 'observability.read', [application.projectId])
+  return (
+    <>
+      <PageBreadcrumb
+        items={[
+          { label: 'Проекты', to: '/projects' },
+          { label: project.data?.name ?? 'Проект', to: '/projects/' + application.projectId },
+          { label: application.name, to: catalogPath('applications', application.id) },
+          { label: record.name, to: root },
+          { label: current?.label ?? 'Раздел', to: root + (section ? '/' + section : '') },
+        ]}
+      />
+      <Heading title={record.name} subtitle={record.description || record.key} />
+      <nav className="service-section-nav" aria-label="Разделы сервиса">
+        {tabs.map((tab) => (
+          <Link
+            key={tab.id}
+            to={root + (tab.id ? '/' + tab.id : '')}
+            aria-current={section === tab.id ? 'page' : undefined}
+          >
+            {tab.label}
+          </Link>
+        ))}
+      </nav>
+      {record.discoveryStatus === 'missing' && (
+        <p className="notice">
+          Сервис отсутствует в текущем YAML. Сохранённое определение остаётся в каталоге.
+        </p>
+      )}
+      {!section && (
+        <>
+          <ErrorNotice error={envs.error} retry={envs.reload} />
+          <ErrorNotice error={delivery.error} retry={delivery.reload} stale={!!delivery.data} />
+          {envs.loading && !envs.data ? (
+            <Busy />
+          ) : envs.data?.length ? (
+            envs.data.map((env) => {
+              const state = delivery.data?.environments.find((item) => item.id === env.id)
+              const instances =
+                state?.active?.instances.filter(
+                  (item) => item.serviceId === record.id || item.component === record.key,
+                ) ?? []
+              const release = delivery.data?.releases.find(
+                (item) => item.id === state?.active?.releaseId,
+              )
+              return (
+                <Panel
+                  key={env.id}
+                  title={env.kind}
+                  action={
+                    <Link
+                      className="text-link"
+                      to={
+                        environmentDeploymentLink(application.projectId, application.id, env.id) +
+                        '?service=' +
+                        encodeURIComponent(record.key)
+                      }
+                    >
+                      Открыть деплой →
+                    </Link>
+                  }
+                >
+                  {state?.needsAttention && (
+                    <p className="notice">Окружение требует восстановления.</p>
+                  )}
+                  {state?.operationId && (
+                    <p className="padded">
+                      <Link
+                        className="text-link"
+                        to={deploymentOperationLink(application.id, state.operationId)}
+                      >
+                        Операция окружения →
+                      </Link>
+                    </p>
+                  )}
+                  {release && (
+                    <p className="padded secondary">
+                      Активный релиз окружения · <code>{release.commitSha.slice(0, 12)}</code>
+                    </p>
+                  )}
+                  {delivery.loading && !delivery.data ? (
+                    <Busy />
+                  ) : instances.length ? (
+                    <Table
+                      heads={['Реплика', 'VPS', 'Адрес', 'CPU / RAM / диск']}
+                      rows={instances.map((instance) => [
+                        instance.component,
+                        <Link
+                          className="text-link"
+                          to={'/vps/' + encodeURIComponent(instance.vpsId)}
+                        >
+                          {instance.vpsId}
+                        </Link>,
+                        <code>
+                          {instance.ip}:{instance.port}
+                        </code>,
+                        instance.resources
+                          ? `${instance.resources.cpuCores} CPU / ${instance.resources.memoryMiB} MiB / ${instance.resources.diskMiB} MiB`
+                          : '—',
+                      ])}
+                    />
+                  ) : (
+                    !delivery.error && <Empty>Активных реплик сервиса нет.</Empty>
+                  )}
+                </Panel>
+              )
+            })
+          ) : (
+            !envs.error && <Empty>Окружений пока нет.</Empty>
+          )}
+        </>
+      )}
+      {(section === 'metrics' || section === 'logs' || section === 'traces') &&
+        (readTelemetry ? (
+          <>
+            <p className="subtitle">
+              {section === 'traces'
+                ? 'Поиск в зоне проекта по Trace ID.'
+                : 'Запросы выполняются в зоне проекта. Укажите селектор сервиса в PromQL или LogQL.'}
+            </p>
+            <Telemetry
+              key={section}
+              root={projectObservabilityPath(application.projectId)}
+              kind={section}
+            />
+          </>
+        ) : (
+          <Empty>Нет права observability.read в проекте.</Empty>
+        ))}
+      {section === 'data' && (
+        <Panel title="Кластеры данных">
+          <ErrorNotice error={clusters.error} retry={clusters.reload} />
+          {clusters.loading && !clusters.data ? (
+            <Busy />
+          ) : (
+            <Table
+              heads={['Кластер', 'Тип', 'Состояние']}
+              rows={(clusters.data ?? [])
+                .filter((cluster) =>
+                  cluster.bindings.some(
+                    (binding) =>
+                      binding.projectId === application.projectId &&
+                      (!binding.applicationId || binding.applicationId === application.id) &&
+                      (!binding.serviceId || binding.serviceId === record.id),
+                  ),
+                )
+                .map((cluster) => [
+                  <Link to={'/data/' + cluster.id}>{cluster.name}</Link>,
+                  cluster.kind,
+                  <Status value={cluster.phase} />,
+                ])}
+            />
+          )}
+        </Panel>
+      )}
+      {section === 'accounts' && (
+        <ObservabilityIdentities application={application} serviceId={record.id} />
+      )}
+      {section === 'definition' && (
+        <>
+          <Panel title="Источник">
+            <div className="form">
+              <Status value={record.discoveryStatus} />
+              <p>
+                {record.source === 'manifest' ? 'service.yaml' : 'Ручной сервис'} ·{' '}
+                <code>{record.manifestPath ?? record.sourcePath ?? record.key}</code>
+              </p>
+            </div>
+          </Panel>
+          <JsonView value={record.definition} />
+        </>
+      )}
+      {!current && <Empty>Раздел не найден.</Empty>}
+    </>
+  )
+}

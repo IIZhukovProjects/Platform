@@ -470,3 +470,47 @@
     text-align: left;
   }
 }
+.delivery-environment-switch {
+  margin-bottom: 12px;
+}
+.delivery-section-links {
+  margin-bottom: 20px;
+}
+.delivery-overview-grid {
+  gap: 16px;
+}
+.delivery-summary-card {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 20px;
+  margin-bottom: 20px;
+}
+.delivery-summary-card h2 {
+  font-size: 15px;
+  margin: 0 0 16px;
+}
+.delivery-summary-card dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px 32px;
+  margin: 0 0 14px;
+}
+.delivery-summary-card dt {
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+.delivery-summary-card dd {
+  margin: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.delivery-summary-status {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+  font-size: 13px;
+}

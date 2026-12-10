@@ -37,6 +37,7 @@ export function OperationsList({
     [status, setStatus] = useState(''),
     [cursor, setCursor] = useState(''),
     [previous, setPrevious] = useState<string[]>([])
+  const [operationId, setOperationId] = useState('')
   const [serverId, setServerId] = useState('')
   const read = allows(session, 'vps.operations.read', [])
   const hosts = useResource<Envelope<Vps>>(
@@ -63,6 +64,17 @@ export function OperationsList({
       ) : (
         <Panel>
           <div className="section-filters">
+            <Field label="ID операции">
+              <ControlInput
+                value={operationId}
+                onChange={(event) => setOperationId(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && operationId.trim())
+                    location.assign('/operations/' + encodeURIComponent(operationId.trim()))
+                }}
+                placeholder="Введите ID и нажмите Enter"
+              />
+            </Field>
             <Field label="Статус">
               <ControlSelect
                 aria-label="Статус операций"

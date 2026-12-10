@@ -1,3 +1,4 @@
+import { VpsStatus, usageLabel } from './status'
 import type { ColumnDef } from '@gravity-ui/table/tanstack'
 import { DataTable } from '../../shared/ui/DataTable'
 import {
@@ -8,17 +9,23 @@ import {
   ControlTextarea,
 } from '../../shared/ui/controls'
 import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useUnit } from 'effector-react'
 import { Server, Plus } from 'lucide-react'
 import { $session, allows } from '../../entities/session/model'
 import { useResource } from '../../shared/api/model'
-import { single, values, type Envelope, type Operation, type Vps, type MetricSeries } from '../../shared/api/types'
+import {
+  single,
+  values,
+  type Envelope,
+  type Operation,
+  type Vps,
+  type MetricSeries,
+} from '../../shared/api/types'
 import {
   Heading,
   Panel,
-  Status,
   Empty,
   Field,
   Submit,
@@ -28,10 +35,7 @@ import {
   formData,
   ErrorNotice,
   Busy,
-  bytes,
-  percent,
   Refresh,
-  date,
 } from '../../shared/ui'
 
 type HostMetricsBatch = Envelope<MetricSeries & { target: { type: 'vps'; id: string } }> & {
@@ -50,20 +54,20 @@ function VpsTable({ hosts }: { hosts: Vps[] }) {
   )
   const byHost = new Map<string, Map<string, number | null | undefined>>()
   for (const series of values(query.data, 'metricSeries')) {
-    if (!ids.includes(series.target.id) || query.data?.errors[series.target.id]) continue
+    if (!ids.includes(series.target.id) || query.data?.errors?.[series.target.id]) continue
     const metrics = byHost.get(series.target.id) ?? new Map()
     metrics.set(series.metric, series.points.at(-1)?.[1])
     byHost.set(series.target.id, metrics)
   }
   const metric = (v: Vps, kind: 'cpu' | 'memory' | 'disk') => {
-    const error = query.data?.errors[v.id],
+    const error = query.data?.errors?.[v.id],
       message =
         error?.code === 'FORBIDDEN'
           ? 'Нет доступа к метрикам сервера'
           : error || query.error
             ? 'Метрики временно недоступны'
             : undefined
-    const value = byHost
+    const measured = byHost
       .get(v.id)
       ?.get(
         kind === 'cpu'
@@ -72,12 +76,32 @@ function VpsTable({ hosts }: { hosts: Vps[] }) {
             ? 'memory_used_bytes'
             : 'disk_used_bytes',
       )
+    const fallback = v.usage
+      ? kind === 'cpu'
+        ? v.usage.cpuRatio
+        : kind === 'memory'
+          ? v.usage.memoryUsedBytes
+          : v.usage.diskUsedBytes
+      : undefined
+    const value = readMetrics ? (measured ?? fallback) : undefined
+    const hint =
+      !readMetrics || error?.code === 'FORBIDDEN'
+        ? 'Нет доступа к метрикам'
+        : measured != null
+          ? 'Измерение сборщика'
+          : fallback != null
+            ? v.observation.freshness === 'fresh'
+              ? 'Наблюдения агента'
+              : 'Последние наблюдения агента · устарели'
+            : (message ?? 'Нет измерений')
     return (
-      <span title={message} aria-label={message}>
-        {kind === 'cpu' ? percent(value) : bytes(value)}
+      <span title={hint} aria-label={hint} className="vps-usage">
+        <strong>{usageLabel(kind, value, v).split(' / ')[0]}</strong>
+        <span> / {usageLabel(kind, value, v).split(' / ')[1]}</span>
       </span>
     )
   }
+
   const columns: ColumnDef<Vps>[] = [
     {
       id: 'name',
@@ -96,34 +120,23 @@ function VpsTable({ hosts }: { hosts: Vps[] }) {
         </Link>
       ),
     },
-    {
-      id: 'status',
-      header: 'Статус',
-      cell: ({ row: { original: v } }) => (
-        <Status value={v.preparationState === 'ready' ? v.availability : v.preparationState} />
-      ),
-    },
     ...(['cpu', 'memory', 'disk'] as const).map((kind) => ({
       id: kind,
       header: kind === 'cpu' ? 'CPU' : kind === 'memory' ? 'RAM' : 'Диск',
       cell: ({ row: { original: v } }: { row: { original: Vps } }) => metric(v, kind),
     })),
-    {
-      id: 'observation',
-      header: 'Наблюдение',
-      cell: ({ row: { original: v } }) => (
-        <span>
-          <Status value={v.observation.freshness} />
-          <span className="secondary">{date(v.lastSeenAt)}</span>
-        </span>
-      ),
-    },
+    { id: 'status', header: 'Статус', cell: ({ row: { original: v } }) => <VpsStatus host={v} /> },
   ]
   return (
     <>
       <ErrorNotice error={query.error} retry={query.reload} stale={!!query.data} />
       {hosts.length ? (
-        <DataTable data={hosts} columns={columns} rowKeys={hosts.map((v) => v.id)} />
+        <DataTable
+          className="vps-list-table"
+          data={hosts}
+          columns={columns}
+          rowKeys={hosts.map((v) => v.id)}
+        />
       ) : (
         <Empty />
       )}
@@ -133,9 +146,18 @@ function VpsTable({ hosts }: { hosts: Vps[] }) {
 export function VpsListPage() {
   const session = useUnit($session),
     [q, setQ] = useState(''),
+    [search, setSearch] = useState(''),
     [status, setStatus] = useState(''),
     [cursor, setCursor] = useState(''),
     [history, setHistory] = useState<string[]>([])
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setQ(search.trim())
+      setCursor('')
+      setHistory([])
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [search])
   const params = new URLSearchParams({ limit: '25' })
   if (q) params.set('q', q)
   if (status) params.set('preparationState', status)
@@ -153,7 +175,7 @@ export function VpsListPage() {
           <>
             <Refresh onClick={query.reload} busy={query.loading} />
             {allows(session, 'vps.create', []) && (
-              <ButtonLink className="btn primary desktop-control" to="/vps/new">
+              <ButtonLink className="btn primary desktop-control" to="/vps/new" iconOnly>
                 <Plus />
                 Добавить сервер
               </ButtonLink>
@@ -168,27 +190,28 @@ export function VpsListPage() {
         </Panel>
       ) : (
         <Panel>
-          <form
-            className="section-filters vps-list-filters"
-            onSubmit={(e) => {
-              e.preventDefault()
-              const d = new FormData(e.currentTarget)
-              setQ(String(d.get('q') ?? ''))
-              setStatus(String(d.get('status') ?? ''))
-              setCursor('')
-              setHistory([])
-            }}
-          >
+          <div className="section-filters vps-list-filters">
             <Field label="Поиск">
               <ControlInput
                 type="search"
                 name="q"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
                 aria-label="Поиск серверов"
                 placeholder="Название или адрес"
               />
             </Field>
             <Field label="Состояние">
-              <ControlSelect name="status" aria-label="Состояние подготовки">
+              <ControlSelect
+                name="status"
+                aria-label="Состояние подготовки"
+                value={status}
+                onChange={(event) => {
+                  setStatus(event.target.value)
+                  setCursor('')
+                  setHistory([])
+                }}
+              >
                 <option value="">Все состояния</option>
                 <option value="ready">Готов</option>
                 <option value="preparing">Подготовка</option>
@@ -196,8 +219,7 @@ export function VpsListPage() {
                 <option value="unprepared">Не подготовлен</option>
               </ControlSelect>
             </Field>
-            <ControlButton className="btn">Найти</ControlButton>
-          </form>
+          </div>
 
           {(!query.error || query.data) &&
             (query.loading && !query.data ? <Busy /> : <VpsTable hosts={hosts} />)}
@@ -246,7 +268,12 @@ export function AddVpsPage() {
     return <ErrorNotice error={new Error('Недостаточно прав для добавления VPS.')} />
   return (
     <>
-      <PageBreadcrumb items={[{ label: 'Серверы', to: '/vps' }]} />
+      <PageBreadcrumb
+        items={[
+          { label: 'Серверы', to: '/vps' },
+          { label: 'Добавить сервер', to: '/vps/new' },
+        ]}
+      />
       <Heading title="Добавить сервер" />
       <div className="mobile-only notice">Добавление сервера доступно в полной версии.</div>
       <div className="desktop-control">

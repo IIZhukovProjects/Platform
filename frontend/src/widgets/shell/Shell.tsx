@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useUnit } from 'effector-react'
 import { AsideHeader, type AsideHeaderItem } from '@gravity-ui/navigation'
@@ -17,13 +17,20 @@ import {
   Sliders,
   Persons,
   Bars,
-  ArrowRightFromSquare,
-  Layers,
+  Gear,
   ChevronLeft,
   ChevronRight,
 } from '@gravity-ui/icons'
-import { $session, $mock, allows, logoutFx } from '../../entities/session/model'
-import { ErrorNotice } from '../../shared/ui'
+import { PlatformMark } from './PlatformMark'
+import { MenuSettings } from './MenuSettings'
+import { $session, $mock, allows } from '../../entities/session/model'
+
+import {
+  $menuPreferences,
+  menuSaved,
+  defaultMenuPreference,
+  type MenuPreference,
+} from './preferences'
 
 const navigation = [
   { to: '/', label: 'Обзор', icon: House },
@@ -56,15 +63,23 @@ const navigation = [
   },
 ]
 
-export function Shell() {
+export function Shell({ notificationCenter }: { notificationCenter: ReactNode }) {
   const session = useUnit($session)!,
-    mock = useUnit($mock),
-    pending = useUnit(logoutFx.pending)
+    mock = useUnit($mock)
+  const preferences = useUnit($menuPreferences)
+  const userKey = String(session.user.id ?? session.user.login)
+  const preference = preferences[userKey] ?? defaultMenuPreference
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [draft, setDraft] = useState<MenuPreference>(preference)
+  const openSettings = () => {
+    setDraft(preference)
+    setMenuOpen(false)
+    setSettingsOpen(true)
+  }
   const location = useLocation(),
     navigate = useNavigate()
   const [compact, setCompact] = useState(false),
-    [menuOpen, setMenuOpen] = useState(false),
-    [error, setError] = useState<unknown>()
+    [menuOpen, setMenuOpen] = useState(false)
   useEffect(() => {
     setMenuOpen(false)
     window.scrollTo({ top: 0, behavior: 'instant' })
@@ -83,23 +98,46 @@ export function Shell() {
   const entries = access
     ? [...available, { to: access[0], label: 'Пользователи', icon: Persons }]
     : available
-  const items: AsideHeaderItem[] = entries.map(({ to, label, icon }) => ({
-    id: to,
-    title: label,
-    icon,
-    href: to,
-    current:
-      to === '/'
-        ? location.pathname === '/'
-        : location.pathname.startsWith(to) ||
-          (to === '/projects' && location.pathname.startsWith('/applications/')),
-    onItemClick: (_, __, event) => {
-      if (!event.metaKey && !event.ctrlKey) {
-        event.preventDefault()
-        navigate(to)
-      }
-    },
-  }))
+  const sortedEntries = [...entries].sort((a, b) => {
+    const rank = (id: string) =>
+      preference.order.indexOf(id) < 0
+        ? preference.order.length + entries.findIndex((item) => item.to === id)
+        : preference.order.indexOf(id)
+    return rank(a.to) - rank(b.to)
+  })
+  const draftEntries = [...entries].sort((a, b) => {
+    const rank = (id: string) =>
+      draft.order.indexOf(id) < 0
+        ? draft.order.length + entries.findIndex((item) => item.to === id)
+        : draft.order.indexOf(id)
+    return rank(a.to) - rank(b.to)
+  })
+  const items: AsideHeaderItem[] = sortedEntries
+    .filter((item) => !preference.hidden.includes(item.to))
+    .map(({ to, label, icon }) => ({
+      id: to,
+      title: label,
+      tooltipText: label,
+      enableTooltip: true,
+      icon,
+      href: to,
+      current:
+        to === '/'
+          ? location.pathname === '/'
+          : location.pathname.startsWith(to) ||
+            (to === '/projects' && location.pathname.startsWith('/applications/')) ||
+            (access &&
+              to === access[0] &&
+              ['/users', '/invitations', '/roles', '/memberships', '/oidc-clients'].some((path) =>
+                location.pathname.startsWith(path),
+              )),
+      onItemClick: (_, __, event) => {
+        if (!event.metaKey && !event.ctrlKey) {
+          event.preventDefault()
+          navigate(to)
+        }
+      },
+    }))
   const profile = (small: boolean) => (
     <Link
       to="/profile"
@@ -154,20 +192,25 @@ export function Shell() {
               </Link>
             ))}
           </nav>
-          {profile(false)}
-          <Button
-            view="flat-secondary"
-            loading={pending}
-            onClick={() => {
-              setError(undefined)
-              void logoutFx().catch(setError)
-            }}
-          >
-            <Icon data={ArrowRightFromSquare} />
-            Выйти
+          <Button view="flat-secondary" onClick={openSettings}>
+            <Icon data={Gear} />
+            Настроить меню
           </Button>
+          {profile(false)}
         </Dialog.Body>
       </Dialog>
+      <MenuSettings
+        open={settingsOpen}
+        entries={draftEntries}
+        draft={draft}
+        onChange={setDraft}
+        onClose={() => setSettingsOpen(false)}
+        onSave={() => {
+          menuSaved({ user: userKey, preference: draft })
+          setSettingsOpen(false)
+        }}
+      />
+      {notificationCenter}
       <AsideHeader
         className="orange-shell"
         compact={compact}
@@ -184,7 +227,7 @@ export function Shell() {
             </span>
           ),
           href: '/',
-          icon: compact ? Layers : undefined,
+          icon: PlatformMark,
           iconSize: 24,
           onClick: (event) => {
             event.preventDefault()
@@ -193,44 +236,44 @@ export function Shell() {
         }}
         menuItems={items}
         aboveMenuContent={
-          !compact ? <div className="orange-nav-caption">РАБОЧЕЕ ПРОСТРАНСТВО</div> : undefined
+          <div className={'orange-nav-heading' + (compact ? ' is-compact' : '')}>
+            {!compact && <span className="orange-nav-caption">РАБОЧЕЕ ПРОСТРАНСТВО</span>}
+            <Button
+              view="flat-secondary"
+              size="s"
+              aria-label="Настроить меню"
+              title="Настроить меню"
+              onClick={openSettings}
+            >
+              <Icon data={Gear} size={14} />
+            </Button>
+          </div>
         }
         renderFooter={() => (
-          <div className="orange-footer">
+          <div className={'orange-footer' + (compact ? ' is-compact' : '')}>
             {mock && !compact && (
               <div className="orange-mock">
                 <Label size="xs">Mock API</Label>
               </div>
             )}
-            {profile(compact)}
-            <Button
-              view="flat-secondary"
-              width="max"
-              loading={pending}
-              aria-label="Выйти"
-              onClick={() => {
-                setError(undefined)
-                void logoutFx().catch(setError)
-              }}
-            >
-              <Icon data={ArrowRightFromSquare} />
-              {!compact && 'Выйти'}
-            </Button>
-            <Button
-              view="flat-secondary"
-              width="max"
-              aria-label={compact ? 'Развернуть меню' : 'Свернуть меню'}
-              onClick={() => setCompact(!compact)}
-            >
-              <Icon data={compact ? ChevronRight : ChevronLeft} size={16} />
-              {!compact && 'Свернуть меню'}
-            </Button>
+            <div className="orange-account-row">
+              {profile(compact)}
+              <Button
+                className="orange-collapse"
+                view="flat-secondary"
+                aria-label={compact ? 'Развернуть меню' : 'Свернуть меню'}
+                title={compact ? 'Развернуть меню' : 'Свернуть меню'}
+                aria-expanded={!compact}
+                onClick={() => setCompact(!compact)}
+              >
+                <Icon data={compact ? ChevronRight : ChevronLeft} size={14} />
+              </Button>
+            </div>
           </div>
         )}
         renderContent={() => (
           <div className="orange-main">
             <main id="main" className="orange-content">
-              <ErrorNotice error={error} />
               <Outlet />
             </main>
           </div>

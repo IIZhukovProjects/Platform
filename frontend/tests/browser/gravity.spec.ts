@@ -150,7 +150,9 @@ test('all supported routes render in Gravity shell without a header on desktop a
   for (const route of routes) {
     await page.goto(route)
     await expect(page).not.toHaveURL(/\/login/)
-    await expect(page.locator('main h1').first(), route).toBeVisible()
+    if (/^\/projects\/[^/]+\/deployments\/[^/]+\/[^/]+$/.test(route))
+      await expect(page.getByRole('navigation', { name: 'Разделы окружения' })).toBeVisible()
+    else await expect(page.locator('main h1').first(), route).toBeVisible()
     await expect(
       page.getByText('Не удалось отобразить страницу', { exact: true }),
       route,
@@ -171,10 +173,11 @@ test('all supported routes render in Gravity shell without a header on desktop a
         message: route + ' mobile content',
       })
       .toBeGreaterThan(340)
-    expect(
-      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
-      route + ' mobile overflow',
-    ).toBeTruthy()
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), {
+        message: route + ' mobile overflow',
+      })
+      .toBeTruthy()
     if (top.has(route))
       await page.screenshot({
         path: testInfo.outputPath((route.slice(1) || 'overview') + '-mobile.png'),
@@ -341,7 +344,7 @@ test('data viewers retain row dialogs, KV form values and direct links; secrets 
   expect(kv).toBeTruthy()
   await page.goto(`/data/${pg.clusterId}/resources/${pg.id}`)
   await page.locator('.postgres-table-list a').first().click()
-  await page.getByRole('button', { name: 'Открыть запись 1', exact: true }).click()
+  await page.locator('.postgres-grid tbody tr').first().click()
   const record = page.getByRole('dialog', { name: 'Запись 1', exact: true })
   await expect(record).toBeVisible()
   await page.screenshot({

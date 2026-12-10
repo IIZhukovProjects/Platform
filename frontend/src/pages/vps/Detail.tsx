@@ -1,9 +1,16 @@
-import { ControlButton, ControlInput, ControlTextarea } from '../../shared/ui/controls'
+import { Tooltip } from '@gravity-ui/uikit'
+import { VpsMetadata } from './Settings'
+import { VpsStatus } from './status'
+import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
+import { ControlButton, ButtonLink } from '../../shared/ui/controls'
 import { lazy, Suspense } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import {
   Activity,
-  ChevronRight,
+  Cpu,
+  Unplug,
+  Settings,
+  RotateCw,
   Database,
   ListChecks,
   Settings2,
@@ -22,16 +29,11 @@ import {
   Busy,
   Status,
   Panel,
-  KV,
-  Field,
-  Submit,
   useCommand,
   CommandFeedback,
-  validateJson,
-  formData,
+  date,
   bytes,
   percent,
-  date,
 } from '../../shared/ui'
 import { OperationReceipt } from '../../entities/operation/ui'
 import {
@@ -91,21 +93,14 @@ export function VpsDetailPage() {
   ].includes(tab ?? '')
   return (
     <div className="vps-detail">
-      <nav className="vps-crumbs" aria-label="Путь к серверу">
-        <Link to="/vps">Серверы</Link>
-        {tab && host && (
-          <>
-            <ChevronRight aria-hidden="true" size={13} />
-            <Link to={root}>{host.name}</Link>
-          </>
-        )}
-        {underSettings && (
-          <>
-            <ChevronRight aria-hidden="true" size={13} />
-            <Link to={root + '/settings'}>Настройки сервера</Link>
-          </>
-        )}
-      </nav>
+      <PageBreadcrumb
+        items={[
+          { label: 'Серверы', to: '/vps' },
+          ...(host ? [{ label: host.name, to: root }] : []),
+          ...(underSettings ? [{ label: 'Настройки сервера', to: root + '/settings' }] : []),
+          ...(tab ? [{ label: sectionName ?? 'Раздел сервера', to: root + '/' + tab }] : []),
+        ]}
+      />
       <Heading
         title={tab ? (sectionName ?? 'Раздел сервера') : (host?.name ?? 'Сервер')}
         subtitle={
@@ -116,9 +111,22 @@ export function VpsDetailPage() {
         actions={
           !tab &&
           host && (
-            <Status
-              value={host.preparationState === 'ready' ? host.availability : host.preparationState}
-            />
+            <div className="row-actions">
+              <VpsStatus host={host} />
+              {settings && (
+                <Tooltip content="Настройки" openDelay={150}>
+                  <span className="project-action-anchor">
+                    <ButtonLink
+                      className="btn"
+                      aria-label="Настройки сервера"
+                      to={root + '/settings'}
+                    >
+                      <Settings size={16} />
+                    </ButtonLink>
+                  </span>
+                </Tooltip>
+              )}
+            </div>
           )
         }
       />
@@ -129,7 +137,7 @@ export function VpsDetailPage() {
             <>
               <Overview host={host} />
               <nav className="vps-links" aria-label="Разделы сервера">
-                <SectionLink to={root + '/agent'} icon={Activity}>
+                <SectionLink to={root + '/agent'} icon={Cpu}>
                   Агент
                 </SectionLink>
                 {metrics && (
@@ -152,13 +160,9 @@ export function VpsDetailPage() {
                     Терминал
                   </SectionLink>
                 )}
-                {settings && (
-                  <SectionLink to={root + '/settings'} icon={Settings2} desktop>
-                    Настройки сервера
-                  </SectionLink>
-                )}
               </nav>
               <HostReleaseReplicas hostId={host.id} />
+              {databases && <HostDatabases hostId={host.id} compact />}
               {operations && <HostComposeProjects host={host} root={root} />}
               <HostConnection host={host} root={root} />
             </>
@@ -183,7 +187,7 @@ export function VpsDetailPage() {
           ) : tab === 'databases' && databases ? (
             <HostDatabases hostId={host.id} />
           ) : tab === 'settings' && settings ? (
-            <ServerSettings host={host} root={root} />
+            <ServerSettings host={host} root={root} reload={() => void query.reload()} />
           ) : tab === 'terminal' && terminal ? (
             <Suspense fallback={<Busy />}>
               <TerminalPanel host={host} />
@@ -212,11 +216,13 @@ function SectionLink({
   desktop?: boolean
 }) {
   return (
-    <Link className={'vps-section-link' + (desktop ? ' desktop-control' : '')} to={to}>
-      <Icon size={16} aria-hidden="true" />
-      <strong>{children}</strong>
-      <ChevronRight size={14} aria-hidden="true" />
-    </Link>
+    <Tooltip content={children} openDelay={150}>
+      <span className={'ui-action-anchor' + (desktop ? ' desktop-control' : '')}>
+        <ButtonLink className="btn vps-toolbar-link" aria-label={children} to={to}>
+          <Icon size={16} aria-hidden="true" />
+        </ButtonLink>
+      </span>
+    </Tooltip>
   )
 }
 
@@ -257,11 +263,19 @@ function Overview({ host }: { host: Vps }) {
         {[
           [
             'CPU',
-            percent(latest.get('cpu_usage_ratio')),
-            host.capacity ? `${host.capacity.cpuCores} vCPU` : '',
+            percent(latest.get('cpu_usage_ratio') ?? host.usage?.cpuRatio),
+            host.capacity ? `${host.capacity.cpuCores} vCPU` : '—',
           ],
-          ['RAM', bytes(latest.get('memory_used_bytes')), bytes(host.capacity?.memoryBytes)],
-          ['Диск', bytes(latest.get('disk_used_bytes')), bytes(host.capacity?.diskBytes)],
+          [
+            'RAM',
+            bytes(latest.get('memory_used_bytes') ?? host.usage?.memoryUsedBytes),
+            bytes(host.capacity?.memoryBytes),
+          ],
+          [
+            'Диск',
+            bytes(latest.get('disk_used_bytes') ?? host.usage?.diskUsedBytes),
+            bytes(host.capacity?.diskBytes),
+          ],
           ['Запущенные контейнеры', host.runningInstanceCount ?? '—', 'Docker'],
         ].map(([label, value, sub]) => (
           <div className="stat" key={label}>
@@ -285,24 +299,35 @@ function HostConnection({ host, root }: { host: Vps; root: string }) {
         </Link>
       }
     >
-      <div className="vps-connection">
-        <KV label="Публичный IP">{host.addresses.publicIpv4 ?? host.addresses.publicIpv6}</KV>
-        <KV label="Приватный IP">{host.addresses.privateIpv4}</KV>
-        <KV label="SSH">
-          {host.ssh.username}@{host.ssh.host}:{host.ssh.port}
-        </KV>
-        <KV label="Docker / Compose">
-          {host.runtime
-            ? `${host.runtime.dockerVersion ?? '—'} / ${host.runtime.composeVersion ?? '—'}`
-            : '—'}
-        </KV>
-      </div>
+      <dl className="vps-connection">
+        <div>
+          <dt>Публичный IP</dt>
+          <dd>{host.addresses.publicIpv4 ?? host.addresses.publicIpv6 ?? '—'}</dd>
+        </div>
+        <div>
+          <dt>Приватный IP</dt>
+          <dd>{host.addresses.privateIpv4 ?? '—'}</dd>
+        </div>
+        <div>
+          <dt>SSH</dt>
+          <dd>
+            {host.ssh.username}@{host.ssh.host}:{host.ssh.port}
+          </dd>
+        </div>
+        <div>
+          <dt>Docker / Compose</dt>
+          <dd>
+            {host.runtime
+              ? `${host.runtime.dockerVersion ?? '—'} / ${host.runtime.composeVersion ?? '—'}`
+              : '—'}
+          </dd>
+        </div>
+      </dl>
     </Panel>
   )
 }
 
-function ServerSettings({ host, root }: { host: Vps; root: string }) {
-  const metadata = useCommand()
+function ServerSettings({ host, root, reload }: { host: Vps; root: string; reload: () => void }) {
   const cmd = useCommand()
   const session = useUnit($session)
   return (
@@ -314,7 +339,7 @@ function ServerSettings({ host, root }: { host: Vps; root: string }) {
           </SectionLink>
         )}
         {allows(session, 'vps.read') && (
-          <SectionLink to={root + '/agent'} icon={Activity}>
+          <SectionLink to={root + '/agent'} icon={Cpu}>
             Агент
           </SectionLink>
         )}
@@ -326,89 +351,28 @@ function ServerSettings({ host, root }: { host: Vps; root: string }) {
           </>
         )}
         {allows(session, 'vps.detach', []) && (
-          <SectionLink to={root + '/detach'} icon={Settings2}>
+          <SectionLink to={root + '/detach'} icon={Unplug}>
             Отсоединение
           </SectionLink>
         )}
-      </nav>
-      <div className="desktop-control row-actions">
+
         {host.allowedActions.includes('vps.prepare') && (
           <ControlButton
+            iconOnly
             className="btn"
             disabled={cmd.busy}
             onClick={() =>
               void cmd.run('/vps/' + host.id + '/prepare', { method: 'POST', body: {} }, true)
             }
           >
+            <RotateCw />
             Подготовить заново
           </ControlButton>
         )}
-      </div>
+      </nav>
       <CommandFeedback command={cmd} />
       <OperationReceipt response={cmd.result} />
-      {host.allowedActions.includes('vps.update') && (
-        <div className="desktop-control">
-          <Panel title="Параметры сервера">
-            <form
-              key={host.revision}
-              className="form"
-              onSubmit={async (e) => {
-                const d = formData(e)
-                await metadata.run('/vps/' + host.id, {
-                  method: 'PATCH',
-                  revision: host.revision,
-                  body: {
-                    name: d.name,
-                    labels: JSON.parse(d.labels),
-                    maintenance: d.maintenance === 'on',
-                    schedulingEnabled: d.schedulingEnabled === 'on',
-                  },
-                })
-              }}
-            >
-              <Field label="Название">
-                <ControlInput
-                  name="name"
-                  defaultValue={host.name}
-                  pattern="[a-z][a-z0-9\-]{0,48}"
-                  required
-                />
-              </Field>
-              <Field label="Метки (JSON)">
-                <ControlTextarea
-                  name="labels"
-                  onInput={validateJson}
-                  defaultValue={JSON.stringify(host.labels, null, 2)}
-                  required
-                />
-              </Field>
-              <ControlInput
-                type="checkbox"
-                name="maintenance"
-                defaultChecked={host.maintenance}
-                className="check-field"
-              >
-                Обслуживание
-              </ControlInput>
-              <ControlInput
-                type="checkbox"
-                name="schedulingEnabled"
-                defaultChecked={host.schedulingEnabled}
-                className="check-field"
-              >
-                Разрешить размещение
-              </ControlInput>
-              <CommandFeedback command={metadata} />
-              {metadata.result && (
-                <p className="success-text" role="status">
-                  Параметры сохранены
-                </p>
-              )}
-              <Submit busy={metadata.busy} />
-            </form>
-          </Panel>
-        </div>
-      )}
+      <VpsMetadata host={host} onSaved={reload} />
     </>
   )
 }

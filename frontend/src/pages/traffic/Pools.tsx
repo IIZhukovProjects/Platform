@@ -34,6 +34,7 @@ import './traffic.css'
 const poolUrl = (id: string) => '/traffic/' + encodeURIComponent(id)
 
 export function ProxyPoolsPage() {
+  const [expandedPools, setExpandedPools] = useState<string[]>([])
   const session = useUnit($session)
   const canRead = allows(session, 'traffic.read', [])
   const canManage = allows(session, 'traffic.manage', [])
@@ -45,7 +46,7 @@ export function ProxyPoolsPage() {
       <div className="proxy-page-header">
         <h1>Публичный прокси</h1>
         {canRead && canManage && (
-          <ControlButton className="btn primary" onClick={() => setCreating(true)}>
+          <ControlButton iconOnly className="btn primary" onClick={() => setCreating(true)}>
             <Plus size={16} /> Создать пул
           </ControlButton>
         )}
@@ -92,8 +93,32 @@ export function ProxyPoolsPage() {
                       </div>
                       {domains.length > 0 && (
                         <p>
-                          {domains.slice(0, 2).join(', ')}
-                          {domains.length > 2 && ' и ещё ' + (domains.length - 2)}
+                          {domains
+                            .slice(0, expandedPools.includes(pool.id) ? undefined : 2)
+                            .map((domain) => (
+                              <span className="proxy-domain" key={domain}>
+                                {domain}
+                              </span>
+                            ))}
+                          {domains.length > 2 && (
+                            <button
+                              type="button"
+                              className="text-link proxy-more"
+                              onClick={(event) => {
+                                event.preventDefault()
+                                event.stopPropagation()
+                                setExpandedPools((ids) =>
+                                  ids.includes(pool.id)
+                                    ? ids.filter((id) => id !== pool.id)
+                                    : [...ids, pool.id],
+                                )
+                              }}
+                            >
+                              {expandedPools.includes(pool.id)
+                                ? 'Свернуть'
+                                : 'Ещё ' + (domains.length - 2)}
+                            </button>
+                          )}
                         </p>
                       )}
                     </Link>
@@ -211,7 +236,7 @@ function ProxyPoolDetail({ poolId, section }: { poolId: string; section?: string
         {!section && (
           <div className="row-actions">
             {canManage && !deleting && (
-              <ButtonLink className="btn primary" to={root + '/edit'}>
+              <ButtonLink iconOnly className="btn primary" to={root + '/edit'}>
                 <Pencil size={15} /> Редактировать
               </ButtonLink>
             )}

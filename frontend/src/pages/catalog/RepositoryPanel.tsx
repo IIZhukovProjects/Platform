@@ -1,8 +1,15 @@
-import { Label } from '@gravity-ui/uikit'
-import { ControlButton, ControlInput } from '../../shared/ui/controls'
+import { Button, Checkbox, Icon, Tooltip } from '@gravity-ui/uikit'
+import {
+  ArrowsRotateRight,
+  Pencil,
+  Check,
+  Xmark,
+  ArrowUpRightFromSquare,
+  ChevronDown,
+} from '@gravity-ui/icons'
+import { ControlInput } from '../../shared/ui/controls'
 import { useState } from 'react'
 import { useUnit } from 'effector-react'
-import { RefreshCw, GitBranch } from 'lucide-react'
 import { $session, allows } from '../../entities/session/model'
 import type { Application, Repository, SyncJob } from '../../entities/catalog/types'
 import { catalogPath } from '../../entities/catalog/types'
@@ -13,20 +20,31 @@ import {
   syncActive,
 } from '../../features/repository-sync/model'
 import { useResource } from '../../shared/api/model'
-import {
-  Panel,
-  KV,
-  Status,
-  ErrorNotice,
-  Busy,
-  Table,
-  date,
-  Field,
-  Submit,
-  formData,
-  useCommand,
-} from '../../shared/ui'
+import { ErrorNotice, Busy, Empty, date, useCommand } from '../../shared/ui'
+import { RepositoryStatus, githubCommitLink } from './RepositoryStatus'
 
+function Commit({ repository, commit }: { repository: Repository; commit?: string | null }) {
+  const href = githubCommitLink(repository.url, commit)
+  return href ? (
+    <a href={href} target="_blank" rel="noopener noreferrer" className="text-link mono">
+      {commit?.slice(0, 10)} <Icon data={ArrowUpRightFromSquare} size={12} />
+    </a>
+  ) : (
+    <span className="mono">{commit?.slice(0, 10) ?? '—'}</span>
+  )
+}
+function duration(job: SyncJob) {
+  if (!job.finishedAt) return null
+  const seconds = Math.max(
+    0,
+    Math.round((Date.parse(job.finishedAt) - Date.parse(job.requestedAt)) / 1000),
+  )
+  return Number.isFinite(seconds)
+    ? seconds < 60
+      ? `${seconds} с`
+      : `${Math.floor(seconds / 60)} мин ${seconds % 60} с`
+    : null
+}
 export function RepositoryPanel({ application }: { application: Application }) {
   const root = catalogPath('repositories', application.repositoryId),
     session = useUnit($session)
@@ -35,131 +53,148 @@ export function RepositoryPanel({ application }: { application: Application }) {
     cmd = useCommand(),
     update = useCommand()
   const [force, setForce] = useState(false),
-    [editing, setEditing] = useState<Repository | null>(null)
-  const accepted = cmd.result as SyncJob | undefined,
-    seed = latestSync(history.data ?? [], accepted),
+    [editing, setEditing] = useState<Repository | null>(null),
+    [ref, setRef] = useState('')
+  const seed = latestSync(history.data ?? [], cmd.result as SyncJob | undefined),
     tracked = useSyncJob(seed),
     job = tracked.job
   const canSync = allows(session, 'project.sync', [application.projectId]),
     canUpdate = allows(session, 'project.update', [application.projectId])
-  const jobs = (history.data ?? []).map((j) => (j.id === job?.id ? job : j))
-  if (job && !jobs.some((j) => j.id === job.id)) jobs.unshift(job)
+  const jobs = (history.data ?? []).map((item) => (item.id === job?.id ? job : item))
+  if (job && !jobs.some((item) => item.id === job.id)) jobs.unshift(job)
+  jobs.sort((a, b) => Date.parse(b.requestedAt) - Date.parse(a.requestedAt))
+  const repo = repository.data
   return (
-    <>
-      <ErrorNotice error={repository.error} retry={repository.reload} />
-      {repository.loading && !repository.data ? (
-        <Busy />
+    <div className="repository-page">
+      <ErrorNotice error={repository.error} retry={repository.reload} stale={!!repo} />
+      {!repo ? (
+        repository.loading ? (
+          <Busy />
+        ) : null
       ) : (
-        repository.data && (
-          <Panel title="Репозиторий" action={<Status value={repository.data.syncStatus} />}>
-            <KV label="GitHub">
+        <>
+          <section className="repository-summary" aria-label="Параметры репозитория">
+            <div className="repository-topline">
               <a
-                className="text-link catalog-repository"
-                href={repository.data.url}
+                className="repository-url"
+                href={repo.url}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
               >
-                {repository.data.url.replace('https://github.com/', '')} ↗
+                {repo.url.replace('https://github.com/', '')}
+                <Icon data={ArrowUpRightFromSquare} size={16} />
               </a>
-            </KV>
-            <KV label="Ref">
-              <span className="mono">{repository.data.ref ?? 'Default branch'}</span>
-            </KV>
-            <KV label="Последний успешный commit">
-              <code className="mono commit" title={repository.data.lastCommit ?? undefined}>
-                {repository.data.lastCommit ?? 'Ещё нет'}
-              </code>
-            </KV>
-            <KV label="Последняя синхронизация">{date(repository.data.lastSyncedAt)}</KV>
-            <KV label="Последняя проверка">{date(repository.data.lastCheckedAt)}</KV>
-            {repository.data.syncError && (
-              <ErrorNotice error={new Error(repository.data.syncError)} />
-            )}{' '}
-            {repository.data.warnings.map((warning, i) => (
-              <div key={i} className="notice">
-                {warning}
+              <div className="repository-actions">
+                <RepositoryStatus
+                  status={repo.syncStatus}
+                  detail={repo.syncError}
+                  active={cmd.busy || (!!job && syncActive(job))}
+                />
+                {canSync && (
+                  <Tooltip content="Обновить репозиторий" openDelay={150}>
+                    <Button
+                      className="desktop-control"
+                      view="action"
+                      aria-label="Обновить репозиторий"
+                      loading={cmd.busy || (!!job && syncActive(job))}
+                      onClick={() =>
+                        void cmd.run(root + '/sync', { method: 'POST', body: { force } })
+                      }
+                    >
+                      <Icon data={ArrowsRotateRight} size={16} />
+                    </Button>
+                  </Tooltip>
+                )}
               </div>
-            ))}
-            <div className="catalog-repo-controls desktop-control">
-              {canSync && (
-                <form
-                  className="row-actions"
-                  onSubmit={async (e) => {
-                    e.preventDefault()
-                    await cmd.run(root + '/sync', {
-                      method: 'POST',
-                      body: { force },
-                    })
-                  }}
-                >
-                  <ControlButton
-                    type="submit"
-                    className="btn primary"
-                    disabled={cmd.busy || (!!job && syncActive(job))}
-                  >
-                    <RefreshCw className={cmd.busy ? 'spin' : ''} />
-                    Обновить репозиторий
-                  </ControlButton>
-                  <ControlInput
-                    type="checkbox"
-                    checked={force}
-                    onChange={(e) => setForce(e.target.checked)}
-                    className="check-field"
-                  >
-                    Force · без SHA-кеша
-                  </ControlInput>
-                </form>
-              )}
-              {canUpdate && (
-                <ControlButton
-                  type="button"
-                  className="btn"
-                  onClick={() => {
-                    update.reset()
-                    setEditing(repository.data!)
-                  }}
-                >
-                  <GitBranch />
-                  Изменить ref
-                </ControlButton>
-              )}
-              <ErrorNotice error={cmd.error} retry={repository.reload} widget={false} />
             </div>
-            <p className="catalog-note">
-              Автопроверка — каждые 10 минут по умолчанию. При неизменном SHA используется кеш;
-              Force запускает повторное сканирование.
-            </p>
-          </Panel>
-        )
-      )}
-      {editing && canUpdate && (
-        <Panel
-          title="Изменить ref"
-          className="desktop-control"
-          action={
-            <ControlButton className="btn" onClick={() => setEditing(null)}>
-              Закрыть
-            </ControlButton>
-          }
-        >
-          <form
-            className="form"
-            onSubmit={async (e) => {
-              const d = formData(e)
-              const result = await update.run(root, {
-                method: 'PATCH',
-                revision: editing.revision,
-                body: { ref: d.ref.trim() || null },
-              })
-              if (result) setEditing(null)
-            }}
-          >
-            <Field
-              label="Ref"
-              hint="Ветка, тег или commit. Пустое поле — default branch. Сохранение запускает синхронизацию."
-            >
-              <ControlInput autoFocus name="ref" defaultValue={editing.ref ?? ''} maxLength={256} />
-            </Field>
+            <dl className="repository-facts">
+              <div className="repository-ref">
+                <dt>Git ref</dt>
+                <dd>
+                  {editing ? (
+                    <form
+                      className="repository-ref-form"
+                      onSubmit={async (event) => {
+                        event.preventDefault()
+                        const result = await update.run(root, {
+                          method: 'PATCH',
+                          revision: editing.revision,
+                          body: { ref: ref.trim() || null },
+                        })
+                        if (result) {
+                          setEditing(null)
+                          void repository.reload()
+                          void history.reload()
+                        }
+                      }}
+                    >
+                      <ControlInput
+                        name="ref"
+                        aria-label="Git ref"
+                        autoFocus
+                        value={ref}
+                        onChange={(event) => setRef(event.target.value)}
+                        maxLength={256}
+                        placeholder="Default branch"
+                        disabled={update.busy}
+                      />
+                      <Button
+                        view="flat-secondary"
+                        type="button"
+                        aria-label="Отменить изменение ref"
+                        disabled={update.busy}
+                        onClick={() => setEditing(null)}
+                      >
+                        <Icon data={Xmark} size={16} />
+                      </Button>
+                      <Button
+                        view="action"
+                        type="submit"
+                        aria-label="Сохранить ref"
+                        loading={update.busy}
+                      >
+                        <Icon data={Check} size={16} />
+                      </Button>
+                    </form>
+                  ) : (
+                    <>
+                      <span className="mono">{repo.ref ?? 'Default branch'}</span>
+                      {canUpdate && (
+                        <Tooltip content="Изменить ref">
+                          <Button
+                            className="desktop-control"
+                            view="flat-secondary"
+                            aria-label="Изменить ref"
+                            onClick={() => {
+                              update.reset()
+                              setEditing(repo)
+                              setRef(repo.ref ?? '')
+                            }}
+                          >
+                            <Icon data={Pencil} size={14} />
+                          </Button>
+                        </Tooltip>
+                      )}
+                    </>
+                  )}
+                </dd>
+              </div>
+              <div>
+                <dt>Проверено</dt>
+                <dd>{date(repo.lastCheckedAt)}</dd>
+              </div>
+              <div>
+                <dt>Каталог синхронизирован</dt>
+                <dd>{date(repo.lastSyncedAt)}</dd>
+              </div>
+              <div>
+                <dt>Последний успешный commit</dt>
+                <dd>
+                  <Commit repository={repo} commit={repo.lastCommit} />
+                </dd>
+              </div>
+            </dl>
+            <ErrorNotice error={cmd.error} retry={repository.reload} widget={false} />
             <ErrorNotice
               error={update.error}
               retry={() => {
@@ -167,67 +202,88 @@ export function RepositoryPanel({ application }: { application: Application }) {
                 setEditing(null)
               }}
             />
-            <Submit busy={update.busy} />
-          </form>
-        </Panel>
-      )}
-      {job && (
-        <Panel title="Последняя задача" action={<Status value={job.status} />}>
-          <ErrorNotice error={tracked.error} retry={tracked.reload} />
-          <KV label="Результат">{syncOutcome(job)}</KV>
-          <KV label="Commit задачи">
-            <code className="mono commit">{job.commit ?? '—'}</code>
-          </KV>
-          <KV label="Запрошена">{date(job.requestedAt)}</KV>
-          <KV label="Завершена">{date(job.finishedAt)}</KV>
-          {job.error && <ErrorNotice error={new Error(job.error)} />}{' '}
-          {job.warnings.map((w, i) => (
-            <div className="notice" key={i}>
-              {w}
+            {repo.syncError && <ErrorNotice error={new Error(repo.syncError)} />}
+            {repo.warnings.map((warning, index) => (
+              <div className="notice" key={index}>
+                {warning}
+              </div>
+            ))}
+            <div className="repository-policy">
+              <span>Автопроверка каждые 10 минут · неизменившийся SHA берётся из кеша</span>
+              {canSync && (
+                <Checkbox className="desktop-control" checked={force} onUpdate={setForce}>
+                  Повторное сканирование без кеша
+                </Checkbox>
+              )}
             </div>
-          ))}
-        </Panel>
-      )}
-      <Panel
-        title="История синхронизации"
-        action={
-          <Label size="xs" theme="normal">
-            Последние 50
-          </Label>
-        }
-      >
-        <ErrorNotice error={history.error} retry={history.reload} />
-        {history.loading && !history.data ? (
-          <Busy />
-        ) : (
-          <Table
-            heads={['Запрошена', 'Режим', 'Статус', 'Результат', 'Commit']}
-            rows={jobs.map((j) => [
-              <span>
-                {date(j.requestedAt)}
-                <span className="secondary mono">{j.id}</span>
-              </span>,
-              j.force ? 'Force' : 'SHA-кеш',
-              <Status value={j.status} />,
-              <span className="catalog-description">
-                {syncOutcome(j)}
-                {j.error && <span className="secondary text-red">{j.error}</span>}
-                {j.warnings.length > 0 && (
-                  <details>
-                    <summary>Предупреждения ({j.warnings.length})</summary>
-                    {j.warnings.map((w, i) => (
-                      <p key={i}>{w}</p>
-                    ))}
+            {editing && (
+              <p className="repository-edit-hint">
+                Ветка, тег или SHA. Пустое поле — default branch. Сохранение запускает
+                синхронизацию.
+              </p>
+            )}
+          </section>
+          <section className="repository-history" aria-labelledby="repository-history-title">
+            <div className="repository-history-heading">
+              <h2 id="repository-history-title">Синхронизации</h2>
+              <span className="secondary">Последние 50</span>
+            </div>
+            <ErrorNotice error={tracked.error} retry={tracked.reload} />
+            <ErrorNotice error={history.error} retry={history.reload} stale={!!history.data} />
+            {history.loading && !history.data ? (
+              <Busy />
+            ) : jobs.length ? (
+              <div>
+                {jobs.map((item) => (
+                  <details className="repository-history-item" key={item.id}>
+                    <summary>
+                      <RepositoryStatus status={item.status} detail={item.error} />
+                      <div className="repository-job-outcome">
+                        <span>{syncOutcome(item)}</span>
+                        <time dateTime={item.requestedAt}>{date(item.requestedAt)}</time>
+                      </div>
+                      <span className="repository-job-duration">{duration(item)}</span>
+                      <Icon data={ChevronDown} size={14} />
+                    </summary>
+                    <div className="repository-job-detail">
+                      <dl>
+                        <div>
+                          <dt>Задача</dt>
+                          <dd className="mono">{item.id}</dd>
+                        </div>
+                        <div>
+                          <dt>Режим</dt>
+                          <dd>
+                            {item.force ? 'Повторное сканирование без кеша' : 'Проверка SHA и кеша'}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>Commit</dt>
+                          <dd>
+                            <Commit repository={repo} commit={item.commit} />
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>Завершена</dt>
+                          <dd>{item.finishedAt ? date(item.finishedAt) : 'Ещё выполняется'}</dd>
+                        </div>
+                      </dl>
+                      {item.error && <ErrorNotice error={new Error(item.error)} />}
+                      {item.warnings.map((warning, index) => (
+                        <p className="notice" key={index}>
+                          {warning}
+                        </p>
+                      ))}
+                    </div>
                   </details>
-                )}
-              </span>,
-              <code className="mono" title={j.commit ?? undefined}>
-                {j.commit?.slice(0, 10) ?? '—'}
-              </code>,
-            ])}
-          />
-        )}
-      </Panel>
-    </>
+                ))}
+              </div>
+            ) : (
+              !history.error && <Empty>Синхронизаций пока нет.</Empty>
+            )}
+          </section>
+        </>
+      )}
+    </div>
   )
 }

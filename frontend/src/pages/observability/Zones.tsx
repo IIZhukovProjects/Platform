@@ -1,9 +1,11 @@
+import { EditorDialog } from '../../shared/ui/EditorDialog'
+import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
 import { ButtonLink, ControlButton, ControlInput, ControlSelect } from '../../shared/ui/controls'
 import { $session, allows } from '../../entities/session/model'
 import { useUnit } from 'effector-react'
 import { useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { Archive, ChevronRight, Radio } from 'lucide-react'
+import { Archive, Plus, ChevronRight, Radio } from 'lucide-react'
 import type {
   Zone,
   Placement,
@@ -54,6 +56,12 @@ export function ZonesPage() {
     )
   return (
     <>
+      <PageBreadcrumb
+        items={[
+          { label: 'Наблюдаемость', to: '/observability' },
+          { label: 'Зоны', to: '/observability/zones' },
+        ]}
+      />
       <Heading
         title="Зоны наблюдаемости"
         actions={
@@ -65,7 +73,9 @@ export function ZonesPage() {
               <ControlButton
                 className="btn primary desktop-control"
                 onClick={() => setCreating(true)}
+                iconOnly
               >
+                <Plus />
                 Создать зону
               </ControlButton>
             )}
@@ -113,15 +123,7 @@ function CreateZone({ onClose, onSaved }: { onClose: () => void; onSaved: (z: Zo
     hasRecovery &&
     (primary.vpsId === recovery.vpsId || primary.failureDomain === recovery.failureDomain)
   return (
-    <Panel
-      title="Новая зона"
-      className="catalog-editor desktop-control"
-      action={
-        <ControlButton className="btn" onClick={onClose}>
-          Закрыть
-        </ControlButton>
-      }
-    >
+    <EditorDialog title="Новая зона" close={onClose} busy={cmd.busy}>
       <form
         className="form"
         onSubmit={async (e) => {
@@ -168,7 +170,7 @@ function CreateZone({ onClose, onSaved }: { onClose: () => void; onSaved: (z: Zo
           Создать и установить
         </ControlButton>
       </form>
-    </Panel>
+    </EditorDialog>
   )
 }
 export function ZonePage() {
@@ -204,17 +206,14 @@ function ZoneCard({ id, tab }: { id: string; tab: string }) {
   const root = '/observability/' + encodeURIComponent(id)
   return (
     <div className="obs-zone">
-      <nav className="obs-monitor-crumbs" aria-label="Путь к зоне">
-        <Link to="/observability">Наблюдаемость</Link>
-        <ChevronRight size={13} aria-hidden="true" />
-        <Link to="/observability/zones">Зоны</Link>
-        {tab && (
-          <>
-            <ChevronRight size={13} aria-hidden="true" />
-            <Link to={root}>{zone.name}</Link>
-          </>
-        )}
-      </nav>
+      <PageBreadcrumb
+        items={[
+          { label: 'Наблюдаемость', to: '/observability' },
+          { label: 'Зоны', to: '/observability/zones' },
+          { label: zone.name, to: root },
+          ...(tab ? [{ label: zoneSections[tab] ?? 'Раздел', to: root + '/' + tab }] : []),
+        ]}
+      />
       <Heading
         title={tab ? (zoneSections[tab] ?? 'Раздел не найден') : zone.name}
         actions={

@@ -26,7 +26,6 @@ export function EditorDialog({
       className="ui-editor-dialog"
       aria-labelledby={id}
       maxWidth="m"
-      fullWidth
       contentOverflow="auto"
     >
       <Dialog.Header caption={title} id={id} />

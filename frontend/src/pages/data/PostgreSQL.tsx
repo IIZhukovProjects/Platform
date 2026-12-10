@@ -7,17 +7,7 @@ import {
   ControlSelect,
   ControlTextarea,
 } from '../../shared/ui/controls'
-import {
-  ArrowLeft,
-  List,
-  PanelRightOpen,
-  Plus,
-  RefreshCw,
-  Search,
-  Table2,
-  Terminal,
-  X,
-} from 'lucide-react'
+import { ArrowLeft, List, Pencil, Plus, RefreshCw, Table2, Terminal, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link, Navigate, useSearchParams } from 'react-router-dom'
 import type { DataCluster, DataResource } from '../../entities/data/types'
@@ -178,7 +168,6 @@ function TableList({
       }
     >
       <div className="postgres-search">
-        <Search size={15} aria-hidden="true" />
         <ControlInput
           type="search"
           aria-label="Поиск по таблицам"
@@ -236,7 +225,6 @@ function TableRows({
   const load = rows.run
   const [record, setRecord] = useState<{ values: unknown[]; index: number } | 'new'>()
   const [editing, setEditing] = useState(false)
-  const [operation, setOperation] = useState('update')
   const [cursors, setCursors] = useState<NonNullable<Result['nextKey']>[]>([])
   const { schema: schemaName, name: tableName } = table
   const canWrite = resource.allowedActions.includes('data.content.write')
@@ -287,10 +275,10 @@ function TableRows({
                 type="button"
                 className="btn"
                 onClick={() => {
-                  setOperation('insert')
                   setEditing(true)
                   setRecord('new')
                 }}
+                iconOnly
               >
                 <Plus size={15} /> Добавить строку
               </ControlButton>
@@ -313,21 +301,10 @@ function TableRows({
           <Grid
             data={displayed}
             compact
-            action={(values, index) => (
-              <ControlButton
-                type="button"
-                className="btn postgres-icon-button"
-                title="Открыть запись"
-                aria-label={`Открыть запись ${cursors.length * limit + index + 1}`}
-                onClick={() => {
-                  setOperation('update')
-                  setEditing(false)
-                  setRecord({ values, index })
-                }}
-              >
-                <PanelRightOpen size={15} />
-              </ControlButton>
-            )}
+            onRowClick={(values, index) => {
+              setEditing(false)
+              setRecord({ values, index })
+            }}
           />
         )}
         {displayed && (
@@ -377,116 +354,164 @@ function TableRows({
             resetMutation()
           }}
         >
-          <div className="postgres-record-header">
-            <div>
-              <h2 id="postgres-record-title">
-                {isNew ? 'Новая строка' : `Запись ${cursors.length * limit + record.index + 1}`}
-              </h2>
-              <span>
-                {schemaName}.{tableName}
-              </span>
-            </div>
+          <div className="postgres-record-tools">
+            {canEditRecord && !isNew && !editing && (
+              <ControlButton iconOnly className="btn" onClick={() => setEditing(true)}>
+                <Pencil />
+                Изменить строку
+              </ControlButton>
+            )}
             <ControlButton
-              type="button"
-              className="btn postgres-icon-button"
-              aria-label="Закрыть запись"
+              iconOnly
+              className="btn"
               disabled={mutate.busy}
               onClick={() => dialog.current?.close()}
             >
-              <X size={17} />
+              <X />
+              Закрыть запись
             </ControlButton>
           </div>
-          {values && displayed && (
-            <dl className="postgres-record-fields">
-              {displayed.columns.map(({ name }, index) => (
-                <div key={index}>
-                  <dt>{name}</dt>
-                  <dd>
-                    {values[index] == null ? (
-                      <span className="secondary">NULL</span>
-                    ) : (
-                      <pre>
-                        {typeof values[index] === 'object'
-                          ? JSON.stringify(values[index], null, 2)
-                          : render(values[index])}
-                      </pre>
-                    )}
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          )}
-          {canEditRecord &&
-            (editing ? (
-              <form
-                className="form postgres-record-form"
-                onSubmit={async (event) => {
-                  const form = event.currentTarget
-                  event.preventDefault()
-                  const meta =
-                    values && displayed
-                      ? Object.fromEntries(
-                          displayed.columns.map(({ name }, i) => [name, values[i]]),
-                        )
-                      : {}
-                  const key =
-                    values && displayed
-                      ? Object.fromEntries(displayed.primaryKey.map((name) => [name, meta[name]]))
-                      : undefined
-                  if (
-                    operation === 'delete' &&
-                    (!canDelete || !(await confirmAction('Удалить выбранную строку?')))
-                  )
+          <span id="postgres-record-title" className="sr-only">
+            {isNew ? 'Новая строка' : 'Запись ' + (record.index + 1)}
+          </span>
+          <form
+            className="form postgres-record-form"
+            onSubmit={(event) => {
+              event.preventDefault()
+              const form = event.currentTarget
+              const meta =
+                values && displayed
+                  ? Object.fromEntries(displayed.columns.map(({ name }, i) => [name, values[i]]))
+                  : {}
+              const key =
+                values && displayed
+                  ? Object.fromEntries(displayed.primaryKey.map((name) => [name, meta[name]]))
+                  : undefined
+              let changes: Record<string, unknown> = {}
+              if (isNew) {
+                const parsed = json(
+                  form.elements.namedItem('values') as HTMLTextAreaElement,
+                  'object',
+                )
+                if (parsed === undefined) return
+                changes = parsed
+              } else if (values && displayed) {
+                for (const [index, column] of displayed.columns.entries()) {
+                  const input = form.elements.namedItem('column-' + index) as HTMLInputElement
+                  const raw = input.value
+                  try {
+                    const value = typeof values[index] === 'string' ? raw : JSON.parse(raw)
+                    if (JSON.stringify(value) !== JSON.stringify(values[index]))
+                      changes[column.name] = value
+                  } catch {
+                    input.setCustomValidity('Введите значение в формате JSON для этого типа.')
+                    input.reportValidity()
                     return
-                  const changes =
-                    operation === 'delete'
-                      ? {}
-                      : json(form.elements.namedItem('values') as HTMLTextAreaElement, 'object')
-                  if (changes === undefined) return
-                  void mutate.run('row-mutations', {
-                    schema: schemaName,
-                    table: tableName,
-                    changes: [{ operation, values: changes, key, expected: meta }],
-                  })
-                }}
-              >
-                {!isNew && canDelete && (
-                  <Field label="Действие">
-                    <ControlSelect
-                      value={operation}
-                      disabled={mutate.busy}
-                      onChange={(event) => setOperation(event.target.value)}
-                    >
-                      <option value="update">Изменить строку</option>
-                      <option value="delete">Удалить строку</option>
-                    </ControlSelect>
-                  </Field>
-                )}
-                {operation !== 'delete' && (
-                  <Field
-                    label="Значения (JSON)"
-                    hint={isNew ? undefined : 'Укажите изменяемые столбцы.'}
-                  >
-                    <ControlTextarea
-                      name="values"
-                      defaultValue="{}"
-                      disabled={mutate.busy}
-                      onInput={(event) => event.currentTarget.setCustomValidity('')}
-                    />
-                  </Field>
-                )}
-                <Submit busy={mutate.busy}>
-                  {operation === 'delete' ? 'Удалить строку' : 'Сохранить строку'}
-                </Submit>
-                <JobState job={mutate} />
-              </form>
+                  }
+                }
+              }
+              if (!isNew && !Object.keys(changes).length) {
+                setEditing(false)
+                return
+              }
+              void mutate.run('row-mutations', {
+                schema: schemaName,
+                table: tableName,
+                changes: [
+                  { operation: isNew ? 'insert' : 'update', values: changes, key, expected: meta },
+                ],
+              })
+            }}
+          >
+            {isNew ? (
+              <Field label="Значения (JSON)">
+                <ControlTextarea name="values" defaultValue="{}" />
+              </Field>
             ) : (
-              <div className="postgres-record-form">
-                <ControlButton type="button" className="btn" onClick={() => setEditing(true)}>
-                  Изменить строку
-                </ControlButton>
+              <dl className="postgres-record-fields">
+                {displayed?.columns.map(({ name }, index) => (
+                  <div key={name}>
+                    <dt>{name}</dt>
+                    <dd>
+                      {editing ? (
+                        <ControlTextarea
+                          name={'column-' + index}
+                          defaultValue={
+                            typeof values?.[index] === 'string'
+                              ? String(values[index])
+                              : JSON.stringify(values?.[index] ?? null, null, 2)
+                          }
+                          rows={
+                            typeof values?.[index] === 'object' && values?.[index] !== null ? 4 : 1
+                          }
+                          disabled={mutate.busy}
+                          onInput={(event) => event.currentTarget.setCustomValidity('')}
+                        />
+                      ) : (
+                        <pre>
+                          {values?.[index] == null
+                            ? 'NULL'
+                            : typeof values[index] === 'object'
+                              ? JSON.stringify(values[index], null, 2)
+                              : render(values[index])}
+                        </pre>
+                      )}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            )}
+            {(editing || isNew) && (
+              <div className="row-actions">
+                {!isNew && canDelete && (
+                  <ControlButton
+                    type="button"
+                    className="btn danger"
+                    disabled={mutate.busy}
+                    onClick={async () => {
+                      if (
+                        !values ||
+                        !displayed ||
+                        !(await confirmAction('Удалить выбранную строку?'))
+                      )
+                        return
+                      const meta = Object.fromEntries(
+                        displayed.columns.map(({ name }, i) => [name, values[i]]),
+                      )
+                      void mutate.run('row-mutations', {
+                        schema: schemaName,
+                        table: tableName,
+                        changes: [
+                          {
+                            operation: 'delete',
+                            values: {},
+                            key: Object.fromEntries(
+                              displayed.primaryKey.map((name) => [name, meta[name]]),
+                            ),
+                            expected: meta,
+                          },
+                        ],
+                      })
+                    }}
+                  >
+                    Удалить
+                  </ControlButton>
+                )}
+                {!isNew && (
+                  <ControlButton
+                    type="button"
+                    className="btn"
+                    disabled={mutate.busy}
+                    onClick={() => setEditing(false)}
+                  >
+                    Отмена
+                  </ControlButton>
+                )}
+                <Submit busy={mutate.busy}>Сохранить</Submit>
               </div>
-            ))}
+            )}
+            <JobState job={mutate} />
+          </form>
         </ModalSurface>
       )}
     </div>

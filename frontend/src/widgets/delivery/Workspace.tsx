@@ -1,3 +1,4 @@
+import { Tooltip } from '@gravity-ui/uikit'
 import { ButtonLink, ControlButton } from '../../shared/ui/controls'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
@@ -150,15 +151,27 @@ function EnvironmentContent({
       <nav className="delivery-section-links" aria-label="Разделы окружения">
         {page === 'overview' ? (
           <>
-            <ButtonLink className="btn" to={url('builds')}>
-              <Hammer size={15} /> Сборки и релизы
-            </ButtonLink>
-            <ButtonLink className="btn" to={url('history')}>
-              <History size={15} /> История выкладок
-            </ButtonLink>
-            <ButtonLink className="btn" to={url('settings')}>
-              <Settings2 size={15} /> Настройки окружения
-            </ButtonLink>
+            <Tooltip content="Сборки и релизы" openDelay={150}>
+              <span className="project-action-anchor">
+                <ButtonLink className="btn" aria-label="Сборки и релизы" to={url('builds')}>
+                  <Hammer size={15} />
+                </ButtonLink>
+              </span>
+            </Tooltip>
+            <Tooltip content="История выкладок" openDelay={150}>
+              <span className="project-action-anchor">
+                <ButtonLink className="btn" aria-label="История выкладок" to={url('history')}>
+                  <History size={15} />
+                </ButtonLink>
+              </span>
+            </Tooltip>
+            <Tooltip content="Настройки окружения" openDelay={150}>
+              <span className="project-action-anchor">
+                <ButtonLink className="btn" aria-label="Настройки окружения" to={url('settings')}>
+                  <Settings2 size={15} />
+                </ButtonLink>
+              </span>
+            </Tooltip>
           </>
         ) : (
           <ButtonLink className="btn" to={url()}>
@@ -174,51 +187,63 @@ function EnvironmentContent({
       {page === 'overview' && (
         <>
           <div className="delivery-overview">
-            <Panel title="Активный релиз">
+            <section className="delivery-summary-card">
+              <h2>Активный релиз</h2>
               {state.active ? (
                 <>
-                  <KV label="SHA">
-                    <code className="delivery-digest">{active?.commitSha ?? '—'}</code>
-                  </KV>
-                  <KV label="Реплики">{state.active.instances.length}</KV>
-                  <KV label="Ревизия окружения">{state.revision}</KV>
-                  <KV label="Выкладка">
-                    <Link
-                      className="text-link"
-                      to={deploymentOperationLink(application.id, state.active.deploymentId)}
-                    >
-                      Открыть операцию
-                    </Link>
-                  </KV>
+                  <dl>
+                    <div>
+                      <dt>Commit</dt>
+                      <dd>
+                        <code className="mono">{active?.commitSha.slice(0, 12) ?? '—'}</code>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Реплики</dt>
+                      <dd>{state.active.instances.length}</dd>
+                    </div>
+                  </dl>
+                  <Link
+                    className="text-link"
+                    to={deploymentOperationLink(application.id, state.active.deploymentId)}
+                  >
+                    Операция релиза →
+                  </Link>
                 </>
               ) : (
                 <Empty>Активного релиза нет</Empty>
               )}
-            </Panel>
-            <Panel title={state.operationId ? 'Текущая операция' : 'Последняя выкладка'}>
+            </section>
+            <section className="delivery-summary-card">
+              <h2>{state.operationId ? 'Текущая операция' : 'Последняя выкладка'}</h2>
               {lastOperation ? (
                 <>
-                  <KV label={deliveryKinds[lastOperation.kind]}>
+                  <div className="delivery-summary-status">
+                    <span>{deliveryKinds[lastOperation.kind]}</span>
                     <DeliveryStatus value={lastOperation.status} />
-                  </KV>
-                  <KV label="Начало">{date(lastOperation.startedAt ?? lastOperation.createdAt)}</KV>
-                  <KV label="Длительность">
-                    {elapsed(lastOperation.startedAt, lastOperation.finishedAt)}
-                  </KV>
+                  </div>
+                  <dl>
+                    <div>
+                      <dt>Начало</dt>
+                      <dd>{date(lastOperation.startedAt ?? lastOperation.createdAt)}</dd>
+                    </div>
+                    <div>
+                      <dt>Длительность</dt>
+                      <dd>{elapsed(lastOperation.startedAt, lastOperation.finishedAt)}</dd>
+                    </div>
+                  </dl>
                 </>
               ) : state.operationId ? (
-                <KV label="Операция">
-                  <Link
-                    className="text-link"
-                    to={deploymentOperationLink(application.id, state.operationId)}
-                  >
-                    Открыть операцию
-                  </Link>
-                </KV>
+                <Link
+                  className="text-link"
+                  to={deploymentOperationLink(application.id, state.operationId)}
+                >
+                  Открыть операцию →
+                </Link>
               ) : (
                 <Empty>Выкладок пока нет</Empty>
               )}
-            </Panel>
+            </section>
           </div>
           <ErrorNotice error={current.error} retry={current.reload} />
           {lastOperation && (
@@ -504,7 +529,7 @@ function Builds({ application, delivery }: { application: Application; delivery:
                 'delivery:build:' + application.id,
               )
             }
-          >
+           iconOnly>
             <Hammer />
             {retry ? 'Повторить запрос сборки' : 'Запустить сборку'}
           </ControlButton>

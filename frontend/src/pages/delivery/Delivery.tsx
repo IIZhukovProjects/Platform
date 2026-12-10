@@ -1,7 +1,13 @@
+import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
 import { ButtonLink } from '../../shared/ui/controls'
 import { ChevronRight } from 'lucide-react'
 import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom'
-import { catalogPath, type Application, type Project } from '../../entities/catalog/types'
+import {
+  catalogPath,
+  type Application,
+  type Project,
+  type Environment,
+} from '../../entities/catalog/types'
 import { environmentDeploymentLink, projectDeploymentLink } from '../../entities/delivery/types'
 import { useResource } from '../../shared/api/model'
 import { Busy, Empty, ErrorNotice, Heading, Panel } from '../../shared/ui'
@@ -76,21 +82,51 @@ export function EnvironmentDeploymentPage() {
   const { projectId = '', applicationId = '', environmentId = '', section } = useParams()
   const project = useResource<Project>(catalogPath('projects', projectId))
   const application = useResource<Application>(catalogPath('applications', applicationId))
+  const environments = useResource<Environment[]>(
+    application.data ? catalogPath('applications', applicationId) + '/environments' : null,
+  )
+  const environment = environments.data?.find((item) => item.id === environmentId)
+  const title =
+    section === 'builds'
+      ? 'Сборки и релизы'
+      : section === 'history'
+        ? 'История выкладок'
+        : section === 'settings'
+          ? 'Настройки окружения'
+          : (environment?.kind ?? 'Окружение')
   return (
     <>
-      <nav className="delivery-breadcrumb" aria-label="Путь к окружению">
-        <Link to="/deployments">Деплои</Link>
-        <ChevronRight size={13} aria-hidden="true" />
-        <Link to={projectDeploymentLink(projectId)}>{project.data?.name ?? 'Проект'}</Link>
-        <ChevronRight size={13} aria-hidden="true" />
-        <span aria-current="page">
-          {application.data?.projectId === projectId ? application.data.name : 'Приложение'}
-        </span>
-      </nav>
+      <PageBreadcrumb
+        items={[
+          { label: 'Проекты', to: '/projects' },
+          { label: project.data?.name ?? 'Проект', to: catalogPath('projects', projectId) },
+          {
+            label: application.data?.name ?? 'Приложение',
+            to: catalogPath('applications', applicationId),
+          },
+          {
+            label: environment?.kind ?? 'Окружение',
+            to: environmentDeploymentLink(projectId, applicationId, environmentId),
+          },
+          ...(section
+            ? [
+                {
+                  label: title,
+                  to: environmentDeploymentLink(
+                    projectId,
+                    applicationId,
+                    environmentId,
+                    section as 'builds' | 'history' | 'settings',
+                  ),
+                },
+              ]
+            : []),
+        ]}
+      />
       <ErrorNotice error={application.error} retry={application.reload} />
       {application.data?.projectId === projectId ? (
         <>
-          <Heading title={application.data.name} />
+          {section && <Heading title={title} />}
           <DeliveryWorkspace
             key={applicationId}
             application={application.data}

@@ -23,6 +23,7 @@ import {
   Select,
   TextArea,
   TextInput,
+  Tooltip,
   type ButtonView,
   type SelectOptionProps,
 } from '@gravity-ui/uikit'
@@ -47,23 +48,81 @@ function buttonAppearance(className = ''): { view: ButtonView; className: string
   }
 }
 
+function actionText(children: ReactNode): string {
+  return Children.toArray(children)
+    .map((child) =>
+      typeof child === 'string' || typeof child === 'number'
+        ? String(child)
+        : isValidElement(child)
+          ? actionText((child.props as { children?: ReactNode }).children)
+          : '',
+    )
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+function actionIcon(children: ReactNode): ReactNode {
+  return Children.toArray(children).flatMap((child) => {
+    if (!isValidElement(child)) return []
+    const nested = (child.props as { children?: ReactNode }).children
+    if (typeof child.type === 'string')
+      return child.type === 'svg' ? [child] : Children.toArray(actionIcon(nested))
+    return nested === undefined ? [child] : Children.toArray(actionIcon(nested))
+  })
+}
 export function ControlButton({
   className,
   children,
+  iconOnly = false,
   type = 'submit',
   ...props
-}: ButtonHTMLAttributes<HTMLButtonElement>) {
-  return (
-    <Button {...props} {...buttonAppearance(className)} type={type} size="m">
-      {children}
+}: ButtonHTMLAttributes<HTMLButtonElement> & { iconOnly?: boolean }) {
+  const label = props['aria-label'] ?? props.title ?? actionText(children)
+  const button = (
+    <Button
+      {...props}
+      title={iconOnly ? undefined : props.title}
+      aria-label={iconOnly ? label : props['aria-label']}
+      {...buttonAppearance((className ?? '') + (iconOnly ? ' ui-action-icon' : ''))}
+      type={type}
+      size="m"
+    >
+      {iconOnly ? actionIcon(children) : children}
     </Button>
   )
+  return iconOnly ? (
+    <Tooltip content={label} openDelay={150}>
+      <span className="ui-action-anchor">{button}</span>
+    </Tooltip>
+  ) : (
+    button
+  )
 }
-export function ButtonLink({ className, children, ...props }: LinkProps) {
-  return (
-    <Button component={Link} {...props} {...buttonAppearance(className)} size="m">
-      {children}
+export function ButtonLink({
+  className,
+  children,
+  iconOnly = false,
+  ...props
+}: LinkProps & { iconOnly?: boolean }) {
+  const label = props['aria-label'] ?? props.title ?? actionText(children)
+  const button = (
+    <Button
+      component={Link}
+      {...props}
+      title={iconOnly ? undefined : props.title}
+      aria-label={iconOnly ? label : props['aria-label']}
+      {...buttonAppearance((className ?? '') + (iconOnly ? ' ui-action-icon' : ''))}
+      size="m"
+    >
+      {iconOnly ? actionIcon(children) : children}
     </Button>
+  )
+  return iconOnly ? (
+    <Tooltip content={label} openDelay={150}>
+      <span className="ui-action-anchor">{button}</span>
+    </Tooltip>
+  ) : (
+    button
   )
 }
 export function ButtonAnchor({

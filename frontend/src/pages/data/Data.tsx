@@ -1,6 +1,7 @@
 import { ButtonLink, ControlButton, ControlInput, ControlSelect } from '../../shared/ui/controls'
 import {
   ArrowRight,
+  Plus,
   ChartNoAxesCombined,
   Database,
   History,
@@ -78,7 +79,8 @@ export function DataPage() {
               </ButtonLink>
             )}
             {allows(session, 'data.cluster.create', []) && (
-              <ButtonLink className="btn primary desktop-control" to="/data/new">
+              <ButtonLink iconOnly className="btn primary desktop-control" to="/data/new">
+                <Plus />
                 Создать кластер
               </ButtonLink>
             )}

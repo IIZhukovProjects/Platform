@@ -180,3 +180,221 @@
 .vps-history-link:hover {
   background: var(--accent-soft);
 }
+.vps-connection {
+  margin: 0;
+  padding: 18px 20px;
+  gap: 20px;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+}
+.vps-connection dt {
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 7px;
+}
+.vps-connection dd {
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.vps-connection > div {
+  min-width: 0;
+}
+.vps-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+.vps-toolbar-link {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+}
+.vps-settings-fields {
+  padding: 20px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 22px 24px;
+}
+.vps-settings-field {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+.vps-settings-field > label,
+.vps-settings-field > span:first-child {
+  font-size: 12px;
+  color: var(--muted);
+}
+.vps-settings-field .ui-input {
+  width: 100%;
+}
+.vps-settings-labels {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.vps-labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.vps-labels .g-label {
+  max-width: 100%;
+}
+.vps-json-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.vps-json-editor {
+  position: relative;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.vps-json-editor:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+.vps-json-editor pre,
+.vps-json-editor textarea {
+  font:
+    13px/1.65 'IBM Plex Mono',
+    monospace;
+  padding: 14px;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+  border: 0;
+  box-sizing: border-box;
+}
+.vps-json-editor pre {
+  min-height: 100px;
+  pointer-events: none;
+}
+.vps-json-editor textarea {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  resize: none;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--text);
+  overflow: hidden;
+  outline: none;
+}
+.vps-json-editor textarea::selection {
+  background: #bd520033;
+  color: transparent;
+}
+.json-key {
+  color: #a44c14;
+}
+.json-string {
+  color: #287353;
+}
+.json-number {
+  color: #8556a8;
+}
+.json-literal {
+  color: #825ba0;
+}
+.vps-local-cluster {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 20px;
+}
+.vps-local-cluster > div:first-child {
+  flex: 1;
+  min-width: 0;
+}
+.vps-local-cluster + .vps-local-cluster {
+  border-top: 1px solid var(--line);
+}
+.vps-local-cluster:hover {
+  background: var(--accent-soft);
+}
+.vps-usage {
+  white-space: nowrap;
+  font-size: 12px;
+}
+.vps-stats .stat-value {
+  font-size: clamp(14px, 1.4vw, 20px);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 600px) {
+  .vps-settings-fields {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 16px;
+  }
+}
+.vps-configuration-facts {
+  margin: 0;
+  padding: 20px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+}
+.vps-configuration-facts dt {
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 7px;
+}
+.vps-configuration-facts dd {
+  margin: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 700px) {
+  .vps-configuration-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 20px;
+    padding: 16px;
+  }
+}
+.vps-settings-field:first-child {
+  grid-column: 1 / -1;
+}
+
+.vps-stats .stat-value {
+  font-size: clamp(22px, 2.2vw, 30px);
+}
+.vps-list-table .gt-table td:last-child,
+.vps-list-table .gt-table th:last-child {
+  width: 56px;
+  padding-right: 20px;
+  text-align: right;
+}
+.vps-list-table .vps-usage strong {
+  font-weight: 600;
+}
+.vps-list-table .vps-usage > span {
+  color: var(--muted);
+  font-weight: 400;
+}
+@media (min-width: 701px) {
+  .vps-list-table table {
+    table-layout: fixed;
+  }
+  .vps-list-table .gt-table th:first-child {
+    width: 34%;
+  }
+  .vps-list-table .gt-table th:nth-child(2),
+  .vps-list-table .gt-table th:nth-child(3),
+  .vps-list-table .gt-table th:nth-child(4) {
+    width: calc((66% - 64px) / 3);
+  }
+  .vps-list-table .gt-table th:last-child {
+    width: 64px;
+  }
+}

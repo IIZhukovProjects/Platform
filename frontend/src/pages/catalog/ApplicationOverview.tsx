@@ -2,16 +2,7 @@ import { DataTable } from '../../shared/ui/DataTable'
 import { useState } from 'react'
 import { useUnit } from 'effector-react'
 import { Link, useNavigate } from 'react-router-dom'
-import {
-  Breadcrumbs,
-  Button,
-  Card,
-  Dialog,
-  Icon,
-  Label,
-  Loader,
-  TextInput,
-} from '@gravity-ui/uikit'
+import { Button, Card, Icon, Label, Loader, TextInput } from '@gravity-ui/uikit'
 import {
   ArrowRight,
   ArrowUpRightFromSquare,
@@ -19,11 +10,9 @@ import {
   ChevronRight,
   CircleCheck,
   Code,
-  CodeCommit,
   FileCode,
   Gear,
   Layers,
-  Magnifier,
   Plus,
   Rocket,
 } from '@gravity-ui/icons'
@@ -41,6 +30,8 @@ import { environmentDeploymentLink } from '../../entities/delivery/types'
 import { useResource } from '../../shared/api/model'
 import { useCommand } from '../../shared/api/commands'
 import { latestSync, syncActive, useSyncJob } from '../../features/repository-sync/model'
+import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
+import { RepositoryStatus, githubCommitLink } from './RepositoryStatus'
 import { ErrorNotice, date } from '../../shared/ui'
 import './gravity-application.css'
 
@@ -58,8 +49,7 @@ export function ApplicationOverview({ app }: { app: Application }) {
   )
   const cmd = useCommand(),
     tracked = useSyncJob(latestSync(history.data ?? [], cmd.result as SyncJob | undefined))
-  const [search, setSearch] = useState(''),
-    [selected, setSelected] = useState<Service | null>(null)
+  const [search, setSearch] = useState('')
   const visible =
     services.data?.filter((s) =>
       `${s.name} ${s.key}`.toLowerCase().includes(search.toLowerCase()),
@@ -69,13 +59,13 @@ export function ApplicationOverview({ app }: { app: Application }) {
     canSync = allows(session, 'project.sync', [app.projectId])
   return (
     <div className="ga-page">
-      <Breadcrumbs aria-label="Навигация по проекту" onAction={(key) => navigate(String(key))}>
-        <Breadcrumbs.Item id="/projects">Проекты</Breadcrumbs.Item>
-        <Breadcrumbs.Item id={'/projects/' + app.projectId}>
-          {project.data?.name ?? 'Проект'}
-        </Breadcrumbs.Item>
-        <Breadcrumbs.Item>{app.name}</Breadcrumbs.Item>
-      </Breadcrumbs>
+      <PageBreadcrumb
+        items={[
+          { label: 'Проекты', to: '/projects' },
+          { label: project.data?.name ?? 'Проект', to: catalogPath('projects', app.projectId) },
+          { label: app.name, to: root },
+        ]}
+      />
       <div className="ga-heading">
         <div className="ga-title">
           <div className="ga-app-symbol">
@@ -84,6 +74,7 @@ export function ApplicationOverview({ app }: { app: Application }) {
           <div>
             <div className="ga-eyebrow">ПРИЛОЖЕНИЕ</div>
             <h1>{app.name}</h1>
+            <code className="ga-title-id">{app.id}</code>
           </div>
         </div>
         <div className="ga-heading-actions">
@@ -92,6 +83,8 @@ export function ApplicationOverview({ app }: { app: Application }) {
               size="l"
               view="action"
               loading={syncing}
+              aria-label="Обновить репозиторий"
+              title="Обновить репозиторий"
               onClick={() =>
                 void cmd.run(catalogPath('repositories', app.repositoryId) + '/sync', {
                   method: 'POST',
@@ -100,7 +93,6 @@ export function ApplicationOverview({ app }: { app: Application }) {
               }
             >
               <Icon data={ArrowsRotateRight} size={16} />
-              Обновить репозиторий
             </Button>
           )}
           {canUpdate && (
@@ -142,13 +134,6 @@ export function ApplicationOverview({ app }: { app: Application }) {
                     <Icon data={ArrowRight} size={17} />
                   </div>
                   <h3>{env.kind === 'prod' ? 'Production' : 'Test'}</h3>
-                  <div className="ga-env-bottom">
-                    <span>{env.name}</span>
-                    <span className="ga-inline-link">
-                      Открыть деплой
-                      <Icon data={ChevronRight} size={14} />
-                    </span>
-                  </div>
                 </Card>
               </Link>
             ))}
@@ -179,7 +164,6 @@ export function ApplicationOverview({ app }: { app: Application }) {
                 value={search}
                 onUpdate={setSearch}
                 hasClear
-                startContent={<Icon data={Magnifier} size={16} />}
               />
             </div>
             {services.loading && !services.data ? (
@@ -189,6 +173,9 @@ export function ApplicationOverview({ app }: { app: Application }) {
             ) : (
               <DataTable
                 data={visible}
+                onRowClick={(service) =>
+                  navigate('/applications/' + app.id + '/services/' + service.id)
+                }
                 responsive={false}
                 className="ga-table-scroll"
                 emptyContent={search ? 'Сервисы не найдены' : 'Сервисов пока нет'}
@@ -200,7 +187,7 @@ export function ApplicationOverview({ app }: { app: Application }) {
                       <Button
                         className="ga-service-open"
                         view="flat"
-                        onClick={() => setSelected(s)}
+                        onClick={() => navigate(root + '/services/' + encodeURIComponent(s.id))}
                       >
                         <span className="ga-service-symbol">
                           <Icon data={s.source === 'manifest' ? FileCode : Code} size={18} />
@@ -240,7 +227,7 @@ export function ApplicationOverview({ app }: { app: Application }) {
                       <Button
                         view="flat-secondary"
                         aria-label={'Открыть сервис ' + s.name}
-                        onClick={() => setSelected(s)}
+                        onClick={() => navigate(root + '/services/' + encodeURIComponent(s.id))}
                       >
                         <Icon data={ChevronRight} size={16} />
                       </Button>
@@ -276,14 +263,20 @@ export function ApplicationOverview({ app }: { app: Application }) {
                     <dt>Последний commit</dt>
                     <dd>
                       {repo.data.lastCommit ? (
-                        <Label
-                          type="copy"
-                          copyText={repo.data.lastCommit}
-                          size="xs"
-                          icon={<Icon data={CodeCommit} size={14} />}
-                        >
-                          {repo.data.lastCommit.slice(0, 10)}
-                        </Label>
+                        githubCommitLink(repo.data.url, repo.data.lastCommit) ? (
+                          <a
+                            className="text-link ga-mono"
+                            href={githubCommitLink(repo.data.url, repo.data.lastCommit)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Открыть commit на GitHub"
+                          >
+                            {repo.data.lastCommit.slice(0, 10)}{' '}
+                            <Icon data={ArrowUpRightFromSquare} size={12} />
+                          </a>
+                        ) : (
+                          <span className="ga-mono">{repo.data.lastCommit.slice(0, 10)}</span>
+                        )
                       ) : (
                         '—'
                       )}
@@ -292,29 +285,19 @@ export function ApplicationOverview({ app }: { app: Application }) {
                   <div>
                     <dt>Синхронизация</dt>
                     <dd>
-                      <Label
-                        size="xs"
-                        theme={
-                          repo.data.syncStatus === 'succeeded'
-                            ? 'success'
-                            : repo.data.syncStatus === 'failed'
-                              ? 'danger'
-                              : 'normal'
-                        }
-                        loading={syncing}
-                      >
-                        {syncing
-                          ? 'Выполняется'
-                          : repo.data.syncStatus === 'succeeded'
-                            ? 'Обновлён'
-                            : repo.data.syncStatus === 'failed'
-                              ? 'Ошибка'
-                              : 'Не синхронизирован'}
-                      </Label>
+                      <RepositoryStatus
+                        status={repo.data.syncStatus}
+                        detail={repo.data.syncError}
+                        active={syncing}
+                      />
                     </dd>
                   </div>
+                  <div>
+                    <dt>Проверено</dt>
+                    <dd>{date(repo.data.lastCheckedAt)}</dd>
+                  </div>
                   <div className="ga-repo-timestamp">
-                    <dt>Последнее обновление</dt>
+                    <dt>Каталог синхронизирован</dt>
                     <dd>{date(repo.data.lastSyncedAt)}</dd>
                   </div>
                 </dl>
@@ -339,68 +322,17 @@ export function ApplicationOverview({ app }: { app: Application }) {
               </div>
             )}
           </Card>
-          <Card className="ga-links" view="outlined">
-            <Link to={root + '/settings'}>
-              <Icon data={Gear} size={18} />
-              <span>Настройки приложения</span>
-              <Icon data={ChevronRight} size={15} />
-            </Link>
-            {allows(session, 'application.deploy', [app.projectId]) && (
+          {allows(session, 'application.deploy', [app.projectId]) && (
+            <Card className="ga-links" view="outlined">
               <Link to={root + '/observability'}>
                 <Icon data={KeyIcon} size={18} />
                 <span>Сервисные аккаунты</span>
                 <Icon data={ChevronRight} size={15} />
               </Link>
-            )}
-          </Card>
-          <div className="ga-app-id">
-            <span>APP ID</span>
-            <code>{app.id}</code>
-          </div>
+            </Card>
+          )}
         </aside>
       </div>
-      <Dialog
-        open={!!selected}
-        onOpenChange={(open) => {
-          if (!open) setSelected(null)
-        }}
-        aria-labelledby="ga-service-title"
-        maxWidth="m"
-        fullWidth
-      >
-        <Dialog.Header caption={selected?.name ?? 'Сервис'} id="ga-service-title" />
-        <Dialog.Body>
-          {selected && (
-            <div className="ga-service-detail">
-              <Label theme={selected.discoveryStatus === 'missing' ? 'warning' : 'success'}>
-                {selected.discoveryStatus === 'missing' ? 'Не найден в YAML' : 'В каталоге'}
-              </Label>
-              <dl>
-                <div>
-                  <dt>Ключ</dt>
-                  <dd>{selected.key}</dd>
-                </div>
-                <div>
-                  <dt>Источник</dt>
-                  <dd>{selected.source === 'manifest' ? 'service.yaml' : 'Ручной сервис'}</dd>
-                </div>
-                <div>
-                  <dt>Манифест</dt>
-                  <dd>{selected.manifestPath ?? '—'}</dd>
-                </div>
-                <div>
-                  <dt>Исходники</dt>
-                  <dd>{selected.sourcePath ?? '—'}</dd>
-                </div>
-              </dl>
-              {selected.description && <p>{selected.description}</p>}
-              <h3>Определение сервиса</h3>
-              <pre>{JSON.stringify(selected.definition, null, 2)}</pre>
-            </div>
-          )}
-        </Dialog.Body>
-        <Dialog.Footer textButtonCancel="Закрыть" onClickButtonCancel={() => setSelected(null)} />
-      </Dialog>
     </div>
   )
 }

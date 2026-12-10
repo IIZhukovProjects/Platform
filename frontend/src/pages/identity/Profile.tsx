@@ -1,10 +1,12 @@
+import './access.css'
+import { Avatar, Label } from '@gravity-ui/uikit'
 import { ControlButton, ControlInput } from '../../shared/ui/controls'
-import { ChevronRight, KeyRound, Laptop, Send } from 'lucide-react'
+import { ChevronRight, LogOut, KeyRound, Laptop, Send } from 'lucide-react'
 import { Link, useParams } from 'react-router-dom'
 import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
 import { useUnit } from 'effector-react'
 import { useEffect, useRef, useState } from 'react'
-import { $session, signedOut, bootstrapFx } from '../../entities/session/model'
+import { $session, signedOut, bootstrapFx, logoutFx } from '../../entities/session/model'
 import { useResource } from '../../shared/api/model'
 import type { Session } from '../../shared/api/types'
 import { AlertTelegramProfile } from '../observability/Alerts'
@@ -27,6 +29,8 @@ import {
 
 export function ProfilePage() {
   const { view } = useParams()
+  const logoutPending = useUnit(logoutFx.pending)
+  const [logoutError, setLogoutError] = useState<unknown>()
   const session = useUnit($session)!,
     cmd = useCommand(),
     password = useCommand(),
@@ -67,8 +71,36 @@ export function ProfilePage() {
   ])
   return (
     <>
-      {view && <PageBreadcrumb items={[{ label: 'Профиль', to: '/profile' }]} />}
+      {view && (
+        <PageBreadcrumb
+          items={[
+            { label: 'Профиль', to: '/profile' },
+            {
+              label:
+                view === 'sessions' ? 'Сессии' : view === 'password' ? 'Смена пароля' : 'Telegram',
+              to: '/profile/' + view,
+            },
+          ]}
+        />
+      )}
       <Heading
+        actions={
+          !view && (
+            <ControlButton
+              className="btn"
+              disabled={logoutPending}
+              aria-busy={logoutPending}
+              onClick={() => {
+                setLogoutError(undefined)
+                void logoutFx().catch(setLogoutError)
+              }}
+              iconOnly
+            >
+              <LogOut />
+              Выйти
+            </ControlButton>
+          )
+        }
         title={
           view === 'sessions'
             ? 'Сессии'
@@ -79,29 +111,63 @@ export function ProfilePage() {
                 : 'Профиль'
         }
       />
+      <ErrorNotice error={logoutError} />
       {!view && (
-        <div className="section-columns">
-          <Panel title="Учётная запись">
-            <KV label="Имя">{session.user.name}</KV>
-            <KV label="Логин">{session.user.login}</KV>
-            <KV label="Email">{session.user.email}</KV>
-            <KV label="Доступ">
-              {session.user.platformRole === 'administrator' ? 'Администратор' : 'Участник'}
-            </KV>
-            <KV label="Сессия действует до">{date(session.session.expiresAt)}</KV>
+        <div className="profile-overview">
+          <Panel className="profile-account">
+            <div className="profile-identity">
+              <Avatar
+                text={session.user.name || session.user.login || '?'}
+                size="xl"
+                theme="brand"
+              />
+              <div>
+                <h2>{session.user.name || session.user.login}</h2>
+                <span className="secondary">{session.user.email}</span>
+                <Label size="xs" theme="normal">
+                  {session.user.platformRole === 'administrator' ? 'Администратор' : 'Участник'}
+                </Label>
+              </div>
+            </div>
+            <dl className="profile-facts">
+              <div>
+                <dt>Логин</dt>
+                <dd>{session.user.login}</dd>
+              </div>
+              <div>
+                <dt>Email</dt>
+                <dd>{session.user.email}</dd>
+              </div>
+              <div>
+                <dt>Сессия действует до</dt>
+                <dd>{date(session.session.expiresAt)}</dd>
+              </div>
+            </dl>
           </Panel>
-          <Panel>
-            <Link className="access-user-link" to="/profile/sessions">
-              <Laptop size={16} aria-hidden="true" /> Сессии{' '}
-              <ChevronRight size={14} aria-hidden="true" />
+          <Panel title="Безопасность и связь" className="profile-navigation">
+            <Link to="/profile/sessions">
+              <Laptop size={18} />
+              <div>
+                <strong>Сессии</strong>
+                <span>Устройства и активные входы</span>
+              </div>
+              <ChevronRight size={15} />
             </Link>
-            <Link className="access-user-link" to="/profile/password">
-              <KeyRound size={16} aria-hidden="true" /> Сменить пароль{' '}
-              <ChevronRight size={14} aria-hidden="true" />
+            <Link to="/profile/password">
+              <KeyRound size={18} />
+              <div>
+                <strong>Пароль</strong>
+                <span>Изменить пароль входа</span>
+              </div>
+              <ChevronRight size={15} />
             </Link>
-            <Link className="access-user-link" to="/profile/telegram">
-              <Send size={16} aria-hidden="true" /> Telegram{' '}
-              <ChevronRight size={14} aria-hidden="true" />
+            <Link to="/profile/telegram">
+              <Send size={18} />
+              <div>
+                <strong>Telegram</strong>
+                <span>Подключение и уведомления</span>
+              </div>
+              <ChevronRight size={15} />
             </Link>
           </Panel>
         </div>

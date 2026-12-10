@@ -1,7 +1,7 @@
 import { ModalSurface, type ModalHandle } from '../../shared/ui/ModalSurface'
 import { ControlButton, ControlInput, ControlSelect } from '../../shared/ui/controls'
 import { useEffect, useRef, useState } from 'react'
-import { Check, Copy, X } from 'lucide-react'
+import { Check, Copy, X, Plus } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { secretPath } from '../../entities/secret/types'
 import { useUnit } from 'effector-react'
@@ -100,6 +100,7 @@ export function OIDCClientsPage() {
   const session = useUnit($session)
   const admin = session?.user.platformRole === 'administrator'
   const clients = useResource<OAuthClient[]>(admin ? '/oidc/clients' : null)
+  const [clientStatus, setClientStatus] = useState('active')
   const [showForm, setShowForm] = useState(false)
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState<unknown>()
@@ -107,26 +108,37 @@ export function OIDCClientsPage() {
   const [credential, setCredential] = useState<ClientCredential>()
   return (
     <>
-      <Heading
-        title="OIDC-клиенты"
-        actions={
-          admin && (
-            <ControlButton
-              className="btn primary"
-              onClick={() => {
-                setCreateError(undefined)
-                setShowForm(true)
-              }}
-            >
-              Зарегистрировать приложение
-            </ControlButton>
-          )
-        }
-      />
+      <Heading title="OIDC-клиенты" />
       <AccessNavigation />
       {admin ? (
         <>
-          <Panel title="Клиенты">
+          <Panel className="access-list access-list-oidc">
+            <div className="access-list-toolbar">
+              <h2>Клиенты</h2>
+              <ControlButton
+                className="btn primary"
+                iconOnly
+                onClick={() => {
+                  setCreateError(undefined)
+                  setShowForm(true)
+                }}
+              >
+                <Plus />
+                Зарегистрировать приложение
+              </ControlButton>
+            </div>
+            <div className="section-filters access-filters">
+              <Field label="Статус клиента">
+                <ControlSelect
+                  value={clientStatus}
+                  onChange={(event) => setClientStatus(event.target.value)}
+                >
+                  <option value="active">Активные</option>
+                  <option value="">Все статусы</option>
+                  <option value="disabled">Отключённые</option>
+                </ControlSelect>
+              </Field>
+            </div>
             <ErrorNotice error={clients.error} retry={clients.reload} />
             <CommandFeedback command={disable} />
             {clients.loading && !clients.data ? (
@@ -134,25 +146,29 @@ export function OIDCClientsPage() {
             ) : (
               <Table
                 heads={['Client ID', 'Callback URL', 'Доступ', 'Статус', '']}
-                rows={(clients.data ?? []).map((client) => [
-                  <code>{client.id}</code>,
-                  client.redirect_uri,
-                  client.admins_only ? 'Администраторы' : 'Активные пользователи',
-                  client.enabled ? 'Активен' : 'Отключён',
-                  client.enabled && (
-                    <ControlButton
-                      className="btn"
-                      type="button"
-                      disabled={disable.busy}
-                      onClick={async () => {
-                        if (await disable.run('/oidc/clients/' + client.id, { method: 'DELETE' }))
-                          clients.reload()
-                      }}
-                    >
-                      Отключить
-                    </ControlButton>
-                  ),
-                ])}
+                rows={(clients.data ?? [])
+                  .filter(
+                    (client) => !clientStatus || client.enabled === (clientStatus === 'active'),
+                  )
+                  .map((client) => [
+                    <code>{client.id}</code>,
+                    client.redirect_uri,
+                    client.admins_only ? 'Администраторы' : 'Активные пользователи',
+                    client.enabled ? 'Активен' : 'Отключён',
+                    client.enabled && (
+                      <ControlButton
+                        className="btn"
+                        type="button"
+                        disabled={disable.busy}
+                        onClick={async () => {
+                          if (await disable.run('/oidc/clients/' + client.id, { method: 'DELETE' }))
+                            clients.reload()
+                        }}
+                      >
+                        Отключить
+                      </ControlButton>
+                    ),
+                  ])}
               />
             )}
           </Panel>

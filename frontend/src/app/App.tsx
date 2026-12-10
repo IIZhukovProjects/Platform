@@ -1,3 +1,6 @@
+import { ControlButton } from '../shared/ui/controls'
+import { NotificationCenter } from '../widgets/notifications/NotificationCenter'
+import { ServicePage } from '../pages/catalog/Service'
 import { Confirmations } from '../shared/ui/Confirmations'
 import {
   DeploymentsPage,
@@ -53,13 +56,23 @@ function Protected() {
     initialized = useUnit($initialized),
     error = useUnit($bootstrapError),
     location = useLocation()
-  if (!initialized) return <Busy />
+  if (!initialized) return <Busy page />
   if (!session && error)
     return (
-      <main className="auth-page">
-        <Panel title="Платформа недоступна">
-          <ErrorNotice error={error} retry={() => void bootstrapFx().catch(() => {})} />
-        </Panel>
+      <main className="platform-error-page">
+        <section className="platform-error-content">
+          <div className="platform-error-mark" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+          </div>
+          <span className="secondary">PLATFORM</span>
+          <h1>Платформа временно недоступна</h1>
+          <p>Не удалось связаться с сервером. Попробуйте обновить страницу через минуту.</p>
+          <ControlButton className="btn primary" onClick={() => void bootstrapFx().catch(() => {})}>
+            Попробовать снова
+          </ControlButton>
+        </section>
       </main>
     )
   return session ? (
@@ -112,12 +125,16 @@ export function App() {
             <Route path="/login" element={<AuthPage />} />
             <Route path="/invite" element={<AuthPage invite />} />
             <Route element={<Protected />}>
-              <Route element={<Shell />}>
+              <Route element={<Shell notificationCenter={<NotificationCenter />} />}>
                 <Route index element={<OverviewPage />} />
                 <Route path="projects" element={<ProjectsPage />} />
                 <Route path="projects/:projectId" element={<ProjectPage />} />
                 <Route path="projects/:projectId/:tab" element={<ProjectPage />} />
                 <Route path="applications" element={<ApplicationsRedirect />} />
+                <Route
+                  path="applications/:applicationId/services/:serviceId/:section?"
+                  element={<ServicePage />}
+                />
                 <Route path="applications/:applicationId" element={<ApplicationPage />} />
                 <Route path="applications/:applicationId/:tab" element={<ApplicationPage />} />
                 <Route path="vps" element={<VpsListPage />} />
@@ -145,7 +162,7 @@ export function App() {
                 <Route
                   path="traffic"
                   element={
-                    <Suspense fallback={<Busy />}>
+                    <Suspense fallback={<Busy page />}>
                       <ProxyPoolsPage />
                     </Suspense>
                   }
@@ -153,7 +170,7 @@ export function App() {
                 <Route
                   path="traffic/:poolId/:section?"
                   element={
-                    <Suspense fallback={<Busy />}>
+                    <Suspense fallback={<Busy page />}>
                       <ProxyPoolPage />
                     </Suspense>
                   }

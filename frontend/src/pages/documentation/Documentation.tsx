@@ -1,9 +1,9 @@
+import { EditorDialog } from '../../shared/ui/EditorDialog'
+import type { ReactNode } from 'react'
 import { confirmAction } from '../../shared/ui/Confirmations'
 import { ButtonLink, ControlButton, ControlInput, ControlSelect } from '../../shared/ui/controls'
 import { useEffect, useRef, useState } from 'react'
 import {
-  BookOpen,
-  Search,
   ArrowLeft,
   Ellipsis,
   FileCode,
@@ -41,6 +41,25 @@ import {
 import { MobileContents, ReadingPane } from './ReadingPane'
 import './documentation.css'
 
+function SourceEditor({
+  source,
+  onClose,
+  busy,
+  children,
+}: {
+  source?: DocumentationSource
+  onClose: () => void
+  busy: boolean
+  children: ReactNode
+}) {
+  return source ? (
+    <Panel title="Настройки документации">{children}</Panel>
+  ) : (
+    <EditorDialog title="Подключить документацию" close={onClose} busy={busy}>
+      {children}
+    </EditorDialog>
+  )
+}
 function SourceForm({
   source,
   initialProject,
@@ -62,7 +81,7 @@ function SourceForm({
     projectId ? '/projects/' + encodeURIComponent(projectId) + '/applications' : null,
   )
   return (
-    <Panel title={source ? 'Настройки документации' : 'Подключить документацию'}>
+    <SourceEditor source={source} onClose={onClose} busy={cmd.busy}>
       <form
         className="form"
         onSubmit={async (e) => {
@@ -137,7 +156,7 @@ function SourceForm({
           </ControlButton>
         </div>
       </form>
-    </Panel>
+    </SourceEditor>
   )
 }
 
@@ -155,7 +174,20 @@ export function DocumentationListPage() {
   for (const source of sources.data ?? []) {
     if (projectFilter && source.projectId !== projectFilter) continue
     const name = names.get(source.projectId) ?? source.repositoryName
-    if (!(name + ' ' + source.repositoryName).toLocaleLowerCase().includes(search)) continue
+    if (
+      !(
+        name +
+        ' ' +
+        source.repositoryName +
+        ' ' +
+        (source.meta?.name ?? '') +
+        ' ' +
+        (source.meta?.description ?? '')
+      )
+        .toLocaleLowerCase()
+        .includes(search)
+    )
+      continue
     const group = groups.get(source.projectId) ?? []
     group.push(source)
     groups.set(source.projectId, group)
@@ -181,18 +213,9 @@ export function DocumentationListPage() {
       <div className="docs-catalog-header">
         <h1>{projectName ?? 'Документация'}</h1>
         <div className="row-actions">
-          <label className="documentation-search">
-            <Search aria-hidden="true" />
-            <ControlInput
-              aria-label="Поиск документации"
-              placeholder="Проект или репозиторий"
-              type="search"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          </label>
           {canManage && (
             <ControlButton
+              iconOnly
               className="btn primary docs-admin-action"
               onClick={() => setCreating(true)}
             >
@@ -200,6 +223,18 @@ export function DocumentationListPage() {
             </ControlButton>
           )}
         </div>
+      </div>
+      <div className="docs-search-row">
+        {' '}
+        <label className="documentation-search">
+          <ControlInput
+            aria-label="Поиск документации"
+            placeholder="Проект или репозиторий"
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+        </label>
       </div>
       {creating && canManage && (
         <SourceForm
@@ -213,25 +248,26 @@ export function DocumentationListPage() {
       ) : (
         !sources.error &&
         (groups.size ? (
-          <div className="docs-projects">
+          <div className="docs-directory-groups">
             {Array.from(groups, ([id, group]) => (
-              <Panel
-                key={id}
-                title={projectFilter ? 'Источники' : (names.get(id) ?? group[0].repositoryName)}
-              >
-                <ul className="docs-source-list">
+              <section key={id}>
+                <h2>{names.get(id) ?? 'Проект'}</h2>
+                <div className="docs-directory-grid">
                   {group.map((source) => (
-                    <li key={source.id}>
-                      <Link to={sourceUrl(source.id)}>
-                        <BookOpen size={17} aria-hidden="true" />
-                        <strong>{source.repositoryName}</strong>
-                        {!source.latestBuildId && <small>Нет публикации</small>}
-                        <ChevronRight size={16} aria-hidden="true" />
-                      </Link>
-                    </li>
+                    <Link className="docs-directory-card" to={sourceUrl(source.id)} key={source.id}>
+                      <div>
+                        <h2>{source.meta?.name || source.repositoryName.split('/').at(-1)}</h2>
+                        <ChevronRight size={17} />
+                      </div>
+
+                      <p>
+                        {source.meta?.description ||
+                          (source.latestBuildId ? 'Открыть документацию' : 'Пока нет публикации')}
+                      </p>
+                    </Link>
                   ))}
-                </ul>
-              </Panel>
+                </div>
+              </section>
             ))}
           </div>
         ) : (
@@ -278,11 +314,14 @@ function DocumentationReader({ sourceId, section }: { sourceId: string; section?
       : null,
     poll,
   )
-  const [cachedReader, setCachedReader] = useState<typeof reader.data>()
-  useEffect(() => {
-    if (reader.data) setCachedReader(reader.data)
-  }, [reader.data])
-  const currentReader = reader.data ?? (!reader.error ? cachedReader : undefined)
+  const cachedReader = useRef<{ sourceId: string; value: typeof reader.data } | null>(null)
+  // Pending navigation retains the displayed document. Errors clear it permanently,
+  // so a retry cannot resurrect content after a permission change.
+  if (reader.error) cachedReader.current = null
+  else if (reader.data) cachedReader.current = { sourceId, value: reader.data }
+  const currentReader = reader.error
+    ? undefined
+    : (reader.data ?? (cachedReader.current?.sourceId === sourceId ? cachedReader.current.value : undefined))
   const details = useResource<DocumentationSource>(reading ? null : base, 30000)
   const info = reading ? currentReader?.source : details.data
   const source = reading ? { ...reader, data: info } : details
@@ -297,8 +336,8 @@ function DocumentationReader({ sourceId, section }: { sourceId: string; section?
   const nav = { ...reader, data: currentReader?.build }
   const pages = flattenPages(nav.data?.navigation ?? [])
   const selected =
-    pages.find((page) => page.id === (reader.data?.page?.id ?? requestedPage)) ?? pages[0]
-  const page = { ...reader, data: reader.data?.page }
+    pages.find((page) => page.id === (currentReader?.page?.id ?? requestedPage)) ?? pages[0]
+  const page = { ...reader, data: currentReader?.page }
   const history = useResource<DocumentationBuild[]>(
     info && historyVisible ? base + '/builds' : null,
     10000,
@@ -358,8 +397,8 @@ function DocumentationReader({ sourceId, section }: { sourceId: string; section?
               />
             )}
             <details className="docs-menu" ref={menu}>
-              <summary className="btn">
-                <Ellipsis size={17} aria-hidden="true" /> Источник
+              <summary className="btn" aria-label="Действия источника" title="Действия источника">
+                <Ellipsis size={17} aria-hidden="true" />
               </summary>
               <div className="docs-menu-items">
                 {canManage && (

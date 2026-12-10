@@ -1,4 +1,14 @@
-import { Button, Card, Label, Loader, Tab, TabList, TabProvider } from '@gravity-ui/uikit'
+import {
+  Button,
+  Card,
+  Label,
+  Loader,
+  Skeleton,
+  Tooltip,
+  Tab,
+  TabList,
+  TabProvider,
+} from '@gravity-ui/uikit'
 import { DataTable } from './DataTable'
 export { DataTable } from './DataTable'
 import type { ColumnDef } from '@gravity-ui/table/tanstack'
@@ -71,10 +81,18 @@ export function Panel({
 export function Empty({ children = 'Пока нет данных' }: { children?: ReactNode }) {
   return <div className="empty">{children}</div>
 }
-export function Busy() {
-  return (
-    <div role="status" className="empty">
-      <Loader size="s" /> Загрузка…
+export function Busy({ page = false }: { page?: boolean }) {
+  return page ? (
+    <div role="status" aria-label="Загрузка страницы" className="page-loading">
+      <Loader size="m" />
+    </div>
+  ) : (
+    <div role="status" aria-label="Загрузка данных" className="content-skeleton">
+      <div aria-hidden="true">
+        <Skeleton animation="pulse" height={16} width="42%" />
+        <Skeleton animation="pulse" height={12} width="85%" />
+        <Skeleton animation="pulse" height={12} width="65%" />
+      </div>
     </div>
   )
 }
@@ -223,12 +241,32 @@ export function ActionLink({ to, children }: { to: string; children: ReactNode }
     </Link>
   )
 }
-export function Refresh({ onClick, busy = false }: { onClick: () => void; busy?: boolean }) {
+export function Refresh({
+  onClick,
+  busy = false,
+  iconOnly = true,
+}: {
+  onClick: () => void
+  busy?: boolean
+  iconOnly?: boolean
+}) {
   return (
-    <ControlButton type="button" className="btn" onClick={onClick} disabled={busy} aria-busy={busy}>
-      <RefreshCw />
-      Обновить
-    </ControlButton>
+    <Tooltip content="Обновить" openDelay={150}>
+      <span className="project-action-anchor">
+        <ControlButton
+          type="button"
+          className="btn"
+          onClick={onClick}
+          disabled={busy}
+          aria-busy={busy}
+          aria-label={iconOnly ? 'Обновить' : undefined}
+          title={iconOnly ? 'Обновить' : undefined}
+        >
+          <RefreshCw />
+          {!iconOnly && 'Обновить'}
+        </ControlButton>
+      </span>
+    </Tooltip>
   )
 }
 export const date = (v?: string | number | null) =>

@@ -1,3 +1,4 @@
+import { Pencil } from 'lucide-react'
 import { confirmAction } from '../../shared/ui/Confirmations'
 import {
   ControlButton,
@@ -264,38 +265,71 @@ export function ConfigurationPage({ host, versions = false }: { host: Vps; versi
               editable &&
               config.desired && (
                 <ControlButton
+                  iconOnly
                   className="btn"
                   onClick={() => {
                     cmd.reset()
                     setRevision(config)
                   }}
                 >
+                  <Pencil />
                   Редактировать
                 </ControlButton>
               )
             }
           >
-            <KV label="Желаемое поколение">{config.desiredGeneration}</KV>
-            <KV label="Применённое поколение">{config.appliedGeneration}</KV>
-            <KV label="Состояние">{String(config.agent.configurationDrift ?? '—')}</KV>
-            {config.desired && (
-              <>
-                <KV label="Пакеты">
-                  {Object.entries(config.desired.spec.packages)
-                    .filter(([, enabled]) => enabled)
-                    .map(([name]) => name)
-                    .join(', ') || '—'}
-                </KV>
-                <KV label="Приватный ingress">
-                  {config.desired.spec.ingress.enabled
-                    ? String(config.desired.spec.ingress.listenPorts ?? '—')
-                    : 'Отключён'}
-                </KV>
-                <KV label="Терминал">
-                  {config.desired.spec.agent.terminalEnabled ? 'Включён' : 'Выключен'}
-                </KV>
-              </>
-            )}
+            <dl className="vps-configuration-facts">
+              <div>
+                <dt>Желаемое поколение</dt>
+                <dd>{config.desiredGeneration}</dd>
+              </div>
+              <div>
+                <dt>Применённое поколение</dt>
+                <dd>{config.appliedGeneration}</dd>
+              </div>
+              <div>
+                <dt>Расхождение</dt>
+                <dd>
+                  {config.agent.configurationDrift === false
+                    ? 'Нет'
+                    : config.agent.configurationDrift === true
+                      ? 'Есть'
+                      : ((
+                          {
+                            'in-sync': 'Нет',
+                            pending: 'Ожидает применения',
+                            unknown: 'Нет данных',
+                          } as Record<string, string>
+                        )[String(config.agent.configurationDrift)] ??
+                        String(config.agent.configurationDrift ?? 'Нет данных'))}
+                </dd>
+              </div>
+              {config.desired && (
+                <>
+                  <div>
+                    <dt>Пакеты</dt>
+                    <dd>
+                      {Object.entries(config.desired.spec.packages)
+                        .filter(([, enabled]) => enabled)
+                        .map(([name]) => name)
+                        .join(', ') || '—'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Приватный ingress</dt>
+                    <dd>
+                      {config.desired.spec.ingress.enabled
+                        ? String(config.desired.spec.ingress.listenPorts ?? '—')
+                        : 'Отключён'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Терминал</dt>
+                    <dd>{config.desired.spec.agent.terminalEnabled ? 'Включён' : 'Выключен'}</dd>
+                  </div>
+                </>
+              )}
+            </dl>
             {!config.desired && <Empty>Конфигурация появится после подготовки VPS.</Empty>}
           </Panel>
           <Panel>

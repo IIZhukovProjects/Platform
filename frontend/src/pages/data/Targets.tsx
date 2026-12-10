@@ -98,15 +98,7 @@ export function TargetForm({ onClose }: { onClose: () => void }) {
         r.allowedActions.includes('data.content.write'),
     ) ?? []
   return (
-    <Panel
-      title="Новое назначение"
-      className="catalog-editor desktop-control"
-      action={
-        <ControlButton className="btn" onClick={onClose}>
-          Закрыть
-        </ControlButton>
-      }
-    >
+    <EditorDialog title="Новое назначение" close={onClose} busy={cmd.busy}>
       <form
         className="form"
         onSubmit={async (e) => {
@@ -204,7 +196,7 @@ export function TargetForm({ onClose }: { onClose: () => void }) {
         <ErrorNotice error={cmd.error} />
         <Submit busy={cmd.busy}>Создать назначение</Submit>
       </form>
-    </Panel>
+    </EditorDialog>
   )
 }
 export function TargetsPage() {
@@ -219,7 +211,12 @@ export function TargetsPage() {
     cmd = useCommand()
   return (
     <>
-      <PageBreadcrumb items={[{ label: 'Данные', to: '/data' }]} />
+      <PageBreadcrumb
+        items={[
+          { label: 'Данные', to: '/data' },
+          { label: 'Назначения бэкапов', to: '/data/targets' },
+        ]}
+      />
       <Heading
         title="Назначения бэкапов"
         actions={

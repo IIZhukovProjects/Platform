@@ -92,10 +92,12 @@ export function Grid({
   data,
   action,
   compact = false,
+  onRowClick,
 }: {
   data: Result
   action?: (row: unknown[], index: number) => ReactNode
   compact?: boolean
+  onRowClick?: (row: unknown[], index: number) => void
 }) {
   if (!data.columns.length)
     return (
@@ -119,6 +121,7 @@ export function Grid({
   return (
     <DataTable
       data={data.rows}
+      onRowClick={onRowClick}
       columns={columns}
       responsive={false}
       className={'data-result-grid' + (compact ? ' postgres-grid' : '')}

@@ -1,8 +1,9 @@
+import { activityReported } from '../../shared/ui/feedback'
+import { operationTitle, operationStatuses } from './labels'
 import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
 import { useResource, invalidate } from '../../shared/api/model'
 import { single, type Envelope, type Operation } from '../../shared/api/types'
-import { Panel, Status, KV, ErrorNotice, date } from '../../shared/ui'
+import { ErrorNotice } from '../../shared/ui'
 export const isActive = (status: string) =>
   ['queued', 'running', 'cancel_requested'].includes(status)
 export function useOperation(id?: string) {
@@ -31,17 +32,16 @@ export function OperationReceipt({ response }: { response?: Envelope<Operation> 
   const initial = single(response, 'operations'),
     query = useOperation(initial?.id),
     op = query.op ?? initial
-  if (!op) return null
-  return (
-    <Panel title="Операция" action={<Status value={op.status} />}>
-      <ErrorNotice error={query.error} retry={query.reload} />
-      <KV label={op.kind}>
-        <Link className="text-link" to={'/operations/' + op.id}>
-          Открыть операцию →
-        </Link>
-      </KV>
-      {op.error && <ErrorNotice error={new Error(op.error.code + ': ' + op.error.message)} />}
-      <KV label="Создана">{date(op.queuedAt)}</KV>
-    </Panel>
-  )
+  useEffect(() => {
+    if (op)
+      activityReported({
+        id: op.id,
+        title: operationTitle(op.kind),
+        message:
+          (operationStatuses[op.status as keyof typeof operationStatuses] ?? op.status) +
+          (op.error ? ': ' + op.error.message : ''),
+        path: '/operations/' + op.id,
+      })
+  }, [op?.id, op?.status])
+  return <ErrorNotice error={query.error} />
 }

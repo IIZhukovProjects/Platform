@@ -413,3 +413,12 @@
     font-size: 14px;
   }
 }
+
+.proxy-domain {
+  display: block;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.proxy-pool-counts {
+  justify-content: space-between;
+}

@@ -8,7 +8,7 @@ import {
 } from '../../shared/ui/controls'
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ChevronRight, History, SlidersHorizontal } from 'lucide-react'
+import { ChevronRight, Pencil, History, SlidersHorizontal } from 'lucide-react'
 import { useUnit } from 'effector-react'
 import { $session, allows } from '../../entities/session/model'
 import { isRevisionError, useResource } from '../../shared/api/model'
@@ -422,7 +422,15 @@ export function ConfigPage() {
       <PageBreadcrumb
         items={[
           { label: 'Конфигурации', to: '/configurations' },
-          ...(view ? [{ label: title, to: path }] : []),
+          { label: title, to: path },
+          ...(view
+            ? [
+                {
+                  label: view === 'history' ? 'История ревизий' : 'Редактирование',
+                  to: path + '/' + view,
+                },
+              ]
+            : []),
         ]}
       />
       <Heading
@@ -433,7 +441,8 @@ export function ConfigPage() {
         actions={
           !view &&
           canPublish && (
-            <ButtonLink className="btn primary" to={path + '/edit'}>
+            <ButtonLink iconOnly className="btn primary" to={path + '/edit'}>
+              <Pencil />
               Редактировать
             </ButtonLink>
           )
