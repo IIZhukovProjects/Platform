@@ -274,6 +274,8 @@ class Installation:
         else:
             values = dict(line.split("=", 1) for line in saved.decode().splitlines())
             self.stop_bootstrap()
+        if callback := getattr(self, 'configuration_saved', None):
+            callback(dict(values))
         self.start_bootstrap()
         token = values["PLATFORM_CONTROL_TOKEN"]
         hosts, project, cluster = self.seed(token, passwords)
@@ -296,6 +298,8 @@ class Installation:
         if wheels:
             values["PLATFORM_CODEGEN_WHEELS"] = "/wheels"
         self.hub.put(environment(values), self.config)
+        if callback := getattr(self, 'configuration_saved', None):
+            callback(dict(values))
         self.hub.command("rm", "-f", database_url, self.bootstrap_env)
         self.setup_builder(
             values["PLATFORM_DELIVERY_REGISTRY"], registry_password, wheels

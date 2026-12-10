@@ -1,0 +1,134 @@
+import json
+from contextlib import contextmanager
+from types import SimpleNamespace
+from pathlib import Path
+
+import httpx
+import pytest
+from platform_cli.client import ClientError
+from platform_cli.instance import Topology, wizard
+from platform_cli.main import parser
+from platform_cli.instance_access import AccessProfile, credential_arguments
+from platform_cli import instance_update as update
+from platform_cli.instance_remote import candidate, code_volume
+
+
+def test_source_cache_clones_once_and_rejects_symlink(tmp_path, monkeypatch):
+    from platform_cli.instance import cached_source
+    calls = []
+    def clone(argv, **kwargs):
+        calls.append(argv)
+        Path(argv[-1]).mkdir()
+    monkeypatch.setattr('platform_cli.instance.subprocess.run', clone)
+    cached = cached_source(tmp_path, 'https://example.org/platform.git')
+    assert cached_source(tmp_path, 'https://example.org/platform.git') == cached
+    assert len(calls) == 1 and calls[0][:4] == ['git', 'clone', '--bare', '--']
+    assert cached.parent.stat().st_mode & 0o777 == 0o700
+    cached.rmdir()
+    cached.symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(ClientError, match='symlink'):
+        cached_source(tmp_path, 'https://example.org/platform.git')
+
+
+def test_installed_cli_does_not_require_existing_checkout():
+    args = parser().parse_args(['instance', 'redeploy', 'prod', '--component', 'ui'])
+    assert args.repo is None and args.repository is None
+
+
+def test_local_access_stays_private_and_only_saves_password_file_reference(tmp_path):
+    p=tmp_path/'root-password';p.write_text('test-only-password')
+    profile=AccessProfile(tmp_path,'prod')
+    args=SimpleNamespace(password_file=['192.0.2.1='+str(p)],identity_file=[])
+    auth=credential_arguments(args,profile,['192.0.2.1'])
+    profile.remember('192.0.2.1',auth['192.0.2.1'],'SHA256:test')
+    profile.save()
+    assert profile.path.stat().st_mode & 0o777 == 0o600
+    assert profile.path.parent.stat().st_mode & 0o777 == 0o700
+    assert 'test-only-password' not in profile.path.read_text()
+    assert not list((tmp_path/'instances').glob('*.json'))
+    profile.path.chmod(0o644)
+    with pytest.raises(ClientError,match='0600'):AccessProfile(tmp_path,'prod')
+
+
+def test_install_accepts_addresses_and_existing_password_without_address_prompt(monkeypatch):
+    args=parser().parse_args(['instance','install','prod','--hosts','192.0.2.1'])
+    assert args.hosts==['192.0.2.1']
+    answers=iter(['1','1','','1','1','','-'])
+    monkeypatch.setattr('builtins.input',lambda _:next(answers))
+    monkeypatch.setattr('getpass.getpass',lambda _:pytest.fail('Password already supplied'))
+    topology,passwords=wizard('prod',args.hosts,{'192.0.2.1':'test-only-password'})
+    assert topology.private and topology.hosts==args.hosts and passwords['192.0.2.1']=='test-only-password'
+
+
+def test_image_candidate_preserves_all_other_services_and_data_volumes():
+    old={'services':{'api':{'image':'old-api','environment':{'secret':'test-secret'},'volumes':['/data:/state']},'ui':{'image':'old-ui','environment':{'UPSTREAM':'api:8000'}}}}
+    new=candidate(old,{'ui':'new-ui'},'a'*40)
+    assert new['services']['api']==old['services']['api']
+    assert old['services']['ui']['image']=='old-ui'
+    assert new['services']['ui']['environment']==old['services']['ui']['environment']
+    assert code_volume('file.py:/usr/local/lib/python3.12/site-packages/platform_backend/app.py:ro')
+    assert not code_volume('/data:/state')
+    old['services']['api']['volumes'].append('hotfix:/app/backend/app.py:ro')
+    with pytest.raises(ValueError,match='source overrides'):candidate(old,{'api':'new-api'},'a'*40)
+    assert candidate(old,{'api':'new-api'},'a'*40,True)['services']['api']['volumes']==['/data:/state']
+
+
+def test_ui_binding_uses_the_actual_private_bind_address():
+    assert update.ui_url({'ports':[{'target':80,'published':18101,'host_ip':'10.77.0.5'}]})=='http://10.77.0.5:18101'
+    assert update.ui_url({'ports':['127.0.0.1:8080:80']})=='http://127.0.0.1:8080'
+    with pytest.raises(ClientError):update.ui_url({})
+
+
+@pytest.mark.parametrize('bad_public',[False,True])
+def test_ui_redeploy_never_contacts_database_hub_and_preserves_audited_intent(tmp_path,monkeypatch,bad_public):
+    hub,core='192.0.2.1','192.0.2.2';topology=Topology('prod',[hub,core],[hub],[core],[],core,hub,domain='platform.example.org',acme_email='admin@example.org')
+    profile=AccessProfile(tmp_path,'prod');profile.data['controlToken']='test-only-control-token';profile.data['hosts'][core]={'password':'test-only-root','fingerprint':'SHA256:test'};profile.save()
+    events=[]
+    class Node:
+        key='SHA256:test';client=SimpleNamespace(close=lambda:None)
+        def read(self,path):return json.dumps({'services':{'api':{'environment':{'PLATFORM_CONTROL_TOKEN':'test-only-control-token'}},'ui':{'ports':[{'target':80,'published':18101,'host_ip':'10.77.0.5'}]}}}).encode()
+        def put(self,*args):events.append(('put',args[1]))
+        def command(self,*args,**kw):
+            mode=args[-1];events.append(('remote',mode))
+            if mode=='prepare':return json.dumps({'state':'prepared'})
+            if mode=='status':return json.dumps({'state':'applied','indexHash':'expected','containers':{'ui':'new'}})
+            if mode=='confirm':return json.dumps({'state':'committed'})
+            raise AssertionError(args)
+        @contextmanager
+        def forward(self,*_):yield 12345
+    def connect(address,password,**kwargs):
+        assert address==core,'Database hub must not be used by a UI rollout';events.append(('connect',address));return Node()
+    monkeypatch.setattr('platform_cli.instance_access.open_host',connect)
+    monkeypatch.setattr(update,'stage',lambda *args:{'ui':'new-ui'})
+    monkeypatch.setattr(update,'public_index',lambda *_:'wrong' if bad_public else 'expected')
+    class API:
+        def __init__(self,**kwargs):assert kwargs['headers']['Authorization']=='Bearer test-only-control-token'
+        def __enter__(self):return self
+        def __exit__(self,*_):pass
+        def post(self,path,**kwargs):
+            assert path=='/api/v1/vps/core-id/commands';assert kwargs['json']['argv'][0]=='systemd-run';events.append(('audit',kwargs['headers']['Idempotency-Key']));return httpx.Response(202,json={'data':{'id':'operation-test'}},request=httpx.Request('POST','http://test'+path))
+    monkeypatch.setattr(update.httpx,'Client',API)
+    args=SimpleNamespace(component='ui',on=None,recovery=False,config_dir=tmp_path,remove_source_overrides=False)
+    state={'pins':{core:'SHA256:test'},'hostsState':{core:{'id':'core-id'}},'commit':'old'}
+    if bad_public:
+        with pytest.raises(ClientError,match='another UI'):update.redeploy(args,topology,state,profile,'a'*40,Path('unused'))
+        assert ('remote','confirm') not in events
+    else:
+        result=update.redeploy(args,topology,state,profile,'a'*40,Path('unused'));assert result['state']=='committed'
+        assert state['commit']=='old' and state['componentCommits']['ui']=='a'*40
+    assert len([e for e in events if e[0]=='audit'])==1
+    assert len(list((tmp_path/'rollouts/prod').glob('*.json')))==1
+
+
+def test_initial_install_caches_configuration_before_starting_bootstrap(monkeypatch):
+    from platform_cli.installation import Installation
+    class Hub:
+        def read(self,*_):raise FileNotFoundError
+        def put(self,*_):pass
+    topology=Topology('prod',['192.0.2.1'],['192.0.2.1'],['192.0.2.1'],[],'192.0.2.1','192.0.2.1')
+    install=Installation(topology,{'192.0.2.1':Hub()},'a'*40);saved=[]
+    install.configuration_saved=lambda value:saved.append(value)
+    def interrupted():raise RuntimeError('Simulated bootstrap interruption')
+    install.start_bootstrap=interrupted
+    with pytest.raises(RuntimeError,match='interruption'):install.install({},None)
+    assert saved[0]['PLATFORM_CONTROL_TOKEN'] and saved[0]['PLATFORM_ENCRYPTION_KEY']

@@ -20,7 +20,8 @@ def fingerprint(key):
     return "SHA256:" + base64.b64encode(digest).decode().rstrip("=")
 
 
-def open_host(host, password, *, bastion=None, expected=None, confirm=None):
+def open_host(host, password=None, *, bastion=None, expected=None, confirm=None,
+              identity_file=None, port=22, username="root"):
     client = paramiko.SSHClient()
     known_hosts = Path.home() / ".ssh/known_hosts"
     if not expected and known_hosts.is_file():
@@ -38,7 +39,7 @@ def open_host(host, password, *, bastion=None, expected=None, confirm=None):
     client.set_missing_host_key_policy(Verify())
     via = (
         bastion.get_transport().open_channel(
-            "direct-tcpip", (host, 22), ("127.0.0.1", 0), timeout=15
+            "direct-tcpip", (host, port), ("127.0.0.1", 0), timeout=15
         )
         if bastion
         else None
@@ -46,8 +47,10 @@ def open_host(host, password, *, bastion=None, expected=None, confirm=None):
     try:
         client.connect(
             host,
-            username="root",
+            port=port,
+            username=username,
             password=password,
+            pkey=paramiko.PKey.from_path(Path(identity_file).expanduser()) if identity_file else None,
             timeout=15,
             banner_timeout=15,
             auth_timeout=15,

@@ -2,6 +2,7 @@
 
 import fcntl
 import getpass
+import hashlib
 import ipaddress
 import json
 import re
@@ -21,6 +22,7 @@ from .instance_ssh import open_host
 
 NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
 SHA = re.compile(r"[0-9a-f]{40}")
+SOURCE_REPOSITORY = 'https://github.com/IIZhukovProjects/Platform.git'
 DOMAIN = re.compile(
     r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 )
@@ -176,15 +178,16 @@ def choose_one(hosts, prompt, default):
     return selected[0]
 
 
-def wizard(name):
+def wizard(name, addresses=None, known_passwords=None):
     print("Enter VPS IP addresses, one per line. Submit an empty line when done.")
     hosts, passwords = [], {}
-    while address := input(f"VPS {len(hosts) + 1}: ").strip():
+    supplied = iter(addresses) if addresses else None
+    while address := (next(supplied, '') if supplied is not None else input(f"VPS {len(hosts) + 1}: ").strip()):
         address = validated_ip(address)
         if address in passwords:
             raise ClientError("VPS has already been entered")
         hosts.append(address)
-        passwords[address] = getpass.getpass(f"root password for {address}: ")
+        passwords[address] = (known_passwords or {}).get(address) or getpass.getpass(f"root password for {address}: ")
     if not hosts:
         raise ClientError("Add at least one VPS")
     print(
@@ -287,6 +290,9 @@ def release(repo, commit):
             commit = "FETCH_HEAD"
     if commit.startswith("-"):
         raise ClientError("Expected a Git commit or ref")
+    if git('cat-file', '-e', commit + '^{commit}', allow_missing=True, capture_output=True).returncode:
+        git('fetch', 'origin', commit)
+        commit = 'FETCH_HEAD'
     sha = git(
         "rev-parse",
         "--verify",
@@ -324,6 +330,23 @@ def release(repo, commit):
                 "Selected revision must include the installation runtime"
             ) from None
         yield sha, archive, prepare
+
+
+def cached_source(directory, url):
+    """The installed CLI can fetch sources without an existing working tree."""
+    if not url or url.startswith('-'):
+        raise ClientError('Invalid source Git URL')
+    root = Path(directory) / 'sources'
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    target = root / hashlib.sha256(url.encode()).hexdigest()[:20]
+    if target.is_symlink():
+        raise ClientError('Refusing symlink in source cache')
+    if not target.exists():
+        try:
+            subprocess.run(['git', 'clone', '--bare', '--', url, str(target)], check=True, capture_output=True)
+        except (OSError, subprocess.CalledProcessError):
+            raise ClientError('Cannot populate local source cache') from None
+    return target
 
 
 def poll(label, fetch, success, timeout=1200, delay=2):
@@ -448,12 +471,14 @@ def add_commands(sub):
     for action in ("install", "redeploy"):
         command = actions.add_parser(action)
         command.add_argument("name")
-        command.add_argument("--repo", type=Path, default=Path.cwd())
+        command.add_argument('--repo', type=Path, help='Local Git checkout; remembered for later redeploys')
+        command.add_argument('--repository', help='Source Git URL for the local cache; defaults to the Platform repository')
         command.add_argument("--s3-domain", help="Dedicated HTTPS origin for public S3 objects")
         command.add_argument(
             "--commit", help="Git ref or SHA. Default: fetch origin main."
         )
         if action == "install":
+            command.add_argument('--hosts', nargs='+', help='VPS IPv4 addresses; remaining settings are requested once')
             command.add_argument(
                 "--codegen-wheels",
                 type=Path,
@@ -461,6 +486,12 @@ def add_commands(sub):
             )
         else:
             command.add_argument("--single-replica", action="store_true")
+            command.add_argument('--component', choices=('all', 'ui', 'api', 'workers', 'vps', 'delivery', 'projects', 'documentation', 'data-access', 'data-infra', 'vpn'), default='all')
+            command.add_argument('--on', nargs='+', help='Redeploy only selected VPS addresses')
+            command.add_argument('--recovery', action='store_true', help='SSH recovery without a running API; save local and host rollout journals')
+            command.add_argument('--remove-source-overrides', action='store_true', help='Remove reviewed Python/static source bind overrides on updated services')
+        command.add_argument('--password-file', action='append', metavar='VPS=FILE', help='Local root password file; saved as a file reference')
+        command.add_argument('--identity-file', action='append', metavar='VPS=FILE', help='Local SSH private key; saved as a file reference')
 
 
 def execute_instance(args):
@@ -491,12 +522,28 @@ def execute_instance(args):
 
 
 def run_instance(args, path, directory):
+    from .instance_access import AccessProfile, credential_arguments
+    profile = AccessProfile(args.config_dir, args.name)
+    if args.action in ('install', 'redeploy'):
+        if args.repo:
+            profile.data['repo'] = str(args.repo.expanduser().resolve())
+        if args.repository:
+            profile.data['repository'] = args.repository
+            profile.data.pop('repo', None)
+        repo = Path(profile.data['repo']) if profile.data.get('repo') else cached_source(args.config_dir, profile.data.get('repository', SOURCE_REPOSITORY))
+        profile.save()
     if args.action == "install":
         if path.exists():
             raise ClientError(
                 "Instance already registered. Use platform instance redeploy."
             )
-        topology, passwords = wizard(args.name)
+        supplied = {}
+        for item in getattr(args, 'password_file', None) or []:
+            address, separator, filename = item.partition('=')
+            if not separator:
+                raise ClientError('Expected VPS=FILE for --password-file')
+            supplied[validated_ip(address)] = Path(filename).expanduser().read_text().strip()
+        topology, passwords = wizard(args.name, getattr(args, 'hosts', None), supplied)
         state = {}
     else:
         if not path.exists():
@@ -509,10 +556,36 @@ def run_instance(args, path, directory):
                 if field.name in state
             }
         )
-        passwords = {
-            host: getpass.getpass(f"root password for {host}: ")
-            for host in topology.hosts
-        }
+        passwords = {}
+    credentials = credential_arguments(args, profile, topology.hosts)
+    if args.action == 'redeploy':
+        from .instance_update import redeploy
+        targets = args.on or (topology.replicas if args.component in ('ui', 'api', 'vpn') else topology.service_hosts)
+        for host in dict.fromkeys([*targets, *([] if args.recovery else topology.replicas[:1])]):
+            if host not in credentials:
+                credentials[host] = {'password': getpass.getpass(f'root password for {host}: ')}
+            profile.data['hosts'][host] = credentials[host]
+        profile.save()
+        if args.single_replica:
+            raise ClientError('Replica removal is a placement change; update placement separately before an image-only redeploy')
+        if args.s3_domain and args.s3_domain != topology.s3_domain:
+            raise ClientError('Configure routing separately before an image-only redeploy')
+        with release(repo, args.commit) as (sha, archive, _):
+            redeploy(args, topology, state, profile, sha, archive)
+        private_write(path, json.dumps(state, indent=2) + '\n')
+        return 0
+    if args.action == 'install':
+        for host in topology.hosts:
+            credentials.setdefault(host, {'password': passwords[host]})
+    else:
+        for host in topology.hosts:
+            if host not in credentials:
+                credentials[host] = {'password': getpass.getpass(f'root password for {host}: ')}
+    for host, credential in credentials.items():
+        if credential.get('passwordFile'):
+            passwords[host] = Path(credential['passwordFile']).read_text().strip()
+        elif credential.get('password'):
+            passwords[host] = credential['password']
     if getattr(args, "s3_domain", None):
         topology.s3_domain = args.s3_domain.strip().lower().rstrip(".")
         topology.__post_init__()
@@ -534,15 +607,28 @@ def run_instance(args, path, directory):
         removed = topology.replicas[1:]
         topology.replicas = topology.replicas[:1]
     with (
-        release(args.repo, args.commit) as (sha, archive, prepare),
-        connections(topology, passwords, state.get("pins", {})) as nodes,
+        release(repo, args.commit) as (sha, archive, prepare),
+        profile.connect(topology.hosts, pins=state.get('pins', {}), credentials=credentials,
+            jump=topology.jump, confirm=lambda host, key: input(f'Confirm SSH key {host} {key} [yes/no]: ') == 'yes') as nodes,
     ):
         from .installation import Installation
 
         installation = Installation(topology, nodes, sha)
+        def remember_configuration(values):
+            profile.data['configuration'] = values
+            profile.data['controlToken'] = values['PLATFORM_CONTROL_TOKEN']
+            profile.data['runtimeId'] = installation.id
+            profile.data['url'] = topology.url
+            profile.save()
+        installation.configuration_saved = remember_configuration
         installation.stage(archive, prepare, initial=args.action == "install")
         if args.action == "install":
             state, invite = installation.install(passwords, args.codegen_wheels)
+            profile.data['configuration'] = installation.read_config()
+            profile.data['controlToken'] = profile.data['configuration']['PLATFORM_CONTROL_TOKEN']
+            profile.data['runtimeId'] = installation.id
+            profile.data['url'] = topology.url
+            profile.save()
             private_write(path, json.dumps(state, indent=2) + "\n")
             invite_path = directory / (args.name + ".invite")
             private_write(invite_path, invite + "\n")
