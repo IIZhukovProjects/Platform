@@ -19,6 +19,8 @@ from sqlalchemy import (
     insert,
     select,
     update,
+    func,
+    cast,
 )
 
 from .models import Build, Source
@@ -134,13 +136,19 @@ class DocumentationRepository:
 
     def history(self, source_id):
         with self.engine.connect() as c:
+            if c.dialect.name == 'postgresql':
+                from sqlalchemy.dialects.postgresql import JSONB
+                created = cast(builds.c.payload, JSONB)['createdAt'].astext.cast(Float)
+            else:
+                created = func.json_extract(builds.c.payload, '$.createdAt')
             values = [
                 Build.model_validate_json(v)
                 for v in c.execute(
                     select(builds.c.payload).where(builds.c.source_id == source_id)
+                    .order_by(created.desc(), builds.c.id.desc()).limit(100)
                 ).scalars()
             ]
-            return sorted(values, key=lambda b: b.createdAt, reverse=True)[:100]
+            return values
 
     def enqueue(self, identity, actor, commit=None):
         with self.transaction() as c:

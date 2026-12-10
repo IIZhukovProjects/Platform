@@ -1,6 +1,9 @@
 """Project-scoped documentation configuration and authenticated content access."""
 
 from uuid import uuid4
+from collections import OrderedDict
+from threading import Lock
+from time import monotonic
 
 from platform_backend.common.errors import DomainError
 
@@ -18,6 +21,29 @@ class DocumentationService:
     ):
         self.repository, self.catalog = repository, catalog
         self.provider, self.storage, self.oidc = provider, storage, oidc
+        self._objects = OrderedDict()
+        self._cache_size = 0
+        self._cache_lock = Lock()
+
+    def _object(self, key):
+        # Published build keys are immutable. Only bytes are cached, never ACLs
+        # or publication pointers; callers must authorize before every lookup.
+        with self._cache_lock:
+            cached = self._objects.get(key)
+            if cached and cached[0] > monotonic():
+                self._objects.move_to_end(key)
+                return cached[1]
+        value = self.storage.get(key)
+        with self._cache_lock:
+            old = self._objects.pop(key, None)
+            self._cache_size -= len(old[1]) if old else 0
+            if len(value) <= 2 * 1024 * 1024:
+                self._objects[key] = (monotonic() + 300, value)
+                self._cache_size += len(value)
+            while self._objects and (self._cache_size > 16 * 1024 * 1024 or len(self._objects) > 256):
+                _, removed = self._objects.popitem(last=False)
+                self._cache_size -= len(removed[1])
+        return value
 
     def list(self, actor):
         return [
@@ -123,6 +149,9 @@ class DocumentationService:
 
     def published(self, actor, identity, build_id=None):
         source = self.get(actor, identity)
+        return self._published(source, build_id)
+
+    def _published(self, source, build_id=None):
         selected = build_id or source.latestBuildId
         if not selected:
             raise DomainError("not_found", "Documentation is not published yet")
@@ -130,6 +159,27 @@ class DocumentationService:
         if build.sourceId != source.id or build.status != "published":
             raise DomainError("not_found", "Published documentation build not found")
         return build
+
+    def reader(self, actor, identity, page_id=None):
+        source = self.get(actor, identity)
+        requested = self.repository.build(source.requestedBuildId) if source.requestedBuildId else None
+        latest = (requested.model_dump(exclude={'navigation', 'objects'}) if requested else None)
+        if not source.latestBuildId:
+            return dict(source=source, build=None, page=None, requestedBuild=latest)
+        build = self._published(source)
+        def pages(items):
+            return [page for item in items for page in ([item] if item.path else []) + pages(item.children)]
+        candidates = pages(build.navigation)
+        selected = next((p for p in candidates if p.id == page_id), candidates[0] if candidates else None)
+        page = None
+        if selected:
+            key = build.objects.get('page-' + selected.id)
+            if not key:
+                raise DomainError('not_found', 'Documentation page not found')
+            page = dict(id=selected.id, buildId=build.id, commit=build.commit,
+                        html=self._object(key).decode('utf-8'))
+        return dict(source=source, build=build.model_dump(exclude={'objects'}),
+                    page=page, requestedBuild=latest)
 
     def page(self, actor, identity, page_id, build_id=None):
         build = self.published(actor, identity, build_id)
@@ -139,7 +189,7 @@ class DocumentationService:
         return {
             "buildId": build.id,
             "commit": build.commit,
-            "html": self.storage.get(key).decode("utf-8"),
+            "html": self._object(key).decode("utf-8"),
         }
 
     def asset(self, actor, identity, build_id, asset_id):
@@ -157,7 +207,7 @@ class DocumentationService:
         }
         if media not in types:
             raise DomainError("not_found", "Documentation asset not found")
-        return self.storage.get(key), types[media]
+        return self._object(key), types[media]
 
 
 from .building import DocumentationBuilder as DocumentationBuilder  # noqa: PLC0414 - public module entry point

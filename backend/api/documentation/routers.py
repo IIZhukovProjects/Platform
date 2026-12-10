@@ -19,6 +19,10 @@ def create_router(service):
     def source(id: str, request: Request):
         return service.get(request.state.principal, id)
 
+    @router.get('/sources/{id}/reader')
+    def reader(id: str, request: Request, pageId: str | None = None):
+        return service.reader(request.state.principal, id, pageId)
+
     @router.put("/sources/{id}", response_model=Source)
     def configure(id: str, body: UpdateSource, request: Request):
         return service.configure(
