@@ -1,6 +1,6 @@
 """Infrastructure operations require explicit placement approval."""
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from platform_backend.modules.data.models import (
     InfrastructureJob,
     DeploymentPlan,
@@ -42,6 +42,16 @@ def create_infrastructure_router(service):
         id: str, body: inputs.ApplyPlan, request: Request, revision: Revision, key: Key
     ):
         return service.apply(request.state.principal, id, revision, body.specHash, key)
+
+    @router.get("/data-nodes", response_model=list[NodeAssignment])
+    def data_nodes(
+        request: Request,
+        vpsId: str | None = Query(default=None, min_length=1, max_length=128),
+        clusterId: str | None = Query(default=None, min_length=1, max_length=128),
+    ):
+        return service.listing(
+            request.state.principal, "nodes", clusterId, vps_id=vpsId
+        )
 
     @router.get("/data-clusters/{id}/nodes", response_model=list[NodeAssignment])
     def nodes(id: str, request: Request):

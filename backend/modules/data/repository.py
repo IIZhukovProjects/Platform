@@ -11,6 +11,13 @@ from sqlalchemy import (
     Text,
     Float,
     Integer,
+    JSON,
+    BigInteger,
+    DateTime,
+    case,
+    cast,
+    func,
+    literal,
     ForeignKey,
     CheckConstraint,
     select,
@@ -133,14 +140,22 @@ class Records:
             and target.status == "active"
         ]
 
-    def all(self, kind):
+    def all(self, kind, *, cluster_id=None):
         table, model = ENTITIES[kind]
-        return [
-            model.model_validate_json(p)
-            for p in self.connection.execute(
-                select(table.c.payload).order_by(table.c.id)
-            ).scalars()
-        ]
+        query = select(table.c.payload).order_by(table.c.id)
+        if cluster_id is not None:
+            query = query.where(table.c.cluster_id == cluster_id)
+        return [model.model_validate_json(p) for p in self.connection.scalars(query)]
+
+    def by_ids(self, kind, identifiers):
+        table, model = ENTITIES[kind]
+        if not identifiers:
+            return {}
+        values = self.connection.scalars(
+            select(table.c.payload).where(table.c.id.in_(identifiers))
+        )
+        entities = (model.model_validate_json(p) for p in values)
+        return {entity.id: entity for entity in entities}
 
     def resources_using_read_connection(self, connection_id):
         query = select(resources.c.payload).where(resources.c.read_connection_id == connection_id)
@@ -275,11 +290,29 @@ class Records:
         remember(self.connection, job.id)
 
     def events(self):
-        events = [
-            DataAudit.model_validate_json(p)
-            for p in self.connection.execute(select(audit.c.payload)).scalars()
-        ]
-        return sorted(events, key=lambda e: e.createdAt)[-200:]
+        # Limit the database result before decoding a potentially large history.
+        if self.connection.dialect.name == "sqlite":
+            value = func.json_extract(audit.c.payload, "$.createdAt")
+            # SQLite date functions round fractional seconds to milliseconds.
+            # Convert the whole, timezone-aware second separately and add exact
+            # microseconds, so LIMIT cannot drop newer events in that interval.
+            suffix = case((func.substr(value, -1) == "Z", "Z"), else_=func.substr(value, -6))
+            whole = func.substr(value, 1, 19).op("||")(suffix)
+            seconds = cast(func.strftime("%s", whole), BigInteger)
+            fraction = cast(literal("0").op("||")(func.substr(value, 20)), Float)
+            micros = case(
+                (func.substr(value, 20, 1) == ".", cast(func.round(fraction * 1000000), BigInteger)),
+                else_=0,
+            )
+            created = seconds * 1000000 + micros
+        else:
+            created = cast(
+                cast(audit.c.payload, JSON)["createdAt"].as_string(), DateTime(timezone=True)
+            )
+        payloads = self.connection.scalars(
+            select(audit.c.payload).order_by(created.desc(), audit.c.id.desc()).limit(200)
+        )
+        return list(reversed([DataAudit.model_validate_json(p) for p in payloads]))
 
     def job_row(self, identifier):
         row = (

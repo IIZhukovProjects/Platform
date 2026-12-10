@@ -103,8 +103,7 @@ def create_router(service):
 
     @router.get("/data-clusters/{id}/resources", response_model=list[Resource])
     def cluster_resources(id: str, request: Request):
-        service.get(request.state.principal, "clusters", id)
-        return service.listing(request.state.principal, "resources", id)
+        return service.cluster_resources(request.state.principal, id)
 
     @router.post(
         "/data-clusters/{id}/resources", response_model=Resource, status_code=201

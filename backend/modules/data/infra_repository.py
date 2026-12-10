@@ -102,12 +102,14 @@ class InfrastructureRecords:
         self.catalog = records
         self.connection = records.connection
 
-    def all(self, kind):
+    def all(self, kind, *, cluster_id=None, vps_id=None):
         table, model = ENTITIES[kind]
-        return [
-            model.model_validate_json(p)
-            for p in self.connection.execute(select(table.c.payload)).scalars()
-        ]
+        query = select(table.c.payload)
+        if cluster_id is not None:
+            query = query.where(table.c.cluster_id == cluster_id)
+        if vps_id is not None:
+            query = query.where(table.c.vps_id == vps_id)
+        return [model.model_validate_json(p) for p in self.connection.scalars(query)]
 
     def one(self, kind, id):
         table, model = ENTITIES[kind]
@@ -187,6 +189,15 @@ class InfrastructureRepository:
     @contextmanager
     def transaction(self):
         with self.catalog.transaction() as records:
+            yield InfrastructureRecords(records)
+
+    @contextmanager
+    def read_transaction(self):
+        """Public metadata GETs do not join the exclusive catalog writer queue.
+
+        Workers and private reveals retain their authoritative/fenced scopes.
+        """
+        with self.catalog.read_transaction() as records:
             yield InfrastructureRecords(records)
 
     @contextmanager

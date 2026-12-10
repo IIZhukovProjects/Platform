@@ -615,31 +615,37 @@ class InfrastructureService:
             )
             return model, job
 
-    def listing(self, principal, kind, cluster_id=None):
-        with self.repository.transaction() as records:
+    def listing(self, principal, kind, cluster_id=None, *, vps_id=None):
+        if vps_id is not None:
+            if kind != "nodes":
+                raise DomainError("invalid_input", "VPS filter applies only to data nodes")
+            if self.store.host(vps_id) is None:
+                raise DomainError("not_found", "VPS not found")
+        with self.repository.read_transaction() as records:
             if kind == "targets":
                 principal.require("data.backup-target.read")
                 return records.all(kind)
             if kind == "grants":
                 principal.require("data.grants.manage")
                 return records.all(kind)
-            values = records.all(kind)
-            if cluster_id:
-                values = [v for v in values if v.clusterId == cluster_id]
+            values = records.all(kind, cluster_id=cluster_id, vps_id=vps_id)
+            clusters = records.catalog.by_ids("clusters", {v.clusterId for v in values})
+            action = (
+                "data.backup.read"
+                if kind in ("backups", "policies")
+                else "data.cluster.read"
+            )
             result = []
             for model in values:
-                cluster = records.catalog.one("clusters", model.clusterId)
-                action = (
-                    "data.backup.read"
-                    if kind in ("backups", "policies")
-                    else "data.cluster.read"
-                )
+                cluster = clusters.get(model.clusterId)
+                if cluster is None:
+                    raise DomainError("not_found", "Data resource not found")
                 if principal.allows(action, [b.projectId for b in cluster.bindings]):
                     result.append(model)
             return result
 
     def job(self, principal, id):
-        with self.repository.transaction() as records:
+        with self.repository.read_transaction() as records:
             job = public_job(records.job(id))
             self._visible(principal, records, job.clusterId)
             if principal.user_id != job.actorId and not principal.admin:
@@ -781,7 +787,7 @@ class InfrastructureService:
             )
 
     def get(self, principal, kind, id):
-        with self.repository.transaction() as records:
+        with self.repository.read_transaction() as records:
             model = records.one(kind, id)
             if kind == "targets":
                 principal.require("data.backup-target.read")

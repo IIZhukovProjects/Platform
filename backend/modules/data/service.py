@@ -70,21 +70,29 @@ class DataService:
             }
         )
 
+    def _listing(self, principal, records, kind, cluster_id=None):
+        values = records.all(kind, cluster_id=cluster_id)
+        if kind == "connections":
+            return values
+        action = "data.cluster.read" if kind == "clusters" else "data.resource.read"
+        return [
+            self._public(principal, v)
+            for v in values
+            if principal.allows(action, [b.projectId for b in v.bindings])
+        ]
+
     def listing(self, principal, kind, cluster_id=None):
         if kind == "connections":
             principal.require("data.connection.read")
         with self.repository.read_transaction() as records:
-            values = records.all(kind)
-            if cluster_id:
-                values = [v for v in values if v.clusterId == cluster_id]
-            if kind == "connections":
-                return values
-            action = "data.cluster.read" if kind == "clusters" else "data.resource.read"
-            return [
-                self._public(principal, v)
-                for v in values
-                if principal.allows(action, [b.projectId for b in v.bindings])
-            ]
+            return self._listing(principal, records, kind, cluster_id)
+
+    def cluster_resources(self, principal, cluster_id):
+        # Ownership and the filtered resource read share one short checkout.
+        with self.repository.read_transaction() as records:
+            cluster = records.one("clusters", cluster_id)
+            self._require(principal, "data.cluster.read", cluster)
+            return self._listing(principal, records, "resources", cluster_id)
 
     def get(self, principal, kind, id):
         with self.repository.read_transaction() as records:
@@ -468,7 +476,7 @@ class DataService:
 
     def audit(self, principal):
         principal.require("data.audit.read")
-        with self.repository.transaction() as records:
+        with self.repository.read_transaction() as records:
             return records.events()
 
     def transfer(self, principal, id, method):
