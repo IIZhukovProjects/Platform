@@ -59,6 +59,11 @@ def main():
     live = Path(request['live'])
     project, selected = request['project'], request['images']
     unit = 'platform-cli-' + root.name + '-rollback'
+    # State files are replaced atomically. Status must remain readable while an
+    # apply/rollback owns the exclusive runtime lock.
+    if mode == 'status':
+        print((root / 'state.json').read_text() if (root / 'state.json').exists() else json.dumps({'state': 'prepared'}))
+        return
 
     def rows():
         ids = command(['docker', 'ps', '-aq', '--filter', 'label=com.docker.compose.project=' + project]).decode().split()

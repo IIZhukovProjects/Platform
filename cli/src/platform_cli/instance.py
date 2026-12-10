@@ -465,6 +465,9 @@ class Control:
 def add_commands(sub):
     actions = sub.add_parser("instance").add_subparsers(dest="action", required=True)
     actions.add_parser("list")
+    resume = actions.add_parser('resume', help='Verify and finish an already scheduled rollout without resubmitting it')
+    resume.add_argument('name')
+    resume.add_argument('rollout', nargs='?', default='latest')
     standby = actions.add_parser("attach-standby")
     standby.add_argument("name")
     standby.add_argument("address", help="Existing VPS IPv4 address")
@@ -558,6 +561,11 @@ def run_instance(args, path, directory):
         )
         passwords = {}
     credentials = credential_arguments(args, profile, topology.hosts)
+    if args.action == 'resume':
+        from .instance_update import resume
+        resume(args, topology, state, profile)
+        private_write(path, json.dumps(state, indent=2) + '\n')
+        return 0
     if args.action == 'redeploy':
         from .instance_update import redeploy
         targets = args.on or (topology.replicas if args.component in ('ui', 'api', 'vpn') else topology.service_hosts)

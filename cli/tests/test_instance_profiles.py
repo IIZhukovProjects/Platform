@@ -86,7 +86,9 @@ def test_ui_redeploy_never_contacts_database_hub_and_preserves_audited_intent(tm
     events=[]
     class Node:
         key='SHA256:test';client=SimpleNamespace(close=lambda:None)
-        def read(self,path):return json.dumps({'services':{'api':{'environment':{'PLATFORM_CONTROL_TOKEN':'test-only-control-token'}},'ui':{'ports':[{'target':80,'published':18101,'host_ip':'10.77.0.5'}]}}}).encode()
+        def read(self,path):
+            if path.endswith('/state.json'):return json.dumps({'state':'applied','indexHash':'expected','containers':{'ui':'new'}}).encode()
+            return json.dumps({'services':{'api':{'environment':{'PLATFORM_CONTROL_TOKEN':'test-only-control-token'}},'ui':{'ports':[{'target':80,'published':18101,'host_ip':'10.77.0.5'}]}}}).encode()
         def put(self,*args):events.append(('put',args[1]))
         def command(self,*args,**kw):
             mode=args[-1];events.append(('remote',mode))
@@ -132,3 +134,30 @@ def test_initial_install_caches_configuration_before_starting_bootstrap(monkeypa
     install.start_bootstrap=interrupted
     with pytest.raises(RuntimeError,match='interruption'):install.install({},None)
     assert saved[0]['PLATFORM_CONTROL_TOKEN'] and saved[0]['PLATFORM_ENCRYPTION_KEY']
+
+
+def test_resume_verifies_existing_rollout_without_resubmitting_command(tmp_path, monkeypatch):
+    address='192.0.2.1'
+    topology=Topology('prod',[address],[address],[address],[],address,address)
+    history=tmp_path/'rollouts/prod/run.json';history.parent.mkdir(parents=True)
+    original={'id':'run','source':'a'*40,'component':'ui','state':'needs_attention','hosts':{address:{'root':'/test/run','requesting':True,'audit':{'operationId':'original'}}}}
+    history.write_text(json.dumps(original));calls=[]
+    class Node:
+        def read(self,path):
+            assert path=='/test/run/state.json'
+            return json.dumps({'state':'applied','indexHash':'expected'}).encode()
+        def command(self,*argv):
+            assert argv[-1]=='confirm';calls.append('confirm')
+            return json.dumps({'state':'committed','indexHash':'expected'})
+    class Profile:
+        @contextmanager
+        def connect(self,addresses,**kwargs):
+            assert addresses==[address]
+            yield {address:Node()}
+    monkeypatch.setattr(update,'public_index',lambda *_:'expected')
+    monkeypatch.setattr(update,'schedule',lambda *a,**kw:pytest.fail('Resume must not resubmit'))
+    state={'commit':'old'}
+    receipt=update.resume(SimpleNamespace(config_dir=tmp_path,rollout='run'),topology,state,Profile())
+    assert calls==['confirm'] and receipt['state']=='committed'
+    assert receipt['hosts'][address]['audit']['operationId']=='original'
+    assert state['commit']=='old' and state['componentCommits']['ui']=='a'*40

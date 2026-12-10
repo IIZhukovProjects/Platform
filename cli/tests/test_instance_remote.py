@@ -55,3 +55,11 @@ def test_unselected_container_change_rejects_update(runtime):
     runtime.call('prepare');runtime.rows['api']['Id']='other-api'
     with pytest.raises(AssertionError):runtime.call('apply')
     assert not any(a[:2]==['docker','kill'] for a in runtime.events)
+
+
+def test_status_is_readable_while_apply_holds_runtime_lock(runtime):
+    import fcntl
+    runtime.call('prepare')
+    with (runtime.live/'lock').open('rb') as guard:
+        fcntl.flock(guard,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        runtime.call('status')

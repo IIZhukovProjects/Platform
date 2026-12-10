@@ -90,6 +90,53 @@ def schedule(node, root, run_id, audit, host_id, recovery):
     return {'mode': 'api', 'operationId': response.json()['data']['id']}
 
 
+def wait_applied(node, item, topology, address, save):
+    deadline = time.monotonic() + 600
+    while True:
+        try:
+            status = json.loads(node.read(item['root'] + '/state.json'))
+        except FileNotFoundError:
+            status = {'state': 'prepared'}
+        item['status'] = status; save()
+        if status['state'] in ('applied', 'committed'): break
+        if status['state'] == 'rolled-back': raise ClientError('Rollout was rolled back')
+        if time.monotonic() > deadline: raise ClientError('Rollout did not finish; independent rollback timer retained')
+        time.sleep(3)
+    if status.get('indexHash') and public_index(topology.url, address) != status['indexHash']:
+        raise ClientError('Public ingress serves another UI artifact')
+
+
+def finish(nodes, receipt, save, state):
+    for address, item in receipt['hosts'].items():
+        if item['status']['state'] != 'committed':
+            item['status'] = json.loads(nodes[address].command('python3', item['root'] + '/rollout.py', item['root'], 'confirm'))
+            save()
+    receipt['state'] = 'committed'; save()
+    state.setdefault('componentCommits', {})[receipt['component']] = receipt['source']
+    if receipt['component'] == 'all': state['commit'] = receipt['source']
+
+
+def resume(args, topology, state, profile):
+    directory = args.config_dir / 'rollouts' / topology.name
+    if args.rollout == 'latest':
+        candidates = sorted(directory.glob('*.json'))
+        if not candidates: raise ClientError('No saved rollout exists')
+        history = candidates[-1]
+    else:
+        if Path(args.rollout).name != args.rollout: raise ClientError('Invalid rollout ID')
+        history = directory / (args.rollout + '.json')
+    receipt = json.loads(history.read_text())
+    if not receipt['hosts'] or any(not item.get('requesting') for item in receipt['hosts'].values()):
+        raise ClientError('Rollout was not scheduled; start a new redeploy')
+    save = lambda: private_write(history, json.dumps(receipt, indent=2) + '\n')
+    with profile.connect(list(receipt['hosts']), pins=state.get('pins')) as nodes:
+        for address, item in receipt['hosts'].items():
+            wait_applied(nodes[address], item, topology, address, save)
+        finish(nodes, receipt, save, state)
+    print('Resumed ' + receipt['id'] + '; source ' + receipt['source'] + '; receipt: ' + str(history))
+    return receipt
+
+
 def redeploy(args, topology, state, profile, source, archive):
     component = args.component
     addresses = list(dict.fromkeys(args.on or (topology.replicas if component in ('ui', 'api', 'vpn') else topology.service_hosts)))
@@ -143,27 +190,12 @@ def redeploy(args, topology, state, profile, source, archive):
                     item['audit'] = schedule(node, root, run_id, audit,
                         state['hostsState'][address]['id'], args.recovery)
                     save()
-                    deadline = time.monotonic() + 600
-                    while True:
-                        status = json.loads(node.command('python3', root + '/rollout.py', root, 'status', timeout=30))
-                        item['status'] = status; save()
-                        if status['state'] == 'applied': break
-                        if status['state'] == 'rolled-back': raise ClientError('Rollout was rolled back')
-                        if time.monotonic() > deadline: raise ClientError('Rollout did not finish; independent rollback timer retained')
-                        time.sleep(3)
-                    if status.get('indexHash'):
-                        if public_index(topology.url, address) != status['indexHash']:
-                            raise ClientError('Public ingress serves another UI artifact')
+                    wait_applied(node, item, topology, address, save)
                 except BaseException:
                     receipt['state'] = 'needs_attention'; save()
                     # No blind resubmission. The independent timer owns uncertain changes.
                     raise
             # Keep all rollback timers armed until every selected host passed.
-            for address, item in receipt['hosts'].items():
-                item['status'] = json.loads(nodes[address].command('python3', item['root'] + '/rollout.py', item['root'], 'confirm'))
-                save()
-    receipt['state'] = 'committed'; save()
-    state.setdefault('componentCommits', {})[component] = source
-    if component == 'all': state['commit'] = source
+            finish(nodes, receipt, save, state)
     print('Deployed ' + source + ' (' + component + '); receipt: ' + str(history))
     return receipt
