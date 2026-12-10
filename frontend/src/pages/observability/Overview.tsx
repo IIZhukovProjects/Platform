@@ -1,5 +1,5 @@
 import { ButtonLink } from '../../shared/ui/controls'
-import { projectMonitorRights } from '../../entities/observability/access'
+import { projectMonitorRights, visibleProjectMonitoring } from '../../entities/observability/access'
 import { Activity, ArrowRight, Bell, ChevronRight, Layers, TriangleAlert } from 'lucide-react'
 import { useUnit } from 'effector-react'
 import { Link } from 'react-router-dom'
@@ -8,25 +8,16 @@ import {
   hasEvaluationIssue,
   isFiring,
   projectObservabilityPath,
-  projectZonePath,
-  type AlertRule,
-  type ProjectZoneAssignment,
+  type AlertSummary,
+  type ProjectMonitoringSummary,
 } from '../../entities/observability/types'
 import { $session, allows } from '../../entities/session/model'
-import { $responses, loadFx, useResource } from '../../shared/api/model'
+import { useResource } from '../../shared/api/model'
 import { Busy, Empty, ErrorNotice, Panel } from '../../shared/ui'
 import { useZoneRead, useZoneRights } from './Shared'
 import './monitor.css'
 
 type ProjectLabel = Pick<Project, 'id' | 'name'>
-
-function LoadProjectMonitor({ id }: { id: string }) {
-  const session = useUnit($session)
-  const { read, readAlerts } = projectMonitorRights(session, id)
-  useResource<ProjectZoneAssignment>(read ? projectZonePath(id) : null)
-  useResource<AlertRule[]>(readAlerts ? projectObservabilityPath(id) + '/alerts' : null, 15000)
-  return null
-}
 
 export function AlertHighlights({
   alerts,
@@ -34,7 +25,7 @@ export function AlertHighlights({
   loading,
   unavailable,
 }: {
-  alerts: { rule: AlertRule; project: ProjectLabel; href: string }[]
+  alerts: { rule: AlertSummary; project: ProjectLabel; href: string }[]
   issues: { project: ProjectLabel; count: number; href: string }[]
   loading: boolean
   unavailable: boolean
@@ -89,36 +80,16 @@ export function ObservabilityOverview() {
   const zoneRead = useZoneRead()
   const manageZones = useZoneRights()
   const manageChannels = allows(session, 'observability.alerts.channels.manage', [])
-  const projects = useResource<Project[]>(allows(session, 'project.read') ? '/projects' : null)
-  const cache = useUnit($responses)
-  const candidates = new Map<string, ProjectLabel>()
-  for (const project of projects.data ?? []) candidates.set(project.id, project)
-  for (const grant of session?.scopedPermissions ?? []) {
-    if (grant.projectId && !candidates.has(grant.projectId))
-      candidates.set(grant.projectId, { id: grant.projectId, name: grant.projectId })
-  }
-  const rows = [...candidates.values()].flatMap((project) => {
-    const access = projectMonitorRights(session, project.id)
-    if (!access.readAlerts) return []
-    const root = projectObservabilityPath(project.id)
-    const rulesEntry = cache[root + '/alerts']
-    const zoneEntry = cache[projectZonePath(project.id)]
-    const assignment = access.read
-      ? (zoneEntry?.data as ProjectZoneAssignment | undefined)
-      : undefined
-    const rules = rulesEntry?.data as AlertRule[] | undefined
-    return [
-      {
-        project,
-        root,
-        access,
-        assignment,
-        rules,
-        ruleError: rulesEntry?.error,
-        zoneError: access.read ? zoneEntry?.error : undefined,
-      },
-    ]
-  })
+  const query = useResource<ProjectMonitoringSummary[]>('/observability/projects', 30000)
+  const rows = visibleProjectMonitoring(session, query.data ?? []).map((item) => ({
+    project: { id: item.projectId, name: item.projectName },
+    root: projectObservabilityPath(item.projectId),
+    access: projectMonitorRights(session, item.projectId),
+    assignment: item.assignment,
+    rules: item.alerts,
+    ruleError: query.error,
+    zoneError: item.assignment && query.error,
+  }))
   const alerts = rows.flatMap(({ project, root, rules }) =>
     (rules ?? [])
       .filter(isFiring)
@@ -130,9 +101,6 @@ export function ObservabilityOverview() {
   })
   return (
     <div className="obs-monitor">
-      {rows.map(({ project }) => (
-        <LoadProjectMonitor key={project.id} id={project.id} />
-      ))}
       <div className="obs-monitor-heading">
         <h1>Наблюдаемость</h1>
         {(zoneRead || manageChannels) && (
@@ -142,13 +110,13 @@ export function ObservabilityOverview() {
           </ButtonLink>
         )}
       </div>
-      <ErrorNotice error={projects.error} retry={projects.reload} />
+      <ErrorNotice error={query.error} retry={query.reload} stale={!!query.data} />
       {rows.length > 0 && (
         <AlertHighlights
           alerts={alerts}
           issues={issues}
-          loading={rows.some(({ rules, ruleError }) => !rules && !ruleError)}
-          unavailable={rows.some(({ ruleError }) => Boolean(ruleError))}
+          loading={query.loading && !query.data}
+          unavailable={Boolean(query.error)}
         />
       )}
       <Panel title="Проекты" className="obs-projects">
@@ -183,23 +151,14 @@ export function ObservabilityOverview() {
                     ) : null}
                     <ArrowRight size={15} aria-hidden="true" />
                   </Link>
-                  {(ruleError || zoneError) && (
-                    <ErrorNotice
-                      error={ruleError || zoneError}
-                      retry={() => {
-                        if (ruleError) void loadFx(root + '/alerts').catch(() => {})
-                        if (zoneError) void loadFx(projectZonePath(project.id)).catch(() => {})
-                      }}
-                    />
-                  )}
                 </li>
               )
             })}
           </ul>
-        ) : projects.loading ? (
+        ) : query.loading ? (
           <Busy />
         ) : (
-          !projects.error && <Empty>Нет доступных проектов для мониторинга.</Empty>
+          !query.error && <Empty>Нет доступных проектов для мониторинга.</Empty>
         )}
       </Panel>
     </div>

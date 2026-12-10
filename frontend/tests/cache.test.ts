@@ -146,3 +146,152 @@ test('a transient refresh error retains data and a retry starts a new read', asy
   assert.deepEqual($responses.getState()['/vps'].data, { revision: 3 })
   assert.equal($responses.getState()['/vps'].error, undefined)
 })
+
+import { PollingReads } from '../src/shared/api/polling'
+class TestClock {
+  at = 0
+  visibleNow = true
+  sequence = 0
+  jobs = new Map<number, { at: number; run: () => void }>()
+  now = () => this.at
+  visible = () => this.visibleNow
+  schedule = (run: () => void, delay: number) => {
+    const id = ++this.sequence
+    this.jobs.set(id, { at: this.at + delay, run })
+    return () => {
+      this.jobs.delete(id)
+    }
+  }
+  tick(ms: number) {
+    const end = this.at + ms
+    for (;;) {
+      const next = [...this.jobs]
+        .filter(([, job]) => job.at <= end)
+        .sort((a, b) => a[1].at - b[1].at)[0]
+      if (!next) break
+      this.jobs.delete(next[0])
+      this.at = next[1].at
+      next[1].run()
+    }
+    this.at = end
+  }
+}
+const settle = async () => {
+  for (let i = 0; i < 6; i++) await Promise.resolve()
+}
+
+test('subscribers share one URL timer and the remaining interval after unmount', async () => {
+  const clock = new TestClock(),
+    calls: string[] = []
+  const reads = new PollingReads(async (path) => {
+    calls.push(path)
+  }, clock)
+  const slow = reads.subscribe('/alerts', 30000)
+  const fast = reads.subscribe('/alerts', 5000)
+  await settle()
+  assert.equal(calls.length, 1)
+  assert.equal(clock.jobs.size, 1)
+  clock.tick(5000)
+  await settle()
+  assert.equal(calls.length, 2)
+  fast.close()
+  clock.tick(29999)
+  await settle()
+  assert.equal(calls.length, 2)
+  clock.tick(1)
+  await settle()
+  assert.equal(calls.length, 3)
+  slow.close()
+  assert.equal(clock.jobs.size, 0)
+  clock.tick(60000)
+  assert.equal(calls.length, 3)
+})
+test('changing a poll interval does not refetch immediately and slow reads do not overlap', async () => {
+  const clock = new TestClock(),
+    pending: (() => void)[] = []
+  const reads = new PollingReads(() => new Promise<void>((resolve) => pending.push(resolve)), clock)
+  const consumer = reads.subscribe('/delivery', 30000)
+  consumer.interval(5000)
+  clock.tick(60000)
+  assert.equal(pending.length, 1)
+  pending[0]()
+  await settle()
+  clock.tick(4999)
+  assert.equal(pending.length, 1)
+  clock.tick(1)
+  assert.equal(pending.length, 2)
+  consumer.close()
+  pending[1]()
+  await settle()
+  assert.equal(clock.jobs.size, 0)
+})
+test('background documents skip polling and resume without a tight timer loop', async () => {
+  const clock = new TestClock()
+  let calls = 0
+  const reads = new PollingReads(async () => {
+    calls++
+  }, clock)
+  const consumer = reads.subscribe('/status', 5000)
+  await settle()
+  clock.visibleNow = false
+  clock.tick(15000)
+  await settle()
+  assert.equal(calls, 1)
+  assert.equal(clock.jobs.size, 1)
+  clock.visibleNow = true
+  clock.tick(5000)
+  await settle()
+  assert.equal(calls, 2)
+  consumer.close()
+})
+test('invalidation supersedes a pending poll; session clear never revives old timers', async () => {
+  const clock = new TestClock(),
+    pending: (() => void)[] = []
+  const reads = new PollingReads(() => new Promise<void>((resolve) => pending.push(resolve)), clock)
+  const old = reads.subscribe('/protected', 5000)
+  reads.refreshAll()
+  assert.equal(pending.length, 2)
+  pending[1]()
+  await settle()
+  assert.equal(clock.jobs.size, 1)
+  pending[0]()
+  await settle()
+  assert.equal(clock.jobs.size, 1)
+  reads.clear()
+  assert.equal(clock.jobs.size, 0)
+  const current = reads.subscribe('/protected', 5000)
+  old.close()
+  pending[2]()
+  await settle()
+  assert.equal(clock.jobs.size, 1)
+  current.close()
+})
+test('a remounted resource rechecks the server instead of reusing an old authorized read', async () => {
+  const clock = new TestClock()
+  let calls = 0
+  const reads = new PollingReads(async () => {
+    calls++
+  }, clock)
+  const first = reads.subscribe('/protected', 0)
+  await settle()
+  first.close()
+  const second = reads.subscribe('/protected', 0)
+  await settle()
+  assert.equal(calls, 2)
+  second.close()
+})
+
+test('pure browser read jobs keep metadata stable; writes still invalidate by default', async () => {
+  const before = $version.getState()
+  globalThis.fetch = async () =>
+    Response.json({ id: 'read-job', status: 'queued' }, { status: 202 })
+  await commandFx({
+    path: '/data-resources/db/introspections',
+    method: 'POST',
+    body: {},
+    invalidate: false,
+  })
+  assert.equal($version.getState(), before)
+  await commandFx({ path: '/data-resources/db/row-mutations', method: 'POST', body: {} })
+  assert.equal($version.getState(), before + 1)
+})

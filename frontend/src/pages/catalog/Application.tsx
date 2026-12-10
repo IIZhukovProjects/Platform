@@ -67,8 +67,10 @@ function ApplicationContent({
     session = useUnit($session),
     navigate = useNavigate(),
     cmd = useCommand()
-  const project = useResource<Project>(catalogPath('projects', app.projectId)),
-    environments = useResource<Environment[]>(root + '/environments')
+  const project = useResource<Project>(tab ? catalogPath('projects', app.projectId) : null),
+    environments = useResource<Environment[]>(
+      ['environments', 'settings'].includes(tab) ? root + '/environments' : null,
+    )
   const [editing, setEditing] = useState<Application | null>(null)
   const canUpdate = allows(session, 'project.update', [app.projectId])
   const overview = !tab

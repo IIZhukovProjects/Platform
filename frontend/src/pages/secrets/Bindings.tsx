@@ -177,17 +177,21 @@ export function BindingsEditor({
   )
 }
 export function BindingSummary({ binding }: { binding: Binding }) {
-  const project = useResource<Project>(catalogPath('projects', binding.projectId))
+  const session = useUnit($session)
+  const canRead = allows(session, 'project.read', [binding.projectId])
+  const project = useResource<Project>(canRead ? catalogPath('projects', binding.projectId) : null)
   const app = useResource<Application>(
-    binding.applicationId ? catalogPath('applications', binding.applicationId) : null,
+    canRead && binding.applicationId ? catalogPath('applications', binding.applicationId) : null,
   )
   const envs = useResource<Environment[]>(
-    binding.applicationId
+    canRead && binding.applicationId && binding.environmentId
       ? catalogPath('applications', binding.applicationId) + '/environments'
       : null,
   )
   const services = useResource<Service[]>(
-    binding.applicationId ? catalogPath('applications', binding.applicationId) + '/services' : null,
+    canRead && binding.applicationId && binding.serviceId
+      ? catalogPath('applications', binding.applicationId) + '/services'
+      : null,
   )
   return (
     <span className="secret-binding">

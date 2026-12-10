@@ -1,6 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { latestSync, syncActive, syncOutcome } from '../src/features/repository-sync/model'
+import {
+  latestSync,
+  syncActive,
+  syncOutcome,
+  SyncProgress,
+} from '../src/features/repository-sync/model'
 import type { SyncJob } from '../src/entities/catalog/types'
 const job = (
   id: string,
@@ -46,4 +51,19 @@ test('forced successful scan is distinct from a normal update', () => {
     syncOutcome(job('x', 'succeeded', undefined, { changed: true, force: true })),
     'Принудительное сканирование завершено',
   )
+})
+
+test('terminal history on mount does not invalidate an unrelated page', () => {
+  const progress = new SyncProgress()
+  assert.equal(progress.observe(job('old', 'succeeded')), false)
+  assert.equal(progress.observe(job('old', 'succeeded')), false)
+})
+test('an observed active job invalidates exactly once when it completes', () => {
+  const progress = new SyncProgress()
+  assert.equal(progress.observe(job('scan', 'queued')), false)
+  assert.equal(progress.observe(job('scan', 'running')), false)
+  assert.equal(progress.observe(job('scan', 'succeeded')), true)
+  assert.equal(progress.observe(job('scan', 'succeeded')), false)
+  assert.equal(progress.observe(job('next', 'running')), false)
+  assert.equal(progress.observe(job('next', 'failed')), true)
 })

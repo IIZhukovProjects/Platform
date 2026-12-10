@@ -58,3 +58,36 @@ test('Grafana plaintext never enters shared command/cache state and late respons
 })
 
 // Telegram channel rendering and controls are exercised in browser/gravity.spec.ts.
+
+import { visibleProjectMonitoring } from '../src/entities/observability/access'
+import type { Bootstrap } from '../src/shared/api/types'
+import type { ProjectMonitoringSummary } from '../src/entities/observability/types'
+test('cached monitoring immediately respects full and partial permission revocation', () => {
+  const cached: ProjectMonitoringSummary[] = [
+    {
+      projectId: 'old',
+      projectName: 'Private old name',
+      assignment: { projectId: 'old', zoneId: 'zone' },
+      alerts: [],
+    },
+    {
+      projectId: 'retained',
+      projectName: 'Private retained name',
+      assignment: { projectId: 'retained', zoneId: 'zone' },
+      alerts: [],
+    },
+  ]
+  const session = {
+    session: { permissions: [] },
+    scopedPermissions: [
+      { scope: 'project', projectId: 'retained', permissions: ['observability.alerts.receive'] },
+    ],
+  } as unknown as Bootstrap
+  const visible = visibleProjectMonitoring(session, cached)
+  assert.equal(visible.length, 1)
+  assert.equal(visible[0].projectId, 'retained')
+  assert.equal(visible[0].projectName, 'retained')
+  assert.equal(visible[0].assignment, null)
+  assert.equal(cached[1].projectName, 'Private retained name')
+  assert.equal(cached[1].assignment?.zoneId, 'zone')
+})

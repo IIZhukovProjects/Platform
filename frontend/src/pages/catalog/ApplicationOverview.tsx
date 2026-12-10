@@ -41,11 +41,11 @@ export function ApplicationOverview({ app }: { app: Application }) {
     navigate = useNavigate()
   const project = useResource<Project>(catalogPath('projects', app.projectId))
   const environments = useResource<Environment[]>(root + '/environments')
-  const services = useResource<Service[]>(root + '/services', 10000)
-  const repo = useResource<Repository>(catalogPath('repositories', app.repositoryId), 10000)
+  const services = useResource<Service[]>(root + '/services', 30000)
+  const repo = useResource<Repository>(catalogPath('repositories', app.repositoryId), 30000)
   const history = useResource<SyncJob[]>(
     catalogPath('repositories', app.repositoryId) + '/syncs',
-    10000,
+    30000,
   )
   const cmd = useCommand(),
     tracked = useSyncJob(latestSync(history.data ?? [], cmd.result as SyncJob | undefined))

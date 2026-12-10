@@ -53,7 +53,10 @@ export function DeliveryWorkspace({
   section?: string
 }) {
   const root = deliveryRoot(application.id)
-  const query = useResource<Delivery>(root + '/delivery', 2000)
+  const [poll, setPoll] = useState(30000)
+  const query = useResource<Delivery>(root + '/delivery', poll)
+  const running = query.data?.operations.some(isDeliveryRunning) ?? false
+  useEffect(() => setPoll(running ? 5000 : 30000), [running])
   const environments = useResource<Environment[]>(root + '/environments')
   const [search] = useSearchParams()
   const requested = environmentId ?? search.get('environment')
@@ -529,7 +532,8 @@ function Builds({ application, delivery }: { application: Application; delivery:
                 'delivery:build:' + application.id,
               )
             }
-           iconOnly>
+            iconOnly
+          >
             <Hammer />
             {retry ? 'Повторить запрос сборки' : 'Запустить сборку'}
           </ControlButton>

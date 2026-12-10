@@ -165,7 +165,9 @@ export function AccessPage({
   )
   const roles = useResource<Role[]>(can('identity.roles.read') ? '/roles' : null)
   const memberships = useResource<Membership[]>(
-    (section === 'memberships' || selectedId) && can('identity.users.read') ? '/memberships' : null,
+    (section === 'memberships' || selectedId) && can('identity.users.read')
+      ? '/memberships' + (selectedId ? '?userId=' + encodeURIComponent(selectedId) : '')
+      : null,
   )
   const projects = useResource<Project[]>(
     (section === 'memberships' || selectedId) && allows(session, 'project.read')

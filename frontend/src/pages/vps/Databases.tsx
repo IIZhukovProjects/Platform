@@ -1,60 +1,32 @@
-import { ControlButton } from '../../shared/ui/controls'
 import { ArrowRight, Database } from 'lucide-react'
 import { useUnit } from 'effector-react'
 import { Link } from 'react-router-dom'
 import type { DataCluster, DataNode, DataResource } from '../../entities/data/types'
 import { dataPath } from '../../entities/data/types'
 import { $session, allows } from '../../entities/session/model'
-import { $responses, loadFx, useResource } from '../../shared/api/model'
+import { useResource } from '../../shared/api/model'
 import { Busy, Empty, ErrorNotice, Panel, Status } from '../../shared/ui'
 
 const engines = { postgresql: 'PostgreSQL', s3: 'S3 · Garage', kv: 'KV · Valkey' }
 const nodeStatuses = { reserved: 'queued', running: 'active' }
-const nodesPath = (clusterId: string) => dataPath('data-clusters', clusterId) + '/nodes'
-
-function LoadNodes({ id }: { id: string }) {
-  useResource<DataNode[]>(nodesPath(id))
-  return null
-}
-
 export function HostDatabases({ hostId, compact = false }: { hostId: string; compact?: boolean }) {
   const clusters = useResource<DataCluster[]>('/data-clusters')
-  const cache = useUnit($responses)
+  const nodes = useResource<DataNode[]>('/data-nodes?vpsId=' + encodeURIComponent(hostId))
   const managed = (clusters.data ?? []).filter(
     (cluster) => cluster.management === 'managed' && cluster.phase !== 'archived',
   )
   const local = managed.flatMap((cluster) => {
-    const entry = cache[nodesPath(cluster.id)]
-    const nodes = (entry?.data as DataNode[] | undefined)?.filter((node) => node.vpsId === hostId)
-    return nodes?.length ? [{ cluster, nodes }] : []
+    const assignments = nodes.data?.filter(
+      (node) => node.clusterId === cluster.id && node.vpsId === hostId,
+    )
+    return assignments?.length ? [{ cluster, nodes: assignments }] : []
   })
-  const loading = managed.some((cluster) => {
-    const entry = cache[nodesPath(cluster.id)]
-    return !entry || (entry.loading && !entry.data)
-  })
-  const failed = managed.filter((cluster) => cache[nodesPath(cluster.id)]?.error)
+  const loading = (!clusters.data && clusters.loading) || (!nodes.data && nodes.loading)
+  const unavailable = !!clusters.error || !!nodes.error
   return (
     <>
-      {managed.map((cluster) => (
-        <LoadNodes key={cluster.id} id={cluster.id} />
-      ))}
-      <ErrorNotice error={clusters.error} retry={clusters.reload} />
-      {failed.length > 0 && (
-        <div className="widget-unavailable" role="status">
-          <span>
-            Не удалось проверить размещение: {failed.map((cluster) => cluster.name).join(', ')}
-          </span>
-          <ControlButton
-            type="button"
-            className="text-link"
-            onClick={() => {
-              for (const cluster of failed) void loadFx(nodesPath(cluster.id)).catch(() => {})
-            }}
-          >
-            Повторить
-          </ControlButton>
-        </div>
-      )}
+      <ErrorNotice error={clusters.error} retry={clusters.reload} stale={!!clusters.data} />
+      <ErrorNotice error={nodes.error} retry={nodes.reload} stale={!!nodes.data} />
       {compact ? (
         <Panel title="Кластеры данных на сервере">
           <div className="vps-local-clusters">
@@ -74,11 +46,9 @@ export function HostDatabases({ hostId, compact = false }: { hostId: string; com
                 <ArrowRight size={15} />
               </Link>
             ))}
-            {!local.length &&
-              !loading &&
-              !clusters.loading &&
-              !clusters.error &&
-              !failed.length && <Empty>Кластеров данных не найдено.</Empty>}
+            {!local.length && !loading && !clusters.loading && !clusters.error && !unavailable && (
+              <Empty>Кластеров данных не найдено.</Empty>
+            )}
           </div>
         </Panel>
       ) : (
@@ -91,7 +61,7 @@ export function HostDatabases({ hostId, compact = false }: { hostId: string; com
         clusters.data &&
         !loading &&
         !clusters.error &&
-        !failed.length &&
+        !unavailable &&
         !local.length && (
           <Panel>
             <Empty>На этом VPS нет доступных управляемых кластеров данных.</Empty>

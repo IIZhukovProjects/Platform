@@ -1,7 +1,8 @@
 import { createEffect, createEvent, createStore } from 'effector'
-import { useStoreMap, useUnit } from 'effector-react'
-import { useEffect } from 'react'
+import { useStoreMap } from 'effector-react'
+import { useEffect, useRef } from 'react'
 import { ApiError, request, sessionExpired, type RequestOptions } from './client'
+import { PollingReads } from './polling'
 
 type Entry = { data?: unknown; error?: Error; loading: boolean }
 export const invalidate = createEvent()
@@ -87,7 +88,9 @@ export const commandFx = createEffect(
   async ({ path, ...options }: RequestOptions & { path: string }) => request<any>(path, options),
 )
 // Only completed server writes invalidate reads. Failed commands never show a success.
-commandFx.done.watch(() => invalidate())
+commandFx.done.watch(({ params }) => {
+  if (params.invalidate !== false) invalidate()
+})
 // Mounted consumers share an in-flight read. A write invalidation must start a fresh read,
 // even if a request made before the write has not finished yet.
 export function loadResource(path: string) {
@@ -103,8 +106,13 @@ export function loadResource(path: string) {
   void promise.then(release, release)
   return promise
 }
+const pollingReads = new PollingReads(loadResource)
+invalidate.watch(() => pollingReads.refreshAll())
+clearCache.watch(() => pollingReads.clear())
+sessionExpired.watch(() => pollingReads.clear())
+
 export function useResource<T>(path: string | null, interval = 0) {
-  const version = useUnit($version)
+  const subscription = useRef<ReturnType<PollingReads['subscribe']> | undefined>(undefined)
   const entry = useStoreMap({
     store: $responses,
     keys: [path],
@@ -112,19 +120,14 @@ export function useResource<T>(path: string | null, interval = 0) {
   })
   useEffect(() => {
     if (!path) return
-    let active = true
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const read = async (initial = false) => {
-      if (initial || !document.hidden) await loadResource(path).catch(() => {})
-      // Wait until a slow read finishes before scheduling the next poll.
-      if (active && interval) timer = setTimeout(() => void read(), interval)
-    }
-    void read(true)
+    const current = pollingReads.subscribe(path, interval)
+    subscription.current = current
     return () => {
-      active = false
-      clearTimeout(timer)
+      current.close()
+      if (subscription.current === current) subscription.current = undefined
     }
-  }, [path, version, interval])
+  }, [path])
+  useEffect(() => subscription.current?.interval(interval), [interval])
   return {
     data: entry?.data as T | undefined,
     error: entry?.error,

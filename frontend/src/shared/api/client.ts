@@ -20,6 +20,8 @@ export function setCsrf(token?: string) {
   csrf = token
 }
 export interface RequestOptions {
+  /** Pure read-job submissions may skip metadata refresh; successful writes refresh by default. */
+  invalidate?: boolean
   method?: string
   body?: unknown
   revision?: number

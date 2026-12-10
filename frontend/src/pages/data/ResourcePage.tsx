@@ -12,15 +12,17 @@ export function DataResourcePage() {
   const { id = '', resourceId = '', view } = useParams()
   const path = dataPath('data-clusters', id)
   const cluster = useResource<DataCluster>(path)
-  const resources = useResource<DataResource[]>(path + '/resources')
-  const error = cluster.error ?? resources.error
+  const resourceQuery = useResource<DataResource>(dataPath('data-resources', resourceId))
+  const error = cluster.error ?? resourceQuery.error
   if (error)
-    return <ErrorNotice error={error} retry={cluster.error ? cluster.reload : resources.reload} />
-  if (!cluster.data || !resources.data) return <Busy />
+    return (
+      <ErrorNotice error={error} retry={cluster.error ? cluster.reload : resourceQuery.reload} />
+    )
+  if (!cluster.data || !resourceQuery.data) return <Busy />
 
-  const resource = resources.data.find((row) => row.id === resourceId)
+  const resource = resourceQuery.data
   if (
-    !resource ||
+    resource.clusterId !== id ||
     resource.status === 'archived' ||
     !['postgresql-database', 's3-bucket', 'kv-namespace'].includes(resource.kind)
   )
@@ -62,7 +64,7 @@ export function DataResourcePage() {
         cluster={cluster.data}
         resource={resource}
         view={view}
-        reloadResource={resources.reload}
+        reloadResource={resourceQuery.reload}
       />
     )
 

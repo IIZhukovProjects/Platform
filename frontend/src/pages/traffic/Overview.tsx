@@ -13,7 +13,7 @@ import type {
   ProxyHost,
   ProxyRoute,
 } from '../../entities/traffic/types'
-import { $responses, loadFx, useResource } from '../../shared/api/model'
+import { $responses, loadResource, useResource } from '../../shared/api/model'
 import { values, type Envelope, type Vps } from '../../shared/api/types'
 import { Busy, Empty, Panel, Status } from '../../shared/ui'
 
@@ -50,7 +50,7 @@ function useProxyLabels(spec: PoolSpec, canManage: boolean) {
   }
   const paths = JSON.stringify(Array.from([...projects, ...apps]).sort())
   useEffect(() => {
-    for (const path of JSON.parse(paths) as string[]) void loadFx(path).catch(() => {})
+    for (const path of JSON.parse(paths) as string[]) void loadResource(path).catch(() => {})
   }, [paths])
   const services = new Map<string, Service>()
   const environments = new Map<string, Environment>()

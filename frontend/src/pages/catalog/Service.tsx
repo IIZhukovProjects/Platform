@@ -1,14 +1,14 @@
+import { useEffect, useState } from 'react'
 import { useUnit } from 'effector-react'
 import { Link, useParams } from 'react-router-dom'
 import {
   catalogPath,
   type Application,
-  type Environment,
   type Service,
   type Project,
 } from '../../entities/catalog/types'
 import type { DataCluster } from '../../entities/data/types'
-import type { Delivery } from '../../entities/delivery/types'
+import { isDeliveryRunning, type DeliveryOverview } from '../../entities/delivery/types'
 import { environmentDeploymentLink, deploymentOperationLink } from '../../entities/delivery/types'
 import { $session, allows } from '../../entities/session/model'
 import { useResource } from '../../shared/api/model'
@@ -25,13 +25,15 @@ export function ServicePage() {
   const project = useResource<Project>(
     app.data ? '/projects/' + encodeURIComponent(app.data.projectId) : null,
   )
-  const envs = useResource<Environment[]>(
-    app.data ? catalogPath('applications', applicationId) + '/environments' : null,
+  const [deliveryPoll, setDeliveryPoll] = useState(30000)
+  const summary = useResource<DeliveryOverview>(
+    app.data && !section ? '/deployments?applicationId=' + encodeURIComponent(applicationId) : null,
+    deliveryPoll,
   )
-  const delivery = useResource<Delivery>(
-    app.data ? catalogPath('applications', applicationId) + '/delivery' : null,
-    10000,
-  )
+  const delivery = { ...summary, data: summary.data?.deliveries[applicationId] }
+  const envs = { ...summary, data: summary.data?.environments }
+  const deliveryRunning = delivery.data?.operations.some(isDeliveryRunning) ?? false
+  useEffect(() => setDeliveryPoll(deliveryRunning ? 5000 : 30000), [deliveryRunning])
   const session = useUnit($session)
   const clusters = useResource<DataCluster[]>(
     section === 'data' && app.data ? '/data-clusters' : null,

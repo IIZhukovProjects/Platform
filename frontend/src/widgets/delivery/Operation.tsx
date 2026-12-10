@@ -1,11 +1,12 @@
 import { confirmAction } from '../../shared/ui/Confirmations'
 import { ButtonLink, ControlButton } from '../../shared/ui/controls'
-import { useEffect } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { ChevronRight, RotateCcw } from 'lucide-react'
 import type { Application, Environment } from '../../entities/catalog/types'
 import {
   deliveryKinds,
+  isDeliveryRunning,
   deliveryRoot,
   deploymentOperationLink,
   deliveryServiceLink,
@@ -15,7 +16,7 @@ import {
   type Delivery,
   type DeliveryOperation,
 } from '../../entities/delivery/types'
-import { useResource } from '../../shared/api/model'
+import { invalidate, useResource } from '../../shared/api/model'
 import { Busy, Empty, ErrorNotice, Heading, KV, Panel, date, useCommand } from '../../shared/ui'
 import { DeliveryStatus, elapsed, retryable } from './Shared'
 import { Pipeline } from './Pipeline'
@@ -135,17 +136,26 @@ export function DeliveryOperationDetail({
   operationId: string
 }) {
   const root = deliveryRoot(applicationId)
+  const [poll, setPoll] = useState(0)
   const query = useResource<DeliveryOperation>(
     root + '/delivery/operations/' + encodeURIComponent(operationId),
-    1500,
+    poll,
   )
+  const running = !!query.data && isDeliveryRunning(query.data)
+  useEffect(() => setPoll(running ? 5000 : 0), [running])
   const app = useResource<Application>(root)
   const delivery = useResource<Delivery>(
     query.data?.environmentId ? root + '/delivery' : null,
-    2500,
+    running ? 5000 : 0,
   )
   const envs = useResource<Environment[]>(query.data?.environmentId ? root + '/environments' : null)
   const operation = query.data
+  const observedRunning = useRef(new Set<string>())
+  useEffect(() => {
+    if (!operation) return
+    if (isDeliveryRunning(operation)) observedRunning.current.add(operation.id)
+    else if (observedRunning.current.delete(operation.id)) invalidate()
+  }, [operation?.id, operation?.status])
   const env = envs.data?.find((e) => e.id === operation?.environmentId)
   const state = delivery.data?.environments.find((e) => e.id === operation?.environmentId)
   const [search] = useSearchParams()

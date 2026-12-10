@@ -201,8 +201,15 @@ function ClusterCard({ id, tab }: { id: string; tab: string }) {
   const canTargets =
     allows(session, 'data.backup-target.read', []) ||
     allows(session, 'data.backup-target.manage', [])
-  const targets = useResource<BackupTarget[]>(canTargets ? '/backup-targets' : null)
   const cluster = resource.data
+  const usesPolicy = tab === 'backups' || tab === 'settings'
+  const needsSetup =
+    !tab &&
+    cluster?.management === 'managed' &&
+    ['draft', 'failed', 'stopped'].includes(cluster.phase)
+  const targets = useResource<BackupTarget[]>(
+    canTargets && (usesPolicy || needsSetup) ? '/backup-targets' : null,
+  )
   const read =
     !!cluster &&
     allows(
@@ -210,7 +217,10 @@ function ClusterCard({ id, tab }: { id: string; tab: string }) {
       'data.backup.read',
       cluster.bindings.map((b) => b.projectId),
     )
-  const policies = useResource<BackupPolicy[]>(read ? path + '/backup-policy' : null, 30000)
+  const policies = useResource<BackupPolicy[]>(
+    read && usesPolicy ? path + '/backup-policy' : null,
+    30000,
+  )
   const policy = policies.data?.[0]
   const postgres = cluster?.kind === 'postgresql'
   const kinds = { postgresql: 'postgresql-database', s3: 's3-bucket', kv: 'kv-namespace' } as const

@@ -4,20 +4,13 @@ import { ArrowUpRight, Box } from 'lucide-react'
 import { useUnit } from 'effector-react'
 import { Link } from 'react-router-dom'
 import {
-  catalogPath,
-  type Application,
-  type Environment,
-  type Project,
-} from '../../entities/catalog/types'
-import {
-  deliveryRoot,
   deliveryServiceLink,
   environmentDeploymentLink,
-  type Delivery,
+  type DeliveryOverview,
 } from '../../entities/delivery/types'
 import { OperationReceipt } from '../../entities/operation/ui'
 import { $session, allows } from '../../entities/session/model'
-import { $responses, useResource } from '../../shared/api/model'
+import { useResource } from '../../shared/api/model'
 import type { Vps } from '../../shared/api/types'
 import {
   Busy,
@@ -128,72 +121,36 @@ export function HostComposeProjects({
   )
 }
 
-function LoadHostApplication({ id, hostId }: { id: string; hostId: string }) {
-  const root = deliveryRoot(id)
-  const delivery = useResource<Delivery>(root + '/delivery')
-  const onHost = delivery.data?.environments.some((environment) =>
-    environment.active?.instances.some((instance) => instance.vpsId === hostId),
-  )
-  useResource<Environment[]>(onHost ? root + '/environments' : null)
-  return null
-}
-
-function LoadHostProject({ project, hostId }: { project: Project; hostId: string }) {
-  const applications = useResource<Application[]>(
-    catalogPath('projects', project.id) + '/applications',
-  )
-  return (applications.data ?? []).map((application) => (
-    <LoadHostApplication key={application.id} id={application.id} hostId={hostId} />
-  ))
-}
-
 export function HostReleaseReplicas({ hostId }: { hostId: string }) {
   const session = useUnit($session)
   const canList = allows(session, 'project.read') && allows(session, 'application.read')
-  const projects = useResource<Project[]>(canList ? '/projects' : null)
-  const cache = useUnit($responses)
-  if (!canList) return null
-  const visible = (projects.data ?? []).filter((project) =>
-    allows(session, 'application.read', [project.id]),
+  const summary = useResource<DeliveryOverview>(
+    canList ? '/deployments?vpsId=' + encodeURIComponent(hostId) : null,
+    30000,
   )
-  let loading = !projects.data && projects.loading
-  let unavailable = Boolean(projects.error)
-  const groups = visible.flatMap((project) => {
-    const applicationEntry = cache[catalogPath('projects', project.id) + '/applications']
-    const applications = applicationEntry?.data as Application[] | undefined
-    loading ||= !applications && !applicationEntry?.error
-    unavailable ||= Boolean(applicationEntry?.error)
-    return (applications ?? []).flatMap((application) => {
-      const root = deliveryRoot(application.id)
-      const deliveryEntry = cache[root + '/delivery']
-      const delivery = deliveryEntry?.data as Delivery | undefined
-      loading ||= !delivery && !deliveryEntry?.error
-      unavailable ||= Boolean(deliveryEntry?.error)
-      return (delivery?.environments ?? []).flatMap((state) => {
-        const instances = state.active?.instances.filter((instance) => instance.vpsId === hostId)
-        if (!instances?.length) return []
-        const envEntry = cache[root + '/environments']
-        const env = (envEntry?.data as Environment[] | undefined)?.find(
-          (item) => item.id === state.id,
-        )
-        return [
-          {
-            name: application.name,
-            project: project.name,
-            kind: env?.kind,
-            instances,
-            href: environmentDeploymentLink(project.id, application.id, state.id),
-          },
-        ]
-      })
+  if (!canList) return null
+  const groups = (summary.data?.applications ?? []).flatMap((application) => {
+    const delivery = summary.data?.deliveries[application.id]
+    const project = summary.data?.projects.find((item) => item.id === application.projectId)
+    return (delivery?.environments ?? []).flatMap((state) => {
+      const instances = state.active?.instances.filter((instance) => instance.vpsId === hostId)
+      if (!instances?.length) return []
+      const env = summary.data?.environments.find((item) => item.id === state.id)
+      return [
+        {
+          name: application.name,
+          project: project?.name ?? application.projectId,
+          kind: env?.kind,
+          instances,
+          href: environmentDeploymentLink(application.projectId, application.id, state.id),
+        },
+      ]
     })
   })
+  const loading = summary.loading && !summary.data
   return (
     <Panel title="Приложения на сервере">
-      {visible.map((project) => (
-        <LoadHostProject key={project.id} project={project} hostId={hostId} />
-      ))}
-      <ErrorNotice error={projects.error} retry={projects.reload} />
+      <ErrorNotice error={summary.error} retry={summary.reload} stale={!!summary.data} />
       {groups.map(({ name, project, kind, instances, href }) => (
         <section className="vps-workload" key={href}>
           <Link to={href} className="vps-workload-title text-link">
@@ -220,8 +177,7 @@ export function HostReleaseReplicas({ hostId }: { hostId: string }) {
         </section>
       ))}
       {loading && <Busy />}
-      {unavailable && !projects.error && <Empty>Часть деплоев недоступна.</Empty>}
-      {!loading && !unavailable && !groups.length && (
+      {!loading && !summary.error && !groups.length && (
         <Empty>На этом VPS нет развёрнутых экземпляров доступных приложений.</Empty>
       )}
     </Panel>

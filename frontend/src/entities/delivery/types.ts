@@ -1,4 +1,4 @@
-import { catalogPath, type Environment } from '../catalog/types'
+import { catalogPath, type Application, type Environment, type Project } from '../catalog/types'
 
 export interface Quota {
   cpuCores: number
@@ -115,6 +115,26 @@ export interface Delivery {
   environments: DeliveryEnvironment[]
   operations: DeliveryOperation[]
   releases: Release[]
+}
+/** Small current-state projection; full deployment forms keep using Delivery. */
+export type DeliveryInstanceSummary = Pick<Instance, 'id' | 'component' | 'vpsId' | 'ip' | 'port'> &
+  Partial<Pick<Instance, 'serviceId' | 'resources'>>
+export type DeliveryStateSummary = Pick<
+  DeliveryEnvironment,
+  'id' | 'operationId' | 'needsAttention'
+> & {
+  active: { releaseId: string; deploymentId?: string; instances: DeliveryInstanceSummary[] } | null
+}
+export interface DeliverySummary {
+  environments: DeliveryStateSummary[]
+  operations: DeliveryOperation[]
+  releases: { id: string; commitSha: string }[]
+}
+export interface DeliveryOverview {
+  projects: Pick<Project, 'id' | 'name'>[]
+  applications: Application[]
+  environments: Environment[]
+  deliveries: Record<string, DeliverySummary>
 }
 export interface PlacementPlan {
   id: string

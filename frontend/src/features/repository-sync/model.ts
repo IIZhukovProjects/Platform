@@ -24,28 +24,34 @@ export function syncOutcome(job: SyncJob): string {
   return job.status === 'queued' ? 'Ожидает выполнения' : 'Чтение репозитория'
 }
 // VPS Operation envelopes are deliberately not used for plain catalog SyncJob responses.
+// A terminal history snapshot is already authoritative. Only a job observed
+// active by this mounted tracker can cause a completion invalidation.
+export class SyncProgress {
+  private active = new Set<string>()
+  private finished = new Set<string>()
+  observe(job: Pick<SyncJob, 'id' | 'status'>) {
+    if (syncActive(job)) {
+      this.active.add(job.id)
+      return false
+    }
+    if (!this.active.delete(job.id) || this.finished.has(job.id)) return false
+    this.finished.add(job.id)
+    return true
+  }
+}
 export function useSyncJob(seed?: SyncJob) {
   const [interval, setInterval] = useState(0)
-  const finished = useRef(new Set<string>())
+  const progress = useRef(new SyncProgress())
   const query = useResource<SyncJob>(
-    seed ? '/repository-syncs/' + encodeURIComponent(seed.id) : null,
+    seed && syncActive(seed) ? '/repository-syncs/' + encodeURIComponent(seed.id) : null,
     interval,
   )
-  const job = query.data ?? seed
+  const job = seed && query.data?.id === seed.id && syncActive(seed) ? query.data : seed
   useEffect(() => {
-    setInterval(seed && syncActive(seed) ? 1000 : 0)
-  }, [seed?.id, seed?.status])
-  useEffect(() => {
+    if (seed && syncActive(seed)) progress.current.observe(seed)
     if (!job) return
-    if (syncActive(job)) {
-      setInterval(1000)
-      return
-    }
-    setInterval(0)
-    if (!finished.current.has(job.id)) {
-      finished.current.add(job.id)
-      invalidate()
-    }
-  }, [job?.id, job?.status])
+    setInterval(syncActive(job) ? 1000 : 0)
+    if (progress.current.observe(job)) invalidate()
+  }, [seed?.id, seed?.status, job?.id, job?.status])
   return { ...query, job }
 }

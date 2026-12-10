@@ -50,7 +50,8 @@ export function ProjectsPage() {
               <ControlButton
                 className="btn primary desktop-control"
                 onClick={() => setCreating(true)}
-               iconOnly>
+                iconOnly
+              >
                 <Plus />
                 Создать проект
               </ControlButton>
@@ -168,8 +169,13 @@ function ProjectDetails({ projectId }: { projectId: string }) {
     navigate = useNavigate(),
     cmd = useCommand()
   const project = useResource<Project>(root),
-    apps = useResource<Application[]>(project.data ? root + '/applications' : null),
-    repos = useResource<Repository[]>(project.data ? root + '/repositories' : null, 10000)
+    apps = useResource<Application[]>(
+      project.data && tab !== 'settings' ? root + '/applications' : null,
+    ),
+    repos = useResource<Repository[]>(
+      project.data && tab !== 'settings' ? root + '/repositories' : null,
+      30000,
+    )
   const [adding, setAdding] = useState(false),
     [appSearch, setAppSearch] = useState('')
   const can = (action: string) => allows(session, action, [projectId])

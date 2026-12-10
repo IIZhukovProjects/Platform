@@ -11,18 +11,13 @@ import {
   type SessionNotification,
 } from '../../shared/ui/feedback'
 import { $session } from '../../entities/session/model'
-import type { Project } from '../../entities/catalog/types'
-import type { AlertRule } from '../../entities/observability/types'
+import type { ProjectMonitoringSummary } from '../../entities/observability/types'
 import { projectObservabilityPath } from '../../entities/observability/types'
-import { projectMonitorRights } from '../../entities/observability/access'
-import { $responses, loadFx, useResource } from '../../shared/api/model'
+import { visibleProjectMonitoring } from '../../entities/observability/access'
+import { useResource } from '../../shared/api/model'
 import { Busy } from '../../shared/ui'
 import { EditorDialog } from '../../shared/ui/EditorDialog'
 
-function LoadAlerts({ projectId }: { projectId: string }) {
-  useResource<AlertRule[]>(projectObservabilityPath(projectId) + '/alerts', 30000)
-  return null
-}
 const time = (at: number) =>
   new Date(at).toLocaleString('ru-RU', {
     day: '2-digit',
@@ -31,58 +26,33 @@ const time = (at: number) =>
     minute: '2-digit',
   })
 function AlertFeed({ close }: { close: () => void }) {
-  const session = useUnit($session),
-    cache = useUnit($responses)
-  const projects = useResource<Project[]>('/projects')
-  const permitted = (projects.data ?? []).filter(
-    (project) => projectMonitorRights(session, project.id).readAlerts,
-  )
+  const session = useUnit($session)
+  const query = useResource<ProjectMonitoringSummary[]>('/observability/projects', 30000)
+  const permitted = visibleProjectMonitoring(session, query.data ?? [])
   const rows = permitted
-    .flatMap((project) => {
-      const path = projectObservabilityPath(project.id) + '/alerts'
-      const entry = cache[path]
-      return ((entry?.data as AlertRule[] | undefined) ?? [])
+    .flatMap((item) =>
+      item.alerts
         .filter((rule) => rule.enabled && rule.state === 'firing')
-        .map((rule) => ({ rule, project, path }))
-    })
+        .map((rule) => ({
+          rule,
+          project: { id: item.projectId, name: item.projectName },
+          path: projectObservabilityPath(item.projectId) + '/alerts',
+        })),
+    )
     .sort((a, b) => (b.rule.evaluatedAt ?? 0) - (a.rule.evaluatedAt ?? 0))
     .slice(0, 20)
-  const failed = permitted.filter(
-    (project) => cache[projectObservabilityPath(project.id) + '/alerts']?.error,
-  )
-  const loading =
-    (!projects.data && projects.loading) ||
-    permitted.some((project) => {
-      const entry = cache[projectObservabilityPath(project.id) + '/alerts']
-      return !entry || (entry.loading && !entry.data)
-    })
+  const loading = !query.data && query.loading
   return (
     <section className="notification-feed">
       <h3>Сработавшие алерты</h3>
-      {permitted.map((project) => (
-        <LoadAlerts key={project.id} projectId={project.id} />
-      ))}
-      {projects.error && (
+      {query.error && (
         <div className="notification-inline-error">
-          Не удалось загрузить проекты.{' '}
-          <Button view="flat" onClick={projects.reload}>
+          Не удалось проверить алерты.{' '}
+          <Button view="flat" onClick={query.reload}>
             Повторить
           </Button>
         </div>
       )}
-      {failed.map((project) => (
-        <div className="notification-inline-error" key={project.id}>
-          {project.name}: алерты недоступны.{' '}
-          <Button
-            view="flat"
-            onClick={() =>
-              void loadFx(projectObservabilityPath(project.id) + '/alerts').catch(() => {})
-            }
-          >
-            Повторить
-          </Button>
-        </div>
-      ))}
       {rows.map(({ rule, project, path }) => (
         <Link
           className="notification-item"
@@ -101,9 +71,8 @@ function AlertFeed({ close }: { close: () => void }) {
       {loading ? (
         <Busy />
       ) : (
-        !rows.length &&
-        !projects.error &&
-        !failed.length && <p className="notification-empty">Сработавших алертов нет.</p>
+        !query.error &&
+        !rows.length && <p className="notification-empty">Сработавших алертов нет.</p>
       )}
     </section>
   )

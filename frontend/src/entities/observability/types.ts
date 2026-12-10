@@ -84,12 +84,23 @@ export interface AlertRule {
   value: number | null
 }
 
+export type AlertSummary = Pick<
+  AlertRule,
+  'id' | 'name' | 'enabled' | 'state' | 'evaluation' | 'evaluatedAt' | 'value'
+> & { projectId?: string }
+export interface ProjectMonitoringSummary {
+  projectId: string
+  projectName: string
+  assignment: { projectId: string; zoneId: string | null; zoneName?: string | null } | null
+  alerts: AlertSummary[]
+}
 export const projectObservabilityPath = (projectId: string) =>
   '/projects/' + encodeURIComponent(projectId) + '/observability'
 
 export const projectZonePath = (projectId: string) =>
   '/projects/' + encodeURIComponent(projectId) + '/observability-zone'
 
-export const isFiring = (rule: AlertRule) => rule.enabled && rule.state === 'firing'
-export const hasEvaluationIssue = (rule: AlertRule) =>
+export const isFiring = (rule: Pick<AlertRule, 'enabled' | 'state'>) =>
+  rule.enabled && rule.state === 'firing'
+export const hasEvaluationIssue = (rule: Pick<AlertRule, 'enabled' | 'evaluation'>) =>
   rule.enabled && (rule.evaluation === 'error' || rule.evaluation === 'no-data')

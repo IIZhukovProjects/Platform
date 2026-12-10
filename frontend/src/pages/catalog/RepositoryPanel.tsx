@@ -48,8 +48,8 @@ function duration(job: SyncJob) {
 export function RepositoryPanel({ application }: { application: Application }) {
   const root = catalogPath('repositories', application.repositoryId),
     session = useUnit($session)
-  const repository = useResource<Repository>(root, 10000),
-    history = useResource<SyncJob[]>(root + '/syncs', 10000),
+  const repository = useResource<Repository>(root, 30000),
+    history = useResource<SyncJob[]>(root + '/syncs', 30000),
     cmd = useCommand(),
     update = useCommand()
   const [force, setForce] = useState(false),

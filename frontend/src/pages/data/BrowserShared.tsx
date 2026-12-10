@@ -32,6 +32,15 @@ export const pending = (status?: string) =>
 export const render = (value: unknown) =>
   typeof value === 'string' ? value : (JSON.stringify(value) ?? '—')
 
+const readActions = new Set([
+  'introspections',
+  'rows',
+  'objects/list',
+  'objects/preview',
+  'keys/scan',
+  'keys/read',
+])
+
 export function useJob(resource: DataResource, limit = 200) {
   const command = useCommand()
   const submit = command.run
@@ -39,7 +48,11 @@ export function useJob(resource: DataResource, limit = 200) {
   const run = useCallback(
     (action: string, body: unknown = {}) => {
       setOffset(0)
-      return submit(resourcePath + '/' + action, { method: 'POST', body }, true)
+      return submit(
+        resourcePath + '/' + action,
+        { method: 'POST', body, invalidate: !readActions.has(action) },
+        true,
+      )
     },
     [resourcePath, submit],
   )

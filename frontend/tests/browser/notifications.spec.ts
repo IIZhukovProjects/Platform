@@ -19,24 +19,26 @@ test('notifications keep session errors, load permitted alerts on demand and rem
     }),
   )
   let requests = 0
-  await page.route('**/api/v1/projects/*/observability/alerts', (route) => {
+  await page.route('**/api/v1/observability/projects', (route) => {
     requests++
     return route.fulfill({
       json: [
         {
-          id: 'review-alert',
-          revision: 1,
-          name: 'Проверка уведомлений',
-          query: 'up',
-          comparison: 'lt',
-          threshold: 1,
-          forSeconds: 0,
-          intervalSeconds: 30,
-          enabled: true,
-          state: 'firing',
-          evaluation: 'ok',
-          evaluatedAt: Date.now() / 1000,
-          value: 0,
+          projectId: 'lectify',
+          projectName: 'Lectify',
+          assignment: null,
+          alerts: [
+            {
+              id: 'review-alert',
+              projectId: 'lectify',
+              name: 'Проверка уведомлений',
+              enabled: true,
+              state: 'firing',
+              evaluation: 'ok',
+              evaluatedAt: Date.now() / 1000,
+              value: 0,
+            },
+          ],
         },
       ],
     })
