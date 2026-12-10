@@ -318,7 +318,7 @@ test('unconfigured legacy Telegram channel keeps setup form', async ({ page }) =
 test('viewer keeps read-only project access and mobile navigation works', async ({ page }) => {
   await login(page, 'viewer')
   await page.goto('/projects/lectify')
-  await expect(page.getByRole('heading', { name: 'Lectify', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Lectify', level: 1, exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: /Редактировать|Добавить приложение/ })).toHaveCount(
     0,
   )
