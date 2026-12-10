@@ -160,6 +160,7 @@ export function Shell({ notificationCenter }: { notificationCenter: ReactNode })
       <a className="skip-link" href="#main">
         К содержимому
       </a>
+      <div hidden className="mobile-dock-surface" aria-hidden="true" />
       <Button
         className="mobile-menu-toggle"
         view="action"
@@ -168,6 +169,9 @@ export function Shell({ notificationCenter }: { notificationCenter: ReactNode })
         onClick={() => setMenuOpen(true)}
       >
         <Icon data={Bars} size={20} />
+        <span hidden className="mobile-dock-label">
+          Меню
+        </span>
       </Button>
       <Dialog
         open={menuOpen}
