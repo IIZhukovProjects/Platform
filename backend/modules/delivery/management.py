@@ -54,6 +54,44 @@ class Delivery:
                 "canConfigure": actor.allows("application.delivery.configure"),
             }
 
+    def overview(self, actor, project_id=None):
+        if project_id:
+            actor.require('application.read', [project_id])
+            self.catalog.one('projects', project_id)
+        apps = [a for a in self.catalog.all('applications')
+                if (not project_id or a.projectId == project_id)
+                and actor.allows('application.read', [a.projectId])]
+        ids = {a.id for a in apps}
+        envs = [e for e in self.catalog.all('environments') if e.applicationId in ids]
+        values = self.repository.overview(ids, [e.id for e in envs])
+        deliveries = {}
+        for app in apps:
+            states = []
+            for env in envs:
+                if env.applicationId != app.id:
+                    continue
+                state = values['states'].get(env.id, {})
+                active = state.get('active')
+                states.append(dict(id=env.id, operationId=state.get('operationId'),
+                    needsAttention=state.get('needsAttention', False), active=(dict(
+                        releaseId=active['releaseId'], instances=[dict(component=i['component'])
+                            for i in active['instances']]) if active else None)))
+            operations = []
+            for row in values['operations']:
+                if row['applicationId'] != app.id:
+                    continue
+                public = {k: row.get(k) for k in ('id', 'applicationId', 'environmentId', 'kind',
+                    'status', 'createdAt', 'startedAt', 'finishedAt', 'error')}
+                public['steps'] = [{k: s.get(k) for k in ('name', 'status', 'startedAt', 'finishedAt')}
+                                   for s in row.get('steps', [])]
+                public['result'] = (dict(releaseId=row['result'].get('releaseId'))
+                                    if row.get('result') else None)
+                operations.append(public)
+            active_ids = {s['active']['releaseId'] for s in states if s['active']}
+            deliveries[app.id] = dict(environments=states, operations=operations,
+                releases=[r for r in values['releases'] if r['id'] in active_ids])
+        return dict(applications=apps, environments=envs, deliveries=deliveries)
+
     def operation(self, actor, application, ident):
         self.app(actor, application, "application.read")
         with self.repository.transaction() as records:

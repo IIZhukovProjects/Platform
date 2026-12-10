@@ -75,4 +75,11 @@ def create_router(service):
     def reconcile(application: str, environment: str, actor: Actor, key: Key):
         return service.reconcile(actor, application, environment, key)
 
-    return router
+    root = APIRouter(tags=['delivery'])
+
+    @root.get('/api/v1/deployments')
+    def overview(actor: Actor, projectId: str | None = None):
+        return service.overview(actor, projectId)
+
+    root.include_router(router)
+    return root

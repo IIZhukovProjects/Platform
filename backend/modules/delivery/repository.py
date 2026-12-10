@@ -18,6 +18,9 @@ from sqlalchemy import (
     Text,
     insert,
     select,
+    or_,
+    func,
+    cast,
     update,
 )
 
@@ -153,6 +156,32 @@ class Records:
 class DeliveryRepository:
     def __init__(self, engine):
         self.engine = engine
+
+    def overview(self, application_ids, environment_ids):
+        if not application_ids:
+            return dict(states={}, operations=[], releases=[])
+        with self.engine.connect() as c:
+            states = {v['id']: v for raw in c.scalars(select(environments.c.payload)
+                      .where(environments.c.id.in_(environment_ids))) for v in [json.loads(raw)]}
+            operation_ids = [s['operationId'] for s in states.values() if s.get('operationId')]
+            ranked = select(jobs.c.id, func.row_number().over(
+                partition_by=(jobs.c.application, jobs.c.environment),
+                order_by=(jobs.c.created.desc(), jobs.c.id.desc())).label('rank')).where(
+                    jobs.c.application.in_(application_ids)).subquery()
+            operations = [json.loads(v) for v in c.scalars(select(jobs.c.payload).where(
+                jobs.c.application.in_(application_ids), or_(
+                    jobs.c.status.in_(['queued', 'running']), jobs.c.id.in_(operation_ids),
+                    jobs.c.id.in_(select(ranked.c.id).where(ranked.c.rank == 1)))))]
+            release_ids = {s['active']['releaseId'] for s in states.values() if s.get('active')}
+            if c.dialect.name == 'postgresql':
+                from sqlalchemy.dialects.postgresql import JSONB
+                sha = cast(releases.c.payload, JSONB)['commitSha'].astext
+            else:
+                sha = func.json_extract(releases.c.payload, '$.commitSha')
+            versions = [dict(id=identity, commitSha=commit) for identity, commit in c.execute(
+                select(releases.c.id, sha).where(releases.c.id.in_(release_ids),
+                                                releases.c.application.in_(application_ids)))]
+        return dict(states=states, operations=operations, releases=versions)
 
     def gateway_endpoints(self):
         with self.transaction() as records:
