@@ -38,10 +38,13 @@ class Delivery:
 
     def listing(self, actor, application):
         app = self.app(actor, application, "application.read")
+        # Catalog reads use their own checkout. Complete them before holding a
+        # delivery transaction, so concurrent page loads cannot exhaust the pool.
+        environments = self.catalog.all("environments", application_id=app.id)
         with self.repository.transaction() as records:
             states = [
                 records.environment(env.id)
-                for env in self.catalog.all("environments", application_id=app.id)
+                for env in environments
             ]
             return {
                 "operations": records.list(jobs, app.id),
