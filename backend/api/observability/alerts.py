@@ -7,6 +7,7 @@ from platform_backend.common.models import Model
 from platform_backend.modules.observability.alert_models import (
     AlertDefinition,
     AlertRule,
+    ProjectMonitor,
 )
 from pydantic import Field, SecretStr
 
@@ -32,6 +33,10 @@ class TelegramState(Model):
 
 def create_router(service):
     router = APIRouter(prefix="/api/v1", tags=["metric alerts"])
+
+    @router.get('/observability/projects', response_model=list[ProjectMonitor])
+    def overview(request: Request):
+        return service.overview(request.state.principal)
 
     @router.get(PROJECT, response_model=list[AlertRule])
     def list_rules(project_id: str, request: Request):

@@ -28,6 +28,21 @@ class AlertService:
             bot,
         )
 
+    def overview(self, actor):
+        from .alert_models import ProjectMonitor
+        from .models import ProjectObservabilityZone
+        visible = [(project, zone) for project, zone in self.zones.projects.observability_projects()
+                   if any(actor.allows(action, [project.id])
+                          for action in ('observability.read', MANAGE, RECEIVE))]
+        grouped = {p.id: [] for p, _ in visible}
+        for rule in self.repository.summaries(tuple(grouped)):
+            grouped[rule.projectId].append(rule)
+        return [ProjectMonitor(projectId=p.id,
+                    projectName=p.name if actor.allows('project.read', [p.id]) else p.id,
+                    assignment=(ProjectObservabilityZone(projectId=p.id, zoneId=zone)
+                        if actor.allows('observability.read', [p.id]) else None),
+                    alerts=grouped[p.id]) for p, zone in visible]
+
     def project_zone(self, project):
         with self.zones.projects.transaction() as records:
             return records.observability_zone(project)

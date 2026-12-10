@@ -54,15 +54,21 @@ class Delivery:
                 "canConfigure": actor.allows("application.delivery.configure"),
             }
 
-    def overview(self, actor, project_id=None):
+    def overview(self, actor, project_id=None, application_id=None, vps_id=None):
         if project_id:
             actor.require('application.read', [project_id])
-            self.catalog.one('projects', project_id)
-        apps = [a for a in self.catalog.all('applications')
-                if (not project_id or a.projectId == project_id)
-                and actor.allows('application.read', [a.projectId])]
+            if not application_id:
+                self.catalog.one('projects', project_id)
+        if application_id:
+            selected = self.app(actor, application_id, 'application.read')
+            if project_id and selected.projectId != project_id:
+                raise DomainError('not_found', 'Application not found in project')
+            candidates = [selected]
+        else:
+            candidates = self.catalog.all('applications', **({'project_id': project_id} if project_id else {}))
+        apps = [a for a in candidates if actor.allows('application.read', [a.projectId])]
         ids = {a.id for a in apps}
-        envs = [e for e in self.catalog.all('environments') if e.applicationId in ids]
+        envs = self.catalog.for_applications('environments', ids)
         values = self.repository.overview(ids, [e.id for e in envs])
         deliveries = {}
         for app in apps:
@@ -74,8 +80,13 @@ class Delivery:
                 active = state.get('active')
                 states.append(dict(id=env.id, operationId=state.get('operationId'),
                     needsAttention=state.get('needsAttention', False), active=(dict(
-                        releaseId=active['releaseId'], instances=[dict(component=i['component'])
-                            for i in active['instances']]) if active else None)))
+                        releaseId=active['releaseId'], deploymentId=active.get('deploymentId'),
+                        instances=[{k: i[k] for k in ('id', 'component', 'serviceId', 'vpsId', 'ip', 'port', 'resources') if k in i}
+                            for i in active['instances'] if not vps_id or i.get('vpsId') == vps_id]) if active else None)))
+            if vps_id:
+                states = [s for s in states if s['active'] and s['active']['instances']]
+                if not states:
+                    continue
             operations = []
             for row in values['operations']:
                 if row['applicationId'] != app.id:
@@ -90,7 +101,14 @@ class Delivery:
             active_ids = {s['active']['releaseId'] for s in states if s['active']}
             deliveries[app.id] = dict(environments=states, operations=operations,
                 releases=[r for r in values['releases'] if r['id'] in active_ids])
-        return dict(applications=apps, environments=envs, deliveries=deliveries)
+        if vps_id:
+            apps = [a for a in apps if a.id in deliveries]
+            env_ids = {e['id'] for d in deliveries.values() for e in d['environments']}
+            envs = [e for e in envs if e.id in env_ids]
+        names = self.catalog.names('projects', {a.projectId for a in apps
+            if actor.allows('project.read', [a.projectId])})
+        return dict(projects=[dict(id=k, name=v) for k, v in names.items()],
+                    applications=apps, environments=envs, deliveries=deliveries)
 
     def operation(self, actor, application, ident):
         self.app(actor, application, "application.read")

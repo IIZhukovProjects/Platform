@@ -78,8 +78,9 @@ def create_router(service):
     root = APIRouter(tags=['delivery'])
 
     @root.get('/api/v1/deployments')
-    def overview(actor: Actor, projectId: str | None = None):
-        return service.overview(actor, projectId)
+    def overview(actor: Actor, projectId: str | None = None,
+                 applicationId: str | None = None, vpsId: str | None = None):
+        return service.overview(actor, projectId, applicationId, vpsId)
 
     root.include_router(router)
     return root

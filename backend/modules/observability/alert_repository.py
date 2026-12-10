@@ -156,6 +156,23 @@ class AlertRepository:
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
             yield connection
 
+    def summaries(self, project_ids):
+        from .alert_models import AlertSummary
+        from sqlalchemy import cast, func
+        if not project_ids:
+            return []
+        with self.engine.connect() as connection:
+            if connection.dialect.name == 'postgresql':
+                from sqlalchemy.dialects.postgresql import JSONB
+                name = cast(rules.c.definition, JSONB)['name'].astext
+            else:
+                name = func.json_extract(rules.c.definition, '$.name')
+            query = select(rules.c.id, rules.c.enabled, rules.c.project_id.label('projectId'),
+                name.label('name'), rules.c.state, rules.c.evaluation,
+                rules.c.evaluated_at.label('evaluatedAt'), rules.c.value).where(
+                    rules.c.project_id.in_(project_ids)).order_by(rules.c.id)
+            return [AlertSummary.model_validate(row) for row in connection.execute(query).mappings()]
+
     def list_rules(self, project):
         with self.engine.connect() as connection:
             rows = connection.execute(

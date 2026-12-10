@@ -28,8 +28,22 @@ def test_http_and_websocket_contracts_match_production(store):
 def test_no_legacy_mock_or_placeholder_routes_remain():
     with TestClient(create_app()) as client:
         for path in [
-            "/api/v1/deployments",
             "/api/v1/auth/passkeys",
             "/api/v1/auth/github/callback",
         ]:
             assert client.get(path).status_code == 404
+
+
+def test_compact_read_routes_are_real_and_require_authentication():
+    with TestClient(create_app()) as client:
+        paths = ('/api/v1/deployments', '/api/v1/data-nodes', '/api/v1/observability/projects')
+        for path in paths:
+            assert client.get(path).status_code == 401
+        login = client.post('/api/v1/auth/login', json={
+            'login': 'admin', 'password': 'PlatformDemo2026!'})
+        assert login.status_code == 200
+        for path in paths:
+            response = client.get(path)
+            assert response.status_code == 200, response.text
+        summary = client.get(paths[0]).json()
+        assert set(summary) == {'projects', 'applications', 'environments', 'deliveries'}

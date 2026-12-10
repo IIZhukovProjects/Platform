@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 
 from platform_backend.common.models import Model
 from pydantic import Field, FiniteFloat, StringConstraints
+from .models import ProjectObservabilityZone
 
 Name = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)
@@ -31,3 +32,21 @@ class AlertRule(AlertDefinition):
     evaluation: Literal["waiting", "ok", "no-data", "error"]
     evaluatedAt: float | None
     value: FiniteFloat | None
+
+
+class AlertSummary(Model):
+    enabled: bool
+    id: str
+    projectId: str
+    name: str
+    state: Literal["normal", "pending", "firing"]
+    evaluation: Literal["waiting", "ok", "no-data", "error"]
+    evaluatedAt: float | None
+    value: FiniteFloat | None
+
+
+class ProjectMonitor(Model):
+    projectId: str
+    projectName: str
+    assignment: ProjectObservabilityZone | None
+    alerts: list[AlertSummary]

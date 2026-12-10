@@ -253,6 +253,24 @@ class ProjectRepository:
                 return read()
             return metadata_read(current, ('catalog', kind, identity), read)
 
+    def for_applications(self, kind, application_ids):
+        """Fetch only catalog children of the already authorized applications."""
+        table, model = TABLES[kind]
+        if not application_ids:
+            return []
+        with self.engine.connect() as connection:
+            return [model.model_validate_json(payload) for payload in connection.scalars(
+                select(table.c.payload).where(table.c.application_id.in_(application_ids))
+                .order_by(table.c.id))]
+
+    def observability_projects(self):
+        """Project metadata and assignment in one ordinary read checkout."""
+        with self.engine.connect() as connection:
+            return [(Project.model_validate_json(payload), zone_id)
+                    for payload, zone_id in connection.execute(
+                        select(projects.c.payload, projects.c.observability_zone_id)
+                        .order_by(projects.c.id))]
+
     def names(self, kind, identities, *, connection=None):
         """Only requested display names; reuse the caller's read checkout."""
         import json
