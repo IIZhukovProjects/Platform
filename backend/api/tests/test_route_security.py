@@ -62,3 +62,45 @@ def test_actual_session_admin_and_nonadmin_are_authorized_before_included_handle
         login=viewer.post('/api/v1/auth/login',json={'login':'viewer-route','password':PASSWORD})
         assert login.status_code==200
         assert viewer.get('/api/v1/network/internet/configuration').status_code==403
+
+
+def test_server_timing_measures_synced_audit_and_preserves_auth_headers(setup, store, monkeypatch):
+    import math
+    import re
+    import time
+    from sqlalchemy import select
+    from platform_backend.modules.network.repository import audit
+    app, admin, _, _ = setup
+    journal = app.state.network_access.repository
+    original_start, original_finish = journal.journal, journal.finish
+    def start(**values):
+        time.sleep(.02)
+        return original_start(**values)
+    def finish(*values):
+        time.sleep(.03)
+        return original_finish(*values)
+    monkeypatch.setattr(journal, 'journal', start)
+    monkeypatch.setattr(journal, 'finish', finish)
+    response = admin.get('/api/v1/projects')
+    assert response.status_code == 200
+    header = response.headers['Server-Timing']
+    metrics = {}
+    for value in header.split(', '):
+        assert re.fullmatch(r'[a-z_]+;dur=[0-9]+\.[0-9]{2}', value), header
+        name, duration = value.split(';dur=')
+        metrics[name] = float(duration)
+    assert set(metrics) == {'auth', 'audit_start', 'handler_headers', 'audit_finish'}
+    assert all(math.isfinite(v) and v >= 0 for v in metrics.values())
+    assert metrics['audit_start'] >= 20 and metrics['audit_finish'] >= 30
+    assert response.headers['Cache-Control'] == 'no-store'
+    assert response.headers['X-Content-Type-Options'] == 'nosniff'
+    assert response.headers['X-Request-Id'].startswith('request_')
+    with store.engine.connect() as connection:
+        row = connection.execute(select(audit).where(audit.c.id == response.headers['X-Request-Id'])).mappings().one()
+        assert row['status'] == 200 and row['finished_at'] is not None
+    # Instrumentation must neither bypass CSRF nor replace the JSON denial.
+    denied = admin.post('/api/v1/projects', json={'name':'must-not-be-created'}, headers={'X-CSRF-Token':'wrong'})
+    assert denied.status_code == 403 and denied.json()['error']['code'] == 'FORBIDDEN'
+    assert 'audit_finish;dur=' in denied.headers['Server-Timing']
+    assert denied.headers['Cache-Control'] == 'no-store'
+    assert admin.get('/api/v1/projects').json() == []

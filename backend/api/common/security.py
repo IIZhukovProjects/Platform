@@ -115,6 +115,7 @@ IDENTITY_PREFIXES = (
     "/invitations",
     "/identity/audit-events",
     "/observability/zones",
+    "/observability/projects",
     "/observability/alert-channels",
     # Catalog services perform project ownership checks; middleware still handles auth/CSRF.
     "/data-placement-plans",
@@ -123,6 +124,7 @@ IDENTITY_PREFIXES = (
     "/backups",
     "/data-grants",
     "/data-clusters",
+    "/data-nodes",
     "/data-connections",
     "/data-resources",
     "/data-access-jobs",
@@ -311,11 +313,14 @@ def install_security(app, identity, store, settings, control_token):
         audit_id = "request_" + uuid4().hex
         journal = app.state.network_access.repository
         status = 500
+        response = None
+        timings = {}
         operation_id = parameters.get("command_id")
         if route_path.startswith("/api/v1/operations/{id}"):
             operation_id = parameters.get("id")
         try:
             denial = None
+            started = time.perf_counter()
             try:
                 origin = request.headers.get("origin")
                 if (
@@ -334,7 +339,10 @@ def install_security(app, identity, store, settings, control_token):
                     await run_in_threadpool(authorize, request, route_path, parameters)
             except DomainError as exc:
                 denial = exc
+            finally:
+                timings['auth'] = (time.perf_counter() - started) * 1000
             principal = getattr(request.state, "principal", None)
+            started = time.perf_counter()
             await run_in_threadpool(
                 journal.journal,
                 id=audit_id,
@@ -350,7 +358,12 @@ def install_security(app, identity, store, settings, control_token):
                 finished_at=None,
                 operation_id=operation_id,
             )
+            timings['audit_start'] = (time.perf_counter() - started) * 1000
+            started = time.perf_counter()
             response = error_response(denial) if denial else await call_next(request)
+            # call_next returns once response headers exist. Streaming/SSE body
+            # duration is deliberately excluded from this latency measurement.
+            timings['handler_headers'] = (time.perf_counter() - started) * 1000
             status = response.status_code
             operation_id = (
                 response.headers.get("x-platform-operation-id") or operation_id
@@ -361,6 +374,13 @@ def install_security(app, identity, store, settings, control_token):
             response.headers["X-Content-Type-Options"] = "nosniff"
             return response
         finally:
+            started = time.perf_counter()
             await run_in_threadpool(
                 journal.finish, audit_id, status, time.time(), operation_id
             )
+            timings['audit_finish'] = (time.perf_counter() - started) * 1000
+            if response is not None:
+                response.headers['Server-Timing'] = ', '.join(
+                    name + ';dur=' + format(duration, '.2f')
+                    for name, duration in timings.items()
+                )

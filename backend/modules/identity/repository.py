@@ -15,6 +15,8 @@ from sqlalchemy import (
     insert,
     update,
     delete,
+    case,
+    exists,
 )
 from platform_backend.infrastructure.database import metadata
 
@@ -136,8 +138,28 @@ class Records:
         ]
 
     def one(self, kind, **filters):
-        values = self.all(kind, **filters)
-        return values[0] if values else None
+        table = TABLES[kind]
+        query = select(table)
+        for key, value in filters.items():
+            query = query.where(table.c[key] == value)
+        row = self.connection.execute(query.order_by(table.c.id).limit(1)).mappings().first()
+        return dict(row) if row is not None else None
+
+    def session_user(self, digest):
+        # Authentication and bootstrap need the same live session/user snapshot;
+        # password hashes are only loaded by password verification paths.
+        user_columns = [c for c in users.c if c.name != 'password_hash']
+        row = self.connection.execute(select(
+            *[c.label('session_' + c.name) for c in sessions.c],
+            *[c.label('user_' + c.name) for c in user_columns],
+        ).join(users, users.c.id == sessions.c.user_id).where(
+            sessions.c.token_hash == digest)).mappings().first()
+        if row is None:
+            return None
+        return (
+            {c.name: row['session_' + c.name] for c in sessions.c},
+            {c.name: row['user_' + c.name] for c in user_columns},
+        )
 
     def role_grants(self, user_id):
         query = select(memberships.c.scope_type, memberships.c.project_id,
@@ -184,6 +206,36 @@ class IdentityRepository:
     def read(self):
         with self.engine.connect() as connection:
             yield Records(connection)
+
+    def touch_session(self, session, user_id, now, idle_seconds):
+        # Activity is not an identity mutation: it must not queue behind the
+        # platform-wide role/account writer lock. Lock the user before the
+        # session, matching account/password changes; timestamps never go back.
+        valid = (
+            sessions.c.id == session['id'], sessions.c.user_id == user_id,
+            sessions.c.last_seen_at == session['last_seen_at'],
+            sessions.c.last_seen_at < now,
+            sessions.c.last_seen_at >= now - idle_seconds,
+            sessions.c.expires_at > now, sessions.c.revoked.is_(False),
+        )
+        with self.engine.connect() as connection:
+            changed_user = connection.execute(update(users).where(
+                users.c.id == user_id, users.c.status == 'active',
+                exists(select(sessions.c.id).where(*valid)),
+            ).values(last_seen_at=case(
+                (users.c.last_seen_at.is_(None), now),
+                (users.c.last_seen_at < now, now),
+                else_=users.c.last_seen_at,
+            )))
+            if changed_user.rowcount:
+                changed_session = connection.execute(update(sessions).where(*valid).values(last_seen_at=now))
+                if changed_session.rowcount:
+                    connection.commit()
+                    return True
+            # A concurrent activity/revocation won. Do not retain a partial
+            # user update or resurrect an expired/revoked session.
+            connection.rollback()
+            return False
 
     def role_grants(self, user_id):
         with self.read() as records:

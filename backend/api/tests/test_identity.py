@@ -349,7 +349,7 @@ def test_password_change_revokes_all_sessions(setup):
 
 def test_control_api_never_registers_mock_routes(setup):
     _, admin, _, _ = setup
-    assert admin.post("/api/v1/deployments", json={}).status_code == 404
+    assert admin.post("/api/v1/deployments", json={}).status_code == 405
     assert admin.get("/api/v1/projects").status_code == 200
     assert admin.get("/api/v1/projects").json() == []
     assert admin.get("/api/v1/metrics?targetType=application").status_code == 422

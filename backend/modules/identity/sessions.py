@@ -79,11 +79,11 @@ class Sessions:
     def _read_session(self, token, *, view=False):
         now = time.time()
         with self.repository.read() as records:
-            session = records.one('sessions', token_hash=token_hash(token))
+            found = records.session_user(token_hash(token))
+            session, user = found if found else (None, None)
             if (not session or session['revoked'] or session['expires_at'] <= now
                     or now-session['last_seen_at'] > self.settings.session_idle_seconds):
                 raise DomainError('unauthenticated', 'Session is invalid or expired')
-            user = records.one('users', id=session['user_id'])
             if not user or user['status'] != 'active':
                 raise DomainError('unauthenticated', 'Session is invalid or expired')
             result = None
@@ -115,9 +115,7 @@ class Sessions:
         # Release the read checkout before taking a writer transaction. Works
         # with a one-connection pool and preserves live revocation/idle expiry.
         if now-session['last_seen_at'] > 60:
-            with self.repository.transaction() as records:
-                records.change('sessions', session['id'], last_seen_at=now)
-                records.change('users', user['id'], last_seen_at=now)
+            self.repository.touch_session(session, user['id'], now, self.settings.session_idle_seconds)
         return principal, result
 
     def authenticate(self, token):
