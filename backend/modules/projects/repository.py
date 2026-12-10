@@ -230,6 +230,21 @@ class ProjectRepository:
         with self.engine.connect() as connection:
             return Records(connection).all(kind, **filters)
 
+    def repositories_for_project(self, project_id):
+        # Preserve application ordering, while fetching only this project's
+        # repository payloads in one query instead of one checkout per app.
+        query = select(repositories.c.payload).select_from(
+            applications.outerjoin(repositories,
+                repositories.c.id == applications.c.repository_id)
+        ).where(applications.c.project_id == project_id).order_by(applications.c.id)
+        with self.engine.connect() as connection:
+            result = []
+            for payload in connection.scalars(query):
+                if payload is None:
+                    raise DomainError("not_found", "Catalog resource not found")
+                result.append(Repository.model_validate_json(payload))
+            return result
+
     def one(self, kind, identity, *, connection=None):
         from platform_backend.infrastructure.metadata_reads import metadata_read
         with (nullcontext(connection) if connection is not None else self.engine.connect()) as current:

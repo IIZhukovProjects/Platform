@@ -211,10 +211,8 @@ class ProjectService:
         return self._repository(self.repository, principal, ident)
 
     def repositories(self, principal, project_id):
-        return [
-            self.repository.one("repositories", app.repositoryId)
-            for app in self.applications(principal, project_id)
-        ]
+        self.project(principal, project_id)
+        return self.repository.repositories_for_project(project_id)
 
     def update_repository(self, principal, ident, revision, changes):
         with self.repository.transaction() as records:
