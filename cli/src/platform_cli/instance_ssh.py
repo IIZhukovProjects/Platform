@@ -101,21 +101,33 @@ class Remote:
     def put(self, source, destination, mode=0o600):
         with self.client.open_sftp() as sftp:
             temporary = destination + ".upload"
+            created = False
             try:
                 with sftp.open(temporary, "xw") as target:
+                    created = True
                     target.chmod(mode)
                     if isinstance(source, Path):
                         with source.open("rb") as local:
-                            for block in iter(lambda: local.read(65536), b""):
-                                target.write(block)
+                            for block in iter(lambda: local.read(1024 * 1024), b""):
+                                if len(block) > 32768:
+                                    # Public Paramiko API: at most 31 queued
+                                    # prefix writes, then the normal final write
+                                    # drains every ACK/error before another 1MiB.
+                                    target.set_pipelined(True)
+                                    target.write(block[:-32768])
+                                    target.set_pipelined(False)
+                                    target.write(block[-32768:])
+                                else:
+                                    target.write(block)
                     else:
                         target.write(source)
                 sftp.posix_rename(temporary, destination)
             except BaseException:
-                try:
-                    sftp.remove(temporary)
-                except OSError:
-                    pass
+                if created:
+                    try:
+                        sftp.remove(temporary)
+                    except OSError:
+                        pass
                 raise
 
     def read(self, path):
