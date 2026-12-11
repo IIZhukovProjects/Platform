@@ -49,6 +49,11 @@ class AccessWorker:
             request = self.service.decrypt(claim["input"])
             if request.pop("jobId", None) != job.id:
                 raise DomainError("unavailable", "Invalid request context")
+            if job.action == 'keys.mutate' and job.requiredPermission is not None:
+                permission = ('data.content.delete' if request['request'].get('operation') == 'delete'
+                    else 'data.content.write')
+                if job.requiredPermission != permission:
+                    raise DomainError('unavailable', 'KV mutation permission differs from immutable request')
             with self.repository.transaction() as records:
                 resource = self.service.authorize_job(principal, job, records)
                 if job.action == "mutations" and any(

@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import re
 import ssl
 import redis
 from platform_backend.common.errors import DomainError
@@ -123,7 +124,8 @@ class ValkeyBrowser:
             raise DomainError("invalid_input", "Invalid key")
         return (resource.name + ":" + key).encode()
 
-    def _read(self, client, key, limit=100):
+    def _read(self, client, key, limit=100, cancelled=None):
+        limit = min(limit, 1000)
         kind = client.type(key).decode()
         if kind == "none":
             return {
@@ -147,14 +149,48 @@ class ValkeyBrowser:
         truncated = size > (65536 if kind == "string" else limit)
         if kind == "string":
             val = client.getrange(key, 0, 65535)
-        elif kind == "hash":
-            val = list(client.hscan(key, 0, count=limit)[1].items())[:limit]
+        elif kind in ('hash', 'set'):
+            cursor, values, used, complete = 0, {}, 2, False
+            for _ in range(128):
+                if cancelled is not None and cancelled.is_set():
+                    raise DomainError('conflict', 'Operation cancelled')
+                cursor, page = (client.hscan(key, cursor, count=min(limit, 100)) if kind == 'hash'
+                    else client.sscan(key, cursor, count=min(limit, 100)))
+                items = page.items() if kind == 'hash' else ((item, item) for item in page)
+                for identity, value in items:
+                    if identity in values:
+                        continue
+                    item = (identity, value) if kind == 'hash' else value
+                    cost = len(json.dumps(text(item)).encode()) + 2
+                    if len(values) >= limit or used + cost > 1024 * 1024:
+                        truncated = True
+                        break
+                    values[identity] = item
+                    used += cost
+                else:
+                    if cursor == 0:
+                        complete = True
+                        break
+                    continue
+                break
+            val = list(values.values())
+            truncated = truncated or not complete or len(val) != size
         elif kind == "list":
             val = client.lrange(key, 0, limit - 1)
-        elif kind == "set":
-            val = client.sscan(key, 0, count=limit)[1][:limit]
         else:
             val = client.zrange(key, 0, limit - 1, withscores=True)
+        # COUNT is only a server hint. Bound the returned preview even for a
+        # compact SCAN page, large list members or binary/base64 expansion.
+        if kind in ('list', 'zset'):
+            bounded, used = [], 2
+            for item in val:
+                cost = len(json.dumps(text(item)).encode()) + 2
+                if used + cost > 1024 * 1024:
+                    truncated = True
+                    break
+                bounded.append(item)
+                used += cost
+            val = bounded
         raw = (
             client.dump(key)
             if not truncated and (kind == "string" or size <= 1000)
@@ -172,6 +208,38 @@ class ValkeyBrowser:
             "size": size,
         }
 
+    def _snapshot(self, client, key, limit, cancelled):
+        for _ in range(3):
+            try:
+                with client.pipeline() as pipe:
+                    try:
+                        pipe.watch(key)
+                        value = self._read(pipe, key, limit, cancelled)
+                        pipe.multi()
+                        pipe.type(key)  # Read-only EXEC validates WATCH, including absent keys.
+                        if cancelled.is_set():
+                            raise DomainError('conflict', 'Operation cancelled')
+                        pipe.execute()
+                        return value
+                    except BaseException:
+                        # A partial external ACL may allow WATCH but deny its
+                        # cleanup commands. Never leak a watched pooled socket.
+                        if pipe.connection is not None:
+                            pipe.connection.disconnect()
+                        pipe.watching = False
+                        raise
+            except redis.WatchError:
+                continue
+            except redis.exceptions.NoPermissionError as exc:
+                if not re.search(r"no permissions to run the '(watch|multi|exec|unwatch|discard)' command(?: or its subcommand)?$",
+                                 str(exc), re.IGNORECASE):
+                    raise
+                # Existing read grants remain usable without being upgraded.
+                # An unverified preview can never supply an optimistic edit token.
+                value = self._read(client, key, limit, cancelled)
+                return {**value, 'editable': False, 'token': None}
+        raise DomainError('conflict', 'Key changed repeatedly; reload before editing')
+
     def execute(self, connection, resource, credential, action, request, cancelled):
         client = self.client(connection, credential)
         try:
@@ -183,13 +251,13 @@ class ValkeyBrowser:
             if action == "keys.read":
                 return {
                     "key": request["key"],
-                    **self._read(client, key, request["limit"]),
+                    **self._snapshot(client, key, request["limit"], cancelled),
                 }
             if action != "keys.mutate":
                 raise DomainError("invalid_input", "Unsupported KV operation")
             with client.pipeline() as pipe:
                 pipe.watch(key)
-                before = self._read(pipe, key, 1000)
+                before = self._read(pipe, key, 1000, cancelled)
                 if before.get("token") != request.get(
                     "expectedToken"
                 ) or not before.get("editable"):

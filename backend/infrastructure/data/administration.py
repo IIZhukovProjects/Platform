@@ -235,9 +235,10 @@ class NativeAdministration:
             "+client|setinfo",
             "+client|setname",
             "+client|getname",
+            "+watch", "+multi", "+exec", "+unwatch", "+discard",
         ]
         if access == "write":
-            commands += ["+@write", "+watch", "+multi", "+exec", "+unwatch", "+discard"]
+            commands += ["+@write"]
         commands += [
             "-@admin",
             "-@dangerous",

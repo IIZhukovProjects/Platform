@@ -348,6 +348,24 @@ class DataService:
             self._require(
                 principal, "data.sql.write" if job.write else "data.sql.read", resource
             )
+        elif job.action == 'keys.mutate':
+            if not job.write:
+                raise DomainError('unavailable', 'Invalid KV mutation job context')
+            permission = job.requiredPermission
+            if permission is None:
+                # Old jobs did not retain the operation after input cleanup.
+                # Preserve write authorization; uncertain completed jobs also
+                # require delete rather than weakening a legacy delete check.
+                self._require(principal, 'data.content.write', resource)
+                row = records.job_row(job.id)
+                request = self.decrypt(row['input']) if row['input'] else None
+                if request is not None and request.get('jobId') != job.id:
+                    raise DomainError('unavailable', 'Invalid request context')
+                operation = request['request'].get('operation') if request else None
+                if operation != 'replace':
+                    self._require(principal, 'data.content.delete', resource)
+            else:
+                self._require(principal, permission, resource)
         else:
             self._require(
                 principal,
@@ -374,6 +392,8 @@ class DataService:
                 actorId=principal.user_id,
                 action=action,
                 write=write,
+                requiredPermission=('data.content.delete' if payload.get('operation') == 'delete'
+                    else 'data.content.write') if action == 'keys.mutate' else None,
                 status="queued",
                 requestedAt=timestamp,
             )
