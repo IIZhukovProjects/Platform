@@ -71,11 +71,13 @@ def runtime(tmp_path, monkeypatch):
                              request=request, rows=rows, events=events, before=before,
                              original_config=original_config, fail_candidate=False,
                              on_term=None, probe_identity={'database': 'platform', 'systemId': '7708026981054193700'},
-                             probe_failure=False, image_environment=[], image_labels={'platform.source': 'a' * 40})
+                             probe_failure=False, image_environment=[], image_labels={'platform.source': 'a' * 40}, old_exists=False)
 
     def command(argv, timeout=120, stdin=None):
         events.append(argv)
         if argv[:3] == ['docker', 'ps', '-aq']:
+            if '--no-trunc' in argv:
+                return b'old-container-still-exists' if result.old_exists else b''
             return '\n'.join(rows).encode()
         if argv[:2] == ['docker', 'inspect']:
             if argv[2:] == list(rows):
@@ -122,8 +124,8 @@ def runtime(tmp_path, monkeypatch):
         response.status = 200
         return response
 
-    def call(mode):
-        monkeypatch.setattr(sys, 'argv', ['rollout', str(root), mode])
+    def call(mode, *arguments):
+        monkeypatch.setattr(sys, 'argv', ['rollout', str(root), mode, *arguments])
         remote.main()
 
     monkeypatch.setattr(remote, '_ROOT_UID', os.geteuid())
@@ -669,3 +671,89 @@ def test_configuration_only_process_or_resource_drift_is_rejected_before_drain(r
         runtime.call('prepare')
     assert not (runtime.root / 'plan.json').exists()
     assert not any(a[:2] == ['docker', 'kill'] for a in runtime.events)
+
+
+def adoption_runtime(runtime):
+    _, _, canonical = configuration_runtime(runtime)
+    runtime.call('prepare')
+    plan = json.loads((runtime.root / 'plan.json').read_text())
+    fence = plan['fence'] + 1000001
+    (runtime.live / 'fence').write_text(str(fence))
+    (runtime.live / 'compose.json').write_bytes((runtime.root / 'candidate.json').read_bytes())
+    journal = {'state': 'applying', 'fence': fence, 'ownedMutation': True}
+    (runtime.root / 'state.json').write_text(json.dumps(journal))
+    row = runtime.rows['data-infra']
+    row['Id'] = 'b' * 64
+    row['State'].update(Running=True, Status='running')
+    values = dict(item.split('=', 1) for item in row['Config']['Env'])
+    values['DATABASE_URL'] = canonical
+    row['Config']['Env'] = [key + '=' + value for key, value in values.items()]
+    return row['Id']
+
+
+@pytest.mark.parametrize('damage', [
+    'wrong-id', 'not-running', 'old-exists', 'environment', 'mount', 'image',
+    'protected', 'fence', 'no-owned-intent', 'already-owned', 'request-hash',
+    'candidate-hash', 'canonical-hash', 'paused', 'restarting', 'short-id',
+])
+def test_operator_adopt_requires_all_proofs_without_any_journal_mutation(runtime, monkeypatch, damage):
+    identifier = adoption_runtime(runtime)
+    row = runtime.rows['data-infra']
+    journal = runtime.root / 'state.json'
+    if damage == 'wrong-id': identifier = 'c' * 64
+    elif damage == 'short-id': identifier = identifier[:12]
+    elif damage == 'not-running': row['State']['Running'] = False
+    elif damage == 'old-exists': runtime.old_exists = True
+    elif damage == 'environment': row['Config']['Env'].append('UNRELATED_ENV=must-not-be-lost')
+    elif damage == 'mount': row['Mounts'].append({'Type': 'bind', 'Source': '/unknown', 'Destination': '/state', 'RW': True})
+    elif damage == 'image': row['Image'] = 'another-image'
+    elif damage == 'protected': runtime.rows['api']['Id'] = 'another-api'
+    elif damage == 'fence': (runtime.live / 'fence').write_text('999999999')
+    elif damage == 'no-owned-intent':
+        state = json.loads(journal.read_text()); state['ownedMutation'] = False; journal.write_text(json.dumps(state))
+    elif damage == 'already-owned':
+        state = json.loads(journal.read_text()); state['ownedContainers'] = {'data-infra': identifier}; journal.write_text(json.dumps(state))
+    elif damage == 'request-hash': (runtime.root / 'request.json').write_text(json.dumps({**runtime.request, 'cliSource': 'd' * 40}))
+    elif damage == 'candidate-hash': (runtime.root / 'candidate.json').write_text('{}')
+    elif damage == 'canonical-hash': runtime.canonical.write_text('DATABASE_URL=changed')
+    else: row['State'][{'paused': 'Paused', 'restarting': 'Restarting'}[damage]] = True
+    original = journal.read_bytes()
+    monkeypatch.setattr(remote.subprocess, 'run', lambda *a, **k: pytest.fail('Adopt must never run Compose'))
+    runtime.events.clear()
+    with pytest.raises((AssertionError, ValueError)):
+        runtime.call('adopt', identifier)
+    assert journal.read_bytes() == original
+    assert not any(a[:2] == ['docker', 'kill'] or a[0] in ('systemd-run', 'systemctl') for a in runtime.events)
+
+
+def test_operator_adopt_already_running_candidate_then_original_confirmation(runtime, monkeypatch, capsys):
+    identifier = adoption_runtime(runtime)
+    capsys.readouterr()
+    paths = [runtime.root / name for name in ('request.json', 'plan.json', 'candidate.json')]
+    before = {path: path.read_bytes() for path in paths}
+    compose_before = (runtime.live / 'compose.json').read_bytes()
+    containers_before = copy.deepcopy(runtime.rows)
+    monkeypatch.setattr(remote.subprocess, 'run', lambda *a, **k: pytest.fail('Adopt must never run Compose'))
+    runtime.events.clear()
+    runtime.call('adopt', identifier)
+    state = json.loads((runtime.root / 'state.json').read_text())
+    assert state['state'] == 'applied' and state['ownedPhase'] == 'candidate'
+    assert state['ownedContainers'] == state['containers'] == {'data-infra': identifier}
+    assert state['adoptedAt'] and len(state['helperHash']) == 64
+    assert runtime.rows == containers_before and (runtime.live / 'compose.json').read_bytes() == compose_before
+    assert all(path.read_bytes() == value for path, value in before.items())
+    assert not any(a[:2] == ['docker', 'kill'] or a[0] in ('systemd-run', 'systemctl') for a in runtime.events)
+    assert any(a[:3] == ['docker', 'exec', '-i'] for a in runtime.events)
+    runtime.call('confirm')
+    assert json.loads((runtime.root / 'state.json').read_text())['state'] == 'committed'
+
+
+def test_operator_adopt_readiness_failure_keeps_applying_proved_ownership(runtime, monkeypatch):
+    identifier = adoption_runtime(runtime)
+    def unavailable(*a, **k): raise OSError('QA readiness unavailable')
+    monkeypatch.setattr(remote.urllib.request, 'urlopen', unavailable)
+    with pytest.raises(OSError, match='QA readiness unavailable'):
+        runtime.call('adopt', identifier)
+    journal = json.loads((runtime.root / 'state.json').read_text())
+    assert journal['state'] == 'applying' and journal['ownedContainers'] == {'data-infra': identifier}
+    assert runtime.rows['data-infra']['State']['Running'] is True

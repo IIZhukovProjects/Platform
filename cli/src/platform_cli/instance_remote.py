@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+from datetime import datetime, timezone
 from urllib.parse import unquote, urlsplit
 from pathlib import Path
 
@@ -583,7 +584,44 @@ def main():
             return
         plan = json.loads((root / 'plan.json').read_text())
         assert digest((root / 'request.json').read_bytes()) == plan['requestHash'], 'Rollout request changed'
-        if mode == 'apply':
+        if mode == 'adopt':
+            assert configuration_only and len(selected) == 1 and set(selected) <= DATABASE_SYNC_ROLES, 'Adoption requires one configuration-only worker'
+            assert len(sys.argv) == 4 and re.fullmatch(r'[a-f0-9]{64}', sys.argv[3]), 'Adoption requires an explicit full container ID'
+            identifier, role = sys.argv[3], next(iter(selected))
+            state = json.loads((root / 'state.json').read_text())
+            assert state['state'] == 'applying' and state.get('ownedMutation') is True, 'No interrupted owned mutation to adopt'
+            assert not state.get('ownedContainers') and not state.get('containers'), 'Container ownership is already recorded'
+            assert type(state['fence']) is int and state['fence'] > plan['fence'], 'No owned candidate fence'
+            assert int((live / 'fence').read_text()) == state['fence'], 'Superseded rollout'
+            assert digest((live / 'compose.json').read_bytes()) == plan['candidateHash'], 'Compose changed'
+            raw_candidate = (root / 'candidate.json').read_bytes()
+            assert digest(raw_candidate) == plan['candidateHash'], 'Saved compose artifact changed'
+            assert not command(['docker', 'ps', '-aq', '--no-trunc', '--filter', 'id=' + plan['oldContainers'][role]]).strip(), 'Original container still exists'
+            current = rows()
+            assert protected(current) == plan['protected'], 'Unselected service changed'
+            assert current[role]['Id'] == identifier and current[role]['State']['Running'] is True, 'Explicit candidate is not running'
+            assert current[role]['State']['Status'] == 'running' and not current[role]['State'].get('Paused') and not current[role]['State'].get('Restarting'), 'Candidate is not stably running'
+            assert current[role]['Image'] == plan['images'][role]['old'] == plan['images'][role]['new'], 'Candidate image differs'
+            image = json.loads(command(['docker', 'image', 'inspect', current[role]['Image']]))[0]
+            assert image['Id'] == current[role]['Image'], 'Candidate image changed'
+            configuration_baseline(json.loads(raw_candidate)['services'][role], current[role], image['Config'])
+            assert signature(current[role], plan['before']['services'][role]) == plan['candidateSignatures'][role], 'Candidate runtime differs'
+            configuration_guard(plan)
+            assert plan.get('databaseReference'), 'No database identity reference'
+            database_guard(plan, current, probe=True)
+            latest = rows()
+            assert latest[role]['Id'] == identifier and latest[role]['State']['Running'] is True, 'Candidate changed during proof'
+            assert latest[role]['Image'] == image['Id'] and latest[role]['State']['Status'] == 'running' and not latest[role]['State'].get('Paused') and not latest[role]['State'].get('Restarting'), 'Candidate changed during proof'
+            assert protected(latest) == plan['protected'] and signature(latest[role], plan['before']['services'][role]) == plan['candidateSignatures'][role], 'Runtime changed during proof'
+            assert int((live / 'fence').read_text()) == state['fence'] and digest((live / 'compose.json').read_bytes()) == plan['candidateHash'], 'Rollout changed during proof'
+            database_guard(plan, latest)
+            adopted = {**state, 'ownedPhase': 'candidate', 'ownedContainers': {role: identifier},
+                'adoptedAt': datetime.now(timezone.utc).isoformat(), 'helperHash': digest(Path(__file__).read_bytes())}
+            write(root / 'state.json', adopted)
+            result = verify(plan, True)
+            result = {**adopted, **result, 'state': 'applied'}
+            write(root / 'state.json', result)
+        elif mode == 'apply':
             assert not (root / 'state.json').exists(), 'Rollout was already started'
             assert digest((live / 'compose.json').read_bytes()) == plan['beforeHash']
             assert int((live / 'fence').read_text()) == plan['fence']
