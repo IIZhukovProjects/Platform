@@ -35,6 +35,93 @@ def test_installed_cli_does_not_require_existing_checkout():
     assert args.repo is None and args.repository is None
 
 
+def test_configuration_release_reads_committed_helper_without_building_archive(tmp_path, monkeypatch):
+    import subprocess
+    from platform_cli import instance
+    repo = tmp_path / 'repository'; repo.mkdir()
+    helper = repo / 'cli/src/platform_cli/instance_remote.py'
+    helper.parent.mkdir(parents=True)
+    helper.write_bytes(b'committed helper')
+    subprocess.run(['git', 'init', str(repo)], check=True, capture_output=True)
+    subprocess.run(['git', '-C', str(repo), 'add', '.'], check=True, capture_output=True)
+    subprocess.run(['git', '-C', str(repo), '-c', 'user.name=QA', '-c', 'user.email=qa@example.invalid',
+        '-c', 'core.hooksPath=/dev/null', 'commit', '--no-gpg-sign', '-m', 'QA helper'], check=True, capture_output=True)
+    helper.write_bytes(b'dirty helper must not be used')
+    calls, original = [], subprocess.run
+    def recorded(argv, **kwargs):
+        calls.append(argv)
+        return original(argv, **kwargs)
+    monkeypatch.setattr(instance.subprocess, 'run', recorded)
+    with instance.release(repo, 'HEAD', helper_only=True) as (sha, archive, prepared):
+        assert len(sha) == 40 and archive is None
+        assert prepared.read_bytes() == b'committed helper'
+        assert prepared.stat().st_mode & 0o777 == 0o600
+        assert not list(prepared.parent.glob('*.tgz'))
+    assert not prepared.exists()
+    assert not any('archive' in argv for argv in calls)
+
+
+def test_configuration_only_stages_only_helper_and_retains_code_state(tmp_path, monkeypatch, capsys):
+    core = '192.0.2.1'
+    topology = Topology('fleet', [core], [core], [core], [], core, core)
+    profile = AccessProfile(tmp_path, 'fleet')
+    profile.data['controlToken'] = 'qa-only-control-token'
+    helper = tmp_path / 'committed-helper.py'; helper.write_text('committed QA helper')
+    uploads, calls = [], []
+    class Node:
+        def read(self, path):
+            if path.endswith('/state.json'):
+                return b'{"state":"applied"}'
+            return json.dumps({'services': {
+                'api': {'environment': {'PLATFORM_CONTROL_TOKEN': 'qa-only-control-token'}},
+                'data-infra': {'image': 'old-production-image'},
+            }}).encode()
+        def put(self, source, destination):
+            uploads.append((source, destination))
+        def command(self, *argv, **kwargs):
+            calls.append(argv)
+            if argv[0] == 'mkdir': return ''
+            if argv[-1] == 'prepare':
+                request = json.loads(next(source for source, target in uploads if target.endswith('/request.json')))
+                assert request['images'] == {'data-infra': '@current'}
+                assert request['configurationOnly'] and request['cliSource'] == 'a' * 40
+                assert 'source' not in request
+                return '{"state":"prepared","configurationOnly":true,"codeUpdated":false}'
+            assert argv[-1] == 'confirm'
+            return '{"state":"committed"}'
+        @contextmanager
+        def forward(self, *args): yield 12345
+    @contextmanager
+    def connect(addresses, **kwargs):
+        assert addresses == [core]
+        yield {core: Node()}
+    monkeypatch.setattr(profile, 'connect', connect)
+    monkeypatch.setattr(update, 'stage', lambda *a, **k: pytest.fail('Configuration must never build/stage code'))
+    monkeypatch.setattr(update, 'build_ui_locally', lambda *a, **k: pytest.fail('Configuration must never build locally'))
+    class API:
+        def __init__(self, **kwargs): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def post(self, path, **kwargs):
+            assert path == '/api/v1/vps/core-id/commands'
+            assert kwargs['json']['argv'][0] == 'systemd-run'
+            return httpx.Response(202, json={'data': {'id': 'qa-audited-operation'}}, request=httpx.Request('POST', 'http://qa'+path))
+    monkeypatch.setattr(update.httpx, 'Client', API)
+    args = SimpleNamespace(component='data-infra', configuration_only=True, sync_database_endpoint=True,
+        on=[core], build_locally=False, cache_enabled=None, remove_source_overrides=False,
+        recovery=False, config_dir=tmp_path)
+    state = {'commit': 'production-code', 'componentCommits': {'data-infra': 'old-worker-code'},
+             'hostsState': {core: {'id': 'core-id'}}}
+    original = json.loads(json.dumps(state))
+    receipt = update.redeploy(args, topology, state, profile, 'a' * 40, None, helper=helper)
+    assert state == original and receipt['configurationOnly'] and receipt['codeUpdated'] is False
+    assert 'source' not in receipt and receipt['cliSource'] == 'a' * 40
+    assert len(uploads) == 2 and uploads[0][0] == helper
+    assert {Path(target).name for _, target in uploads} == {'rollout.py', 'request.json'}
+    assert 'Configured' in capsys.readouterr().out
+    assert not any('docker' in argv or 'tar' in argv for argv in calls)
+
+
 @pytest.mark.parametrize('same_dependencies', [True, False])
 def test_api_update_reuses_dependencies_only_for_identical_manifests(tmp_path, same_dependencies):
     import hashlib

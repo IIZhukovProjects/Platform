@@ -71,7 +71,7 @@ def runtime(tmp_path, monkeypatch):
                              request=request, rows=rows, events=events, before=before,
                              original_config=original_config, fail_candidate=False,
                              on_term=None, probe_identity={'database': 'platform', 'systemId': '7708026981054193700'},
-                             probe_failure=False)
+                             probe_failure=False, image_environment=[], image_labels={'platform.source': 'a' * 40})
 
     def command(argv, timeout=120, stdin=None):
         events.append(argv)
@@ -82,7 +82,9 @@ def runtime(tmp_path, monkeypatch):
                 return json.dumps(list(rows.values())).encode()
             return json.dumps([v for v in rows.values() if v['Id'] == argv[2]]).encode()
         if argv[:3] == ['docker', 'image', 'inspect']:
-            return json.dumps([{'Id': argv[3] + '-image', 'Config': {'Labels': {'platform.source': 'a' * 40}}}]).encode()
+            image_id = argv[3] if any(row['Image'] == argv[3] for row in rows.values()) else argv[3] + '-image'
+            return json.dumps([{'Id': image_id, 'Config': {'Labels': result.image_labels, 'Env': result.image_environment,
+                'Cmd': ['serve'], 'Entrypoint': None}}]).encode()
         if argv[:3] == ['docker', 'exec', '-i']:
             assert stdin and 'canonicalDatabaseUrl' in json.loads(stdin)
             assert not any('qa:qa' in item for item in argv)
@@ -109,8 +111,10 @@ def runtime(tmp_path, monkeypatch):
         rows[role]['Id'] = role + ('-new' if is_new else '-restored')
         rows[role]['Image'] = spec['image'] if spec['image'].endswith('-image') else spec['image'] + '-image'
         rows[role]['State']['Running'] = True
-        rows[role]['Config']['Env'] = [k + '=' + v for k, v in spec['environment'].items()]
-        rows[role]['Config']['Labels']['platform.source'] = 'a' * 40
+        effective = dict(item.split('=', 1) for item in result.image_environment)
+        effective.update(spec['environment'])
+        rows[role]['Config']['Env'] = [k + '=' + v for k, v in effective.items()]
+        rows[role]['Config']['Labels'].update(spec.get('labels', {}))
         return SimpleNamespace(returncode=0)
 
     def urlopen(*args, **kwargs):
@@ -409,3 +413,259 @@ def test_database_identity_probe_on_disposable_local_postgres():
     identity = json.loads(result.stdout)
     assert identity['database'] == parsed.path.lstrip('/')
     assert identity['systemId'].isdigit()
+
+
+def configuration_runtime(runtime):
+    api, worker, canonical = database_runtime(runtime)
+    compose = json.loads(runtime.before)
+    compose['services']['data-infra']['labels'] = {'platform.source': 'old-production-source', 'owner': 'keep'}
+    compose['services']['data-infra']['network_mode'] = 'host'
+    runtime.before = json.dumps(compose).encode()
+    (runtime.live / 'compose.json').write_bytes(runtime.before)
+    runtime.rows['data-infra']['Config']['Labels'].update(compose['services']['data-infra']['labels'])
+    runtime.request.update(configurationOnly=True, cliSource=runtime.request.pop('source'),
+                           images={'data-infra': '@current'})
+    (runtime.root / 'request.json').write_text(json.dumps(runtime.request))
+    return api, worker, canonical
+
+
+def test_configuration_only_pins_current_image_and_changes_only_database_url(runtime, capsys):
+    _, _, canonical = configuration_runtime(runtime)
+    before = json.loads(runtime.before)
+    protected = {k: copy.deepcopy(v) for k, v in runtime.rows.items() if k != 'data-infra'}
+    runtime.call('prepare')
+    output = json.loads(capsys.readouterr().out)
+    assert output['codeUpdated'] is False and output['configurationOnly'] is True
+    assert output['cliSource'] == 'a' * 40 and 'source' not in output
+    assert output['images']['data-infra'] == {'old': 'worker-old-image', 'new': 'worker-old-image'}
+    candidate = json.loads((runtime.root / 'candidate.json').read_text())
+    expected = copy.deepcopy(before)
+    expected['services']['data-infra']['image'] = 'worker-old-image'
+    expected['services']['data-infra']['environment']['DATABASE_URL'] = canonical
+    assert candidate == expected
+    runtime.call('apply'); runtime.call('confirm')
+    assert runtime.rows['data-infra']['Image'] == 'worker-old-image'
+    assert runtime.rows['data-infra']['Config']['Labels']['platform.source'] == 'old-production-source'
+    assert protected == {k: v for k, v in runtime.rows.items() if k != 'data-infra'}
+    assert runtime.canonical.read_bytes() == runtime.original_config
+    assert not any('build' in argv or 'load' in argv for argv in runtime.events)
+    assert next(argv for argv in runtime.events if argv[:3] == ['docker', 'image', 'inspect'])[3] == 'worker-old-image'
+
+
+@pytest.mark.parametrize('automatic_failure', [False, True])
+def test_configuration_only_rollback_preserves_image_and_old_labels(runtime, monkeypatch, automatic_failure):
+    _, _, canonical = configuration_runtime(runtime)
+    runtime.call('prepare')
+    if automatic_failure:
+        original = remote.subprocess.run
+        def failed(argv, **kwargs):
+            spec = json.loads((runtime.live / 'compose.json').read_text())['services']['data-infra']
+            if spec['environment']['DATABASE_URL'] == canonical:
+                return SimpleNamespace(returncode=1)
+            return original(argv, **kwargs)
+        monkeypatch.setattr(remote.subprocess, 'run', failed)
+        with pytest.raises(AssertionError, match='Compose failed'):
+            runtime.call('apply')
+    else:
+        runtime.call('apply'); runtime.call('rollback')
+    expected = json.loads(runtime.before)
+    expected['services']['data-infra']['image'] = 'worker-old-image'
+    assert json.loads((runtime.live / 'compose.json').read_text()) == expected
+    assert runtime.rows['data-infra']['Image'] == 'worker-old-image'
+    assert runtime.rows['data-infra']['Config']['Labels']['platform.source'] == 'old-production-source'
+
+
+def test_configuration_only_verifies_old_user_labels_and_committed_fence(runtime):
+    configuration_runtime(runtime)
+    runtime.call('prepare'); runtime.call('apply')
+    runtime.rows['data-infra']['Config']['Labels']['owner'] = 'drifted'
+    with pytest.raises(AssertionError, match='runtime changed'):
+        runtime.call('confirm')
+    runtime.rows['data-infra']['Config']['Labels']['owner'] = 'keep'
+    runtime.call('confirm')
+    (runtime.live / 'fence').write_text('999999999')
+    with pytest.raises(AssertionError, match='Superseded rollout'):
+        runtime.call('confirm')
+
+
+@pytest.mark.parametrize('damage', ['no-sync', 'wrong-role', 'multiple-roles', 'wrong-marker', 'source-overrides'])
+def test_remote_configuration_only_rejects_unsafe_scope_before_docker(runtime, damage):
+    configuration_runtime(runtime)
+    if damage == 'no-sync': runtime.request['syncDatabaseEndpoint'] = False
+    elif damage == 'wrong-role': runtime.request['images'] = {'vpn': '@current'}
+    elif damage == 'multiple-roles': runtime.request['images']['projects'] = '@current'
+    elif damage == 'wrong-marker': runtime.request['images']['data-infra'] = 'new-image'
+    else: runtime.request['removeOverrides'] = True
+    (runtime.root / 'request.json').write_text(json.dumps(runtime.request))
+    with pytest.raises(ValueError):
+        runtime.call('prepare')
+    assert runtime.events == []
+
+
+@pytest.mark.parametrize('damage', ['no-sync', 'many-vps', 'cache', 'local-build', 'source-overrides', 'no-helper'])
+def test_cli_configuration_only_rejects_unsafe_scope(tmp_path, damage):
+    args = SimpleNamespace(component='data-infra', configuration_only=True,
+        sync_database_endpoint=True, on=['192.0.2.1'], build_locally=False,
+        cache_enabled=None, remove_source_overrides=False)
+    helper = tmp_path / 'helper'; helper.write_text('committed QA helper')
+    if damage == 'no-sync': args.sync_database_endpoint = False
+    elif damage == 'many-vps': args.on.append('192.0.2.2')
+    elif damage == 'cache': args.cache_enabled = 'true'
+    elif damage == 'local-build': args.build_locally = True
+    elif damage == 'source-overrides': args.remove_source_overrides = True
+    else: helper = None
+    with pytest.raises(ClientError):
+        update.redeploy(args, None, {}, None, 'a' * 40, None, helper=helper)
+
+
+def test_configuration_only_finish_does_not_claim_helper_as_deployed_code():
+    receipt = {'hosts': {'core': {'root': '/run', 'status': {'state': 'committed'}}},
+               'configurationOnly': True, 'codeUpdated': False, 'syncDatabaseEndpoint': True,
+               'component': 'data-infra', 'cliSource': 'a' * 40}
+    state = {'commit': 'production', 'componentCommits': {'data-infra': 'old-production'}}
+    before = copy.deepcopy(state)
+    calls = []
+    class Node:
+        def command(self, *args):
+            calls.append(args)
+            return '{"state":"committed"}'
+    update.finish({'core': Node()}, receipt, lambda: None, state)
+    assert calls and state == before
+
+
+@pytest.mark.parametrize('kind', ['environment', 'label'])
+def test_configuration_only_effective_baseline_drift_refuses_prepare(runtime, kind):
+    configuration_runtime(runtime)
+    if kind == 'environment':
+        runtime.rows['data-infra']['Config']['Env'].append('FEATURE_SWITCH=keep-existing-value')
+    else:
+        runtime.rows['data-infra']['Config']['Labels']['external-user-label'] = 'keep-existing-value'
+    with pytest.raises(AssertionError, match='Effective worker'):
+        runtime.call('prepare')
+    assert not (runtime.root / 'plan.json').exists()
+    assert not any(argv[:2] == ['docker', 'kill'] for argv in runtime.events)
+    assert (runtime.live / 'compose.json').read_bytes() == runtime.before
+
+
+def test_configuration_only_image_environment_and_label_defaults_are_valid(runtime):
+    configuration_runtime(runtime)
+    runtime.image_environment = ['IMAGE_DEFAULT=kept']
+    runtime.image_labels['image-default-label'] = 'kept'
+    runtime.rows['data-infra']['Config']['Env'].append('IMAGE_DEFAULT=kept')
+    runtime.rows['data-infra']['Config']['Labels']['image-default-label'] = 'kept'
+    runtime.call('prepare')
+    assert (runtime.root / 'plan.json').exists()
+    runtime.call('apply'); runtime.call('confirm')
+    assert 'IMAGE_DEFAULT=kept' in runtime.rows['data-infra']['Config']['Env']
+    assert runtime.rows['data-infra']['Config']['Labels']['image-default-label'] == 'kept'
+
+
+def foreign_worker(runtime):
+    runtime.rows['data-infra']['Id'] = 'concurrently-replaced-worker'
+    runtime.rows['data-infra']['Image'] = 'concurrently-replaced-image'
+    runtime.rows['data-infra']['State']['Running'] = True
+
+
+def test_configuration_only_foreign_worker_before_apply_is_not_rolled_back(runtime):
+    configuration_runtime(runtime); runtime.call('prepare')
+    foreign_worker(runtime)
+    with pytest.raises(AssertionError, match='ownership changed'):
+        runtime.call('apply')
+    assert runtime.rows['data-infra']['Id'] == 'concurrently-replaced-worker'
+    assert not (runtime.root / 'state.json').exists()
+    assert not any(argv[0] == 'systemd-run' or argv[:2] == ['docker', 'kill'] for argv in runtime.events)
+    assert (runtime.live / 'compose.json').read_bytes() == runtime.before
+
+
+def test_configuration_only_foreign_worker_after_arm_aborts_without_compose(runtime, monkeypatch):
+    configuration_runtime(runtime); runtime.call('prepare')
+    original = remote.command
+    def command(argv, **kwargs):
+        result = original(argv, **kwargs)
+        if argv[0] == 'systemd-run': foreign_worker(runtime)
+        return result
+    monkeypatch.setattr(remote, 'command', command)
+    monkeypatch.setattr(remote.subprocess, 'run', lambda *a, **k: pytest.fail('Foreign worker must not be recreated'))
+    with pytest.raises(AssertionError, match='ownership changed'):
+        runtime.call('apply')
+    assert json.loads((runtime.root / 'state.json').read_text())['state'] == 'aborted'
+    assert runtime.rows['data-infra']['Id'] == 'concurrently-replaced-worker'
+    runtime.call('rollback')
+    assert not any(argv[:2] == ['docker', 'kill'] for argv in runtime.events)
+
+
+def test_configuration_only_foreign_worker_during_drain_is_never_recreated(runtime, monkeypatch):
+    configuration_runtime(runtime); runtime.call('prepare')
+    runtime.on_term = lambda: foreign_worker(runtime)
+    monkeypatch.setattr(remote.subprocess, 'run', lambda *a, **k: pytest.fail('Foreign worker must not be recreated'))
+    with pytest.raises(AssertionError, match='ownership changed'):
+        runtime.call('apply')
+    assert runtime.rows['data-infra']['Image'] == 'concurrently-replaced-image'
+    assert (runtime.live / 'compose.json').read_bytes() == runtime.before
+    assert json.loads((runtime.root / 'state.json').read_text())['ownedMutation'] is True
+
+
+@pytest.mark.parametrize('compose_succeeds', [False, True])
+def test_configuration_only_unknown_worker_after_compose_fails_closed(runtime, monkeypatch, compose_succeeds):
+    configuration_runtime(runtime); runtime.call('prepare')
+    calls = []
+    def run(argv, **kwargs):
+        calls.append(argv)
+        foreign_worker(runtime)
+        return SimpleNamespace(returncode=0 if compose_succeeds else 1)
+    monkeypatch.setattr(remote.subprocess, 'run', run)
+    with pytest.raises(AssertionError, match='ownership changed'):
+        runtime.call('apply')
+    assert len(calls) == 1 and runtime.rows['data-infra']['Id'] == 'concurrently-replaced-worker'
+    journal = json.loads((runtime.root / 'state.json').read_text())
+    assert journal['ownedMutation'] is True and not journal.get('ownedContainers')
+
+
+def test_configuration_only_unknown_worker_after_owned_id_journal_is_preserved(runtime, monkeypatch):
+    configuration_runtime(runtime); runtime.call('prepare')
+    original = remote.write
+    def write(path, value):
+        original(path, value)
+        if path.name == 'state.json' and isinstance(value, dict) and value.get('ownedPhase') == 'candidate':
+            foreign_worker(runtime)
+    monkeypatch.setattr(remote, 'write', write)
+    with pytest.raises(AssertionError, match='ownership changed'):
+        runtime.call('apply')
+    journal = json.loads((runtime.root / 'state.json').read_text())
+    assert journal['ownedContainers']['data-infra'] != runtime.rows['data-infra']['Id']
+    assert runtime.rows['data-infra']['Image'] == 'concurrently-replaced-image'
+
+
+@pytest.mark.parametrize('matches', [False, True])
+def test_configuration_only_code_bind_must_match_before_any_drain(runtime, matches):
+    configuration_runtime(runtime)
+    compose = json.loads(runtime.before)
+    compose['services']['data-infra']['volumes'] = ['/compose-version:/app/backend:ro']
+    runtime.before = json.dumps(compose).encode()
+    (runtime.live / 'compose.json').write_bytes(runtime.before)
+    runtime.rows['data-infra']['Mounts'] = [{'Type': 'bind', 'Source': '/compose-version' if matches else '/running-hotfix',
+        'Destination': '/app/backend', 'RW': False}]
+    if matches:
+        runtime.call('prepare'); runtime.call('apply'); runtime.call('confirm')
+        assert runtime.rows['data-infra']['Mounts'][0]['Source'] == '/compose-version'
+    else:
+        with pytest.raises(AssertionError, match='mounts differ'):
+            runtime.call('prepare')
+        assert not (runtime.root / 'plan.json').exists()
+        assert not any(a[:2] == ['docker', 'kill'] for a in runtime.events)
+        assert runtime.rows['data-infra']['Mounts'][0]['Source'] == '/running-hotfix'
+
+
+@pytest.mark.parametrize('field,value', [
+    ('Cmd', ['different-worker']), ('Entrypoint', ['different-entrypoint']),
+    ('User', '1234'), ('WorkingDir', '/different-directory'), ('StopSignal', 'SIGQUIT'),
+    ('Memory', 268435456), ('NanoCpus', 500000000), ('Privileged', True),
+])
+def test_configuration_only_process_or_resource_drift_is_rejected_before_drain(runtime, field, value):
+    configuration_runtime(runtime)
+    part = 'HostConfig' if field in ('Memory', 'NanoCpus', 'Privileged') else 'Config'
+    runtime.rows['data-infra'][part][field] = value
+    with pytest.raises(AssertionError):
+        runtime.call('prepare')
+    assert not (runtime.root / 'plan.json').exists()
+    assert not any(a[:2] == ['docker', 'kill'] for a in runtime.events)

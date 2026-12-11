@@ -128,6 +128,54 @@ def environment(specification):
     return value
 
 
+def configuration_baseline(spec, current, image):
+    """Only the existing, explicit Core service recipe may be re-created."""
+    supported = {'image', 'environment', 'labels', 'volumes', 'command', 'entrypoint',
+        'network_mode', 'mem_limit', 'cpus', 'user', 'working_dir', 'stop_signal',
+        'security_opt', 'init', 'restart'}
+    assert not set(spec) - supported, 'Unsupported configuration-only service fields'
+    config, host = current['Config'], current['HostConfig']
+    expected_env = dict(v.split('=', 1) for v in image.get('Env', []) if '=' in v)
+    expected_env.update(environment(spec))
+    assert dict(v.split('=', 1) for v in config['Env'] if '=' in v) == expected_env, 'Effective worker environment differs from image and compose'
+    expected_labels = dict(image.get('Labels') or {}); expected_labels.update(spec.get('labels') or {})
+    user_labels = lambda values: {k: v for k, v in values.items() if not k.startswith('com.docker.compose.')}
+    assert user_labels(config['Labels']) == user_labels(expected_labels), 'Effective worker labels differ from image and compose'
+    mounts = []
+    for volume in spec.get('volumes', []):
+        if isinstance(volume, str):
+            parts = volume.split(':')
+            assert len(parts) in (2, 3) and (len(parts) == 2 or parts[2] in ('ro', 'rw')), 'Unsupported configuration-only bind options'
+            source, target = parts[:2]; readonly = len(parts) == 3 and parts[2] == 'ro'
+        else:
+            assert isinstance(volume, dict) and not set(volume) - {'type', 'source', 'target', 'read_only'} and volume.get('type') == 'bind', 'Unsupported configuration-only mount'
+            source, target, readonly = volume['source'], volume['target'], volume.get('read_only', False)
+        assert source.startswith('/') and target.startswith('/') and type(readonly) is bool, 'Configuration-only requires explicit absolute binds'
+        mounts.append(('bind', source, target, not readonly))
+    actual_mounts = [(m['Type'], m['Source'], m['Destination'], m['RW']) for m in current['Mounts']]
+    assert sorted(actual_mounts) == sorted(mounts), 'Effective worker mounts differ from compose'
+    for field, key in (('Cmd', 'command'), ('Entrypoint', 'entrypoint')):
+        expected = spec.get(key) if spec.get(key) is not None else image.get(field)
+        assert expected is None or isinstance(expected, list) and all(isinstance(v, str) for v in expected), 'Configuration-only requires explicit list commands'
+        assert config.get(field) == expected, 'Effective worker command differs from image and compose'
+    for field, key in (('User', 'user'), ('WorkingDir', 'working_dir'), ('StopSignal', 'stop_signal')):
+        expected = spec.get(key, image.get(field)) or ''
+        assert (config.get(field) or '') == expected, 'Effective worker process settings differ from image and compose'
+    assert spec.get('network_mode') == host['NetworkMode'] == 'host' and not host.get('PortBindings'), 'Unsupported configuration-only network baseline'
+    assert type(spec.get('mem_limit', 0)) is int and host.get('Memory', 0) == spec.get('mem_limit', 0), 'Effective worker memory differs from compose'
+    assert host.get('NanoCpus', 0) == int(float(spec.get('cpus', 0)) * 1_000_000_000), 'Effective worker CPU differs from compose'
+    assert not any(host.get(k) for k in ('CpuQuota', 'CpuPeriod', 'CpuShares', 'CpusetCpus', 'CpusetMems',
+        'Privileged', 'ReadonlyRootfs', 'CapAdd', 'CapDrop', 'Devices', 'Tmpfs', 'GroupAdd', 'ExtraHosts', 'Dns')), 'Unsupported effective worker runtime settings'
+    normalize_security = lambda values: sorted('no-new-privileges=true' if v in
+        ('no-new-privileges', 'no-new-privileges:true', 'no-new-privileges=true') else v for v in values or [])
+    assert normalize_security(host.get('SecurityOpt')) == normalize_security(spec.get('security_opt')), 'Effective worker security differs from compose'
+    assert bool(host.get('Init')) == bool(spec.get('init')), 'Effective worker init differs from compose'
+    restart, _, retries = spec.get('restart', 'no').partition(':')
+    assert restart in ('no', 'always', 'unless-stopped', 'on-failure'), 'Unsupported configuration-only restart policy'
+    policy = host.get('RestartPolicy') or {}
+    assert (policy.get('Name') or 'no', policy.get('MaximumRetryCount', 0)) == (restart, int(retries or 0)), 'Effective worker restart policy differs from compose'
+
+
 def closed_file(path, max_bytes=1024 * 1024):
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, 'rb') as stream:
@@ -198,21 +246,25 @@ def code_volume(value):
 
 
 def candidate(previous, images, source, remove_overrides=False, cache_enabled=None,
-              sync_database=False, canonical_database_url=None, api_database_url=None):
+              sync_database=False, canonical_database_url=None, api_database_url=None, configuration_only=False):
     if cache_enabled is not None and (type(cache_enabled) is not bool or set(images) != {'api'}):
         raise ValueError('Cache configuration requires an API-only rollout')
     if sync_database and (cache_enabled is not None or len(images) != 1
                           or not set(images) <= DATABASE_SYNC_ROLES):
         raise ValueError('Database endpoint sync requires one supported worker')
+    if configuration_only and (not sync_database or remove_overrides):
+        raise ValueError('Configuration-only requires a supported worker database sync without code changes')
     result = json.loads(json.dumps(previous))
     for role, image in images.items():
         spec = result['services'][role]
         overrides = [v for v in spec.get('volumes', []) if code_volume(v)]
-        if overrides and not remove_overrides:
+        if overrides and not remove_overrides and not configuration_only:
             raise ValueError('Selected service has source overrides; review --remove-source-overrides')
-        spec['volumes'] = [v for v in spec.get('volumes', []) if not (remove_overrides and code_volume(v))]
+        if not configuration_only:
+            spec['volumes'] = [v for v in spec.get('volumes', []) if not (remove_overrides and code_volume(v))]
         spec['image'] = image
-        spec.setdefault('labels', {})['platform.source'] = source
+        if not configuration_only:
+            spec.setdefault('labels', {})['platform.source'] = source
         if cache_enabled is not None:
             spec['environment'] = cache_environment(environment(spec), cache_enabled)
         if sync_database:
@@ -236,6 +288,10 @@ def main():
     if (type(sync_database) is not bool or sync_database and
             (cache_enabled is not None or len(selected) != 1 or not set(selected) <= DATABASE_SYNC_ROLES)):
         raise ValueError('Database endpoint sync requires one supported worker')
+    configuration_only = request.get('configurationOnly', False)
+    if (type(configuration_only) is not bool or configuration_only and
+            (not sync_database or request['removeOverrides'] or set(selected.values()) != {'@current'})):
+        raise ValueError('Configuration-only requires a supported worker database sync with its current image')
     unit = 'platform-cli-' + root.name + '-rollback'
     # State files are replaced atomically. Status must remain readable while an
     # apply/rollback owns the exclusive runtime lock.
@@ -258,9 +314,17 @@ def main():
         actual = dict(v.split('=', 1) for v in row['Config']['Env'] if '=' in v)
         wanted = specification.get('environment', {})
         keys = wanted if isinstance(wanted, dict) else [v.split('=', 1)[0] for v in wanted]
+        if configuration_only:
+            keys = actual
         if cache_enabled is not None:
             keys = set(keys) | CACHE_KEYS
         return digest(json.dumps({'environment': {k: actual.get(k) for k in keys},
+            'labels': {k: v for k, v in row['Config']['Labels'].items() if not k.startswith('com.docker.compose.')}
+                if configuration_only else None,
+            'process': {k: row['Config'].get(k) for k in ('User', 'WorkingDir', 'StopSignal')} if configuration_only else None,
+            'runtime': {k: row['HostConfig'].get(k) for k in ('SecurityOpt', 'Init', 'RestartPolicy', 'CpuQuota', 'CpuPeriod',
+                'CpuShares', 'CpusetCpus', 'CpusetMems', 'Privileged', 'ReadonlyRootfs', 'CapAdd', 'CapDrop', 'Devices', 'Tmpfs',
+                'GroupAdd', 'ExtraHosts', 'Dns')} if configuration_only else None,
             'cmd': row['Config']['Cmd'], 'entrypoint': row['Config']['Entrypoint'],
             'network': row['HostConfig']['NetworkMode'], 'ports': row['HostConfig'].get('PortBindings'),
             'memory': row['HostConfig']['Memory'], 'cpu': row['HostConfig']['NanoCpus'],
@@ -301,14 +365,32 @@ def main():
         raw, _ = closed_file(installation_root / 'state' / 'platform-cache.json', 16384)
         assert digest(raw) == configuration['credentialsHash'], 'Cache credential file changed'
 
+    def selected_guard(plan, current, *, owned=False):
+        if not configuration_only:
+            return
+        state = json.loads((root / 'state.json').read_text()) if owned else {}
+        for role in selected:
+            assert role in current, 'Selected service disappeared'
+            value = current[role]
+            if value['Id'] == plan['oldContainers'][role]:
+                expected_image, expected_signature = plan['images'][role]['old'], plan['signatures'][role]
+            else:
+                assert value['Id'] == state.get('ownedContainers', {}).get(role), 'Selected service ownership changed'
+                candidate_phase = state.get('ownedPhase') == 'candidate'
+                expected_image = plan['images'][role]['new' if candidate_phase else 'old']
+                expected_signature = plan['candidateSignatures'][role] if candidate_phase else plan['signatures'][role]
+            assert value['Image'] == expected_image, 'Selected service image changed'
+            assert signature(value, plan['before']['services'][role]) == expected_signature, 'Selected runtime changed'
+
     def verify(plan, new):
         current = rows()
         assert protected(current) == plan['protected'], 'Unselected service changed'
+        selected_guard(plan, current, owned=True)
         assert all(v['State']['Running'] for v in current.values()), 'Service is not running'
         for role in selected:
             value = current[role]
             assert value['Image'] == plan['images'][role]['new' if new else 'old'], 'Wrong image'
-            if new:
+            if new and not configuration_only:
                 assert value['Config']['Labels'].get('platform.source') == request['source'], 'Wrong source'
             signatures = plan.get('candidateSignatures', plan['signatures']) if new else plan['signatures']
             assert signature(value, plan['before']['services'][role]) == signatures[role], 'Runtime settings changed'
@@ -335,6 +417,7 @@ def main():
         allowed_hashes = (plan['beforeHash'], plan['candidateHash'], plan.get('rollbackHash', plan['beforeHash']))
         assert digest((live / 'compose.json').read_bytes()) in allowed_hashes, 'Compose changed'
         assert protected(rows()) == plan['protected'], 'Unselected service changed'
+        selected_guard(plan, rows(), owned=not new)
         configuration_guard(plan)
         database_guard(plan, rows())
         raw = (root / ('candidate.json' if new else 'previous.json')).read_bytes()
@@ -348,6 +431,12 @@ def main():
         if new:
             current = rows()
             credentials_guard(plan, current)
+            selected_guard(plan, current)
+            if configuration_only:
+                # Durable mutation intent precedes TERM; every later recovery
+                # still requires the captured container IDs and runtime state.
+                state['ownedMutation'] = True
+                write(root / 'state.json', state)
             for role in selected:
                 assert current[role]['Id'] == plan['oldContainers'][role], 'Selected service changed'
                 command(['docker', 'kill', '--signal=TERM', current[role]['Id']])
@@ -360,6 +449,7 @@ def main():
         assert int((live / 'fence').read_text()) in (plan['fence'], state['fence']), 'Superseded rollout'
         assert digest((live / 'compose.json').read_bytes()) in allowed_hashes, 'Compose changed'
         assert protected(rows()) == plan['protected'], 'Unselected service changed'
+        selected_guard(plan, rows(), owned=not new)
         configuration_guard(plan)
         database_guard(plan, rows())
         fence = (int((live / 'fence').read_text()) // 1_000_000 + 1) * 1_000_000 + 1
@@ -377,6 +467,16 @@ def main():
                 'up', '--detach', '--no-deps', '--no-build', '--pull', 'never', *selected],
                 stdout=log, stderr=subprocess.STDOUT, timeout=180)
         assert p.returncode == 0, 'Compose failed; inspect private rollout log'
+        if configuration_only:
+            observed = rows()
+            expected_signatures = plan['candidateSignatures'] if new else plan['signatures']
+            for role in selected:
+                assert observed[role]['Image'] == plan['images'][role]['new' if new else 'old'], 'Unexpected image after compose'
+                assert signature(observed[role], plan['before']['services'][role]) == expected_signatures[role], 'Unexpected runtime after compose'
+            journal = json.loads((root / 'state.json').read_text())
+            write(root / 'state.json', {**journal, 'ownedPhase': 'candidate' if new else 'rollback',
+                'ownedContainers': {r: observed[r]['Id'] for r in selected}})
+            selected_guard(plan, rows(), owned=True)
         deadline = time.monotonic() + 90
         while True:
             try:
@@ -385,6 +485,8 @@ def main():
                 if time.monotonic() > deadline: raise
                 time.sleep(2)
         value = {'state': 'applied' if new else 'rolled-back', 'fence': fence, **result}
+        if configuration_only:
+            value.update(ownedMutation=True, ownedPhase='candidate' if new else 'rollback', ownedContainers=result['containers'])
         write(root / 'state.json', value)
         return value
 
@@ -397,8 +499,12 @@ def main():
             assert all(v['State']['Running'] for v in current.values()), 'Existing service is not running'
             images = {}
             for role, tag in selected.items():
-                image = json.loads(command(['docker', 'image', 'inspect', tag]))[0]
-                assert image['Config']['Labels'].get('platform.source') == request['source']
+                image = json.loads(command(['docker', 'image', 'inspect', current[role]['Image'] if configuration_only else tag]))[0]
+                if configuration_only:
+                    assert image['Id'] == current[role]['Image'], 'Current worker image changed'
+                    configuration_baseline(before['services'][role], current[role], image['Config'])
+                else:
+                    assert image['Config']['Labels'].get('platform.source') == request['source']
                 images[role] = {'old': current[role]['Image'], 'new': image['Id']}
             database_reference, canonical_database_url, api_database_url = None, None, None
             if sync_database:
@@ -423,8 +529,8 @@ def main():
                 database_reference = {'path': str(config_path), 'hash': digest(config_raw),
                     'apiContainer': current['api']['Id'], 'identity': identity}
             pinned = {role: image['new'] for role, image in images.items()}
-            value = candidate(before, pinned, request['source'], request['removeOverrides'], cache_enabled,
-                sync_database, canonical_database_url, api_database_url)
+            value = candidate(before, pinned, request.get('source'), request['removeOverrides'], cache_enabled,
+                sync_database, canonical_database_url, api_database_url, configuration_only)
             configuration = None
             if cache_enabled is not None:
                 installation_root = Path(request['installationRoot'])
@@ -471,7 +577,8 @@ def main():
                 planned['Config']['Env'] = [k + '=' + v for k, v in values.items()]
                 plan['candidateSignatures'] = {role: signature(planned, before['services'][role])}
             write(root / 'plan.json', plan)
-            print(json.dumps({'state': 'prepared', 'source': request['source'], 'roles': list(selected),
+            provenance = {'configurationOnly': True, 'codeUpdated': False, 'cliSource': request['cliSource']} if configuration_only else {'source': request['source']}
+            print(json.dumps({'state': 'prepared', **provenance, 'roles': list(selected),
                               'protectedRoles': len(plan['protected']), 'images': images}))
             return
         plan = json.loads((root / 'plan.json').read_text())
@@ -481,6 +588,7 @@ def main():
             assert digest((live / 'compose.json').read_bytes()) == plan['beforeHash']
             assert int((live / 'fence').read_text()) == plan['fence']
             assert protected(rows()) == plan['protected'], 'Unselected service changed'
+            selected_guard(plan, rows())
             configuration_guard(plan, before_only=True)
             credentials_guard(plan, rows())
             database_guard(plan, rows(), probe=True)
@@ -488,7 +596,12 @@ def main():
             write(root / 'state.json', {'state': 'applying', 'fence': plan['fence']})
             try: result = apply(plan, True)
             except BaseException:
-                apply(plan, False)
+                journal = json.loads((root / 'state.json').read_text())
+                if configuration_only and not journal.get('ownedMutation'):
+                    write(root / 'state.json', {**journal, 'state': 'aborted'})
+                    command(['systemctl', 'stop', unit + '.timer'])
+                else:
+                    apply(plan, False)
                 raise
         elif mode == 'confirm':
             state = json.loads((root / 'state.json').read_text()); assert state['state'] in ('applied', 'committed')
@@ -502,7 +615,10 @@ def main():
             command(['systemctl', 'stop', unit + '.timer'])
         elif mode == 'rollback':
             state = json.loads((root / 'state.json').read_text())
-            if state['state'] in ('committed', 'rolled-back'): return
+            if state['state'] in ('committed', 'rolled-back', 'aborted'): return
+            if configuration_only and not state.get('ownedMutation'):
+                write(root / 'state.json', {**state, 'state': 'aborted'})
+                return
             result = apply(plan, False)
         elif mode == 'status':
             result = json.loads((root / 'state.json').read_text()) if (root / 'state.json').exists() else {'state': 'prepared'}

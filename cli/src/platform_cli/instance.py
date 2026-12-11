@@ -265,7 +265,7 @@ def connections(topology, passwords, pins):
 
 
 @contextmanager
-def release(repo, commit):
+def release(repo, commit, *, helper_only=False):
     def git(*args, allow_missing=False, **kwargs):
         try:
             return subprocess.run(
@@ -304,6 +304,12 @@ def release(repo, commit):
     if not SHA.fullmatch(sha):
         raise ClientError("Cannot resolve Git commit")
     with tempfile.TemporaryDirectory(prefix="platform-release-") as directory:
+        if helper_only:
+            helper = Path(directory) / 'rollout.py'
+            helper.write_bytes(git('show', sha + ':cli/src/platform_cli/instance_remote.py', capture_output=True).stdout)
+            helper.chmod(0o600)
+            yield sha, None, helper
+            return
         archive = Path(directory) / "source.tgz"
         git(
             "archive",
@@ -478,7 +484,7 @@ def add_commands(sub):
         command.add_argument('--repository', help='Source Git URL for the local cache; defaults to the Platform repository')
         command.add_argument("--s3-domain", help="Dedicated HTTPS origin for public S3 objects")
         command.add_argument(
-            "--commit", help="Git ref or SHA. Default: fetch origin main."
+            "--commit", help="Git ref or SHA; with --configuration-only selects helper code only. Default: fetch origin main."
         )
         if action == "install":
             command.add_argument('--hosts', nargs='+', help='VPS IPv4 addresses; remaining settings are requested once')
@@ -499,6 +505,8 @@ def add_commands(sub):
                 help='Selected data/project/delivery worker only: use the verified canonical database endpoint')
             command.add_argument('--build-locally', action='store_true',
                 help='UI only: build the immutable source archive as linux/amd64 locally')
+            command.add_argument('--configuration-only', action='store_true',
+                help='One existing worker/VPS with --sync-database-endpoint only; no code or image update')
         command.add_argument('--password-file', action='append', metavar='VPS=FILE', help='Local root password file; saved as a file reference')
         command.add_argument('--identity-file', action='append', metavar='VPS=FILE', help='Local SSH private key; saved as a file reference')
 
@@ -584,8 +592,12 @@ def run_instance(args, path, directory):
             raise ClientError('Replica removal is a placement change; update placement separately before an image-only redeploy')
         if args.s3_domain and args.s3_domain != topology.s3_domain:
             raise ClientError('Configure routing separately before an image-only redeploy')
-        with release(repo, args.commit) as (sha, archive, _):
-            redeploy(args, topology, state, profile, sha, archive)
+        if getattr(args, 'configuration_only', False):
+            with release(repo, args.commit, helper_only=True) as (sha, _, helper):
+                redeploy(args, topology, state, profile, sha, None, helper=helper)
+        else:
+            with release(repo, args.commit) as (sha, archive, _):
+                redeploy(args, topology, state, profile, sha, archive)
         private_write(path, json.dumps(state, indent=2) + '\n')
         return 0
     if args.action == 'install':

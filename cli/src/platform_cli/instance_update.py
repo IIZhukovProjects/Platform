@@ -272,6 +272,7 @@ def wait_applied(node, item, topology, address, save):
         item['status'] = status; save()
         if status['state'] in ('applied', 'committed'): break
         if status['state'] == 'rolled-back': raise ClientError('Rollout was rolled back')
+        if status['state'] == 'aborted': raise ClientError('Rollout aborted before owned runtime changes')
         if time.monotonic() > deadline: raise ClientError('Rollout did not finish; independent rollback timer retained')
         time.sleep(3)
     if status.get('indexHash') and public_index(topology.url, address) != status['indexHash']:
@@ -293,8 +294,9 @@ def finish(nodes, receipt, save, state, profile=None):
             profile.configuration(), receipt['cacheEnabled'])
         profile.save()
     receipt['state'] = 'committed'; save()
-    state.setdefault('componentCommits', {})[receipt['component']] = receipt['source']
-    if receipt['component'] == 'all': state['commit'] = receipt['source']
+    if not receipt.get('configurationOnly'):
+        state.setdefault('componentCommits', {})[receipt['component']] = receipt['source']
+        if receipt['component'] == 'all': state['commit'] = receipt['source']
 
 
 def resume(args, topology, state, profile):
@@ -314,11 +316,12 @@ def resume(args, topology, state, profile):
         for address, item in receipt['hosts'].items():
             wait_applied(nodes[address], item, topology, address, save)
         finish(nodes, receipt, save, state, profile)
-    print('Resumed ' + receipt['id'] + '; source ' + receipt['source'] + '; receipt: ' + str(history))
+    print(('Configured; code unchanged; helper ' + receipt['cliSource'] if receipt.get('configurationOnly')
+           else 'Resumed ' + receipt['id'] + '; source ' + receipt['source']) + '; receipt: ' + str(history))
     return receipt
 
 
-def redeploy(args, topology, state, profile, source, archive):
+def redeploy(args, topology, state, profile, source, archive, *, helper=None):
     component = args.component
     build_locally = getattr(args, 'build_locally', False)
     if build_locally and component != 'ui':
@@ -331,6 +334,10 @@ def redeploy(args, topology, state, profile, source, archive):
     if sync_database and (component not in instance_remote.DATABASE_SYNC_ROLES or cache_enabled is not None):
         raise ClientError('--sync-database-endpoint requires one supported worker component')
     addresses = list(dict.fromkeys(args.on or (topology.replicas if component in ('ui', 'api', 'vpn') else topology.service_hosts)))
+    configuration_only = getattr(args, 'configuration_only', False)
+    if configuration_only and (not sync_database or len(addresses) != 1 or build_locally
+            or cache_setting is not None or args.remove_source_overrides or helper is None):
+        raise ClientError('--configuration-only requires one worker/VPS, --sync-database-endpoint and committed helper only')
     if not addresses or set(addresses) - set(topology.hosts):
         raise ClientError('--on must select VPS addresses from this installation')
     api_host = topology.replicas[0]
@@ -340,7 +347,9 @@ def redeploy(args, topology, state, profile, source, archive):
     live = '/var/lib/platform-agent/data-runtime/instances/' + runtime_id
     history = args.config_dir / 'rollouts' / topology.name / (run_id + '.json')
     receipt = {'id': run_id, 'source': source, 'component': component, 'hosts': {}, 'state': 'preparing',
-               'cliHelperHash': hashlib.sha256(Path(instance_remote.__file__).read_bytes()).hexdigest()}
+               'cliHelperHash': hashlib.sha256(Path(helper or instance_remote.__file__).read_bytes()).hexdigest()}
+    if configuration_only:
+        receipt.update(configurationOnly=True, codeUpdated=False, cliSource=receipt.pop('source'))
     if cache_enabled is not None:
         receipt['cacheEnabled'] = cache_enabled
     if sync_database:
@@ -365,11 +374,18 @@ def redeploy(args, topology, state, profile, source, archive):
             if not roles: continue
             root = topology.root + '/cli-rollouts/' + run_id
             options = {'ui_image': ui_image} if ui_image is not None else {}
-            images = stage(node, root, archive, source, roles,
-                           placement['services'].get('api', {}).get('image'), **options)
+            if configuration_only:
+                node.command('mkdir', '-p', '-m', '0700', root)
+                node.put(helper, root + '/rollout.py')
+                images = {component: '@current'}
+            else:
+                images = stage(node, root, archive, source, roles,
+                               placement['services'].get('api', {}).get('image'), **options)
             request = {'live': live, 'project': 'pd-' + runtime_id, 'source': source,
                 'images': images, 'removeOverrides': args.remove_source_overrides,
                 'uiUrl': ui_url(placement['services']['ui']) if 'ui' in roles else ''}
+            if configuration_only:
+                request.update(configurationOnly=True, cliSource=request.pop('source'))
             if cache_enabled is not None:
                 request.update(cacheEnabled=cache_enabled, installationRoot=topology.root)
             if sync_database:
@@ -402,5 +418,6 @@ def redeploy(args, topology, state, profile, source, archive):
                     raise
             # Keep all rollback timers armed until every selected host passed.
             finish(nodes, receipt, save, state, profile)
-    print('Deployed ' + source + ' (' + component + '); receipt: ' + str(history))
+    print(('Configured ' + component + '; code unchanged; helper ' if configuration_only else 'Deployed ') + source
+          + (' (' + component + ')' if not configuration_only else '') + '; receipt: ' + str(history))
     return receipt
