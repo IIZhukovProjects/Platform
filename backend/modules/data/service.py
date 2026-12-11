@@ -375,6 +375,10 @@ class DataService:
         return resource
 
     def submit(self, principal, resource_id, action, payload, key):
+        if principal.user_id == "service:control" and not (
+            principal.admin is True and principal.session_id is None
+        ):
+            raise DomainError("forbidden", "Reserved control actor requires trusted control authentication")
         # Validated inputs are encrypted; idempotency digest uses the plaintext only in memory.
         write = (
             bool(payload.get("write"))

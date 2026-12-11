@@ -4,6 +4,7 @@ import threading
 from uuid import uuid4
 from platform_backend.infrastructure.trace_jobs import consume
 from platform_backend.common.errors import DomainError
+from platform_backend.modules.identity.service import Principal
 from .models import AccessJob
 from .ports import DataBrowser
 
@@ -45,7 +46,8 @@ class AccessWorker:
         thread.start()
         attempted = False
         try:
-            principal = self.principal_for(job.actorId)
+            principal = (Principal("service:control", True) if job.actorId == "service:control"
+                else self.principal_for(job.actorId))
             request = self.service.decrypt(claim["input"])
             if request.pop("jobId", None) != job.id:
                 raise DomainError("unavailable", "Invalid request context")
