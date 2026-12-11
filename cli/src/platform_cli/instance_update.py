@@ -358,6 +358,16 @@ def resume(args, topology, state, profile):
 
 def redeploy(args, topology, state, profile, source, archive, *, helper=None):
     component = args.component
+    raw_scope = getattr(args, 'observability_reconcile_vps_ids', None)
+    reconcile_scope = None
+    if raw_scope is not None:
+        if component != 'vps' or getattr(args, 'configuration_only', False):
+            raise ClientError('--observability-reconcile-vps-ids requires a VPS-worker code rollout')
+        reconcile_scope = raw_scope.split(',') if raw_scope else []
+        try:
+            instance_remote.observability_scope(reconcile_scope)
+        except (ValueError, TypeError):
+            raise ClientError('Use distinct comma-separated VPS IDs; an empty value disables host reconciliation') from None
     build_locally = getattr(args, 'build_locally', False)
     if build_locally and component != 'ui':
         raise ClientError('--build-locally requires --component ui')
@@ -387,6 +397,8 @@ def redeploy(args, topology, state, profile, source, archive, *, helper=None):
         receipt.update(configurationOnly=True, codeUpdated=False, cliSource=receipt.pop('source'))
     if cache_enabled is not None:
         receipt['cacheEnabled'] = cache_enabled
+    if reconcile_scope is not None:
+        receipt['observabilityReconcileVpsIds'] = reconcile_scope
     if sync_database:
         receipt['syncDatabaseEndpoint'] = True
     save = lambda: private_write(history, json.dumps(receipt, indent=2) + '\n')
@@ -430,6 +442,8 @@ def redeploy(args, topology, state, profile, source, archive, *, helper=None):
                 request.update(configurationOnly=True, cliSource=request.pop('source'))
             if cache_enabled is not None:
                 request.update(cacheEnabled=cache_enabled, installationRoot=topology.root)
+            if reconcile_scope is not None:
+                request['observabilityReconcileVpsIds'] = reconcile_scope
             if sync_database:
                 request.update(syncDatabaseEndpoint=True, installationRoot=topology.root)
             node.put(json.dumps(request), root + '/request.json')

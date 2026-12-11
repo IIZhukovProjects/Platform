@@ -246,8 +246,58 @@ def code_volume(value):
         'platform_data_access_worker', 'platform_data_infra_worker')
 
 
+def observability_scope(values):
+    if (not isinstance(values, list) or len(values) > 256 or len(set(v for v in values if isinstance(v, str))) != len(values)
+            or any(not isinstance(v, str) or not re.fullmatch(r'vps_[0-9a-f]{32}', v) for v in values)):
+        raise ValueError('Observability scope requires distinct explicit VPS IDs')
+    return ','.join(values)
+
+
+def verify_observability_scope_image(image, values):
+    assert isinstance(image, str) and re.fullmatch(r'sha256:[a-f0-9]{64}', image), 'Expected immutable worker image ID'
+    csv = observability_scope(values)
+    probe = """import json,sys
+from types import SimpleNamespace
+from platform_backend.settings import Settings
+from platform_backend.modules.observability.service import allows_host
+expected=json.loads(sys.argv[1])
+settings=Settings.load()
+assert settings.observability_reconcile_vps_ids == frozenset(expected)
+store=SimpleNamespace(config=settings)
+assert all(allows_host(store, host) for host in expected)
+unknown=next('vps_'+format(i,'032x') for i in range(len(expected)+1) if 'vps_'+format(i,'032x') not in expected)
+assert not allows_host(store, unknown)
+import importlib
+for module,function,kwargs in (
+ ('observability','deploy_zone_site',{}),
+ ('observability_host','configure_host_collector',{}),
+ ('monitoring','apply_monitoring',{}),
+ ('monitoring','apply_monitoring',{'host':True}),
+ ('notifications','set_telegram_delivery',{'client_factory':None}),
+ ('observability_backups','run_journal_job',{}),
+ ('observability_backups','prune_journal_backup',{}),
+ ('observability_dns','publish_observability_dns',{}),
+):
+ worker=importlib.import_module('platform_vps_worker.'+module)
+ outcome=getattr(worker,function)(store,{'host_id':unknown,'input':'not-json'},**kwargs)
+ assert outcome == {'superseded':True,'reason':'observability-reconcile-scope','hostId':unknown}
+print('observability-reconcile-scope-v1')
+"""
+    result = command(['docker', 'run', '--rm', '--network', 'none', '--read-only',
+        '--memory', '384m', '--memory-swap', '384m', '--cpus', '0.5', '--pids-limit', '64',
+        '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+        '--env', 'PYTHONDONTWRITEBYTECODE=1', '--env', 'PLATFORM_OBSERVABILITY_RECONCILE_VPS_IDS=' + csv,
+        '--entrypoint', 'python', image, '-c', probe, json.dumps(values)], timeout=30)
+    assert result.strip() == b'observability-reconcile-scope-v1', 'Worker image does not enforce observability scope'
+
+
 def candidate(previous, images, source, remove_overrides=False, cache_enabled=None,
-              sync_database=False, canonical_database_url=None, api_database_url=None, configuration_only=False):
+              sync_database=False, canonical_database_url=None, api_database_url=None, configuration_only=False,
+              observability_reconcile_vps_ids=None):
+    if observability_reconcile_vps_ids is not None:
+        if set(images) != {'vps'} or configuration_only:
+            raise ValueError('Observability reconcile scope requires a VPS-worker code rollout')
+        observability_scope(observability_reconcile_vps_ids)
     if cache_enabled is not None and (type(cache_enabled) is not bool or set(images) != {'api'}):
         raise ValueError('Cache configuration requires an API-only rollout')
     if sync_database and (cache_enabled is not None or len(images) != 1
@@ -268,6 +318,8 @@ def candidate(previous, images, source, remove_overrides=False, cache_enabled=No
             spec.setdefault('labels', {})['platform.source'] = source
         if cache_enabled is not None:
             spec['environment'] = cache_environment(environment(spec), cache_enabled)
+        if observability_reconcile_vps_ids is not None:
+            spec['environment'] = {**environment(spec), 'PLATFORM_OBSERVABILITY_RECONCILE_VPS_IDS': observability_scope(observability_reconcile_vps_ids)}
         if sync_database:
             values = dict(environment(spec))
             values['DATABASE_URL'] = sync_database_endpoint(values['DATABASE_URL'],
@@ -304,6 +356,11 @@ def main():
     if (type(configuration_only) is not bool or configuration_only and
             (not sync_database or request['removeOverrides'] or set(selected.values()) != {'@current'})):
         raise ValueError('Configuration-only requires a supported worker database sync with its current image')
+    reconcile_scope = request.get('observabilityReconcileVpsIds')
+    if 'observabilityReconcileVpsIds' in request:
+        if reconcile_scope is None or set(selected) != {'vps'} or configuration_only:
+            raise ValueError('Observability reconcile scope requires a VPS-worker code rollout')
+        observability_scope(reconcile_scope)
     unit = 'platform-cli-' + root.name + '-rollback'
     # State files are replaced atomically. Status must remain readable while an
     # apply/rollback owns the exclusive runtime lock.
@@ -519,6 +576,8 @@ def main():
                 else:
                     assert image['Config']['Labels'].get('platform.source') == request['source']
                 images[role] = {'old': current[role]['Image'], 'new': image['Id']}
+                if reconcile_scope is not None:
+                    verify_observability_scope_image(image['Id'], reconcile_scope)
             database_reference, canonical_database_url, api_database_url = None, None, None
             if sync_database:
                 assert 'api' in current and 'api' in before['services'], 'Database endpoint sync requires a colocated API reference'
@@ -543,7 +602,7 @@ def main():
                     'apiContainer': current['api']['Id'], 'identity': identity}
             pinned = {role: image['new'] for role, image in images.items()}
             value = candidate(before, pinned, request.get('source'), request['removeOverrides'], cache_enabled,
-                sync_database, canonical_database_url, api_database_url, configuration_only)
+                sync_database, canonical_database_url, api_database_url, configuration_only, reconcile_scope)
             configuration = None
             if cache_enabled is not None:
                 installation_root = Path(request['installationRoot'])
