@@ -122,8 +122,14 @@ def test_real_redis_two_independent_pg_apis_acceptance_and_latency(tmp_path, red
         pytest.skip('Set PLATFORM_TEST_POSTGRES_URL for isolated PG/Redis acceptance')
     port, _, redis_admin = redis_service
     admin = create_engine(url)
+    assert admin.url.host in ('127.0.0.1', '::1'), 'Acceptance requires disposable localhost PostgreSQL'
+    # libpq query parameters can override URL.host/port (or load a service
+    # profile). This local acceptance runner intentionally permits none.
+    assert not admin.url.query, 'Acceptance does not permit libpq connection overrides'
     schema = 'bootstrap_acceptance_' + uuid4().hex
     with admin.begin() as c:
+        postgres_version = c.exec_driver_sql('SHOW server_version').scalar_one()
+        assert postgres_version.startswith('17.'), 'Acceptance requires PostgreSQL 17'
         c.exec_driver_sql('CREATE SCHEMA ' + schema)
     scoped = admin.url.update_query_dict({'options': '-csearch_path=' + schema})
     password = uuid4().hex
@@ -142,6 +148,8 @@ def test_real_redis_two_independent_pg_apis_acceptance_and_latency(tmp_path, red
         secure_cookies=False)
     stores, apps = [], []
     report = dict(scope='Disposable local PG17 and Redis; excludes production/network/TLS',
+                  postgres_version=postgres_version,
+                  redis_version=redis_admin.info('server')['redis_version'],
                   independent_api_instances=2, pool_size=1, max_overflow=0,
                   samples_per_mode=100, checks={})
     try:
