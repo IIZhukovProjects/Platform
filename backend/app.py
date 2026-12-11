@@ -7,6 +7,8 @@ from fastapi import FastAPI
 from agent.src.infrastructure.tracing import TraceMiddleware
 from .infrastructure.tracing import create_tracing
 from .settings import Settings
+from .infrastructure.cache import create_cache, identity_snapshot_sealer
+from .common.cache import NullCache
 from .infrastructure.vps.client import agent_connection_scope
 from .infrastructure.vps.endpoints import AgentEndpointResolver, resolver_scope
 from .modules.vps.repository import agent_relay_credentials
@@ -52,8 +54,17 @@ def create_app(
     database = store or Store(config=settings)
     if tracing is None:
         tracing = create_tracing(database, "platform-api")
+    cache = create_cache(settings)
+    security_cache = None
+    if not isinstance(cache, NullCache):
+        from .modules.identity.security_cache import IdentitySnapshotCache
+        security_cache = IdentitySnapshotCache(
+            cache, identity_snapshot_sealer(settings.encryption_key),
+            namespace=settings.public_url,
+        )
     identity = IdentityService(
-        IdentityRepository(database.engine), settings, invitation_delivery
+        IdentityRepository(database.engine), settings, invitation_delivery,
+        security_cache=security_cache,
     )
     resolver = AgentEndpointResolver(
         lambda url: agent_relay_credentials(database, url),
@@ -66,6 +77,7 @@ def create_app(
         try:
             yield
         finally:
+            cache.close()
             if tracing:
                 tracing.close()
             resolver.close()
@@ -77,6 +89,7 @@ def create_app(
 
     app = FastAPI(title="Platform API", version="0.4.0", lifespan=lifespan)
     app.state.identity, app.state.config = identity, settings
+    app.state.cache = cache
     app.state.agent_resolver = resolver
     routers.install(
         app,

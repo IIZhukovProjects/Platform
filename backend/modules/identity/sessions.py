@@ -16,8 +16,9 @@ def dummy_hash():
 
 
 class Sessions:
-    def __init__(self, repository, settings):
+    def __init__(self, repository, settings, security_cache=None):
         self.repository, self.settings = repository, settings
+        self.security_cache = security_cache
 
     def login(self, login, password, client_ip):
         now = time.time()
@@ -77,10 +78,30 @@ class Sessions:
         return token, self.view(token)
 
     def _read_session(self, token, *, view=False):
+        if not token:
+            raise DomainError('unauthenticated', 'Session is invalid or expired')
+        # Only bootstrap/session projections are cached. Every path still
+        # validates the cookie and session/user state in the database.
+        cache = self.security_cache if view else None
+        for _ in range(3):
+            try:
+                return self._read_session_once(token, view=view, cache=cache)
+            except _GenerationChanged:
+                continue
+        # Continuous unrelated identity writes must not make login unusable.
+        # A consistent DB snapshot avoids combining grants from opposite sides
+        # of a security transaction when unrelated writes keep changing epoch.
+        return self._read_session_once(token, view=view, consistent_snapshot=True)
+
+    def _read_session_once(self, token, *, view=False, cache=None, consistent_snapshot=False):
         now = time.time()
-        with self.repository.read() as records:
-            found = records.session_user(token_hash(token))
-            session, user = found if found else (None, None)
+        pending_fill = None
+        options = {'security_snapshot': True} if cache else {}
+        if consistent_snapshot:
+            options['consistent_snapshot'] = True
+        with self.repository.read(**options) as records:
+            found = records.session_user(token_hash(token), include_epoch=True) if cache else records.session_user(token_hash(token))
+            session, user = found[:2] if found else (None, None)
             if (not session or session['revoked'] or session['expires_at'] <= now
                     or now-session['last_seen_at'] > self.settings.session_idle_seconds):
                 raise DomainError('unauthenticated', 'Session is invalid or expired')
@@ -88,8 +109,17 @@ class Sessions:
                 raise DomainError('unauthenticated', 'Session is invalid or expired')
             result = None
             if view:
-                memberships = records.all('memberships', user_id=user['id'])
-                roles = records.roles_by_id({m['role_id'] for m in memberships})
+                version = found[2] if cache else None
+                snapshot = cache.get(user['id'], version) if cache else None
+                if snapshot is None:
+                    memberships = records.all('memberships', user_id=user['id'])
+                    roles = records.roles_by_id({m['role_id'] for m in memberships})
+                    if cache:
+                        if records.security_version() != version:
+                            raise _GenerationChanged
+                        pending_fill = user['id'], version, memberships, roles
+                else:
+                    memberships, roles = snapshot
                 principal = principal_for(records, user, session,
                     memberships=memberships, roles=roles)
                 active = [m for m in memberships if m['status']=='active']
@@ -112,6 +142,16 @@ class Sessions:
                         for scope,project,permissions in principal.grants])
             else:
                 principal = principal_for(records, user, session)
+            # A bounded KV read may cross an absolute/idle deadline. Do not
+            # extend session lifetime by serving a cached projection.
+            current = time.time()
+            if (session['expires_at'] <= current
+                    or current-session['last_seen_at'] > self.settings.session_idle_seconds):
+                raise DomainError('unauthenticated', 'Session is invalid or expired')
+        if pending_fill is not None:
+            # Never keep a read checkout while cache adapters perform I/O or
+            # while the activity update takes its writer transaction.
+            cache.put(*pending_fill)
         # Release the read checkout before taking a writer transaction. Works
         # with a one-connection pool and preserves live revocation/idle expiry.
         if now-session['last_seen_at'] > 60:
@@ -180,3 +220,7 @@ def check_session(identity, session_id):
     if not user or user["status"] != "active":
         raise DomainError("unauthenticated", "Platform session expired")
     return principal_for(identity.repository, user, row), user, row["expires_at"]
+
+
+class _GenerationChanged(Exception):
+    """Retry a projection whose security transaction committed during fill."""

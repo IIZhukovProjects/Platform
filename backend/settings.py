@@ -49,6 +49,8 @@ class Settings:
     data_allowed_networks: str = "10.77.0.0/16"
     project_sync_seconds: int = 600
     secret_keyring_file: str | None = field(default=None, repr=False)
+    cache_enabled: bool = False
+    cache_credentials_file: str | None = field(default=None, repr=False)
 
     documentation_s3_endpoint: str | None = None
     documentation_s3_bucket: str | None = None
@@ -111,6 +113,8 @@ class Settings:
             mesh_cidr=e.get("PLATFORM_MESH_CIDR", "10.77.0.0/24"),
             data_allowed_networks=e.get("PLATFORM_DATA_ALLOWED_NETWORKS", "10.77.0.0/16"),
             secret_keyring_file=e.get("PLATFORM_SECRET_KEYRING_FILE"),
+            cache_enabled=boolean("PLATFORM_CACHE_ENABLED", False),
+            cache_credentials_file=e.get("PLATFORM_CACHE_CREDENTIALS_FILE") or None,
             encryption_key=e.get("PLATFORM_ENCRYPTION_KEY"),
             state_dir=Path(e.get("PLATFORM_STATE_DIR", ".local/platform")),
             control_token=e.get("PLATFORM_CONTROL_TOKEN"),

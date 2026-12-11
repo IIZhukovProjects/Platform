@@ -55,8 +55,11 @@ def initialize(engine):
         existing = set(connection.execute(select(versions.c.version)).scalars())
         if not existing:
             metadata.create_all(connection)
-        for version in range(1, 43):
+        for version in range(1, 44):
             if version not in existing:
+                if version == 43:
+                    from platform_backend.modules.identity.security_cache import install_security_epoch
+                    install_security_epoch(connection)
                 if version == 42:
                     from platform_backend.modules.observability.repository import metric_widgets
                     metric_widgets.create(connection, checkfirst=True)

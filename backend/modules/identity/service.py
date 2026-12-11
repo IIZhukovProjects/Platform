@@ -6,10 +6,10 @@ from .permissions import PERMISSIONS, Principal
 
 
 class IdentityService:
-    def __init__(self, repository, settings, delivery=None):
+    def __init__(self, repository, settings, delivery=None, *, security_cache=None):
         self.repository = repository
         self.accounts = Accounts(repository, settings, delivery)
-        self.sessions = Sessions(repository, settings)
+        self.sessions = Sessions(repository, settings, security_cache=security_cache)
         self.accounts.seed_roles()
 
     def audit(self, actor):

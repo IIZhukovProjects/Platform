@@ -8,6 +8,7 @@ from sqlalchemy import (
     Text,
     Float,
     Integer,
+    BigInteger,
     Boolean,
     ForeignKey,
     UniqueConstraint,
@@ -17,6 +18,7 @@ from sqlalchemy import (
     delete,
     case,
     exists,
+    true,
 )
 from platform_backend.infrastructure.database import metadata
 
@@ -122,6 +124,16 @@ TABLES = dict(
     audit=audit,
 )
 
+# Transactional security/config generation shared by all API replicas. Activity
+# timestamps intentionally do not advance it (see migration 43 triggers).
+security_state = Table(
+    "identity_security_state", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("namespace", String, nullable=False),
+    Column("epoch", BigInteger, nullable=False),
+    Column("generation", String, nullable=False),
+)
+
 
 class Records:
     def __init__(self, connection):
@@ -145,21 +157,42 @@ class Records:
         row = self.connection.execute(query.order_by(table.c.id).limit(1)).mappings().first()
         return dict(row) if row is not None else None
 
-    def session_user(self, digest):
+    def session_user(self, digest, *, include_epoch=False):
         # Authentication and bootstrap need the same live session/user snapshot;
         # password hashes are only loaded by password verification paths.
         user_columns = [c for c in users.c if c.name != 'password_hash']
-        row = self.connection.execute(select(
+        columns = [
             *[c.label('session_' + c.name) for c in sessions.c],
             *[c.label('user_' + c.name) for c in user_columns],
-        ).join(users, users.c.id == sessions.c.user_id).where(
+        ]
+        if include_epoch:
+            columns += [security_state.c.namespace.label('security_namespace'),
+                        security_state.c.epoch.label('security_epoch'),
+                        security_state.c.generation.label('security_generation')]
+        source = sessions.join(users, users.c.id == sessions.c.user_id)
+        if include_epoch:
+            source = source.join(security_state, true())
+        query = select(*columns).select_from(source)
+        if include_epoch:
+            query = query.where(security_state.c.id == 1)
+        row = self.connection.execute(query.where(
             sessions.c.token_hash == digest)).mappings().first()
         if row is None:
             return None
-        return (
+        result = (
             {c.name: row['session_' + c.name] for c in sessions.c},
             {c.name: row['user_' + c.name] for c in user_columns},
         )
+        if include_epoch:
+            result += ((row['security_namespace'], row['security_epoch'],
+                        row['security_generation']),)
+        return result
+
+    def security_version(self):
+        row = self.connection.execute(select(security_state.c.namespace,
+            security_state.c.epoch, security_state.c.generation).where(
+                security_state.c.id == 1)).one()
+        return tuple(row)
 
     def role_grants(self, user_id):
         query = select(memberships.c.scope_type, memberships.c.project_id,
@@ -203,8 +236,17 @@ class IdentityRepository:
             yield Records(connection)
 
     @contextmanager
-    def read(self):
+    def read(self, *, security_snapshot=False, consistent_snapshot=False):
         with self.engine.connect() as connection:
+            if consistent_snapshot and self.engine.dialect.name == 'postgresql':
+                connection = connection.execution_options(isolation_level='REPEATABLE READ')
+                connection.exec_driver_sql('SET TRANSACTION READ ONLY')
+            elif consistent_snapshot and self.engine.dialect.name == 'sqlite':
+                connection.exec_driver_sql('BEGIN')
+            elif security_snapshot and self.engine.dialect.name == 'postgresql':
+                # The final generation read must see concurrent committed
+                # mutations, including when the engine defaults to RR.
+                connection = connection.execution_options(isolation_level='READ COMMITTED')
             yield Records(connection)
 
     def touch_session(self, session, user_id, now, idle_seconds):
