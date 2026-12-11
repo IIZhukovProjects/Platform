@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import shutil
+import stat
 from uuid import uuid4
 
 import httpx
@@ -128,8 +129,20 @@ def transfer_image(source, target, root, image, temporary):
     # SFTP streams the archive; never hold a control-plane image in memory.
     with source.client.open_sftp() as sftp, sftp.open(remote, 'rb') as stream, path.open('wb') as output:
         path.chmod(0o600)
-        for block in iter(lambda: stream.read(1024 * 1024), b''):
+        before = stream.stat()  # FSTAT the open handle, not a second pathname.
+        size, mode = getattr(before, 'st_size', None), getattr(before, 'st_mode', None)
+        if type(size) is not int or size <= 0 or type(mode) is not int or not stat.S_ISREG(mode) or stat.S_IMODE(mode) != 0o600:
+            raise ClientError('Source image archive is not a private regular file with a known size')
+        for offset in range(0, size, 1024 * 1024):
+            length = min(1024 * 1024, size - offset)
+            blocks = iter(stream.readv([(offset, length)], max_concurrent_prefetch_requests=32))
+            block = next(blocks, b'')
+            if len(block) != length or next(blocks, None) is not None:
+                raise ClientError('Source image archive returned a short or unexpected read')
             output.write(block)
+        after = stream.stat()
+        if (after.st_size, after.st_mode, getattr(after, 'st_mtime', None)) != (size, mode, getattr(before, 'st_mtime', None)):
+            raise ClientError('Source image archive changed during transfer')
     with path.open('rb') as stream:
         checksum = hashlib.file_digest(stream, 'sha256').hexdigest()
     target.put(path, remote)
