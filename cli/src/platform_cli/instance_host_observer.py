@@ -137,7 +137,10 @@ def proof(row, protected, command, *, owner=0):
     assert not any(token in text for token in ('/hostfs', '${', '/opt/platform-installation', *(str(p) for p in protected))), 'Observer config references protected files/providers'
     current, = json.loads(command(['docker', 'inspect', row['Id']]))
     def identity(value):
-        return {**{k: value[k] for k in ('Id', 'Image', 'Config', 'HostConfig', 'Mounts')},
+        mounts = value['Mounts']
+        assert all(isinstance(m.get('Destination'), str) for m in mounts) and len({m['Destination'] for m in mounts}) == len(mounts), 'Ambiguous observer mounts'
+        return {**{k: value[k] for k in ('Id', 'Image', 'Config', 'HostConfig')},
+                'Mounts': sorted(mounts, key=lambda mount: mount['Destination']),
                 'process': {k: value['State'][k] for k in ('Pid', 'Running', 'StartedAt')}}
     assert identity(current) == identity(row), 'Host observer process/config changed during proof'
     return {'container': _digest(identity(row)),

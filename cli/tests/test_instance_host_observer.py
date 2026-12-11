@@ -57,6 +57,20 @@ def test_exact_pinned_host_observer_returns_only_hashes(collector, tmp_path):
     assert '/hostfs' not in json.dumps(result) and 'collector.json' not in json.dumps(result)
 
 
+def test_mount_iteration_order_is_not_observer_drift_but_mount_values_are(collector):
+    original = observer.proof(collector.row, [], image_command(collector), owner=os.geteuid())
+    def command(argv):
+        if argv == ['docker', 'inspect', collector.row['Id']]:
+            row = deepcopy(collector.row); row['Mounts'].reverse()
+            return json.dumps([row]).encode()
+        return image_command(collector)(argv)
+    assert observer.proof(collector.row, [], command, owner=os.geteuid()) == original
+    collector.row['Mounts'].reverse()
+    assert observer.proof(collector.row, [], command, owner=os.geteuid()) == original
+    collector.row['Mounts'][0]['RW'] = True
+    with pytest.raises(AssertionError): observer.proof(collector.row, [], command, owner=os.geteuid())
+
+
 @pytest.mark.parametrize('role,queue', [('metrics', 'volume-metrics'), ('host-collector', 'volume-host-collector')])
 def test_queue_bind_is_pinned_to_exact_renderer_role(collector, role, queue):
     if role == 'host-collector':
@@ -196,6 +210,7 @@ def test_retired_empty_runtime_accepts_only_proven_observer_and_rechecks_at_writ
     runtime.call('prepare')
     plan = json.loads((runtime.root / 'plan.json').read_bytes())
     assert set(plan['observers']) == {collector.row['Id']}
+    collector.row['Mounts'].reverse()  # Docker map iteration order is not drift.
     runtime.call('apply')
     assert (runtime.directory / 'platform-cache.json').exists()
     runtime.call('rollback')
