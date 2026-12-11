@@ -272,10 +272,14 @@ class InfrastructureService:
             self._validate_targets(records, cluster, targets)
             if any(t.status != "active" for t in targets):
                 raise DomainError("conflict", "Backup target is archived")
-            hosts = self.store.list_hosts()
+            hosts = self.store.list_hosts(connection=records.connection)
             existing = records.all("nodes")
             target_vps = {t.vpsId for t in targets if t.kind == "vps"}
-            count = 1 if cluster.profile == "single" else 3
+            witness_id = request.get("witnessVpsId")
+            if witness_id and (cluster.kind != "postgresql" or cluster.profile != "ha"
+                    or len(request["vpsIds"]) != 2 or witness_id in request["vpsIds"]):
+                raise DomainError("invalid_input", "A witness requires PostgreSQL HA with two distinct data VPS")
+            count = 2 if witness_id else 1 if cluster.profile == "single" else 3
             if request["vpsIds"] and len(request["vpsIds"]) != count:
                 raise DomainError("invalid_input", "VPS count does not match profile")
             candidates = []
@@ -305,6 +309,14 @@ class InfrastructureService:
                     "conflict",
                     "Not enough fresh ready VPS capacity outside backup targets",
                 )
+            if witness_id:
+                witness = next((h for h in hosts if h["id"] == witness_id), None)
+                sizing = {"cpu": 0.15, "memoryBytes": 268435456, "diskBytes": 1073741824}
+                if witness is None or not self._capacity(witness, existing, sizing):
+                    raise DomainError("conflict", "Witness requires fresh ready VPS capacity")
+                public = json.loads(witness["public"])
+                zone = (public.get("labels") or {}).get("zone") or (public.get("region") or {}).get("code", "unknown")
+                selected.append((witness, zone))
             port = next(
                 (
                     p
@@ -333,17 +345,22 @@ class InfrastructureService:
                         instanceId=cluster_id + "-" + str(index),
                         zone=zone,
                         port=port,
-                        cpu=request["cpu"],
-                        memoryBytes=request["memoryBytes"],
-                        diskBytes=request["diskBytes"],
+                        memberRole="witness" if host["id"] == witness_id else "data",
+                        cpu=0.15 if host["id"] == witness_id else request["cpu"],
+                        memoryBytes=268435456 if host["id"] == witness_id else request["memoryBytes"],
+                        diskBytes=1073741824 if host["id"] == witness_id else request["diskBytes"],
                     )
                 )
             warnings = []
-            if count > 1 and len({n.zone for n in assignments}) < count:
+            data_assignments = [n for n in assignments if n.memberRole == "data"]
+            if count > 1 and len({n.zone for n in data_assignments}) < count:
                 warnings.append(
                     "Replicas share a zone; regional failure can affect all nodes"
                 )
-            if cluster.kind in ("postgresql", "kv") and count > 1:
+            if witness_id:
+                warnings.append("Witness stores election metadata only, not PostgreSQL data")
+                warnings.append("Two-data-node synchronous mode can temporarily continue with one durable copy when a replica is unavailable")
+            if cluster.kind in ("postgresql", "kv") and count > 1 and not witness_id:
                 warnings.append(
                     "Asynchronous replication can lose recent writes during failover"
                 )
@@ -424,14 +441,10 @@ class InfrastructureService:
                 raise DomainError(
                     "conflict", "Plan expired or does not match confirmation"
                 )
-            request = {
-                "cpu": plan.assignments[0].cpu,
-                "memoryBytes": plan.assignments[0].memoryBytes,
-                "diskBytes": plan.assignments[0].diskBytes,
-            }
             existing = records.all("nodes")
             for node in plan.assignments:
-                host = self.store.host(node.vpsId)
+                request = {"cpu": node.cpu, "memoryBytes": node.memoryBytes, "diskBytes": node.diskBytes}
+                host = self.store.host(node.vpsId, connection=records.connection)
                 if (
                     not host
                     or not self._capacity(host, existing, request)

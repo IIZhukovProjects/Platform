@@ -26,6 +26,11 @@ def certificate_bundle(addresses):
         .not_valid_before(timestamp - timedelta(minutes=5))
         .not_valid_after(timestamp + timedelta(days=3650))
         .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca.public_key()), critical=False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca.public_key()), critical=False)
+        .add_extension(x509.KeyUsage(digital_signature=True, content_commitment=False,
+            key_encipherment=False, data_encipherment=False, key_agreement=False,
+            key_cert_sign=True, crl_sign=True, encipher_only=None, decipher_only=None), critical=True)
         .sign(ca, hashes.SHA256())
     )
     result = {"ca": root.public_bytes(serialization.Encoding.PEM).decode(), "nodes": {}}
@@ -39,6 +44,12 @@ def certificate_bundle(addresses):
             .serial_number(x509.random_serial_number())
             .not_valid_before(timestamp - timedelta(minutes=5))
             .not_valid_after(timestamp + timedelta(days=825))
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca.public_key()), critical=False)
+            .add_extension(x509.KeyUsage(digital_signature=True, content_commitment=False,
+                key_encipherment=True, data_encipherment=False, key_agreement=False,
+                key_cert_sign=False, crl_sign=False, encipher_only=None, decipher_only=None), critical=True)
             .add_extension(
                 x509.SubjectAlternativeName(
                     [
@@ -157,6 +168,12 @@ class EngineBundles:
                     "pgpass": "*:*:*:postgres:" + secret["postgresPassword"] + "\n",
                 },
             )
+        data_nodes = [n for n in nodes if n.memberRole == "data"]
+        witnesses = [n for n in nodes if n.memberRole == "witness"]
+        if not (len(data_nodes) == 3 and not witnesses or len(data_nodes) == 2 and len(witnesses) == 1):
+            raise ValueError("PostgreSQL HA requires three data members or two data members and one witness")
+        if len({n.vpsId for n in nodes}) != 3 or len({n.address for n in nodes}) != 3:
+            raise ValueError("PostgreSQL election members must use distinct VPS and addresses")
         cert = secret["certificates"]
         own = cert["nodes"][node.address]
         cluster_members = ",".join(
@@ -166,8 +183,8 @@ class EngineBundles:
         etcd = self.base(node, "etcd", self.images["etcd"])
         etcd.update(
             network_mode="host",
-            cpus=node.cpu * 0.15,
-            mem_limit=int(node.memoryBytes * 0.25),
+            cpus=node.cpu if node.memberRole == "witness" else node.cpu * 0.15,
+            mem_limit=node.memoryBytes if node.memberRole == "witness" else int(node.memoryBytes * 0.25),
             volumes=[
                 "@ROOT@/etcd:/etcd-data",
                 "@ROOT@/ca.pem:/config/ca.pem:ro",
@@ -210,6 +227,10 @@ class EngineBundles:
                 "/config/node.key",
             ],
         )
+        if node.memberRole == "witness":
+            return self.finish({"etcd": etcd}, {
+                "ca.pem": cert["ca"], "node.crt": own["cert"], "node.key": own["key"],
+            })
         service.update(
             network_mode="host",
             cpus=node.cpu * 0.8,
@@ -250,6 +271,8 @@ class EngineBundles:
             },
             "bootstrap": {
                 "dcs": {
+                    **({"synchronous_mode": True, "synchronous_mode_strict": False,
+                        "synchronous_node_count": 1} if witnesses else {}),
                     "ttl": 30,
                     "loop_wait": 10,
                     "retry_timeout": 10,
@@ -319,7 +342,7 @@ class EngineBundles:
             f"global\n  maxconn 1000\ndefaults\n  mode tcp\n  timeout connect 5s\n  timeout client 1m\n  timeout server 1m\nfrontend pg\n  bind {node.address}:{node.port + 10}\n  default_backend primary\nbackend primary\n  option httpchk\n  http-check send meth GET uri /primary ver HTTP/1.1 hdr Host patroni hdr Authorization Basic\\ {auth}\n  http-check expect status 200\n"
             + "".join(
                 f"  server n{i} {n.address}:{n.port} check port {n.port + 3} inter 2s fall 3 rise 2\n"
-                for i, n in enumerate(nodes)
+                for i, n in enumerate(data_nodes)
             )
         )
         dockerfile = f"FROM {image}\nRUN apt-get update && apt-get install -y --no-install-recommends python3-venv && rm -rf /var/lib/apt/lists/* && python3 -m venv /opt/patroni && /opt/patroni/bin/pip install 'patroni[etcd3]==4.0.6' 'psycopg[binary]==3.2.10'\n"

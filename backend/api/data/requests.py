@@ -219,6 +219,7 @@ class KeyMutation(Model):
 
 class PlanRequest(Model):
     vpsIds: list[str] = Field(default_factory=list, max_length=3)
+    witnessVpsId: str | None = None
     zone: str | None = Field(default=None, max_length=128)
     cpu: float = Field(default=1, ge=0.25, le=64)
     memoryBytes: int = Field(default=1073741824, ge=134217728)
@@ -232,6 +233,8 @@ class PlanRequest(Model):
             set(self.backupTargetIds)
         ) != len(self.backupTargetIds):
             raise ValueError("Duplicate machine or backup target")
+        if self.witnessVpsId and (len(self.vpsIds) != 2 or self.witnessVpsId in self.vpsIds):
+            raise ValueError("A witness requires two distinct explicit data VPS")
         return self
 
 

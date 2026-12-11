@@ -144,7 +144,8 @@ class ClusterProvisioner:
         connection_id = ctx.request.get("adminConnectionId")
         if not connection_id:
             timestamp = now()
-            first = nodes[0]
+            serving = [n for n in nodes if n.memberRole == "data"]
+            first = serving[0]
             port = first.port + (
                 10
                 if cluster.kind == "postgresql" and cluster.profile == "ha"
@@ -161,7 +162,7 @@ class ClusterProvisioner:
                 name="Cluster administration",
                 purpose="administration",
                 host=first.address,
-                fallbackHosts=[n.address for n in nodes[1:]],
+                fallbackHosts=[n.address for n in serving[1:]],
                 port=port,
                 database="postgres" if cluster.kind == "postgresql" else "admin",
                 tlsMode="disable",

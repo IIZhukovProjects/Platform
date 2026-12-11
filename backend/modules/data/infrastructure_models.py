@@ -19,6 +19,7 @@ class NodeAssignment(Entity):
     instanceId: str
     zone: str
     port: int
+    memberRole: Literal["data", "witness"] = "data"
     cpu: float
     memoryBytes: int
     diskBytes: int

@@ -16,6 +16,8 @@ from . import requests as inputs
 
 def create_infrastructure_router(service):
     router = APIRouter(prefix="/api/v1", tags=["data-infrastructure"])
+    from .postgres_ha import create_router as retained_ha_router
+    router.include_router(retained_ha_router(service))
 
     @router.post("/backup-targets", response_model=BackupTarget, status_code=201)
     def target(body: inputs.CreateBackupTarget, request: Request):

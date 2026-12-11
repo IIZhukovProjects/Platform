@@ -15,14 +15,17 @@ class ClusterHealth:
 
     def inspect(self, cluster, nodes, connection, credential, *, measurements=False):
         if cluster.kind == "postgresql":
+            data_nodes = [n for n in nodes if n.memberRole == "data"]
+            witnessed = any(n.memberRole == "witness" for n in nodes)
             with self.admin.postgres(connection, credential) as conn:
                 conn.execute("SELECT 1")
                 address = conn.execute("SELECT host(inet_server_addr())").fetchone()[0]
                 replicas = (
                     conn.execute(
-                        "SELECT application_name,replay_lag FROM pg_stat_replication WHERE state='streaming'"
+                        "SELECT application_name,replay_lag" + (",sync_state" if witnessed else "")
+                        + " FROM pg_stat_replication WHERE state='streaming'"
                     ).fetchall()
-                    if len(nodes) > 1
+                    if len(data_nodes) > 1
                     else []
                 )
                 gauges, counters = {}, {}
@@ -40,15 +43,19 @@ class ClusterHealth:
                 n.id: {
                     "healthy": True,
                     "observedRole": "primary"
-                    if n.address == address or len(nodes) == 1
+                    if n.address == address or len(data_nodes) == 1
                     else "replica",
                 }
-                for n in nodes
+                for n in data_nodes
             }
             if len(nodes) > 1:
                 secrets = json.loads(credential)
                 for node in nodes:
                     try:
+                        if node.memberRole == "witness":
+                            self._etcd(node, secrets)
+                            result[node.id] = {"healthy": True, "observedRole": "witness"}
+                            continue
                         ip = self.admin.policy.address(node.address, node.port + 3)
                         with traced_http.Client(timeout=5, trust_env=False) as client:
                             response = client.get(
@@ -65,7 +72,8 @@ class ClusterHealth:
                     except Exception:
                         result[node.id] = {"healthy": False, "observedRole": "unknown"}
             return {
-                "healthy": len(replicas) >= max(0, len(nodes) - 1)
+                "healthy": len(replicas) >= max(0, len(data_nodes) - 1)
+                and (not witnessed or any(row[2] in ("sync", "quorum") for row in replicas))
                 and all(v["healthy"] for v in result.values()),
                 "nodes": result,
                 "gauges": gauges,
