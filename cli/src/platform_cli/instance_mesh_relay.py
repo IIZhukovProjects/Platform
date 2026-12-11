@@ -53,11 +53,12 @@ def discover(request, command, *, owner=0):
     assert len(identifiers) == 1, 'Ambiguous private API relay'
     row, = json.loads(command(['docker', 'inspect', identifiers[0]]))
     assert row['Id'] == identifiers[0] and re.fullmatch(r'[a-f0-9]{64}', row['Id']), 'Private API relay identity differs'
-    assert row['Name'] == '/' + name and not row['Config'].get('Labels'), 'Private API relay ownership differs'
+    assert row['Name'] == '/' + name, 'Private API relay name differs'
     assert row['Image'] in TRUSTED_IMAGES, 'Private API relay image is not a trusted installer image'
     image, = json.loads(command(['docker', 'image', 'inspect', row['Image']]))
     assert image['Id'] == row['Image'], 'Private API relay image differs'
     expected = image['Config']
+    assert (row['Config'].get('Labels') or {}) == (expected.get('Labels') or {}), 'Private API relay labels differ from the trusted image'
     assert row['Config']['Cmd'] == ['nginx', '-c', '/mesh-api/nginx.conf', '-g', 'daemon off;'], 'Not an API-only relay process'
     for key in ('Entrypoint', 'Env', 'User', 'WorkingDir', 'StopSignal'):
         assert (row['Config'].get(key) or None) == (expected.get(key) or None), 'Private API relay process override'

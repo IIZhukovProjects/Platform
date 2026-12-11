@@ -58,7 +58,7 @@ def test_bad_checksum_or_metadata_does_not_publish_or_echo_file(tmp_path):
 def test_public_or_symlinked_output_parent_is_rejected_before_network(tmp_path):
     def handler(request):pytest.fail("Unsafe output must be refused before download")
     client=Client(STATE.copy(),transport=httpx.MockTransport(handler))
-    folder=tmp_path/"public";folder.mkdir(mode=0o755)
+    folder=tmp_path/"public";folder.mkdir(mode=0o755);folder.chmod(0o755)  # Independent of the operator process umask.
     private=tmp_path/"private";private.mkdir(mode=0o700)
     link=tmp_path/"link";link.symlink_to(private,target_is_directory=True)
     try:
