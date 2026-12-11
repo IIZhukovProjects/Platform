@@ -1,3 +1,4 @@
+import '../../shared/ui/status-icon.css'
 import { Icon, Tooltip } from '@gravity-ui/uikit'
 import {
   CircleCheck,

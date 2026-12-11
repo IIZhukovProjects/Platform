@@ -98,8 +98,15 @@ export function NotificationCenter() {
           aria-haspopup="dialog"
           onClick={() => setOpen(true)}
         >
-          <Icon data={Bell} size={21} />
-          {count > 0 && <span className="notification-count">{count > 9 ? '9+' : count}</span>}
+          <span className="notification-content">
+            <span className="notification-icon">
+              <Icon data={Bell} size={21} />
+              <span className="notification-count" hidden={!count} aria-hidden="true">
+                {count > 9 ? '9+' : count}
+              </span>
+            </span>
+            <span className="notification-label">Уведомления</span>
+          </span>
         </Button>
       </Tooltip>
       <Drawer

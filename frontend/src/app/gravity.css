@@ -1181,3 +1181,58 @@ button.notification-item:hover {
   background: #fff;
   padding: 12px 0;
 }
+
+/* Keep Gravity's child structure identical with and without unread events. */
+.notification-content {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.notification-icon {
+  position: relative;
+  display: inline-flex;
+  width: 21px;
+  height: 21px;
+  flex: none;
+}
+.notification-icon > .notification-count {
+  position: absolute;
+  top: -8px;
+  right: -9px;
+}
+.notification-count[hidden],
+.notification-label {
+  display: none;
+}
+.proxy-menu > summary,
+.docs-menu > summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 32px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  line-height: 0;
+  list-style: none;
+  border-radius: 6px;
+}
+.proxy-menu > summary svg,
+.docs-menu > summary svg {
+  display: block;
+  margin: 0;
+}
+@media (max-width: 760px) {
+  .notification-label {
+    display: inline;
+    font-size: 13px;
+  }
+  .proxy-menu > summary,
+  .docs-menu > summary {
+    width: 40px;
+    height: 40px;
+    min-height: 40px;
+  }
+}

@@ -686,14 +686,20 @@
   .notification-toggle .g-button__icon-inner {
     gap: 8px;
   }
-  .notification-toggle .g-button__icon-inner::after {
-    content: 'Уведомления';
-    font-size: 13px;
-  }
 }
 
 @media (max-width: 600px) {
   .vps-list-table .gt-table tbody td:last-child {
     width: 20px !important;
+  }
+}
+
+@media (max-width: 760px) {
+  .notification-toggle .notification-content {
+    gap: 8px;
+  }
+  .notification-toggle .notification-icon > .notification-count {
+    top: -8px;
+    right: -9px;
   }
 }

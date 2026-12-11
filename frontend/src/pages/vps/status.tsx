@@ -1,3 +1,4 @@
+import '../../shared/ui/status-icon.css'
 import { Icon, Tooltip } from '@gravity-ui/uikit'
 import {
   CircleCheck,
@@ -30,7 +31,7 @@ export function VpsStatus({ host }: { host: Vps }) {
               }
             : state === 'unprepared'
               ? { label: 'Не подготовлен', icon: Clock, color: 'muted' }
-              : { label: 'Статус неизвестен', icon: CircleQuestion, color: 'muted' }
+              : { label: 'Статус неизвестен', icon: CircleQuestion, color: 'warning' }
   return (
     <Tooltip content={info.label} openDelay={150}>
       <span

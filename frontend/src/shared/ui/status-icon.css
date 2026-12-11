@@ -1,0 +1,26 @@
+.repo-status-icon {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  border-radius: 50%;
+}
+.repo-status-icon.is-success {
+  color: #24824f;
+}
+.repo-status-icon.is-danger {
+  color: #c53535;
+}
+.repo-status-icon.is-pending {
+  color: var(--accent);
+}
+.repo-status-icon.is-muted {
+  color: var(--muted);
+}
+.repo-status-icon:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.repo-status-icon.is-warning {
+  color: #b27000;
+}
