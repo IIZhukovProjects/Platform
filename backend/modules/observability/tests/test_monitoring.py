@@ -103,6 +103,27 @@ def test_docker_logs_route_by_authoritative_instance_not_user_tenant_label():
     assert '/var/run/docker.sock:/var/run/docker.sock:ro' in service['volumes']
 
 
+@pytest.mark.parametrize('observation,expected', [
+    (json.dumps({'memory': {'totalBytes': 4 * 1024**3}}), '512m'),
+    (json.dumps({'memory': {'totalBytes': 8 * 1024**3, 'availableBytes': 1}}), '512m'),
+    (json.dumps({'memory': {'totalBytes': 4 * 1024**3 - 1, 'availableBytes': 8 * 1024**3}}), '192m'),
+    ('{}', '192m'), (None, '192m'), ('not-json', '192m'), ('null', '192m'),
+    ('[]', '192m'), ('{"memory":null}', '192m'),
+    ('{"memory":{"totalBytes":"8589934592"}}', '192m'),
+    ('{"memory":{"totalBytes":4294967296.0}}', '192m'),
+    ('{"memory":{"totalBytes":true}}', '192m'),
+    ('{"memory":{"totalBytes":-1}}', '192m'),
+])
+def test_log_memory_policy_uses_raw_total_ram_without_changing_collector_contents(monkeypatch, observation, expected):
+    monkeypatch.setattr('platform_vps_worker.monitoring_logs.issue_collection_token', lambda *args: 'qa-token')
+    baseline_files, baseline = render_logs('ab'*32, {'id': 'vps_one'}, 'http://10.77.0.1:30001', [], [], None)
+    assert baseline['mem_limit'] == '192m'
+    files, service = render_logs('ab'*32, {'id': 'vps_one', 'observation': observation}, 'http://10.77.0.1:30001', [], [], None)
+    assert service == {**baseline, 'mem_limit': expected}
+    assert service['environment']['GOMEMLIMIT'] == '128MiB'
+    assert files == baseline_files
+
+
 def test_http_metrics_require_dedicated_monitoring_credential_and_use_route_templates(store):
     from fastapi import FastAPI
     from platform_backend.api.common.telemetry_metrics import install_metrics
