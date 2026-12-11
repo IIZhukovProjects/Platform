@@ -61,6 +61,7 @@ class Topology:
     grafana_domain: str = ""
     s3_domain: str = ""
     worker_hosts: list[str] | None = None
+    builder_host: str | None = None
 
     def __post_init__(self):
         if not NAME.fullmatch(self.name):
@@ -75,6 +76,8 @@ class Topology:
             raise ClientError("PostgreSQL requires one VPS or three VPS for HA")
         if self.worker_hosts is not None and not self.worker_hosts:
             raise ClientError("Select at least one platform worker VPS")
+        if self.builder_host is not None and self.builder_host not in self.hosts:
+            raise ClientError('Builder VPS must belong to this installation')
         for selection in (self.database, self.replicas, self.backups, self.worker_targets):
             if len(set(selection)) != len(selection) or set(selection) - set(
                 self.hosts
@@ -477,6 +480,27 @@ def add_commands(sub):
     standby = actions.add_parser("attach-standby")
     standby.add_argument("name")
     standby.add_argument("address", help="Existing VPS IPv4 address")
+    replica = actions.add_parser('replica', help='Change API/UI placement without rebuilding or changing workers').add_subparsers(dest='replica_action', required=True)
+    for action in ('add', 'remove'):
+        command = replica.add_parser(action)
+        command.add_argument('name')
+        command.add_argument('address')
+        command.add_argument('--from', dest='source', required=True, help='Healthy existing replica with the shared installation configuration')
+        command.add_argument('--repo', type=Path)
+        command.add_argument('--repository')
+        command.add_argument('--commit', help='Committed CLI helper revision; never selects application code')
+        command.add_argument('--adopt-retired-runtime', action='store_true', help='Explicitly archive old definitions only when every project container is absent')
+        command.add_argument('--replace-retired-configuration', action='store_true', help='Back up and replace retired configuration only after proving no container mounts it')
+        command.add_argument('--api-memory', type=int, default=512 * 1024**2, help='Minimum API memory reservation for admission, in bytes; preserves runtime limits')
+        command.add_argument('--ui-memory', type=int, default=128 * 1024**2, help='Minimum UI memory reservation for admission, in bytes; preserves runtime limits')
+        command.add_argument('--api-cpus', type=float, default=1.0, help='Minimum API CPU reservation for admission; preserves runtime limits')
+        command.add_argument('--ui-cpus', type=float, default=0.25, help='Minimum UI CPU reservation for admission; preserves runtime limits')
+        command.add_argument('--password-file', action='append', metavar='VPS=FILE')
+        command.add_argument('--identity-file', action='append', metavar='VPS=FILE')
+    for action in ('resume', 'rollback'):
+        command = replica.add_parser(action)
+        command.add_argument('name')
+        command.add_argument('rollout')
     for action in ("install", "redeploy"):
         command = actions.add_parser(action)
         command.add_argument("name")
@@ -541,7 +565,7 @@ def execute_instance(args):
 def run_instance(args, path, directory):
     from .instance_access import AccessProfile, credential_arguments
     profile = AccessProfile(args.config_dir, args.name)
-    if args.action in ('install', 'redeploy'):
+    if args.action in ('install', 'redeploy') or args.action == 'replica' and args.replica_action in ('add', 'remove'):
         if args.repo:
             profile.data['repo'] = str(args.repo.expanduser().resolve())
         if args.repository:
@@ -575,6 +599,17 @@ def run_instance(args, path, directory):
         )
         passwords = {}
     credentials = credential_arguments(args, profile, topology.hosts)
+    if args.action == 'replica':
+        from . import instance_replicas
+        if args.replica_action in ('resume', 'rollback'):
+            instance_replicas.resume(args, topology, state, profile, rollback=args.replica_action == 'rollback')
+        else:
+            for address in (args.source, args.address):
+                if address in credentials:
+                    profile.data['hosts'][address] = credentials[address]
+            instance_replicas.run(args, topology, state, profile, repo)
+        private_write(path, json.dumps(state, indent=2) + '\n')
+        return 0
     if args.action == 'resume':
         from .instance_update import resume
         resume(args, topology, state, profile)

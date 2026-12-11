@@ -41,7 +41,7 @@ class Installation:
         self.bootstrap_env = self.root + "/bootstrap.env"
         self.config = self.root + "/config.env"
         self.data = self.root + "/state"
-        self.builder = topology.replicas[0]
+        self.builder = topology.builder_host or topology.replicas[0]
         self.build_worker = topology.worker_targets[0]
         self.id = "ctl-" + hashlib.sha256(topology.name.encode()).hexdigest()[:16]
 
