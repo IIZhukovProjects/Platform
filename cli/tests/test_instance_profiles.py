@@ -246,9 +246,10 @@ def test_initial_install_caches_configuration_before_starting_bootstrap(monkeypa
     assert saved[0]['PLATFORM_CONTROL_TOKEN'] and saved[0]['PLATFORM_ENCRYPTION_KEY']
 
 
-def test_resume_verifies_existing_rollout_without_resubmitting_command(tmp_path, monkeypatch):
+@pytest.mark.parametrize('jump', ['', '192.0.2.1'])
+def test_resume_verifies_existing_rollout_without_resubmitting_command(tmp_path, monkeypatch, jump):
     address='192.0.2.1'
-    topology=Topology('prod',[address],[address],[address],[],address,address)
+    topology=Topology('prod',[address],[address],[address],[],address,address,jump=jump)
     history=tmp_path/'rollouts/prod/run.json';history.parent.mkdir(parents=True)
     original={'id':'run','source':'a'*40,'component':'ui','state':'needs_attention','hosts':{address:{'root':'/test/run','requesting':True,'audit':{'operationId':'original'}}}}
     history.write_text(json.dumps(original));calls=[]
@@ -262,7 +263,7 @@ def test_resume_verifies_existing_rollout_without_resubmitting_command(tmp_path,
     class Profile:
         @contextmanager
         def connect(self,addresses,**kwargs):
-            assert addresses==[address]
+            assert addresses==[address] and kwargs.get('jump')==jump
             yield {address:Node()}
     monkeypatch.setattr(update,'public_index',lambda *_:'expected')
     monkeypatch.setattr(update,'schedule',lambda *a,**kw:pytest.fail('Resume must not resubmit'))
@@ -271,3 +272,22 @@ def test_resume_verifies_existing_rollout_without_resubmitting_command(tmp_path,
     assert calls==['confirm'] and receipt['state']=='committed'
     assert receipt['hosts'][address]['audit']['operationId']=='original'
     assert state['commit']=='old' and state['componentCommits']['ui']=='a'*40
+
+
+@pytest.mark.parametrize('jump', ['', '192.0.2.1'])
+def test_redeploy_preserves_configured_jump_and_host_pins_before_any_host_action(tmp_path, jump):
+    address='192.0.2.1'
+    topology=Topology('prod',[address],[address],[address],[],address,address,jump=jump)
+    pins={address:'pinned-public-key'}
+    class ReachedConnection(Exception):pass
+    class Profile:
+        data={}
+        @contextmanager
+        def connect(self, addresses, **kwargs):
+            assert addresses==[address]
+            assert kwargs['pins']==pins and kwargs['jump']==jump
+            raise ReachedConnection
+            yield {}
+    args=SimpleNamespace(component='vps',config_dir=tmp_path,on=[address],recovery=False,remove_source_overrides=False)
+    with pytest.raises(ReachedConnection):
+        update.redeploy(args,topology,{'pins':pins},Profile(),'a'*40,None)

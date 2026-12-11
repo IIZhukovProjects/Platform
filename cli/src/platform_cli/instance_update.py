@@ -347,7 +347,7 @@ def resume(args, topology, state, profile):
     if not receipt['hosts'] or any(not item.get('requesting') for item in receipt['hosts'].values()):
         raise ClientError('Rollout was not scheduled; start a new redeploy')
     save = lambda: private_write(history, json.dumps(receipt, indent=2) + '\n')
-    with profile.connect(list(receipt['hosts']), pins=state.get('pins')) as nodes:
+    with profile.connect(list(receipt['hosts']), pins=state.get('pins'), jump=getattr(topology, 'jump', '')) as nodes:
         for address, item in receipt['hosts'].items():
             wait_applied(nodes[address], item, topology, address, save)
         finish(nodes, receipt, save, state, profile)
@@ -404,7 +404,7 @@ def redeploy(args, topology, state, profile, source, archive, *, helper=None):
     save = lambda: private_write(history, json.dumps(receipt, indent=2) + '\n')
     save()
     local_build = build_ui_locally(archive, source) if build_locally else nullcontext(None)
-    with local_build as ui_image, profile.connect(connected, pins=state.get('pins'), confirm=lambda host, key: input('Confirm SSH key ' + host + ' ' + key + ' [yes/no]: ') == 'yes') as nodes:
+    with local_build as ui_image, profile.connect(connected, pins=state.get('pins'), jump=getattr(topology, 'jump', ''), confirm=lambda host, key: input('Confirm SSH key ' + host + ' ' + key + ' [yes/no]: ') == 'yes') as nodes:
         if ui_image is not None:
             receipt['localBuild'] = {key: ui_image[key] for key in ('imageId', 'imageIds', 'sha256', 'platform')}
             save()
