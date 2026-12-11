@@ -14,6 +14,9 @@ import type { Project, Application, Environment, Service } from '../../entities/
 import { useResource } from '../../shared/api/model'
 import { Field, Panel, ErrorNotice, Submit, useCommand } from '../../shared/ui'
 
+import { RouteOptions } from './RouteOptions'
+import { validateRouting } from '../../entities/traffic/options'
+
 const defaultPage = {
   title: 'Приложение временно недоступно',
   message: 'Я уже работаю над этим. Попробуйте зайти чуть позже.',
@@ -37,6 +40,7 @@ export function PoolEditor({
 }) {
   const [spec, setSpec] = useState<PoolSpec>(() => structuredClone(blank)),
     cmd = useCommand()
+  const routingError = validateRouting(spec)
   const query = useResource<ProxyHost[]>('/traffic/hosts', 15000),
     hosts = query.data ?? []
   const session = useUnit($session)
@@ -50,6 +54,7 @@ export function PoolEditor({
         className="form"
         onSubmit={async (e) => {
           e.preventDefault()
+          if (routingError || cmd.busy) return
           const value = await cmd.run(path, {
             method: 'POST',
             body: spec,
@@ -293,6 +298,12 @@ export function PoolEditor({
                 <option value="disabled">Только HTTP</option>
               </ControlSelect>
             </Field>
+            <RouteOptions
+              route={route}
+              onChange={(value) =>
+                patch({ routes: spec.routes.map((entry, i) => (i === index ? value : entry)) })
+              }
+            />
             <ControlButton
               type="button"
               className="btn"
@@ -326,7 +337,12 @@ export function PoolEditor({
           Новая версия доставляется на все узлы. Пока сертификат не выпущен, HTTPS-маршрут
           возвращает 503 по HTTP; приватный ingress не изменяется.
         </p>
-        <Submit busy={cmd.busy} disabled={!spec.nodes.length}>
+        {routingError && (
+          <p role="alert" className="text-red">
+            {routingError}
+          </p>
+        )}
+        <Submit busy={cmd.busy} disabled={!spec.nodes.length || !!routingError}>
           Сохранить и применить
         </Submit>
       </form>
@@ -516,6 +532,25 @@ function BackendEditor({
                 <option value="disabled">Отключена</option>
               </ControlSelect>
             </Field>
+            <Field
+              label="Роль реплики"
+              hint="Резерв принимает трафик, когда основные реплики недоступны."
+            >
+              <ControlSelect
+                aria-label="Роль реплики"
+                value={replica.backup ? 'backup' : 'primary'}
+                onChange={(event) =>
+                  patch({
+                    replicas: b.replicas.map((r, i) =>
+                      i === index ? { ...r, backup: event.target.value === 'backup' } : r,
+                    ),
+                  })
+                }
+              >
+                <option value="primary">Основная</option>
+                <option value="backup">Резервная</option>
+              </ControlSelect>
+            </Field>
             <ControlButton
               type="button"
               className="btn"
@@ -532,7 +567,7 @@ function BackendEditor({
             patch({
               replicas: [
                 ...b.replicas,
-                { id: key(), vpsId: '', port: 8080, weight: 1, state: 'ready' },
+                { id: key(), vpsId: '', port: 8080, weight: 1, state: 'ready', backup: false },
               ],
             })
           }

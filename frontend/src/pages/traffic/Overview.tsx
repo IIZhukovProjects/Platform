@@ -202,7 +202,7 @@ export function ProxyOverview({
                                 {replica.port}
                               </code>
                               <span>
-                                Вес {replica.weight} ·{' '}
+                                {replica.backup ? 'Резервная' : 'Основная'} · Вес {replica.weight} ·{' '}
                                 {replicaLabels[replica.state] ?? replica.state}
                               </span>
                             </li>

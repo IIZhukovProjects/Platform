@@ -3,6 +3,7 @@ export interface Placement {
   vpsId: string
   failureDomain: string
 }
+export type IngestionMode = 'two-receipt' | 'available-site'
 export interface Zone {
   id: string
   name: string
@@ -10,6 +11,8 @@ export interface Zone {
   recovery: Placement | null
   status: string
   createdAt: string
+  ingestionMode?: IngestionMode
+  revision?: number
   grafanaPublicUrl?: string | null
 }
 export interface Deployment {

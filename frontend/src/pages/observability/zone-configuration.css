@@ -1,0 +1,7 @@
+.obs-placement {
+  min-inline-size: 0;
+  min-width: 0;
+}
+.obs-placement .field {
+  min-width: 0;
+}

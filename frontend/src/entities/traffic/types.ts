@@ -9,6 +9,7 @@ export interface Replica {
   port: number
   weight: number
   state: 'ready' | 'draining' | 'disabled'
+  backup?: boolean
 }
 export interface Backend {
   id: string
@@ -19,12 +20,18 @@ export interface Backend {
   algorithm: 'round_robin' | 'least_conn'
   replicas: Replica[]
 }
+export type HttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS'
 export interface ProxyRoute {
   id: string
   hostname: string
   pathPrefix: string
   backendPoolId: string
   tls: 'automatic' | 'disabled'
+  stripPrefix?: boolean
+  retryNonIdempotent?: boolean
+  allowedMethods?: HttpMethod[] | null
+  maxBodyBytes?: number | null
+  upstreamTimeoutSeconds?: number | null
 }
 export interface PoolSpec {
   name: string

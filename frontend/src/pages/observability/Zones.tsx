@@ -8,6 +8,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { Archive, Plus, ChevronRight, Radio } from 'lucide-react'
 import type {
   Zone,
+  IngestionMode,
   Placement,
   Deployment,
   Collector,
@@ -33,8 +34,10 @@ import {
   useCommand,
 } from '../../shared/ui'
 import { useZoneRights, useZoneRead, GrafanaLink, PlacementFields, OperationState } from './Shared'
+import { IngestionModeField, ZoneConfiguration } from './ZoneConfiguration'
 import { ZoneBackups } from './ZoneBackups'
 import { AlertTelegramChannel } from './Alerts'
+import './monitor.css'
 export function ZonesPage() {
   const session = useUnit($session)
   const manageAlerts = allows(session, 'observability.alerts.channels.manage', [])
@@ -118,6 +121,7 @@ function CreateZone({ onClose, onSaved }: { onClose: () => void; onSaved: (z: Zo
       failureDomain: '',
     }),
     [hasRecovery, setHasRecovery] = useState(false),
+    [ingestionMode, setIngestionMode] = useState<IngestionMode>('two-receipt'),
     cmd = useCommand()
   const conflict =
     hasRecovery &&
@@ -135,6 +139,7 @@ function CreateZone({ onClose, onSaved }: { onClose: () => void; onSaved: (z: Zo
               name: d.name,
               primary,
               recovery: hasRecovery ? recovery : null,
+              ingestionMode,
             },
           })
           if (result) onSaved(result)
@@ -160,6 +165,7 @@ function CreateZone({ onClose, onSaved }: { onClose: () => void; onSaved: (z: Zo
             excluded={[primary.vpsId]}
           />
         )}
+        <IngestionModeField value={ingestionMode} onChange={setIngestionMode} />
         {conflict && (
           <p role="alert" className="text-red">
             Выберите разные VPS и домены отказа.
@@ -227,7 +233,15 @@ function ZoneCard({ id, tab }: { id: string; tab: string }) {
       />
       <ErrorNotice error={zones.error} retry={zones.reload} />
       <ErrorNotice error={deployments.error} retry={deployments.reload} />
-      {!tab && <ZoneOverview zone={zone} root={root} deployments={deployments} manage={manage} />}
+      {!tab && (
+        <ZoneOverview
+          zone={zone}
+          root={root}
+          deployments={deployments}
+          manage={manage}
+          reload={zones.reload}
+        />
+      )}
       {tab === 'collectors' && (
         <Collectors zone={zone} deployments={deployments.data ?? []} manage={manage} />
       )}
@@ -248,8 +262,10 @@ function ZoneOverview({
   root,
   deployments,
   manage,
+  reload,
 }: {
   zone: Zone
+  reload: () => unknown
   root: string
   deployments: ReturnType<typeof useResource<Deployment[]>>
   manage: boolean
@@ -267,6 +283,7 @@ function ZoneOverview({
   const backup = schedule.data
   return (
     <>
+      <ZoneConfiguration zone={zone} manage={manage} reload={reload} />
       <Panel title="Площадки">
         {!deployments.data ? (
           deployments.loading && <Busy />
@@ -278,7 +295,9 @@ function ZoneOverview({
                 site={site}
                 zoneId={zone.id}
                 placement={placement}
-                deployment={deployments.data?.find((d) => d.site === site)}
+                deployment={deployments.data?.find(
+                  (d) => d.site === site && d.vpsId === placement.vpsId,
+                )}
                 hostName={
                   hosts.find((host) => host.id === placement.vpsId)?.name ?? placement.vpsId
                 }

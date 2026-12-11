@@ -386,7 +386,7 @@
   .ui-dialog,
   .ui-editor-dialog {
     width: calc(100vw - 24px);
-    max-width: 600px;
+    max-width: 100%;
   }
   .ui-dialog .g-dialog-body,
   .ui-editor-dialog .g-dialog-body {
