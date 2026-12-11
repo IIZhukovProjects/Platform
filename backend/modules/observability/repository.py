@@ -153,21 +153,37 @@ class ZoneRepository:
                 raise DomainError("conflict", "Observability port pool exhausted")
             self._enqueue(connection, record, host["id"], zone_id, site, 1)
 
-    def _enqueue(self, connection, deployment_id, host_id, zone_id, site, generation):
+    def _enqueue(self, connection, deployment_id, host_id, zone_id, site, generation,
+                 *, actor=None, operator_floor=None):
+        payload = {"zoneId": zone_id, "site": site, "bundleVersion": BUNDLE_VERSION}
+        if operator_floor is not None:
+            # Operator supplied lower bound, not a server attestation of native state.
+            payload['operatorFenceFloor'] = operator_floor
         job = self.store.enqueue(
             host_id,
             "observability.deploy",
-            {"zoneId": zone_id, "site": site, "bundleVersion": BUNDLE_VERSION},
+            payload,
             f"{zone_id}:{site}:{generation}",
             connection=connection,
+            **({'actor': actor} if actor is not None else {}),
         )
         connection.execute(
             update(deployments)
             .where(deployments.c.id == deployment_id)
             .values(job_id=job["id"], generation=generation)
         )
+        return job['id']
 
-    def retry(self, zone_id, site):
+    def retry(self, zone_id, site, *, expected_generation=None, advance_beyond_fence=None,
+              actor=None):
+        floor = advance_beyond_fence is not None
+        if ((expected_generation is None) != (advance_beyond_fence is None)
+                or (floor and (type(expected_generation) is not int
+                    or not 1 <= expected_generation <= 2**31 - 1
+                    or type(advance_beyond_fence) is not int
+                    or not 1 <= advance_beyond_fence <= 2**63 - 1))):
+            raise DomainError('invalid_input', 'A bounded generation and fence pair is required')
+        from platform_backend.modules.vps.repository import jobs
         with self.engine.begin() as connection:
             if self.engine.dialect.name == "sqlite":
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
@@ -181,7 +197,20 @@ class ZoneRepository:
                 raise DomainError("not_found", "Deployment site not found")
             if not allows_host(self.store, row['host_id']):
                 raise DomainError('unavailable', 'Observability VPS is outside reconciliation scope')
-            job = self.store.get_job(row["job_id"])
+            if floor and row['generation'] != expected_generation:
+                raise DomainError('revision_mismatch', 'Observability deployment generation changed')
+            job = connection.execute(select(jobs).where(jobs.c.id == row['job_id'])).mappings().first()
+            if floor:
+                if job and job['status'] in ('queued', 'running', 'cancel_requested'):
+                    raise DomainError('conflict', 'Observability deployment is in progress')
+                generation = max(row['generation'] + 1, advance_beyond_fence // 1000000 + 1)
+                # The persisted generation is a PostgreSQL INTEGER; reserve a
+                # full one-million fence range without relying on bigint coercion.
+                if generation > 2**31 - 1:
+                    raise DomainError('invalid_input', 'Observability deployment generation exhausted')
+                return self._enqueue(connection, row['id'], row['host_id'], zone_id, site, generation,
+                    actor=actor, operator_floor=dict(expectedGeneration=expected_generation,
+                        advanceBeyondFence=advance_beyond_fence))
             if job is None or job["status"] in (
                 "failed",
                 "needs_attention",
@@ -219,9 +248,25 @@ class ZoneRepository:
 
     def applied_result(self, row, job):
         if not job or job["status"] != "succeeded":
-            job = self.store.last_successful_job(
-                row["host_id"], "observability.deploy", f"{row['zone_id']}:{row['site']}:"
-            )
+            from platform_backend.modules.vps.repository import jobs
+            # Human-owned retries add the actor to enqueue's idempotency
+            # namespace. Keep both histories, bounded by the exact site marker;
+            # validate immutable input as well, never infer placement from text.
+            query = select(jobs).where(
+                jobs.c.host_id == row['host_id'],
+                jobs.c.kind == 'observability.deploy', jobs.c.status == 'succeeded',
+                jobs.c.idempotency.contains(f":{row['zone_id']}:{row['site']}:", autoescape=True),
+            ).order_by(jobs.c.created_at.desc(), jobs.c.id.desc())
+            job = None
+            with self.engine.connect() as connection:
+                for candidate in connection.execute(query).mappings():
+                    try:
+                        payload = json.loads(candidate['input'])
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(payload, dict) and payload.get('zoneId') == row['zone_id'] and payload.get('site') == row['site']:
+                        job = candidate
+                        break
         return json.loads(job["result"]) if job else {}
 
     def fanout_endpoints(self, zone_id, *, applying_site=None):

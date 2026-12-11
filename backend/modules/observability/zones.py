@@ -95,10 +95,23 @@ class ZoneService:
             )
         return self.deployments(actor, zone_id)
 
-    def retry(self, actor, zone_id, site):
-        actor.require("observability.zone.manage")
-        self.repository.retry(zone_id, site)
+    def retry(self, actor, zone_id, site, *, expected_generation=None, advance_beyond_fence=None):
+        self.retry_operation(actor, zone_id, site, expected_generation=expected_generation,
+            advance_beyond_fence=advance_beyond_fence)
         return self.deployments(actor, zone_id)
+
+    def retry_operation(self, actor, zone_id, site, *, expected_generation=None, advance_beyond_fence=None):
+        """Return this mutation's job ID, independent of later deployment reads."""
+        actor.require("observability.zone.manage")
+        owner = None
+        if advance_beyond_fence is not None:
+            actor.require('vps.command')  # Empty project scope deliberately requires a global grant.
+            if actor.session_id:
+                owner = actor
+            elif not (actor.admin and actor.user_id == 'service:control' and actor.session_id is None):
+                raise DomainError('forbidden', 'Operator fence retry requires a human session or trusted control service')
+        return self.repository.retry(zone_id, site, expected_generation=expected_generation,
+            advance_beyond_fence=advance_beyond_fence, actor=owner)
 
     def deployments(self, actor, zone_id):
         actor.require("observability.zone.read")

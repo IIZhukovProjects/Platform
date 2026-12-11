@@ -1,4 +1,4 @@
-from pydantic import SecretStr, field_validator
+from pydantic import SecretStr, field_validator, model_validator
 from typing import Annotated, Literal
 
 from platform_backend.common.models import Id, Model
@@ -19,6 +19,17 @@ class ConfigureZone(Model):
     expectedRevision: int = Field(ge=1)
     recovery: ZonePlacement
     ingestionMode: Literal['two-receipt', 'available-site']
+
+
+class RetryZoneDeployment(Model):
+    expectedGeneration: Annotated[int, Field(strict=True, ge=1, le=2**31 - 1)] | None = None
+    advanceBeyondFence: Annotated[int, Field(strict=True, ge=1, le=2**63 - 1)] | None = None
+
+    @model_validator(mode='after')
+    def paired_floor(self):
+        if (self.expectedGeneration is None) != (self.advanceBeyondFence is None):
+            raise ValueError('expectedGeneration and advanceBeyondFence must be supplied together')
+        return self
 
 
 class AssignZone(Model):

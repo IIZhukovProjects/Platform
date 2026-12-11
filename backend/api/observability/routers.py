@@ -26,6 +26,7 @@ from .requests import (
     ConfigureHostCollector,
     CreateZone,
     ConfigureZone,
+    RetryZoneDeployment,
     JournalBackupRequest,
     JournalBackupScheduleRequest,
     JournalRestoreRequest,
@@ -195,8 +196,15 @@ def create_router(service, *, query_client_factory=None):
         "/observability/zones/{zone_id}/deployments/{site}/retry",
         response_model=list[ZoneDeployment],
     )
-    def retry(zone_id: str, site: str, request: Request):
-        return service.retry(request.state.principal, zone_id, site)
+    def retry(zone_id: str, site: str, request: Request, response: Response,
+              body: RetryZoneDeployment | None = None):
+        body = body or RetryZoneDeployment()
+        operation_id = service.retry_operation(request.state.principal, zone_id, site,
+            expected_generation=body.expectedGeneration,
+            advance_beyond_fence=body.advanceBeyondFence)
+        if body.advanceBeyondFence is not None:
+            response.headers['X-Platform-Operation-Id'] = operation_id
+        return service.deployments(request.state.principal, zone_id)
 
     @router.post(
         "/observability/zones/{zone_id}/deployments/{site}/grafana-credentials"

@@ -11,10 +11,11 @@ import pytest
 from fastapi.testclient import TestClient
 from platform_backend.app import create_app
 from platform_backend.infrastructure.database import metadata
+from platform_backend.modules.identity.repository import security_state
 from platform_backend.modules.observability.alert_repository import deliveries
 from platform_backend.modules.observability.alert_worker import AlertWorker
 from platform_backend.modules.vps.schema import initialize, versions
-from sqlalchemy import create_engine, insert, select
+from sqlalchemy import create_engine, delete, insert, select
 
 from mock.runtime import PASSWORD, Runtime
 
@@ -122,6 +123,10 @@ def alert_runtime(request):
                     rows = [
                         dict(row) for row in source.execute(select(table)).mappings()
                     ]
+                    if table is security_state:
+                        # initialize() seeds this singleton; the isolated fixture
+                        # needs the source namespace/epoch, not a second row 1.
+                        destination.execute(delete(table))
                     if rows:
                         destination.execute(insert(table), rows)
             fixture.store.engine = isolated
