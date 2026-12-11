@@ -110,8 +110,8 @@ def seed_local(server, configuration, root):
         raise ArtifactError('Imported public image differs from the accepted artifact')
     target = server + '/' + REPOSITORY + ':v1.21.1-platform-wal1'
     docker('tag', image['Id'], target)
-    pushed = docker('--config', str(configuration), 'push', '--quiet', target).decode()
-    if re.findall(r'\bsha256:[a-f0-9]{64}\b', pushed) != [MANIFEST]:
+    pushed = docker('--config', str(configuration), 'push', target).decode()
+    if set(re.findall(r'\bdigest:\s+(sha256:[a-f0-9]{64})\b', pushed)) != {MANIFEST}:
         raise ArtifactError('Registry changed the artifact manifest; this Docker store is unsupported')
     print(json.dumps({'artifact': REPOSITORY, 'manifestDigest': MANIFEST}))
 

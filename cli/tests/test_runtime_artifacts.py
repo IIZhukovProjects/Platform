@@ -51,8 +51,8 @@ def fixture(tmp_path, monkeypatch):
             return b'Loaded public image'
         if args[:2] == ('image', 'inspect'): return json.dumps([value.image]).encode()
         if args[0] == 'tag': return b''
-        assert args == ('--config', str(configuration), 'push', '--quiet', '10.77.0.5:5443/platform/observability-alloy:v1.21.1-platform-wal1')
-        return value.pushed.encode()
+        assert args == ('--config', str(configuration), 'push', '10.77.0.5:5443/platform/observability-alloy:v1.21.1-platform-wal1')
+        return ('v1.21.1-platform-wal1: digest: ' + value.pushed + ' size: 1024\n').encode()
     monkeypatch.setattr(artifacts, 'docker', docker)
     return value
 
@@ -165,3 +165,15 @@ def test_packaging_recipe_and_provenance_match_pinned_public_artifact():
     assert hashlib.sha256(recipe.read_bytes()).hexdigest() == provenance['packagingRecipeSha256']
     assert provenance['archiveSha256'] == artifacts.ARCHIVE_SHA256 and provenance['archiveBytes'] == artifacts.ARCHIVE_BYTES
     assert provenance['manifestDigest'] == artifacts.MANIFEST and provenance['configDigest'] == artifacts.CONFIG
+
+
+@pytest.mark.parametrize('output', ['10.77.0.5:5443/platform/observability-alloy:v1.21.1-platform-wal1\n',
+    'Layer already exists: ' + artifacts.MANIFEST, 'v1: digest: sha256:' + '0'*64 + ' size: 1024\n'])
+def test_push_requires_a_manifest_digest_receipt_not_just_success_or_a_reference(fixture, monkeypatch, output):
+    accepted = artifacts.docker
+    def docker(*args, stream=None):
+        if 'push' in args: return output.encode()
+        return accepted(*args, stream=stream)
+    monkeypatch.setattr(artifacts, 'docker', docker)
+    with pytest.raises(artifacts.ArtifactError, match='manifest'):
+        artifacts.seed_local('10.77.0.5:5443', str(fixture.configuration), str(fixture.root))
