@@ -137,6 +137,7 @@ class ZoneService:
             vpsId=row["host_id"],
             operationId=row["job_id"],
             status=status,
+            generation=row["generation"],
             otlpUrl=(
                 f"http://{row['mesh_ip']}:{ingestion_port(row['id'])}"
                 if version >= INGEST_BUNDLE_VERSION

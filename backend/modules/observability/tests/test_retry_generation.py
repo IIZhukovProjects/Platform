@@ -17,7 +17,7 @@ from sqlalchemy.engine import make_url
 from platform_backend.api.tests.support import api, store
 from platform_backend.common.errors import DomainError
 from platform_backend.modules.identity.permissions import Principal
-from platform_backend.modules.observability.models import ObservabilityZone, ZonePlacement
+from platform_backend.modules.observability.models import ObservabilityZone, ZonePlacement, ZoneDeployment
 from platform_backend.modules.observability.repository import ZoneRepository, deployments
 from platform_backend.modules.observability.zones import ZoneService
 from platform_backend.modules.vps.repository import jobs
@@ -424,3 +424,28 @@ def test_postgres_representable_max_generation_and_overflow_rollback(postgres_de
     repo.retry('obs_retry', 'primary', expected_generation=16,
         advance_beyond_fence=(2**31 - 1) * 1000000 - 1, actor=ADMIN)
     assert repo.deployment_records('obs_retry')[0]['generation'] == 2**31 - 1
+
+
+
+def test_http_current_generation_can_be_used_for_floor_retry(api, deployment):
+    repo, _ = deployment
+    path = '/api/v1/observability/zones/obs_retry/deployments'
+    current = api.get(path)
+    assert current.status_code == 200, current.text
+    primary = next(item for item in current.json() if item['site'] == 'primary')
+    assert primary['generation'] == 16
+    response = api.post(path + '/primary/retry', json={
+        'expectedGeneration': primary['generation'], 'advanceBeyondFence': 17000001})
+    assert response.status_code == 200, response.text
+    updated = next(item for item in response.json() if item['site'] == 'primary')
+    assert updated['generation'] == 18
+    assert response.headers['X-Platform-Operation-Id'] == updated['operationId']
+    assert updated['operationId'] == repo.deployment_records('obs_retry')[0]['job_id']
+    after = api.get(path)
+    assert after.status_code == 200, after.text
+    assert next(item for item in after.json() if item['site'] == 'primary')['generation'] == 18
+
+
+def test_legacy_zone_deployment_without_generation_still_parses():
+    legacy = dict(site='primary', vpsId='vps_legacy', operationId='ctrl_op_legacy', status='queued')
+    assert ZoneDeployment.model_validate(legacy).generation is None

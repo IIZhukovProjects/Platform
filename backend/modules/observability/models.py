@@ -27,6 +27,7 @@ class ZoneDeployment(Model):
     vpsId: Id
     operationId: Id
     status: OperationStatus
+    generation: Count | None = None
     grafanaUrl: str | None = None
     otlpUrl: str | None = None
     dnsName: str | None = None
