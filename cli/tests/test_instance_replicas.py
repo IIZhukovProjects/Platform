@@ -15,11 +15,13 @@ import pytest
 
 from platform_cli import instance_remote as common
 from platform_cli import instance_replicas as cli
+from platform_cli import instance_host_observer
 from platform_cli.client import ClientError
 from platform_cli.instance import Topology
 from platform_cli.main import parser
 
 sys.modules.setdefault('instance_remote', common)
+sys.modules.setdefault('instance_host_observer', instance_host_observer)
 spec = importlib.util.spec_from_file_location('replica_remote_review', Path(common.__file__).with_name('instance_replica_remote.py'))
 remote = importlib.util.module_from_spec(spec); spec.loader.exec_module(remote)
 
@@ -311,11 +313,14 @@ def test_traffic_intent_precedes_put_and_concurrent_restore_is_refused():
         cli.restore_traffic(API(), {'id': 'pool', 'before': pool['spec'], 'after': {}})
 
 
-def test_cli_add_uses_healthy_source_without_hub_and_commits_profile_only_after_confirm(tmp_path, runtime, monkeypatch):
+@pytest.mark.parametrize('jump', ['', '192.0.2.95'])
+def test_cli_add_uses_healthy_source_without_hub_and_commits_profile_only_after_confirm(tmp_path, runtime, monkeypatch, jump):
     source, target, hub = '192.0.2.1', '192.0.2.2', '192.0.2.95'
     topology = Topology('prod', [source, target, hub], [hub], [source], [], source, source)
+    topology.jump = jump
     state = {'replicas': [source], 'commit': 'old-production', 'databaseStorage': {'vpn': 'preserve'}, 'hostsState': {
         source: runtime.request['source'], target: runtime.request['target'], hub: {'id': 'hub', 'mesh': '10.77.0.95'}}}
+    state['pins'] = {hub: 'pinned-existing-jump'}
     events, uploaded = [], []
     environment = runtime.capsule['services']['api']['environment']
     class Node:
@@ -338,6 +343,7 @@ def test_cli_add_uses_healthy_source_without_hub_and_commits_profile_only_after_
         @contextmanager
         def connect(self, addresses, **kwargs):
             assert addresses == [source, target] and hub not in addresses
+            assert kwargs == {'pins': state['pins'], 'jump': jump}
             yield {source: Node(), target: Node()}
     helper = tmp_path / 'helper'; helper.write_text('committed QA helper')
     monkeypatch.setattr(cli, 'helpers', lambda *args: ('a'*40, {'rollout.py': helper, 'instance_remote.py': helper}))
@@ -519,6 +525,7 @@ def test_replica_helpers_fetch_default_main_or_missing_explicit_ref_without_touc
     if selected:subprocess.run(['git','-C',str(origin),'switch','-c','feature'],check=True,capture_output=True)
     (files/'instance_remote.py').write_text('new common helper')
     (files/'instance_replica_remote.py').write_text('new replica helper')
+    (files/'instance_host_observer.py').write_text('committed observer proof')
     subprocess.run(['git','-C',str(origin),'add','.'],check=True,capture_output=True)
     expected=commit('complete helper pair')
     output=tmp_path/'helpers';output.mkdir()
@@ -526,6 +533,7 @@ def test_replica_helpers_fetch_default_main_or_missing_explicit_ref_without_touc
     assert sha==expected
     assert prepared['rollout.py'].read_text()=='new replica helper'
     assert prepared['instance_remote.py'].read_text()=='new common helper'
+    assert prepared['instance_host_observer.py'].read_text()=='committed observer proof'
     assert subprocess.check_output(['git','-C',str(repository),'rev-parse','HEAD'],text=True).strip()==old
     assert (repository/'uncommitted.txt').read_text()=='local changes must stay'
     assert all(path.stat().st_mode & 0o777==0o600 for path in prepared.values())

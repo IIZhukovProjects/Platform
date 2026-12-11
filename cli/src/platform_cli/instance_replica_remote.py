@@ -17,6 +17,7 @@ import urllib.request
 import urllib.error
 
 import instance_remote as common
+import instance_host_observer as host_observer
 
 ROLES = ('api', 'ui')
 FILES = frozenset(('PLATFORM_CACHE_CREDENTIALS_FILE', 'PLATFORM_SECRET_KEYRING_FILE',
@@ -164,16 +165,23 @@ def disk_check(root, required):
     assert shutil.disk_usage(root).free >= required and shutil.disk_usage(docker).free >= required, 'Insufficient image staging/layer disk and 2 GiB operational reserve'
 
 
-def unmounted(paths):
+def unmounted(paths, *, expected=None):
     identifiers = common.command(['docker', 'ps', '-aq', '--no-trunc']).decode().split()
     containers = json.loads(common.command(['docker', 'inspect', *identifiers])) if identifiers else []
+    observers = {}
     for row in containers:
         for mount in row['Mounts']:
             source = Path(mount['Source'])
-            assert not any(source == path or source in path.parents or path in source.parents for path in paths), 'Another container mounts retired configuration'
+            if any(source == path or source in path.parents or path in source.parents for path in paths):
+                # Only the exact pinned collector's root view is harmless.
+                # Every direct credential/state bind remains a hard conflict.
+                assert source == Path('/') and mount.get('Destination') == '/hostfs', 'Another container mounts retired configuration'
+                observers[row['Id']] = host_observer.proof(row, paths, common.command, owner=common._ROOT_UID)
+    assert expected is None or observers == expected, 'Host observer changed since preparation'
+    return observers
 
 
-def file_plan(capsule, request, *, retired):
+def file_plan(capsule, request, *, retired, observers):
     directory = Path(request['installationRoot']) / 'state'
     canonical = rebase_environment(capsule['canonical'], request['source'], request['target'])
     desired = {str(directory / relative): {'data': item['data'], 'hash': item['hash'], 'mode': item['mode']} for relative, item in capsule['files'].items()}
@@ -182,7 +190,7 @@ def file_plan(capsule, request, *, retired):
     replace = request.get('replaceRetiredConfiguration', False)
     assert not replace or retired, 'Only a fully retired runtime may replace configuration'
     if replace:
-        unmounted([directory, Path(request['installationRoot']) / 'config.env'])
+        observers.update(unmounted([directory, Path(request['installationRoot']) / 'config.env']))
     result = {}
     for name, item in desired.items():
         path = Path(name)
@@ -197,8 +205,10 @@ def file_plan(capsule, request, *, retired):
 
 
 def write_files(plan, request, *, new):
-    if plan.get('retired') and request.get('replaceRetiredConfiguration'):
-        unmounted([Path(request['installationRoot']) / 'state', Path(request['installationRoot']) / 'config.env'])
+    def check_observers():
+        if plan.get('retired') and request.get('replaceRetiredConfiguration'):
+            unmounted([Path(request['installationRoot']) / 'state', Path(request['installationRoot']) / 'config.env'], expected=plan.get('observers', {}))
+    check_observers()
     for name, item in plan.get('files', {}).items():
         path = Path(name)
         assert path.resolve() == path, 'Configuration path changed'
@@ -206,12 +216,14 @@ def write_files(plan, request, *, new):
         actual_hash = common.digest(actual) if actual is not None else None
         assert actual_hash in (item['beforeHash'], item['candidate']['hash']), 'Configuration changed outside this placement'
         desired = item['candidate']['data'] if new else item['before']
+        check_observers()  # Recheck after file CAS, immediately before each write.
         if desired is None:
             if path.exists(): path.unlink()
         else:
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             common.write(path, base64.b64decode(desired, validate=True))
             path.chmod(item['candidate']['mode'] if new else item['beforeMode'])
+    check_observers()
 
 
 def validate_files(capsule, directory):
@@ -394,7 +406,8 @@ def main():
             capsule = json.loads((root / 'capsule.json').read_bytes())
             assert common.digest((root / 'capsule.json').read_bytes()) == request['capsuleHash'], 'Source capsule changed'
             value = candidate(before, capsule, request)
-            configuration = file_plan(capsule, request, retired=retired) if request['action'] == 'add' else {}
+            observers = {}
+            configuration = file_plan(capsule, request, retired=retired, observers=observers) if request['action'] == 'add' else {}
             if request['action'] == 'add':
                 # Admission reservations never silently change the source's
                 # actual CPU/memory limits or other runtime configuration.
@@ -435,7 +448,7 @@ def main():
                 'candidateHash': common.digest((root / 'candidate.json').read_bytes()), 'fence': int((live / 'fence').read_text()),
                 'requestHash': common.digest((root / 'request.json').read_bytes()), 'capsuleHash': request['capsuleHash'],
                 'protected': snapshot({r: v for r, v in current.items() if r not in ROLES}),
-                'selected': snapshot({r: v for r, v in current.items() if r in ROLES}), 'retired': retired, 'files': configuration}
+                'selected': snapshot({r: v for r, v in current.items() if r in ROLES}), 'retired': retired, 'files': configuration, 'observers': observers}
             common.write(root / 'plan.json', plan)
             print('{"state":"prepared"}')
             return

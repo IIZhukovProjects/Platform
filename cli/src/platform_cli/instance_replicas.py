@@ -107,11 +107,11 @@ def helpers(repo, commit, directory):
     if len(sha) != 40 or any(c not in '0123456789abcdef' for c in sha):
         raise ClientError('Expected an immutable helper revision')
     result = {}
-    for name in ('instance_remote.py', 'instance_replica_remote.py'):
+    for name in ('instance_remote.py', 'instance_replica_remote.py', 'instance_host_observer.py'):
         try:
             raw = subprocess.check_output(['git', '-C', str(repo), 'show', sha + ':cli/src/platform_cli/' + name], stderr=subprocess.DEVNULL)
         except (OSError, subprocess.CalledProcessError):
-            raise ClientError('Selected revision must include both committed replica CLI helpers') from None
+            raise ClientError('Selected revision must include both committed replica CLI helpers and the host-observer proof') from None
         file = Path(directory) / ('rollout.py' if name == 'instance_replica_remote.py' else name)
         private_write(file, raw.decode())
         result[file.name] = file
@@ -167,7 +167,7 @@ def run(args, topology, state, profile, repo):
         receipt['cliSource'] = revision
         receipt['helperHashes'] = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in files.items()}
         save()
-        with profile.connect([source_address, target_address], pins=state.get('pins')) as nodes:
+        with profile.connect([source_address, target_address], pins=state.get('pins'), jump=topology.jump) as nodes:
             origin, destination = nodes[source_address], nodes[target_address]
             for node in (origin, destination):
                 node.command('mkdir', '-p', '-m', '0700', root)
@@ -255,7 +255,7 @@ def resume(args, topology, state, profile, *, rollback=False):
     save = lambda: private_write(history, json.dumps(receipt, indent=2) + '\n')
     source_address, target_address = receipt['sourceAddress'], receipt['targetAddress']
     root = receipt['root']
-    with profile.connect([source_address, target_address], pins=state.get('pins')) as nodes:
+    with profile.connect([source_address, target_address], pins=state.get('pins'), jump=topology.jump) as nodes:
         origin, destination = nodes[source_address], nodes[target_address]
         capsule_raw = destination.read(root + '/capsule.json')
         if hashlib.sha256(capsule_raw).hexdigest() != receipt['capsuleHash']:
