@@ -113,8 +113,8 @@ def port(spec):
 
 
 def ui_baseline(spec, row, image):
-    assert set(spec) <= {'image', 'environment', 'labels', 'ports', 'restart', 'init', 'mem_limit', 'cpus', 'security_opt'}, 'Unsupported UI service'
-    assert not row['Mounts'], 'UI overlays require separate review'
+    assert set(spec) <= {'image', 'environment', 'labels', 'ports', 'restart', 'init', 'mem_limit', 'cpus', 'security_opt', 'volumes'}, 'Unsupported UI service'
+    assert not spec.get('volumes') and not row['Mounts'], 'UI overlays require separate review'
     config, host = row['Config'], row['HostConfig']
     expected_env = dict(v.split('=', 1) for v in image.get('Env', [])); expected_env.update(common.environment(spec))
     assert dict(v.split('=', 1) for v in config['Env']) == expected_env, 'UI environment differs'

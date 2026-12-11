@@ -545,3 +545,19 @@ def test_replica_helper_missing_file_has_clear_client_error(tmp_path):
     subprocess.run(['git','-C',str(repository),'-c','user.name=QA','-c','user.email=qa@example.invalid',
         '-c','core.hooksPath=/dev/null','commit','--no-gpg-sign','-m','QA'],check=True,capture_output=True)
     with pytest.raises(ClientError,match='both committed'):cli.helpers(repository,'HEAD',tmp_path)
+
+
+def test_ui_empty_compose_volume_list_is_equivalent_to_no_mounts(runtime):
+    spec = deepcopy(runtime.capsule['services']['ui'])
+    spec['volumes'] = []
+    row = runtime.row('ui', spec)
+    remote.ui_baseline(spec, row, runtime.images[UI_IMAGE]['Config'])
+
+
+@pytest.mark.parametrize('volumes', [['/tmp/unreviewed:/usr/share/nginx/html'], [{'type': 'bind', 'source': '/tmp/unreviewed', 'target': '/usr/share/nginx/html'}]])
+def test_ui_explicit_mounts_still_require_separate_review(runtime, volumes):
+    spec = deepcopy(runtime.capsule['services']['ui'])
+    row = runtime.row('ui', spec)
+    spec['volumes'] = volumes
+    with pytest.raises(AssertionError, match='UI overlays require separate review'):
+        remote.ui_baseline(spec, row, runtime.images[UI_IMAGE]['Config'])
