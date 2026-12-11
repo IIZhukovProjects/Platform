@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import math
 import select
 import shlex
 import socketserver
@@ -71,17 +72,96 @@ def open_host(host, password=None, *, bastion=None, expected=None, confirm=None,
 class Remote:
     def __init__(self, client, key):
         self.client, self.key = client, key
+        self._expired = threading.Event()
+
+    @contextmanager
+    def _deadline(self, timeout, operation):
+        """Bound setup and cleanup too: Paramiko request ACKs ignore settimeout.
+
+        Expiry closes this owned SSH client, including its channels/tunnels.
+        Closing SSH is not proof that a remote command stopped or did not run.
+        """
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ClientError("Expected a finite positive SSH operation timeout")
+        if self._expired.is_set():
+            raise ClientError("SSH connection expired; inspect the saved rollout receipt before reconnecting")
+        deadline = time.monotonic() + timeout
+        expired = threading.Event()
+        lock = threading.Lock()
+        finished = False
+
+        def expire():
+            nonlocal finished
+            with lock:
+                if finished:
+                    return
+                expired.set()
+                self._expired.set()
+            close_client()
+
+        def close_client():
+            try:
+                self.client.close()
+            except Exception:
+                pass
+
+        timer = threading.Timer(timeout, expire)
+        timer.daemon = True
+        timer.start()
+        try:
+            yield deadline
+        except BaseException:
+            if expired.is_set() or time.monotonic() >= deadline:
+                raise ClientError(operation + " timed out; remote outcome is unknown; inspect the saved rollout receipt before retrying") from None
+            raise
+        finally:
+            with lock:
+                overdue = expired.is_set() or time.monotonic() >= deadline
+                close_needed = overdue and not expired.is_set()
+                if overdue:
+                    expired.set()
+                    self._expired.set()
+                finished = True
+            timer.cancel()
+            if close_needed:
+                # The caller can reach the deadline before the timer thread
+                # is scheduled. Retire the client immediately, without making
+                # that caller wait for SSH cleanup itself.
+                threading.Thread(target=close_client, daemon=True).start()
+        # Completion/expiry was decided once under the lock above. A later
+        # clock read could turn an already completed operation into a timeout
+        # after its watchdog had been cancelled, without retiring the client.
+        if expired.is_set():
+            raise ClientError(operation + " timed out; remote outcome is unknown; inspect the saved rollout receipt before retrying")
+
+    @contextmanager
+    def sftp(self, *, timeout=1800):
+        # Start the watchdog before open_sftp: channel/subsystem/version ACKs
+        # can all block before an SFTPClient is available to set a timeout on.
+        with self._deadline(timeout, "Remote SFTP operation") as deadline:
+            with self.client.open_sftp() as sftp:
+                self._check_deadline(deadline)
+                yield sftp
+
+    def _check_deadline(self, deadline):
+        # A setup call can return after expiry while the watchdog is delayed.
+        # Never admit a new remote action just because that call returned.
+        if self._expired.is_set() or time.monotonic() >= deadline:
+            raise ClientError("SSH operation timed out; remote outcome is unknown; inspect the saved rollout receipt before retrying")
 
     def command(self, *argv, stdin=None, timeout=1800):
         script = shlex.join(argv)
-        with self.client.get_transport().open_session(timeout=20) as channel:
+        with self._deadline(timeout, "Remote command " + " ".join(argv[:2])) as deadline, self.client.get_transport().open_session(timeout=min(20, timeout)) as channel:
+            self._check_deadline(deadline)
+            channel.settimeout(max(0.001, deadline - time.monotonic()))
             channel.set_combine_stderr(False)
             channel.exec_command(script)
+            self._check_deadline(deadline)
             if stdin is not None:
                 channel.sendall(stdin)
+                self._check_deadline(deadline)
             channel.shutdown_write()
             output = bytearray()
-            deadline = time.monotonic() + timeout
             while True:
                 if channel.recv_ready():
                     output.extend(channel.recv(65536))
@@ -92,14 +172,14 @@ class Remote:
                 ):
                     break
                 if time.monotonic() >= deadline:
-                    raise ClientError("Remote command timed out: " + " ".join(argv[:2]))
+                    raise ClientError("Remote command deadline exceeded")
                 select.select([channel], [], [], 0.5)
             if channel.recv_exit_status():
                 raise ClientError("Remote command failed: " + " ".join(argv[:2]))
         return output.decode()
 
-    def put(self, source, destination, mode=0o600):
-        with self.client.open_sftp() as sftp:
+    def put(self, source, destination, mode=0o600, *, timeout=1800, progress=None):
+        with self.sftp(timeout=timeout) as sftp:
             temporary = destination + ".upload"
             created = False
             try:
@@ -108,6 +188,7 @@ class Remote:
                     target.chmod(mode)
                     if isinstance(source, Path):
                         with source.open("rb") as local:
+                            transferred = 0
                             for block in iter(lambda: local.read(1024 * 1024), b""):
                                 if len(block) > 32768:
                                     # Public Paramiko API: at most 31 queued
@@ -119,19 +200,22 @@ class Remote:
                                     target.write(block[-32768:])
                                 else:
                                     target.write(block)
+                                transferred += len(block)
+                                if progress:
+                                    progress(transferred)
                     else:
                         target.write(source)
                 sftp.posix_rename(temporary, destination)
             except BaseException:
-                if created:
+                if created and not self._expired.is_set():
                     try:
                         sftp.remove(temporary)
                     except OSError:
                         pass
                 raise
 
-    def read(self, path):
-        with self.client.open_sftp() as sftp, sftp.open(path, "rb") as stream:
+    def read(self, path, *, timeout=1800):
+        with self.sftp(timeout=timeout) as sftp, sftp.open(path, "rb") as stream:
             return stream.read()
 
     @contextmanager

@@ -349,7 +349,7 @@ def test_cli_add_uses_healthy_source_without_hub_and_commits_profile_only_after_
             yield {source: Node(), target: Node()}
     helper = tmp_path / 'helper'; helper.write_text('committed QA helper')
     monkeypatch.setattr(cli, 'helpers', lambda *args: ('a'*40, {'rollout.py': helper, 'instance_remote.py': helper}))
-    monkeypatch.setattr(cli, 'transfer_image', lambda *args: events.append('transfer-immutable-image'))
+    monkeypatch.setattr(cli, 'transfer_image', lambda *args, **kwargs: events.append('transfer-immutable-image'))
     monkeypatch.setattr(cli, 'schedule', lambda *args: {'operationId': 'audited-operation', 'mode': 'api'})
     monkeypatch.setattr(cli, 'wait_applied', lambda *args: events.append('healthy'))
     args = SimpleNamespace(source=source, address=target, replica_action='add', config_dir=tmp_path, commit='HEAD',

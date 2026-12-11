@@ -1,15 +1,17 @@
 """Add/remove one existing VPS's API/UI pair without rebuilding Platform."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from datetime import datetime, UTC
 import hashlib
 import json
+import math
 from pathlib import Path
 import subprocess
 import tempfile
 import shutil
 import stat
+import time
 from uuid import uuid4
 
 import httpx
@@ -119,15 +121,60 @@ def helpers(repo, commit, directory):
     return sha, result
 
 
-def transfer_image(source, target, root, image, temporary):
+IMAGE_TRANSFER_TIMEOUT = 7200
+
+
+@contextmanager
+def preparation_progress(receipt, save):
+    def checkpoint(stage, **values):
+        # Only stage names, immutable image IDs and byte counts belong here.
+        # Never persist an argv, capsule, environment or server error body.
+        receipt['preparation'] = {'stage': stage, 'updatedAt': datetime.now(UTC).isoformat(), **values}
+        save()
+    try:
+        yield checkpoint
+    except BaseException:
+        if receipt['state'] == 'preparing':
+            receipt['state'] = 'needs_attention'
+            receipt.setdefault('preparation', {})['outcome'] = 'unknown'
+            save()
+        raise
+
+
+def transfer_image(source, target, root, image, temporary, *, progress=None, timeout=IMAGE_TRANSFER_TIMEOUT):
     if not image.startswith('sha256:') or len(image) != 71:
         raise ClientError('Source image is not immutable')
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ClientError('Expected a finite positive image transfer timeout')
     remote = root + '/' + image[7:] + '.tar'
-    source.command('docker', 'image', 'save', '--output', remote, image, timeout=600)
-    source.command('chmod', '0600', remote)
+    deadline = time.monotonic() + timeout
+
+    def remaining(cap=None):
+        value = deadline - time.monotonic()
+        if value <= 0:
+            raise ClientError('Image transfer timed out; remote outcome is unknown; inspect the saved rollout receipt before retrying')
+        return min(cap, value) if cap else value
+
+    last_progress = None
+    last_reported = 0
+
+    def report(stage, transferred=None, total=None):
+        nonlocal last_progress, last_reported
+        now = time.monotonic()
+        if progress and (stage != last_progress or transferred == total or now - last_reported >= 1):
+            values = {'image': image}
+            if transferred is not None:
+                values.update(bytesTransferred=transferred, totalBytes=total)
+            progress(stage, **values)
+            last_progress, last_reported = stage, now
+
+    report('export')
+    source.command('docker', 'image', 'save', '--output', remote, image, timeout=remaining(600))
+    source.command('chmod', '0600', remote, timeout=remaining(1800))
     path = Path(temporary) / (image[7:] + '.tar')
     # SFTP streams the archive; never hold a control-plane image in memory.
-    with source.client.open_sftp() as sftp, sftp.open(remote, 'rb') as stream, path.open('wb') as output:
+    report('download')
+    with source.sftp(timeout=remaining()) as sftp, sftp.open(remote, 'rb') as stream, path.open('wb') as output:
         path.chmod(0o600)
         before = stream.stat()  # FSTAT the open handle, not a second pathname.
         size, mode = getattr(before, 'st_size', None), getattr(before, 'st_mode', None)
@@ -140,18 +187,26 @@ def transfer_image(source, target, root, image, temporary):
             if len(block) != length or next(blocks, None) is not None:
                 raise ClientError('Source image archive returned a short or unexpected read')
             output.write(block)
+            report('download', offset + length, size)
         after = stream.stat()
         if (after.st_size, after.st_mode, getattr(after, 'st_mtime', None)) != (size, mode, getattr(before, 'st_mtime', None)):
             raise ClientError('Source image archive changed during transfer')
     with path.open('rb') as stream:
         checksum = hashlib.file_digest(stream, 'sha256').hexdigest()
-    target.put(path, remote)
-    target.command('sha256sum', '-c', '-', stdin=(checksum + '  ' + remote + '\n').encode())
-    target.command('docker', 'image', 'load', '--input', remote, timeout=600)
-    row, = json.loads(target.command('docker', 'image', 'inspect', image))
+    report('upload', 0, size)
+    target.put(path, remote, timeout=remaining(), progress=lambda count: report('upload', count, size))
+    report('checksum')
+    target.command('sha256sum', '-c', '-', stdin=(checksum + '  ' + remote + '\n').encode(), timeout=remaining(1800))
+    report('load')
+    target.command('docker', 'image', 'load', '--input', remote, timeout=remaining(600))
+    report('verify')
+    row, = json.loads(target.command('docker', 'image', 'inspect', image, timeout=remaining(1800)))
     if row['Id'] != image:
         raise ClientError('Transferred image differs')
-    source.command('rm', '--', remote); target.command('rm', '--', remote)
+    report('cleanup')
+    source.command('rm', '--', remote, timeout=remaining(1800))
+    target.command('rm', '--', remote, timeout=remaining(1800))
+    report('complete')
 
 
 def run(args, topology, state, profile, repo):
@@ -175,18 +230,21 @@ def run(args, topology, state, profile, repo):
         raise ClientError('--replace-retired-configuration requires --adopt-retired-runtime')
     if min(args.api_memory, args.ui_memory) < 64 * 1024**2 or min(args.api_cpus, args.ui_cpus) <= 0:
         raise ClientError('Explicit positive CPU and memory admission limits are required')
-    with tempfile.TemporaryDirectory(prefix='platform-replica-') as temporary:
+    with preparation_progress(receipt, save) as checkpoint, tempfile.TemporaryDirectory(prefix='platform-replica-') as temporary:
+        checkpoint('helpers')
         revision, files = helpers(repo, args.commit, temporary)
         receipt['cliSource'] = revision
         receipt['helperHashes'] = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in files.items()}
         save()
         with profile.connect([source_address, target_address], pins=state.get('pins'), jump=topology.jump) as nodes:
             origin, destination = nodes[source_address], nodes[target_address]
+            checkpoint('helper-upload')
             for node in (origin, destination):
                 node.command('mkdir', '-p', '-m', '0700', root)
                 for name, path in files.items():
                     node.put(path, root + '/' + name)
                 node.put(json.dumps(request), root + '/request.json')
+            checkpoint('capture')
             origin.command('python3', root + '/rollout.py', root, 'capture')
             raw = origin.read(root + '/export.json')
             capsule = json.loads(raw)
@@ -201,15 +259,19 @@ def run(args, topology, state, profile, repo):
             destination.put(raw.decode(), root + '/capsule.json')
             destination.put(json.dumps(request), root + '/request.json')
             if args.replica_action == 'add':
+                checkpoint('preflight')
                 admission = json.loads(destination.command('python3', root + '/rollout.py', root, 'preflight'))
                 needed = admission['requiredDisk']
                 if shutil.disk_usage(temporary).free < needed:
                     raise ClientError('Insufficient local free disk for image staging and 2 GiB operational reserve')
                 origin.command('python3', root + '/rollout.py', root, 'disk-check', str(needed))
                 for image in admission['missingImages']:
-                    transfer_image(origin, destination, root, image, temporary)
+                    transfer_image(origin, destination, root, image, temporary,
+                        progress=lambda stage, **values: checkpoint('image-' + stage, **values))
+            checkpoint('prepare')
             destination.command('python3', root + '/rollout.py', root, 'prepare')
             receipt['state'] = 'prepared'; save()
+            checkpoint('prepared')
             ui_bind = capsule['services']['ui']['ports'][0]
             ui_port = int(ui_bind.split(':')[1]) if isinstance(ui_bind, str) else int(ui_bind['published'])
             with origin.forward('127.0.0.1', 8000) as forwarded, httpx.Client(base_url='http://127.0.0.1:' + str(forwarded),

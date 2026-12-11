@@ -9,14 +9,14 @@ from types import SimpleNamespace
 import pytest
 
 from platform_cli.client import ClientError
-from platform_cli.instance_replicas import transfer_image
+from platform_cli.instance_replicas import preparation_progress, transfer_image
 
 IMAGE = 'sha256:' + 'a' * 64
 MIB = 1024**2
 
 
 def fixture(data, *, short=False, extra=False, before=None, after=None, corrupt=False, wrong_image=False):
-    windows, events = [], []
+    windows, events, budgets = [], [], []
     metadata = dict(st_size=len(data), st_mode=stat.S_IFREG | 0o600, st_mtime=100)
     class Stream:
         calls = 0
@@ -44,14 +44,26 @@ def fixture(data, *, short=False, extra=False, before=None, after=None, corrupt=
         def open_sftp(self): yield SFTP()
     class Source:
         client = Client()
-        def command(self, *args, **kwargs): events.append(('source', args))
+        @contextmanager
+        def sftp(self, *, timeout):
+            assert 0 < timeout <= 7200
+            budgets.append(timeout)
+            with self.client.open_sftp() as sftp:
+                yield sftp
+        def command(self, *args, **kwargs):
+            budgets.append(kwargs['timeout'])
+            events.append(('source', args))
     class Target:
         uploaded = None
-        def put(self, path, remote):
+        def put(self, path, remote, *, timeout, progress):
+            assert 0 < timeout <= 7200
+            budgets.append(timeout)
             assert stat.S_IMODE(path.stat().st_mode) == 0o600
             self.uploaded = path.read_bytes() + (b'corruption' if corrupt else b'')
             events.append(('put', remote))
+            progress(path.stat().st_size)
         def command(self, *args, **kwargs):
+            budgets.append(kwargs['timeout'])
             events.append(('target', args))
             if args[0] == 'sha256sum':
                 assert kwargs['stdin'].decode().split()[0] == sha256(data).hexdigest()
@@ -59,7 +71,7 @@ def fixture(data, *, short=False, extra=False, before=None, after=None, corrupt=
                     raise ClientError('SHA256 mismatch')
             if args[:3] == ('docker', 'image', 'inspect'):
                 return json.dumps([{'Id': IMAGE if not wrong_image else 'sha256:' + 'b'*64}])
-    return SimpleNamespace(source=Source(), target=Target(), windows=windows, events=events, stream=stream)
+    return SimpleNamespace(source=Source(), target=Target(), windows=windows, events=events, stream=stream, budgets=budgets)
 
 
 def test_readv_download_uses_only_one_mib_windows_and_preserves_checksum_and_private_archive(tmp_path):
@@ -109,3 +121,48 @@ def test_loaded_image_still_requires_exact_original_immutable_id(tmp_path):
     qa = fixture(b'data', wrong_image=True)
     with pytest.raises(ClientError, match='Transferred image differs'): transfer_image(qa.source, qa.target, '/qa', IMAGE, tmp_path)
     assert not any(args[:2] == ('rm', '--') for actor, args in qa.events if actor == 'target')
+
+
+def test_image_transfer_has_safe_phase_and_byte_checkpoints_and_finite_budgets(tmp_path):
+    qa = fixture(b'x' * (MIB + 1))
+    progress = []
+    transfer_image(qa.source, qa.target, '/qa', IMAGE, tmp_path,
+        progress=lambda stage, **values: progress.append({'stage': stage, **values}))
+    assert {item['stage'] for item in progress} == {
+        'export', 'download', 'upload', 'checksum', 'load', 'verify', 'cleanup', 'complete'}
+    for stage in ('download', 'upload'):
+        counted = [row for row in progress if row['stage'] == stage and 'bytesTransferred' in row]
+        assert counted[-1]['bytesTransferred'] == counted[-1]['totalBytes'] == MIB + 1
+    assert all(set(row) <= {'stage', 'image', 'bytesTransferred', 'totalBytes'} for row in progress)
+    assert all(row['image'] == IMAGE for row in progress)
+    assert qa.budgets and all(0 < budget <= 7200 for budget in qa.budgets)
+
+
+def test_image_budget_is_total_and_not_reset_between_phases(tmp_path, monkeypatch):
+    from platform_cli import instance_replicas as module
+    now = [0.0]
+    monkeypatch.setattr(module.time, 'monotonic', lambda: now[0])
+    qa = fixture(b'qa')
+    original = qa.source.command
+    def command(*args, **kwargs):
+        original(*args, **kwargs)
+        now[0] += 6
+    qa.source.command = command
+    with pytest.raises(ClientError, match='remote outcome is unknown'):
+        transfer_image(qa.source, qa.target, '/qa', IMAGE, tmp_path, timeout=10)
+    assert qa.budgets == [10, 4]
+    assert not qa.windows and qa.target.uploaded is None
+
+
+def test_preparation_failure_retains_phase_without_auto_apply_or_exception_secrets():
+    import copy
+    receipt, saved = {'state': 'preparing'}, []
+    with pytest.raises(TimeoutError):
+        with preparation_progress(receipt, lambda: saved.append(copy.deepcopy(receipt))) as checkpoint:
+            checkpoint('image-load', image=IMAGE)
+            raise TimeoutError('synthetic-sensitive-error-body')
+    assert receipt['state'] == 'needs_attention'
+    assert receipt['preparation']['stage'] == 'image-load'
+    assert receipt['preparation']['outcome'] == 'unknown'
+    assert 'requesting' not in receipt and 'audit' not in receipt
+    assert 'synthetic-sensitive' not in json.dumps(saved)
