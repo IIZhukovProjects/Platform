@@ -1,4 +1,5 @@
 from typing import Annotated, Literal
+import math
 from platform_backend.modules.data.key_search import key_regex
 from pydantic import Field, JsonValue, model_validator
 from platform_backend.common.models import Model, Id
@@ -198,22 +199,25 @@ class KeyMutation(Model):
         ):
             raise ValueError("String value must be at most 64 KiB")
         if self.type in ("hash", "zset") and (
-            not isinstance(self.value, dict) or len(self.value) > 1000
+            not isinstance(self.value, dict) or not self.value or len(self.value) > 1000
         ):
-            raise ValueError("Expected a mapping with at most 1000 items")
+            raise ValueError("Expected a non-empty mapping with at most 1000 items")
         if self.type in ("list", "set") and (
-            not isinstance(self.value, list) or len(self.value) > 1000
+            not isinstance(self.value, list) or not self.value or len(self.value) > 1000
         ):
-            raise ValueError("Expected a list with at most 1000 items")
+            raise ValueError("Expected a non-empty list with at most 1000 items")
         if self.type in ("list", "set", "hash"):
             values = self.value.values() if isinstance(self.value, dict) else self.value
             if any(not isinstance(v, str) or len(v.encode()) > 65536 for v in values):
                 raise ValueError("Collection values must be strings up to 64 KiB")
-        if self.type == "zset" and any(
-            not isinstance(v, (int, float)) or isinstance(v, bool)
-            for v in self.value.values()
-        ):
-            raise ValueError("Sorted-set scores must be numeric")
+        if self.type == "zset":
+            try:
+                valid = all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+                    for v in self.value.values())
+            except OverflowError:
+                valid = False
+            if not valid:
+                raise ValueError("Sorted-set scores must be finite numbers")
         return self
 
 

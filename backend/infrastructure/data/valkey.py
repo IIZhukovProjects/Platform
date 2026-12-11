@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import math
 import re
 import ssl
 import redis
@@ -240,7 +241,26 @@ class ValkeyBrowser:
                 return {**value, 'editable': False, 'token': None}
         raise DomainError('conflict', 'Key changed repeatedly; reload before editing')
 
+    @staticmethod
+    def _validate_replacement(request):
+        kind, value = request.get('type'), request.get('value')
+        shapes = {'string': str, 'hash': dict, 'list': list, 'set': list, 'zset': dict}
+        if kind not in shapes or not isinstance(value, shapes[kind]):
+            raise DomainError('invalid_input', 'KV replacement value does not match its type')
+        if kind != 'string' and not value:
+            raise DomainError('invalid_input', 'Collection replacements must not be empty; use delete explicitly')
+        if kind == 'zset':
+            try:
+                valid = all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+                    for v in value.values())
+            except OverflowError:
+                valid = False
+            if not valid:
+                raise DomainError('invalid_input', 'Sorted-set scores must be finite numbers')
+
     def execute(self, connection, resource, credential, action, request, cancelled):
+        if action == 'keys.mutate' and request.get('operation') != 'delete':
+            self._validate_replacement(request)
         client = self.client(connection, credential)
         try:
             if cancelled.is_set():
