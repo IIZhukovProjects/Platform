@@ -525,6 +525,8 @@ def add_commands(sub):
             command.add_argument('--remove-source-overrides', action='store_true', help='Remove reviewed Python/static source bind overrides on updated services')
             command.add_argument('--observability-reconcile-vps-ids', metavar='VPS_ID,...',
                 help='VPS-worker only: restrict observability host changes; empty string disables reconciliation')
+            command.add_argument('--configure-registry-pull', action='store_true',
+                help='One VPS-worker only: stage registryPull files from the local profile into its existing /state bind')
             command.add_argument('--cache-enabled', choices=('true', 'false'),
                 help='API-only shared cache toggle; uses /state/platform-cache.json')
             command.add_argument('--sync-database-endpoint', action='store_true',

@@ -7,6 +7,7 @@ import json
 import os
 import re
 import stat
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,115 @@ _ROOT_UID = 0
 CACHE_KEYS = frozenset(('PLATFORM_CACHE_ENABLED', 'PLATFORM_CACHE_CREDENTIALS_FILE'))
 CACHE_CREDENTIALS_FILE = '/state/platform-cache.json'
 DATABASE_SYNC_ROLES = frozenset(('data-infra', 'data-access', 'projects', 'documentation', 'delivery'))
+REGISTRY_KEYS = frozenset(('PLATFORM_DELIVERY_REGISTRY', 'PLATFORM_DELIVERY_PULL_CREDENTIAL_FILE', 'PLATFORM_IMAGE_REGISTRY_CA_FILE'))
+REGISTRY_FILES = {'credentials': ('registry-pull.json', 'PLATFORM_DELIVERY_PULL_CREDENTIAL_FILE', 16384),
+                  'ca': ('registry-ca.crt', 'PLATFORM_IMAGE_REGISTRY_CA_FILE', 65536)}
+
+
+def registry_environment(previous, server):
+    try:
+        host, port = server.split(':')
+        address = ipaddress.IPv4Address(host)
+        assert str(address) == host and address.is_private and not any((address.is_loopback,
+            address.is_link_local, address.is_unspecified, address.is_multicast))
+        assert port.isdecimal() and 1 <= int(port) <= 65535 and str(int(port)) == port
+    except (ValueError, TypeError, AttributeError, AssertionError):
+        raise ValueError('Expected a canonical private registry IPv4:port') from None
+    return {**previous, 'PLATFORM_DELIVERY_REGISTRY': server,
+            **{key: '/state/'+name for name, key, _ in REGISTRY_FILES.values()}}
+
+
+def registry_file(path, *, private, owner, limit):
+    path = Path(path)
+    assert path.is_absolute() and path.resolve() == path, 'Registry file path is not canonical'
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        assert (stat.S_ISREG(info.st_mode) and info.st_uid in owner and info.st_nlink == 1
+                and info.st_size <= limit and (stat.S_IMODE(info.st_mode) in (0o400, 0o600)
+                    if private else not info.st_mode & 0o022)), 'Registry file ownership, mode or size is unsafe'
+        raw = stream.read(limit+1)
+        assert len(raw) <= limit, 'Registry file exceeds its byte bound'
+    return raw, stat.S_IMODE(info.st_mode)
+
+
+def registry_material(credentials, ca):
+    try:
+        value = json.loads(credentials)
+        assert set(value) == {'username', 'password'} and all(isinstance(v, str) and 1 <= len(v) <= 4096
+            and not any(c in v for c in '\r\n\0') for v in value.values()) and ':' not in value['username']
+        text = ca.decode('ascii')
+        assert 'PRIVATE KEY' not in text.upper() and text.lstrip().startswith('-----BEGIN CERTIFICATE-----')
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.load_verify_locations(cadata=text)
+    except Exception:
+        raise ValueError('Invalid registry credentials or public CA') from None
+
+
+def registry_parent_guard(state):
+    assert state.resolve() == state, 'Registry state path traverses a symlink'
+    for path in (state, *state.parents):
+        info = path.lstat()
+        assert stat.S_ISDIR(info.st_mode) and info.st_uid in (0, _ROOT_UID) and not info.st_mode & 0o022, 'Unsafe registry state ancestor'
+        if path == state:
+            assert info.st_uid == _ROOT_UID and stat.S_IMODE(info.st_mode) == 0o700, 'Registry state directory must be root-private'
+
+
+def registry_prepare(root, installation, manifest, current, previous):
+    assert set(manifest) == {'server', 'credentialsHash', 'caHash'}, 'Unexpected registry manifest fields'
+    registry_environment({}, manifest['server'])
+    assert all(re.fullmatch(r'[a-f0-9]{64}', manifest[k]) for k in ('credentialsHash', 'caHash')), 'Invalid registry artifact hash'
+    state = Path(installation)/'state'
+    registry_parent_guard(state)
+    mounts = [m for m in current['vps']['Mounts'] if m['Destination'] == '/state']
+    assert len(mounts) == 1 and mounts[0]['Type'] == 'bind' and mounts[0]['Source'] == str(state) and mounts[0]['RW'], 'Existing worker state mount differs'
+    assert (current['vps']['Config'].get('User') or 'root') in ('root', '0', '0:0'), 'Worker cannot read root-private registry files'
+    files, material = {}, {}
+    for kind, (name, key, limit) in REGISTRY_FILES.items():
+        raw, _ = registry_file(root/('registry-input-'+kind), private=True, owner={_ROOT_UID}, limit=limit)
+        assert digest(raw) == manifest[kind+'Hash'], 'Staged registry artifact differs'
+        material[kind] = raw
+        target = state/name
+        before, mode = registry_file(target, private=kind == 'credentials', owner={_ROOT_UID}, limit=limit) if target.exists() or target.is_symlink() else (None, None)
+        if before is not None:
+            assert previous.get(key) == '/state/'+name or before == raw, 'Unreferenced existing registry file would be replaced'
+            write(root/('registry-before-'+kind), before)
+        for role, row in current.items():
+            values = dict(item.split('=', 1) for item in row['Config']['Env'] if '=' in item)
+            assert role == 'vps' or values.get(key) != '/state/'+name, 'Unselected service consumes a registry destination'
+        files[kind] = {'path': str(target), 'beforeHash': digest(before) if before is not None else None,
+                       'beforeMode': mode, 'candidateHash': digest(raw), 'limit': limit}
+    registry_material(material['credentials'], material['ca'])
+    return files
+
+
+def registry_guard(root, files, *, phase=None):
+    for kind, item in files.items():
+        target = Path(item['path'])
+        registry_parent_guard(target.parent)
+        raw, mode = registry_file(target, private=kind == 'credentials', owner={_ROOT_UID}, limit=item['limit']) if target.exists() or target.is_symlink() else (None, None)
+        actual = digest(raw) if raw is not None else None
+        allowed = {item['beforeHash'], item['candidateHash']} if phase is None else {item['candidateHash' if phase else 'beforeHash']}
+        assert actual in allowed, 'Registry destination changed concurrently'
+        modes = {item['beforeMode'], 0o600} if phase is None else {0o600 if phase else item['beforeMode']}
+        assert mode in modes, 'Registry destination mode changed concurrently'
+        for suffix, expected in (('input', item['candidateHash']), ('before', item['beforeHash'])):
+            if expected is not None:
+                saved, _ = registry_file(root/('registry-'+suffix+'-'+kind), private=True, owner={_ROOT_UID}, limit=item['limit'])
+                assert digest(saved) == expected, 'Saved registry artifact changed'
+
+
+def registry_write(root, files, new):
+    registry_guard(root, files)
+    for kind, item in files.items():
+        registry_guard(root, {kind: item})
+        target = Path(item['path']); expected = item['candidateHash' if new else 'beforeHash']
+        if expected is None:
+            target.unlink(missing_ok=True)
+        else:
+            raw, _ = registry_file(root/('registry-'+('input' if new else 'before')+'-'+kind),
+                                   private=True, owner={_ROOT_UID}, limit=item['limit'])
+            write(target, raw); os.chmod(target, 0o600 if new else item['beforeMode'])
 
 
 def database_endpoint(raw):
@@ -293,7 +403,9 @@ print('observability-reconcile-scope-v1')
 
 def candidate(previous, images, source, remove_overrides=False, cache_enabled=None,
               sync_database=False, canonical_database_url=None, api_database_url=None, configuration_only=False,
-              observability_reconcile_vps_ids=None):
+              observability_reconcile_vps_ids=None, registry_server=None):
+    if registry_server is not None and (set(images) != {'vps'} or configuration_only or sync_database or remove_overrides):
+        raise ValueError('Registry files require one VPS-worker image rollout without mount changes')
     if observability_reconcile_vps_ids is not None:
         if set(images) != {'vps'} or configuration_only:
             raise ValueError('Observability reconcile scope requires a VPS-worker code rollout')
@@ -325,6 +437,8 @@ def candidate(previous, images, source, remove_overrides=False, cache_enabled=No
             values['DATABASE_URL'] = sync_database_endpoint(values['DATABASE_URL'],
                 api_database_url, canonical_database_url)
             spec['environment'] = values
+        if registry_server is not None:
+            spec['environment'] = registry_environment(environment(spec), registry_server)
     return result
 
 
@@ -356,6 +470,13 @@ def main():
     if (type(configuration_only) is not bool or configuration_only and
             (not sync_database or request['removeOverrides'] or set(selected.values()) != {'@current'})):
         raise ValueError('Configuration-only requires a supported worker database sync with its current image')
+    registry_manifest = request.get('registryPull')
+    if 'registryPull' in request:
+        if (not isinstance(registry_manifest, dict) or set(selected) != {'vps'} or configuration_only
+                or sync_database or cache_enabled is not None or request['removeOverrides']):
+            raise ValueError('Registry files require one VPS-worker image rollout without mount changes')
+        registry_environment({}, registry_manifest.get('server'))
+    strict_selected = configuration_only or registry_manifest is not None
     reconcile_scope = request.get('observabilityReconcileVpsIds')
     if 'observabilityReconcileVpsIds' in request:
         if reconcile_scope is None or set(selected) != {'vps'} or configuration_only:
@@ -383,17 +504,19 @@ def main():
         actual = dict(v.split('=', 1) for v in row['Config']['Env'] if '=' in v)
         wanted = specification.get('environment', {})
         keys = wanted if isinstance(wanted, dict) else [v.split('=', 1)[0] for v in wanted]
-        if configuration_only:
+        if strict_selected:
             keys = actual
         if cache_enabled is not None:
             keys = set(keys) | CACHE_KEYS
+        if reconcile_scope is not None:
+            keys = set(keys) | {'PLATFORM_OBSERVABILITY_RECONCILE_VPS_IDS'}
         return digest(json.dumps({'environment': {k: actual.get(k) for k in keys},
             'labels': {k: v for k, v in row['Config']['Labels'].items() if not k.startswith('com.docker.compose.')}
-                if configuration_only else None,
-            'process': {k: row['Config'].get(k) for k in ('User', 'WorkingDir', 'StopSignal')} if configuration_only else None,
+                if strict_selected else None,
+            'process': {k: row['Config'].get(k) for k in ('User', 'WorkingDir', 'StopSignal')} if strict_selected else None,
             'runtime': {k: row['HostConfig'].get(k) for k in ('SecurityOpt', 'Init', 'RestartPolicy', 'CpuQuota', 'CpuPeriod',
                 'CpuShares', 'CpusetCpus', 'CpusetMems', 'Privileged', 'ReadonlyRootfs', 'CapAdd', 'CapDrop', 'Devices', 'Tmpfs',
-                'GroupAdd', 'ExtraHosts', 'Dns')} if configuration_only else None,
+                'GroupAdd', 'ExtraHosts', 'Dns')} if strict_selected else None,
             'cmd': row['Config']['Cmd'], 'entrypoint': row['Config']['Entrypoint'],
             'network': row['HostConfig']['NetworkMode'], 'ports': row['HostConfig'].get('PortBindings'),
             'memory': row['HostConfig']['Memory'], 'cpu': row['HostConfig']['NanoCpus'],
@@ -435,7 +558,7 @@ def main():
         assert digest(raw) == configuration['credentialsHash'], 'Cache credential file changed'
 
     def selected_guard(plan, current, *, owned=False):
-        if not configuration_only:
+        if not strict_selected:
             return
         state = json.loads((root / 'state.json').read_text()) if owned else {}
         for role in selected:
@@ -464,6 +587,8 @@ def main():
             signatures = plan.get('candidateSignatures', plan['signatures']) if new else plan['signatures']
             assert signature(value, plan['before']['services'][role]) == signatures[role], 'Runtime settings changed'
         configuration_guard(plan)
+        if plan.get('registryFiles'):
+            registry_guard(root, plan['registryFiles'], phase=new)
         if plan.get('configuration'):
             raw, _ = closed_file(Path(plan['configuration']['path']))
             expected = plan['configuration']['candidateHash' if new else 'beforeHash']
@@ -488,6 +613,8 @@ def main():
         assert protected(rows()) == plan['protected'], 'Unselected service changed'
         selected_guard(plan, rows(), owned=not new)
         configuration_guard(plan)
+        if plan.get('registryFiles'):
+            registry_guard(root, plan['registryFiles'])
         database_guard(plan, rows())
         raw = (root / ('candidate.json' if new else 'previous.json')).read_bytes()
         expected_hash = plan['candidateHash'] if new else plan.get('rollbackHash', plan['beforeHash'])
@@ -497,18 +624,21 @@ def main():
             configuration = plan['configuration']
             config_raw = (root / ('candidate.env' if new else 'previous.env')).read_bytes()
             assert digest(config_raw) == configuration['candidateHash' if new else 'beforeHash'], 'Saved configuration changed'
-        if new:
+        if new or registry_manifest is not None:
             current = rows()
-            credentials_guard(plan, current)
-            selected_guard(plan, current)
-            if configuration_only:
+            if new:
+                credentials_guard(plan, current)
+            selected_guard(plan, current, owned=not new)
+            if strict_selected:
                 # Durable mutation intent precedes TERM; every later recovery
                 # still requires the captured container IDs and runtime state.
                 state['ownedMutation'] = True
                 write(root / 'state.json', state)
             for role in selected:
-                assert current[role]['Id'] == plan['oldContainers'][role], 'Selected service changed'
-                command(['docker', 'kill', '--signal=TERM', current[role]['Id']])
+                if new:
+                    assert current[role]['Id'] == plan['oldContainers'][role], 'Selected service changed'
+                if current[role]['State']['Running']:
+                    command(['docker', 'kill', '--signal=TERM', current[role]['Id']])
             deadline = time.monotonic() + 90
             while any(json.loads(command(['docker', 'inspect', current[r]['Id']]))[0]['State']['Running'] for r in selected):
                 assert time.monotonic() < deadline, 'Services did not drain; no forced kill'
@@ -520,6 +650,8 @@ def main():
         assert protected(rows()) == plan['protected'], 'Unselected service changed'
         selected_guard(plan, rows(), owned=not new)
         configuration_guard(plan)
+        if plan.get('registryFiles'):
+            registry_guard(root, plan['registryFiles'])
         database_guard(plan, rows())
         fence = (int((live / 'fence').read_text()) // 1_000_000 + 1) * 1_000_000 + 1
         write(live / 'fence', str(fence).encode()); write(root / 'state.json', {**state, 'fence': fence})
@@ -527,6 +659,8 @@ def main():
             configuration = plan['configuration']
             write(Path(configuration['path']), config_raw)
             os.chmod(configuration['path'], configuration['mode'])
+        if plan.get('registryFiles'):
+            registry_write(root, plan['registryFiles'], new)
         write(live / 'compose.json', raw)
         marker = live / 'bundle.hash'
         if marker.exists():
@@ -536,7 +670,7 @@ def main():
                 'up', '--detach', '--no-deps', '--no-build', '--pull', 'never', *selected],
                 stdout=log, stderr=subprocess.STDOUT, timeout=180)
         assert p.returncode == 0, 'Compose failed; inspect private rollout log'
-        if configuration_only:
+        if strict_selected:
             observed = rows()
             expected_signatures = plan['candidateSignatures'] if new else plan['signatures']
             for role in selected:
@@ -554,7 +688,7 @@ def main():
                 if time.monotonic() > deadline: raise
                 time.sleep(2)
         value = {'state': 'applied' if new else 'rolled-back', 'fence': fence, **result}
-        if configuration_only:
+        if strict_selected:
             value.update(ownedMutation=True, ownedPhase='candidate' if new else 'rollback', ownedContainers=result['containers'])
         write(root / 'state.json', value)
         return value
@@ -567,7 +701,7 @@ def main():
             raw = (live / 'compose.json').read_bytes(); before = json.loads(raw); current = rows()
             assert set(before['services']) == set(current) and set(selected) <= set(current), 'Service placement changed'
             assert all(v['State']['Running'] for v in current.values()), 'Existing service is not running'
-            images = {}
+            images, image_configurations = {}, {}
             for role, tag in selected.items():
                 image = json.loads(command(['docker', 'image', 'inspect', current[role]['Image'] if configuration_only else tag]))[0]
                 if configuration_only:
@@ -575,7 +709,14 @@ def main():
                     configuration_baseline(before['services'][role], current[role], image['Config'])
                 else:
                     assert image['Config']['Labels'].get('platform.source') == request['source']
+                    if registry_manifest is not None:
+                        old_image = json.loads(command(['docker', 'image', 'inspect', current[role]['Image']]))[0]
+                        configuration_baseline(before['services'][role], current[role], old_image['Config'])
+                        probe = "from platform_backend.settings import Settings;from platform_backend.infrastructure.registry import bundle_registry;assert {'image_registry','image_registry_credentials_file','image_registry_ca_file'}<=set(Settings.__dataclass_fields__);assert callable(bundle_registry);print('registry-pull-settings-v1')"
+                        observed = command(['docker', 'run', '--rm', '--network=none', '--memory=128m', '--entrypoint=python', image['Id'], '-c', probe], timeout=30)
+                        assert observed.strip() == b'registry-pull-settings-v1', 'Worker image lacks registry pull settings'
                 images[role] = {'old': current[role]['Image'], 'new': image['Id']}
+                image_configurations[role] = image['Config']
                 if reconcile_scope is not None:
                     verify_observability_scope_image(image['Id'], reconcile_scope)
             database_reference, canonical_database_url, api_database_url = None, None, None
@@ -602,7 +743,8 @@ def main():
                     'apiContainer': current['api']['Id'], 'identity': identity}
             pinned = {role: image['new'] for role, image in images.items()}
             value = candidate(before, pinned, request.get('source'), request['removeOverrides'], cache_enabled,
-                sync_database, canonical_database_url, api_database_url, configuration_only, reconcile_scope)
+                sync_database, canonical_database_url, api_database_url, configuration_only, reconcile_scope,
+                registry_manifest['server'] if registry_manifest is not None else None)
             configuration = None
             if cache_enabled is not None:
                 installation_root = Path(request['installationRoot'])
@@ -648,6 +790,22 @@ def main():
                 values['DATABASE_URL'] = environment(value['services'][role])['DATABASE_URL']
                 planned['Config']['Env'] = [k + '=' + v for k, v in values.items()]
                 plan['candidateSignatures'] = {role: signature(planned, before['services'][role])}
+            if registry_manifest is not None:
+                plan['registryFiles'] = registry_prepare(root, request['installationRoot'], registry_manifest, current,
+                                                        environment(before['services']['vps']))
+                planned = json.loads(json.dumps(current['vps']))
+                values = dict(item.split('=', 1) for item in image_configurations['vps'].get('Env', []) if '=' in item)
+                values.update(environment(value['services']['vps']))
+                planned['Config']['Env'] = [key+'='+item for key, item in values.items()]
+                planned['Config']['Labels'] = {**(image_configurations['vps'].get('Labels') or {}),
+                                              **value['services']['vps'].get('labels', {})}
+                plan['candidateSignatures'] = {'vps': signature(planned, before['services']['vps'])}
+            elif reconcile_scope is not None:
+                planned = json.loads(json.dumps(current['vps']))
+                values = dict(item.split('=', 1) for item in planned['Config']['Env'] if '=' in item)
+                values['PLATFORM_OBSERVABILITY_RECONCILE_VPS_IDS'] = observability_scope(reconcile_scope)
+                planned['Config']['Env'] = [key+'='+item for key, item in values.items()]
+                plan['candidateSignatures'] = {'vps': signature(planned, before['services']['vps'])}
             write(root / 'plan.json', plan)
             provenance = {'configurationOnly': True, 'codeUpdated': False, 'cliSource': request['cliSource']} if configuration_only else {'source': request['source']}
             print(json.dumps({'state': 'prepared', **provenance, 'roles': list(selected),
@@ -707,7 +865,7 @@ def main():
             try: result = apply(plan, True)
             except BaseException:
                 journal = json.loads((root / 'state.json').read_text())
-                if configuration_only and not journal.get('ownedMutation'):
+                if strict_selected and not journal.get('ownedMutation'):
                     write(root / 'state.json', {**journal, 'state': 'aborted'})
                     command(['systemctl', 'stop', unit + '.timer'])
                 else:
@@ -726,7 +884,7 @@ def main():
         elif mode == 'rollback':
             state = json.loads((root / 'state.json').read_text())
             if state['state'] in ('committed', 'rolled-back', 'aborted'): return
-            if configuration_only and not state.get('ownedMutation'):
+            if strict_selected and not state.get('ownedMutation'):
                 write(root / 'state.json', {**state, 'state': 'aborted'})
                 return
             result = apply(plan, False)

@@ -19,6 +19,25 @@ from .client import ClientError, private_write
 from . import instance_remote
 
 
+def registry_profile(profile):
+    try:
+        value = profile.data['registryPull']
+        if not isinstance(value, dict) or set(value)-{'registry', 'credentialsFile', 'caFile', 'applied'}:
+            raise ValueError()
+        instance_remote.registry_environment({}, value['registry'])
+        data = {}
+        for kind, field in (('credentials', 'credentialsFile'), ('ca', 'caFile')):
+            path = Path(value[field]).expanduser()
+            if not path.is_absolute(): path = profile.path.parent/path
+            data[kind], _ = instance_remote.registry_file(path, private=kind == 'credentials',
+                owner={0, os.geteuid()}, limit=instance_remote.REGISTRY_FILES[kind][2])
+        instance_remote.registry_material(data['credentials'], data['ca'])
+        manifest = {'server': value['registry'], **{key+'Hash': hashlib.sha256(raw).hexdigest() for key, raw in data.items()}}
+        return manifest, data
+    except Exception:
+        raise ClientError('Configure the private local profile registryPull file references and public CA') from None
+
+
 def selected_roles(component, roles):
     if component == 'all': return list(roles)
     if component == 'workers': return [r for r in roles if r not in ('api', 'ui', 'vpn')]
@@ -317,7 +336,7 @@ def wait_applied(node, item, topology, address, save):
 def finish(nodes, receipt, save, state, profile=None):
     for address, item in receipt['hosts'].items():
         if (item['status']['state'] != 'committed' or 'cacheEnabled' in receipt
-                or receipt.get('syncDatabaseEndpoint')):
+                or receipt.get('syncDatabaseEndpoint') or receipt.get('registryPull')):
             item['status'] = json.loads(nodes[address].command('python3', item['root'] + '/rollout.py', item['root'], 'confirm'))
             save()
     # Persist only a configuration all selected hosts have confirmed. Resume
@@ -327,6 +346,11 @@ def finish(nodes, receipt, save, state, profile=None):
             raise ClientError('Cache rollout requires the local access profile')
         profile.data['configuration'] = instance_remote.cache_environment(
             profile.configuration(), receipt['cacheEnabled'])
+        profile.save()
+    if receipt.get('registryPull'):
+        if profile is None:
+            raise ClientError('Registry rollout requires the local access profile')
+        profile.data['registryPull']['applied'] = receipt['registryPull']
         profile.save()
     receipt['state'] = 'committed'; save()
     if not receipt.get('configurationOnly'):
@@ -358,6 +382,12 @@ def resume(args, topology, state, profile):
 
 def redeploy(args, topology, state, profile, source, archive, *, helper=None):
     component = args.component
+    registry_input = None
+    configure_registry = getattr(args, 'configure_registry_pull', False)
+    if configure_registry:
+        if (component != 'vps' or getattr(args, 'configuration_only', False) or args.recovery
+                or args.remove_source_overrides or getattr(args, 'sync_database_endpoint', False)):
+            raise ClientError('--configure-registry-pull requires an audited VPS-worker image rollout without mount changes')
     raw_scope = getattr(args, 'observability_reconcile_vps_ids', None)
     reconcile_scope = None
     if raw_scope is not None:
@@ -385,6 +415,10 @@ def redeploy(args, topology, state, profile, source, archive, *, helper=None):
         raise ClientError('--configuration-only requires one worker/VPS, --sync-database-endpoint and committed helper only')
     if not addresses or set(addresses) - set(topology.hosts):
         raise ClientError('--on must select VPS addresses from this installation')
+    if configure_registry and len(addresses) != 1:
+        raise ClientError('--configure-registry-pull requires exactly one selected VPS')
+    if configure_registry:
+        registry_input = registry_profile(profile)
     api_host = topology.replicas[0]
     connected = list(dict.fromkeys([*addresses, *([] if args.recovery else [api_host])]))
     run_id = datetime.now(UTC).strftime('%Y%m%d%H%M%S') + '-' + uuid4().hex[:8]
@@ -401,6 +435,8 @@ def redeploy(args, topology, state, profile, source, archive, *, helper=None):
         receipt['observabilityReconcileVpsIds'] = reconcile_scope
     if sync_database:
         receipt['syncDatabaseEndpoint'] = True
+    if registry_input is not None:
+        receipt['registryPull'] = registry_input[0]
     save = lambda: private_write(history, json.dumps(receipt, indent=2) + '\n')
     save()
     local_build = build_ui_locally(archive, source) if build_locally else nullcontext(None)
@@ -446,6 +482,11 @@ def redeploy(args, topology, state, profile, source, archive, *, helper=None):
                 request['observabilityReconcileVpsIds'] = reconcile_scope
             if sync_database:
                 request.update(syncDatabaseEndpoint=True, installationRoot=topology.root)
+            if registry_input is not None:
+                manifest, data = registry_input
+                for kind, raw in data.items():
+                    node.put(raw, root+'/registry-input-'+kind, 0o600)
+                request.update(registryPull=manifest, installationRoot=topology.root)
             node.put(json.dumps(request), root + '/request.json')
             prepared = json.loads(node.command('python3', root + '/rollout.py', root, 'prepare'))
             receipt['hosts'][address] = {'root': root, 'prepared': prepared}
