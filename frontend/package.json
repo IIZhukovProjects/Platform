@@ -7,7 +7,7 @@
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1",
-    "test": "node --import tsx --test tests/client.test.ts tests/cache.test.ts tests/commands.test.ts tests/catalog-sync.test.ts tests/secret-value.test.ts tests/backups.test.ts tests/observability.test.ts tests/traffic.test.ts tests/config-json.test.ts tests/review.test.ts",
+    "test": "node --import tsx --test tests/client.test.ts tests/cache.test.ts tests/commands.test.ts tests/catalog-sync.test.ts tests/secret-value.test.ts tests/backups.test.ts tests/observability.test.ts tests/traffic.test.ts tests/kv.test.ts tests/config-json.test.ts tests/review.test.ts",
     "test:mock": "node --import tsx --test --test-concurrency=1 tests/mock.integration.test.ts tests/projects.integration.test.ts tests/secrets.integration.test.ts tests/backups.integration.test.ts tests/observability.integration.test.ts tests/traffic.integration.test.ts tests/documentation.integration.test.ts",
     "format": "prettier --write src tests vite.config.ts index.html",
     "test:projects": "node --import tsx --test tests/projects.integration.test.ts",

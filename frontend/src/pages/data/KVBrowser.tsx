@@ -1,41 +1,54 @@
 import { confirmAction } from '../../shared/ui/Confirmations'
-import {
-  ControlButton,
-  ControlInput,
-  ControlSelect,
-  ControlTextarea,
-} from '../../shared/ui/controls'
+import { ControlButton, ControlInput } from '../../shared/ui/controls'
+import { ArrowLeft, ChevronRight, KeyRound, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { DataResource } from '../../entities/data/types'
-import { Empty, Field, JsonView, KV, Panel, Submit, Table, formData } from '../../shared/ui'
-import { JobState, json, render, useJob } from './BrowserShared'
+import { keyDisplay, keyTTL, replacementIssue } from '../../entities/data/kv'
+import { Empty, Field, JsonView, KV, Panel, Submit } from '../../shared/ui'
+import { JobState, render, useJob, type Result } from './BrowserShared'
+import { KVEditor } from './KVEditor'
 
 export function KVBrowser({ resource }: { resource: DataResource }) {
   const scan = useJob(resource),
     read = useJob(resource),
     write = useJob(resource)
-  const [pattern, setPattern] = useState('')
-  const [applied, setApplied] = useState('')
+  const [pattern, setPattern] = useState(''),
+    [applied, setApplied] = useState('')
   const [cursors, setCursors] = useState<string[]>([])
   const [params, setParams] = useSearchParams()
   const selected = params.get('key') ?? undefined
-  const [editing, setEditing] = useState(false)
-  const [creating, setCreating] = useState(false)
-  const loadKey = read.run
+  const [editing, setEditing] = useState(false),
+    [creating, setCreating] = useState(false)
+  const [editSnapshot, setEditSnapshot] = useState<Result>()
+  const workspace = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if ((selected !== undefined || creating) && window.matchMedia('(max-width: 760px)').matches)
+      workspace.current?.querySelector('.kv-value-panel')?.scrollIntoView({ block: 'start' })
+  }, [selected, creating])
+  const mutation = useRef<{ key: string; operation: string } | null>(null)
+  const loadKey = read.run,
+    load = scan.run,
+    resetWrite = write.reset,
+    resetRead = read.reset
   function navigateKey(key?: string) {
     setEditing(false)
     setCreating(false)
-    setParams(key === undefined ? {} : { key }, { preventScrollReset: true })
+    resetWrite()
+    setParams(
+      (previous) => {
+        const next = new URLSearchParams(previous)
+        key === undefined ? next.delete('key') : next.set('key', key)
+        return next
+      },
+      { preventScrollReset: true },
+    )
   }
   useEffect(() => {
     if (selected !== undefined) void loadKey('keys/read', { key: selected, limit: 1000 })
   }, [selected, loadKey])
-  const load = scan.run
-  const resetWrite = write.reset
-  const resetRead = read.reset
   useEffect(() => {
-    void load('keys/scan', { limit: 100, includeValues: true })
+    void load('keys/scan', { cursor: 0, pattern: '*', limit: 100, includeValues: true })
   }, [load])
   const refresh = write.status === 'succeeded' && !write.busy
   useEffect(() => {
@@ -43,50 +56,113 @@ export function KVBrowser({ resource }: { resource: DataResource }) {
     setEditing(false)
     setCreating(false)
     setCursors([])
-    if (selected !== undefined) void loadKey('keys/read', { key: selected, limit: 1000 })
-    else resetRead()
+    if (mutation.current?.operation === 'delete' && selected === mutation.current.key) {
+      setParams(
+        (previous) => {
+          const next = new URLSearchParams(previous)
+          next.delete('key')
+          return next
+        },
+        { preventScrollReset: true },
+      )
+      resetRead()
+    } else if (selected === undefined && mutation.current?.operation === 'replace') {
+      setParams(
+        (previous) => {
+          const next = new URLSearchParams(previous)
+          next.set('key', mutation.current!.key)
+          return next
+        },
+        { preventScrollReset: true },
+      )
+    } else if (selected !== undefined) void loadKey('keys/read', { key: selected, limit: 1000 })
     resetWrite()
-    void load('keys/scan', { regex: applied, limit: 100, includeValues: true })
-  }, [refresh, applied, load, loadKey, selected, resetWrite, resetRead])
+    void load('keys/scan', {
+      cursor: 0,
+      pattern: '*',
+      regex: applied || undefined,
+      limit: 100,
+      includeValues: true,
+    })
+  }, [refresh, applied, load, loadKey, selected, resetWrite, resetRead, setParams])
   const data = read.data?.key === selected ? read.data : undefined
+  const existing = data && data.type !== 'none'
   const canWrite = resource.allowedActions.includes('data.content.write')
-  const canDelete = canWrite && resource.allowedActions.includes('data.content.delete')
+  const canMutate = canWrite && !!resource.writeConnectionId
+  const canDelete = resource.allowedActions.includes('data.content.delete')
+  const issue = data ? replacementIssue(data) : null
+  const canReplace = canMutate && existing && !issue && !read.busy && !read.error
+  const deletable =
+    canDelete &&
+    !!resource.writeConnectionId &&
+    existing &&
+    !!data.token &&
+    data.editable &&
+    !read.busy &&
+    !read.error
   const scanKeys = (next: string, page: string[] = []) => {
-    navigateKey()
-    read.reset()
     setApplied(next)
     setCursors(page)
     void load('keys/scan', {
-      cursor: page.at(-1) ?? '0',
-      regex: next,
+      cursor: page.at(-1) ?? 0,
+      pattern: '*',
+      regex: next || undefined,
       limit: 100,
       includeValues: true,
     })
   }
-  const kind = data?.type
-  const current =
-    kind === 'hash' || kind === 'zset'
-      ? Array.isArray(data?.value)
-        ? Object.fromEntries(data.value)
-        : {}
-      : (data?.value ?? '')
+  const reloadKey = async () => {
+    if (
+      (editing || creating) &&
+      !(await confirmAction('Заменить черновик актуальным значением ключа?'))
+    )
+      return
+    setEditing(false)
+    setCreating(false)
+    resetWrite()
+    if (selected !== undefined) void loadKey('keys/read', { key: selected, limit: 1000 })
+    else if (mutation.current?.key) navigateKey(mutation.current.key)
+  }
+  const mutate = (body: Record<string, unknown>) => {
+    mutation.current = { key: String(body.key), operation: String(body.operation) }
+    void write.run('keys/mutations', body)
+  }
+  const failed = !!write.error
   return (
-    <div className="section-columns kv-workspace">
+    <div
+      ref={workspace}
+      className={'kv-workspace' + (selected !== undefined || creating ? ' is-detail' : '')}
+    >
       <Panel
         title="Ключи"
+        className="kv-list-panel"
         action={
-          canWrite && (
+          <div className="row-actions">
             <ControlButton
-              type="button"
-              className="btn desktop-control"
-              onClick={() => {
-                navigateKey()
-                setCreating(true)
-              }}
+              className="btn"
+              iconOnly
+              disabled={scan.busy || write.busy}
+              onClick={() => scanKeys(applied, cursors)}
             >
-              Добавить ключ
+              <RefreshCw size={16} />
+              Обновить ключи
             </ControlButton>
-          )
+            {canWrite && (
+              <ControlButton
+                className="btn primary"
+                iconOnly
+                disabled={write.busy || !canMutate}
+                onClick={() => {
+                  navigateKey()
+                  resetRead()
+                  setCreating(true)
+                }}
+              >
+                <Plus size={16} />
+                Добавить ключ
+              </ControlButton>
+            )}
+          </div>
         }
       >
         <form
@@ -106,171 +182,209 @@ export function KVBrowser({ resource }: { resource: DataResource }) {
               onChange={(event) => setPattern(event.target.value)}
             />
           </Field>
-          <Submit busy={scan.busy}>Найти ключи</Submit>
-          <JobState job={scan} />
+          <Submit busy={scan.busy} disabled={write.busy}>
+            Найти
+          </Submit>
         </form>
-        {!scan.busy &&
-          scan.data &&
-          (scan.data.rows.length ? (
-            <Table
-              heads={['Ключ', 'Тип', 'Значение']}
-              rows={scan.data.rows.map(([key, kind, value]) => [
-                typeof key === 'string' ? (
+        <JobState job={scan} />
+        {scan.data && (
+          <ul className="kv-key-list">
+            {scan.data.rows.map(([key, type, value], index) => (
+              <li key={typeof key === 'string' ? key : index}>
+                {typeof key === 'string' ? (
                   <ControlButton
+                    className={'kv-key-row' + (key === selected ? ' is-selected' : '')}
                     type="button"
-                    className="text-link"
-                    disabled={read.busy}
+                    disabled={write.busy}
                     aria-pressed={key === selected}
                     onClick={() => navigateKey(key)}
                   >
-                    {key}
+                    <KeyRound size={16} aria-hidden="true" />
+                    <span className="kv-key-summary">
+                      <strong>{key}</strong>
+                      <small>{value == null ? 'Значение в просмотре' : render(value)}</small>
+                    </span>
+                    <span className="kv-key-type">{String(type ?? '—')}</span>
+                    <ChevronRight size={16} aria-hidden="true" />
                   </ControlButton>
                 ) : (
-                  render(key)
-                ),
-                typeof kind === 'string' ? kind : '—',
-                value == null ? '—' : <code className="key-snippet">{render(value)}</code>,
-              ])}
-            />
-          ) : (
-            <Empty>
-              {scan.data.cursor !== '0'
-                ? 'В этой части ключей совпадений нет.'
-                : 'Ключи не найдены.'}
-            </Empty>
-          ))}
-        {!scan.busy &&
-          scan.data &&
-          (cursors.length > 0 || (scan.data.cursor && scan.data.cursor !== '0')) && (
-            <div className="padded row-actions">
-              {cursors.length > 0 && (
+                  <span className="padded secondary">Бинарное имя ключа · только просмотр</span>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        {!scan.busy && scan.data?.rows.length === 0 && (
+          <Empty>
+            {scan.data.cursor && scan.data.cursor !== '0'
+              ? 'В этой части ключей совпадений нет.'
+              : 'Ключи не найдены.'}
+          </Empty>
+        )}
+        {scan.data && (cursors.length > 0 || (scan.data.cursor && scan.data.cursor !== '0')) && (
+          <div className="kv-pagination row-actions">
+            <ControlButton
+              className="btn"
+              disabled={!cursors.length || scan.busy}
+              onClick={() => scanKeys(applied, cursors.slice(0, -1))}
+            >
+              Назад
+            </ControlButton>
+            {scan.data.cursor && scan.data.cursor !== '0' && (
+              <ControlButton
+                className="btn"
+                disabled={scan.busy}
+                onClick={() => scanKeys(applied, [...cursors, scan.data!.cursor!])}
+              >
+                {scan.data.rows.length ? 'Далее' : 'Продолжить поиск'}
+              </ControlButton>
+            )}
+          </div>
+        )}
+        {!canWrite && !canDelete && <p className="padded secondary">Только чтение</p>}
+        {(canWrite || canDelete) && !resource.writeConnectionId && (
+          <p className="padded secondary">
+            Запись ещё не настроена: отсутствует подключение для изменения данных.
+          </p>
+        )}
+      </Panel>
+      <Panel
+        className="kv-value-panel"
+        title={creating ? 'Новый ключ' : (selected ?? 'Значение')}
+        action={
+          existing &&
+          !creating &&
+          !editing && (
+            <div className="row-actions">
+              {!canWrite && !canDelete && (
+                <span className="secondary kv-read-only-label">Только чтение</span>
+              )}
+              {canDelete && (
                 <ControlButton
-                  type="button"
-                  className="btn"
-                  onClick={() => scanKeys(applied, cursors.slice(0, -1))}
+                  className="btn danger"
+                  disabled={write.busy || failed || !deletable}
+                  onClick={async () => {
+                    if (await confirmAction('Удалить ключ «' + data.key + '»?'))
+                      mutate({ operation: 'delete', key: data.key, expectedToken: data.token })
+                  }}
                 >
-                  Назад
+                  <Trash2 size={16} />
+                  Удалить
                 </ControlButton>
               )}
-              {scan.data.cursor && scan.data.cursor !== '0' && (
+              {canReplace && (
                 <ControlButton
-                  type="button"
                   className="btn"
-                  onClick={() => scanKeys(applied, [...cursors, scan.data!.cursor!])}
+                  iconOnly
+                  disabled={write.busy || failed}
+                  onClick={() => {
+                    setEditSnapshot(data)
+                    setEditing(true)
+                  }}
                 >
-                  {scan.data.rows.length ? 'Далее' : 'Продолжить поиск'}
+                  <Pencil size={16} />
+                  Изменить ключ
                 </ControlButton>
               )}
             </div>
-          )}
-      </Panel>
-      <Panel
-        title={creating ? 'Новый ключ' : (selected ?? 'Значение')}
-        action={
-          !!data?.editable &&
-          !editing &&
-          canWrite && (
-            <ControlButton
-              type="button"
-              className="btn desktop-control"
-              onClick={() => setEditing(true)}
-            >
-              Редактировать
-            </ControlButton>
           )
         }
       >
-        <JobState job={read} />
-        {!selected && !creating && <Empty>Выберите ключ.</Empty>}
-        {selected && data?.type === 'none' && <Empty>Ключ не найден.</Empty>}
-        {selected && data && data.type !== 'none' && (
-          <>
-            <KV label="Тип">{data.type}</KV>
-            <KV label="TTL">
-              {data.ttlMs == null || data.ttlMs < 0 ? 'Без срока' : data.ttlMs + ' мс'}
-            </KV>
-            {data.truncated && <p className="padded secondary">Показана часть значения.</p>}
-            {!editing && <JsonView value={data.value} />}
-          </>
-        )}
-        {canWrite && (creating || (editing && data?.editable)) && (
-          <form
-            className="form"
-            key={selected + ':' + data?.token}
-            onSubmit={async (event) => {
-              const form = event.currentTarget
-              const fields = formData(event)
-              const value = json(form.elements.namedItem('value') as HTMLTextAreaElement, 'value')
-              if (value === undefined) return
-              await write.run('keys/mutations', {
-                operation: 'replace',
-                key: fields.key,
-                type: fields.type,
-                value,
-                expectedToken: data?.token,
-                ttlSeconds: fields.ttl ? Number(fields.ttl) : null,
-                keepTTL: !fields.ttl,
-              })
-            }}
-          >
-            <Field label="Ключ">
-              <ControlInput
-                name="key"
-                required
-                maxLength={1024}
-                defaultValue={selected}
-                readOnly={Boolean(selected)}
-              />
-            </Field>
-            <Field label="Тип">
-              <ControlSelect name="type" defaultValue={kind && kind !== 'none' ? kind : 'string'}>
-                {['string', 'hash', 'list', 'set', 'zset'].map((type) => (
-                  <option key={type}>{type}</option>
-                ))}
-              </ControlSelect>
-            </Field>
-            <Field label="Значение (JSON)">
-              <ControlTextarea
-                name="value"
-                required
-                defaultValue={JSON.stringify(current, null, 2)}
-                onInput={(event) => event.currentTarget.setCustomValidity('')}
-              />
-            </Field>
-            <Field label="TTL, секунд" hint="Пустое поле сохраняет текущий TTL.">
-              <ControlInput name="ttl" type="number" min={0} max={315360000} />
-            </Field>
-            <div className="row-actions">
-              <Submit busy={write.busy}>{selected ? 'Обновить ключ' : 'Добавить ключ'}</Submit>
+        {(selected !== undefined || creating) && (
+          <div className="kv-value-toolbar">
+            <ControlButton
+              className="text-link"
+              type="button"
+              disabled={write.busy}
+              onClick={() => {
+                navigateKey()
+                resetRead()
+              }}
+            >
+              <ArrowLeft size={15} />
+              Все ключи
+            </ControlButton>
+            {selected !== undefined && (
               <ControlButton
-                type="button"
                 className="btn"
-                onClick={() => {
-                  setCreating(false)
-                  setEditing(false)
-                }}
+                iconOnly
+                disabled={read.busy || write.busy}
+                onClick={() => void reloadKey()}
               >
-                Отмена
+                <RefreshCw size={16} />
+                Обновить значение
               </ControlButton>
-              {canDelete && data?.token && (
-                <ControlButton
-                  type="button"
-                  className="btn danger"
-                  disabled={write.busy}
-                  onClick={async () => {
-                    if (await confirmAction('Удалить ключ «' + data.key + '»?'))
-                      void write.run('keys/mutations', {
-                        operation: 'delete',
-                        key: data.key,
-                        expectedToken: data.token,
-                      })
-                  }}
-                >
-                  Удалить ключ
-                </ControlButton>
-              )}
-            </div>
-          </form>
+            )}
+          </div>
+        )}
+        {(selected !== undefined || creating) &&
+          (canWrite || canDelete) &&
+          !resource.writeConnectionId && (
+            <p className="padded secondary">
+              Запись ещё не настроена: отсутствует подключение для изменения данных.
+            </p>
+          )}
+        <JobState job={read} />
+        {selected === undefined && !creating && <Empty>Выберите ключ из списка.</Empty>}
+        {data?.type === 'none' && <Empty>Ключ не найден или срок хранения истёк.</Empty>}
+        {existing && !editing && (
+          <div className="kv-value-facts">
+            <KV label="Тип">{data.type}</KV>
+            <KV label="TTL">{keyTTL(data.ttlMs)}</KV>
+            {data.size != null && (
+              <KV label={data.type === 'string' ? 'Размер, байт' : 'Элементов'}>{data.size}</KV>
+            )}
+          </div>
+        )}
+        {existing && issue && <p className="padded secondary">{issue}</p>}
+        {existing && canDelete && !data.token && (
+          <p className="padded secondary">
+            Для удаления сервер должен предоставить актуальный токен ключа.
+          </p>
+        )}
+        {existing &&
+          !editing &&
+          (data.type === 'string' && typeof data.value === 'string' ? (
+            <pre className="kv-text-value">
+              {data.value || <span className="secondary">Пустая строка</span>}
+            </pre>
+          ) : (
+            <JsonView value={keyDisplay(data)} />
+          ))}
+        {failed && (
+          <div role="alert" className="kv-write-error">
+            <strong>Изменения не сохранены</strong>
+            <p>
+              {typeof write.error === 'string'
+                ? write.error
+                : write.error instanceof Error
+                  ? write.error.message
+                  : 'Не удалось выполнить операцию.'}
+            </p>
+            <p>Обновите значение перед повторной записью. Черновик сохранён.</p>
+            <ControlButton
+              className="btn"
+              disabled={read.busy || write.busy}
+              onClick={() => void reloadKey()}
+            >
+              Загрузить актуальное значение
+            </ControlButton>
+          </div>
+        )}
+        {canMutate && (creating || (editing && editSnapshot)) && (
+          <KVEditor
+            key={creating ? 'new' : selected}
+            creating={creating}
+            initial={creating ? undefined : editSnapshot}
+            busy={write.busy}
+            blocked={failed}
+            submit={mutate}
+            cancel={() => {
+              setEditing(false)
+              setCreating(false)
+              resetWrite()
+            }}
+          />
         )}
         <JobState job={write} />
       </Panel>

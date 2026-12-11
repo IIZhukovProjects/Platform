@@ -1,7 +1,8 @@
 import { useParams } from 'react-router-dom'
 import { dataPath, type DataCluster, type DataResource } from '../../entities/data/types'
+import { kvAccessMessage } from '../../entities/data/kv'
 import { useResource } from '../../shared/api/model'
-import { Busy, Empty, ErrorNotice, Heading } from '../../shared/ui'
+import { Busy, Empty, ErrorNotice, Heading, Panel } from '../../shared/ui'
 import { ObjectBrowser } from './ObjectBrowser'
 import { PostgreSQL } from './PostgreSQL'
 import { KVBrowser } from './KVBrowser'
@@ -49,10 +50,16 @@ export function DataResourcePage() {
           ]}
         />
         <Heading title={resource.name} />
-        {resource.allowedActions.includes('data.content.read') ? (
+        {!kvAccessMessage(resource) ? (
           <KVBrowser key={resource.id} resource={resource} />
         ) : (
-          <Empty>Нет доступа к ключам.</Empty>
+          <Panel title={kvAccessMessage(resource) ?? 'Ключи'}>
+            <Empty>
+              {!resource.readConnectionId
+                ? 'Для этого пространства ещё нет подключения для чтения. Его настраивает администратор.'
+                : 'Запросите у администратора доступ к содержимому этого пространства.'}
+            </Empty>
+          </Panel>
         )}
       </>
     )

@@ -6,6 +6,8 @@ import {
   Database,
   History,
   HardDrive,
+  KeyRound,
+  ChevronRight,
   Settings2,
 } from 'lucide-react'
 import { ResourceMetrics } from '../../shared/ui/Metrics'
@@ -45,6 +47,7 @@ import { RestoreForm } from './Restore'
 import './browser.css'
 import { clusterUrl, DataBreadcrumb, resourceUrl } from './Navigation'
 import { ClusterJobs, InfraReceipt, Warnings } from './Shared'
+import { kvAccessMessage } from '../../entities/data/kv'
 import { ClusterSetup } from './ClusterSetup'
 import { DeactivateCluster } from './DeactivateCluster'
 
@@ -415,7 +418,7 @@ function Resources({
   const kv = kind === 'kv-namespace'
   const title = bucket ? 'Бакеты' : kv ? 'Пространства ключей' : 'Базы данных'
   const rows = (resource.data ?? []).filter((row) => row.kind === kind && row.status !== 'archived')
-  const Icon = bucket ? HardDrive : Database
+  const Icon = bucket ? HardDrive : kv ? KeyRound : Database
   return (
     <Panel title={title}>
       <ErrorNotice error={resource.error} retry={resource.reload} />
@@ -432,13 +435,33 @@ function Resources({
                   ) : (
                     <span>{row.name}</span>
                   )}
+                  {kv && <small className="secondary">Ключи и значения</small>}
                   {bucket && (
                     <small className={row.publicRead ? 'bucket-public' : 'secondary'}>
                       {row.publicRead ? 'Публичное чтение открыто' : 'Публичное чтение закрыто'}
                     </small>
                   )}
                 </div>
-                <Status value={row.status} />
+                {kv ? (
+                  <span className="data-resource-tail">
+                    {kvAccessMessage(row) ? (
+                      <span className="secondary data-resource-state">{kvAccessMessage(row)}</span>
+                    ) : (
+                      <Status value={row.status} />
+                    )}
+                    {canBrowse(row) && (
+                      <Link
+                        className="data-resource-open"
+                        aria-label={'Открыть ключи «' + row.name + '»'}
+                        to={resourceUrl(clusterId, row.id)}
+                      >
+                        <ChevronRight size={17} />
+                      </Link>
+                    )}
+                  </span>
+                ) : (
+                  <Status value={row.status} />
+                )}
               </li>
             ))}
           </ul>
