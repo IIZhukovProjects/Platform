@@ -341,6 +341,19 @@ class DataRuntime:
                         return {"applied": True, "unchanged": True}
                 except Exception:
                     pass
+            if 'registry' in payload:
+                from ..infrastructure.registry import IMAGE, registry_session
+                credentials = payload['registry']
+                services = json.loads(bundle['compose.json'])['services']
+                images = [service['image'] for service in services.values()
+                          if service.get('image', '').startswith(credentials['server'] + '/')]
+                if (not images or any(not IMAGE.fullmatch(image) for image in images)
+                        or any('build' in service or service.get('pull_policy', 'missing') not in ('missing', 'never')
+                               for service in services.values() if service.get('image') in images)):
+                    raise ValueError('Private bundle images require immutable cached pulls')
+                with registry_session(root, images, credentials) as (docker, _):
+                    for image in sorted(set(images)):
+                        self.run([*docker, 'pull', image], timeout=900)
             for name, content in bundle.items():
                 if not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,79}", name):
                     raise ValueError("Unsafe filename")
@@ -688,6 +701,8 @@ def install_data_routes(app, auth, settings):
                 *(["internet-relay-v1"] if relay_available() else []),
                 *(["internet-wg-forward-v1"] if forward_available() else []),
                 "public-proxy-v1",
+                "public-proxy-route-options-v1",
+                "public-proxy-failover-v1",
                 "public-proxy-page-v1",
                 "delivery-v1",
                 "delivery-port-reconciliation-v1",
@@ -697,6 +712,7 @@ def install_data_routes(app, auth, settings):
                 "bundles",
                 "bundle-volume-directories",
                 "bundle-group-writable-directories",
+                "bundle-registry-pull-v1",
                 "observability-journal-backup",
                 "observability-journal-ha-outbox-v2",
                 "observability-history-backup",

@@ -189,6 +189,9 @@ class BackupSchedules:
                 continue
             expired = self.store.get_job(backup_id)
             archive = json.loads(expired["result"])
+            from .reconcile import allows_host
+            if not allows_host(self.store, archive['targetVpsId']):
+                continue
             prune = self.store.enqueue(
                 archive["targetVpsId"],
                 "observability.journal-prune",
@@ -203,6 +206,9 @@ class BackupSchedules:
             )
 
     def tick(self, *, now=None):
+        from .reconcile import reconcile_disabled
+        if reconcile_disabled(self.store):
+            return
         now = time.time() if now is None else now
         with self.store.engine.connect() as connection:
             due = list(

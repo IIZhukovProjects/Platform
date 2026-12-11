@@ -10,15 +10,18 @@ from platform_backend.infrastructure.execution import checkpoint
 from platform_backend.modules.observability.repository import (
     BUNDLE_VERSION,
     ZoneRepository,
+    CollectorRepository,
     grafana_port,
     ingestion_port,
 )
 from platform_backend.modules.vps.service import active_host
+from platform_backend.modules.observability.service import scoped_job
 
 from .observability_bundle import JOURNAL_VOLUME, SERVICES, VOLUMES, render_bundle
 from .observability_collector import VOLUME as COLLECTOR_VOLUME
 
 
+@scoped_job
 def deploy_zone_site(store, job):
     request = json.loads(job["input"])
     zone_id, site = request["zoneId"], request["site"]
@@ -35,13 +38,18 @@ def deploy_zone_site(store, job):
         raise DomainError("conflict", "Observability placement changed")
     replica = next((row for row in records if row["site"] != site), None)
     peer = (replica["mesh_ip"], ingestion_port(replica["id"])) if replica else None
+    zone = repository.one(zone_id)
+    existing_collector = CollectorRepository(store).get(host['id'])
+    external_collector = (zone.ingestionMode == 'available-site' and existing_collector
+                          and existing_collector['enabled'] and existing_collector['zone_id'] == zone_id)
+    endpoints = repository.fanout_endpoints(zone_id, applying_site=site)
     directories = [*VOLUMES, JOURNAL_VOLUME]
     directories.append(COLLECTOR_VOLUME)
     port = grafana_port(record["id"])
     password = store.decrypt(record["credential"])["password"]
     grafana_url = (
         store.config.grafana_url
-        if site == "primary" and repository.one(zone_id).name == store.config.grafana_zone_name
+        if zone.name == store.config.grafana_zone_name
         else None
     )
     node = SimpleNamespace(instanceId=f"{zone_id}-{site}", vpsId=host["id"])
@@ -60,8 +68,11 @@ def deploy_zone_site(store, job):
                 ingestion_port(record["id"]),
                 repository.signing_key(zone_id),
                 peer=peer,
-                host_id=host["id"],
+                host_id=None if external_collector else host["id"],
                 grafana_url=grafana_url,
+                ingestion_mode=zone.ingestionMode,
+                endpoints=endpoints,
+                resource_profile=site,
             ),
             "directories": directories,
             "groupWritableDirectories": [COLLECTOR_VOLUME],
@@ -86,13 +97,18 @@ def deploy_zone_site(store, job):
             service["service"] == "readiness" and service["health"] == "healthy"
             for service in result["services"]
         )
-        if SERVICES | {"host-collector"} <= running and healthy:
+        required = SERVICES if external_collector else SERVICES | {"host-collector"}
+        if required <= running and healthy:
+            # The scheduler performs external collector handoff only after
+            # this ready result commits; do not publish from an in-flight job.
             return {
                 "zoneId": zone_id,
                 "site": site,
                 "storage": "local",
                 "bundleVersion": BUNDLE_VERSION,
-                "receiptCopies": 2 if peer else 1,
+                "receiptCopies": 2 if peer and zone.ingestionMode == 'two-receipt' else 1,
+                "ingestionMode": zone.ingestionMode,
+                "replication": 'producer-queues-or-peer-outbox' if endpoints else 'synchronous' if peer else 'local',
             }
         attempt += 1
         time.sleep(3)

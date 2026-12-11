@@ -98,8 +98,9 @@ def test_collector_handoff_is_atomic_and_enqueued_once(store):
 
 def test_native_collector_switch_keeps_containers_and_log_health():
     from platform_vps_worker.monitoring import render_host
+    from platform_vps_worker.monitoring_logs import IMAGE
     catalog={'hosts':[{'id':'h','metricsTransport':'icmp'}],'projects':[],'workloads':[]}
-    files,_=render_host({'id':'h','mesh_ip':'10.77.0.7'},catalog,'ab'*32,'http://10.77.0.1:30001',None,30001,'bcrypt')
+    files,_=render_host({'id':'h','mesh_ip':'10.77.0.7'},catalog,'ab'*32,'http://10.77.0.1:30001',None,30001,'bcrypt',image='10.77.0.1:5443/' + IMAGE)
     settings=json.loads(files['collector.json'])
     assert 'hostmetrics' not in settings['receivers'] and 'metrics' not in settings['service']['pipelines']
     assert 'metrics/containers' in settings['service']['pipelines']

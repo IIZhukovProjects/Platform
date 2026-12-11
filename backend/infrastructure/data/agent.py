@@ -25,6 +25,21 @@ class AgentTasks:
 
     def call(self, node, action, payload, context, step, *, feature=None):
         context.check()
+        if feature is None:
+            required = ()
+        elif isinstance(feature, str):
+            required = (feature,)
+        elif (isinstance(feature, (tuple, frozenset)) and len(feature) <= 16
+              and all(isinstance(item, str) and item for item in feature)):
+            required = tuple(sorted(set(feature)))
+        else:
+            raise ValueError('Agent features require a string or a finite tuple/frozenset of strings')
+        registry = None
+        if action == 'apply':
+            from platform_backend.infrastructure.registry import bundle_registry
+            registry = bundle_registry(getattr(self.store, 'config', None), payload)
+            if registry is not None:
+                payload = {**payload, 'registry': registry}
         identity = (
             "dt_"
             + hashlib.sha256(
@@ -69,10 +84,13 @@ class AgentTasks:
                 raise DomainError(
                     "unavailable", "Unsupported VPS-agent data API version"
                 )
-            if feature and feature not in capabilities.get("features", ()):
+            missing = set(required) - set(capabilities.get("features", ()))
+            if missing:
                 raise DomainError(
-                    "unavailable", "Upgrade the VPS agent to enable " + feature
+                    "unavailable", "Upgrade the VPS agent to enable " + ', '.join(sorted(missing))
                 )
+            if registry is not None and 'bundle-registry-pull-v1' not in capabilities.get('features', ()):
+                raise DomainError('unavailable', 'Upgrade the VPS agent to enable bundle-registry-pull-v1')
             data = send("POST", "/v1/data/tasks", request)
             deadline = time.monotonic() + 7200
             while data["status"] in ("queued", "running"):
@@ -81,7 +99,7 @@ class AgentTasks:
                     raise DomainError(
                         "unavailable", "Agent data task timed out; inspect before retry"
                     )
-                time.sleep(1 if feature == "delivery-v1" else 0.3)
+                time.sleep(1 if "delivery-v1" in required else 0.3)
                 data = send("GET", "/v1/data/tasks/" + identity)
             if data["status"] != "succeeded":
                 code = data.get("result", {}).get("errorCode")

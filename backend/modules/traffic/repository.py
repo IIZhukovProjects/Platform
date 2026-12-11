@@ -2,6 +2,9 @@
 
 import json
 import time
+import re
+from ipaddress import IPv4Address
+from urllib.parse import urlsplit
 from contextlib import contextmanager
 from uuid import uuid4
 
@@ -119,6 +122,95 @@ class TrafficRepository:
                 )
                 for r in c.execute(select(pools).order_by(pools.c.id))
             ]
+
+    def public_otlp_endpoint(self, zone_id, expected_backends):
+        """Prove a canonical write-only edge; never trust an arbitrary URL/ref."""
+        from platform_backend.modules.observability.repository import ZoneRepository, AVAILABLE_SITE_HA_VERSION, ingestion_port
+        from platform_backend.modules.vps.repository import jobs
+
+        public = urlsplit(self.store.config.public_url)
+        if (public.scheme != 'https' or not public.hostname or public.username or public.password
+                or public.port not in (None, 443) or public.path not in ('', '/')
+                or public.query or public.fragment or not re.fullmatch(r'obs_[A-Za-z0-9_-]{1,100}', zone_id)):
+            return None
+        zones = ZoneRepository(self.store)
+        zone = zones.one(zone_id)
+        rows = zones.deployment_records(zone_id)
+        if zone.ingestionMode != 'available-site' or not zone.recovery or len(rows) != 2:
+            return None
+        expected = set(expected_backends)
+        actual = set()
+        healthy_gateways = 0
+        for row in rows:
+            host = self.store.host(row['host_id'])
+            job = self.store.get_job(row['job_id'])
+            if not job or job['status'] != 'succeeded':
+                job = self.store.last_successful_job(row['host_id'], 'observability.deploy', f"{zone_id}:{row['site']}:")
+            outcome = json.loads(job['result'] or '{}') if job else {}
+            if (not host or host['mesh_ip'] != row['mesh_ip']
+                    or not job or job['status'] != 'succeeded'
+                    or outcome.get('bundleVersion', 0) < AVAILABLE_SITE_HA_VERSION
+                    or outcome.get('ingestionMode') != 'available-site'):
+                return None
+            healthy_gateways += host['status'] == 'ready'
+            ip = IPv4Address(row['mesh_ip'])
+            if not ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified:
+                return None
+            actual.add((row['host_id'], str(ip), ingestion_port(row['id'])))
+        if len(expected) != 2 or actual != expected or not healthy_gateways:
+            return None
+        prefix = '/otlp/' + zone_id + '/'
+        hostname = public.hostname.lower().rstrip('.')
+        with self.engine.connect() as c:
+            for record in c.execute(select(pools)).mappings():
+                pool = ProxyPool(id=record['id'], revision=record['revision'], spec=PoolSpec.model_validate_json(record['payload']))
+                matches = [r for r in pool.spec.routes if r.hostname == hostname and r.pathPrefix == prefix
+                    and r.tls == 'automatic' and r.stripPrefix and r.retryNonIdempotent and r.allowedMethods == ['POST']
+                    and r.maxBodyBytes is not None and r.maxBodyBytes >= 4 * 1024**2
+                    and r.upstreamTimeoutSeconds is not None and r.upstreamTimeoutSeconds <= 5]
+                if len(matches) != 1 or any(r.hostname == hostname and r.pathPrefix != prefix
+                        and r.pathPrefix.startswith(prefix) for r in pool.spec.routes):
+                    continue
+                backend = next(b for b in pool.spec.backends if b.id == matches[0].backendPoolId)
+                replicas = set()
+                for replica in backend.replicas:
+                    host = self.store.host(replica.vpsId, connection=c)
+                    if replica.state != 'ready' or not host:
+                        break
+                    replicas.add((replica.vpsId, host['mesh_ip'], replica.port))
+                else:
+                    if len(backend.replicas) != 2 or replicas != expected or len(pool.spec.nodes) < 2:
+                        continue
+                    cert = c.execute(select(certificates.c.hostname).where(certificates.c.pool_id == pool.id,
+                        certificates.c.hostname == hostname, certificates.c.expires_at > time.time())).first()
+                    assignments = list(c.execute(select(nodes).where(nodes.c.pool_id == pool.id)).mappings())
+                    if not cert or {n.vpsId for n in pool.spec.nodes} != {a['host_id'] for a in assignments}:
+                        continue
+                    healthy_ingress = 0
+                    for assignment in assignments:
+                        observed = json.loads(assignment['observation'] or '{}')
+                        # A pending retry/agent outage does not erase the last
+                        # applied immutable revision of this route.
+                        outcome = {}
+                        for applied in c.execute(select(jobs.c.input, jobs.c.result).where(
+                                jobs.c.host_id == assignment['host_id'], jobs.c.kind == 'traffic.apply',
+                                jobs.c.status == 'succeeded').order_by(jobs.c.created_at.desc())).mappings():
+                            payload = json.loads(applied['input'])
+                            if (payload.get('poolId') == pool.id and payload.get('revision') == pool.revision
+                                    and payload.get('enabled')):
+                                outcome = json.loads(applied['result'] or '{}')
+                                break
+                        if (not assignment['enabled'] or assignment['revision'] != pool.revision
+                                or assignment['applied_revision'] != pool.revision
+                                or not any(v.get('hostname') == hostname and v.get('status') == 'ready' for v in outcome.get('certificates', []))):
+                            break
+                        if (observed.get('state') == 'running' and observed.get('revision') == pool.revision
+                                and 0 <= time.time() - observed.get('checkedAt', 0) <= 180):
+                            healthy_ingress += 1
+                    else:
+                        if healthy_ingress:
+                            return 'https://' + hostname + prefix.rstrip('/')
+        return None
 
     def save(self, spec, actor, identity=None, revision=None, validate=None):
         with self.transaction() as c:

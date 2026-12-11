@@ -25,9 +25,13 @@ SERVICE_MEMORY = {
     "tempo": 2048,
     "mimir": 640,
 }
+RECOVERY_MEMORY = {**SERVICE_MEMORY, 'grafana': 192, 'prometheus': 128,
+                   'tempo': 1024, 'mimir': 768}
 
 
-def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id=None, grafana_url=None):
+def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id=None, grafana_url=None, ingestion_mode='two-receipt', endpoints=(), resource_profile='primary'):
+    if resource_profile not in ('primary', 'recovery'):
+        raise ValueError('Unknown observability resource profile')
     def mounted(name, path):
         return f"./{name}:{path}:ro"
 
@@ -99,6 +103,7 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
             "environment": {
                 "SIGNING_KEY_FILE": "/signing-key",
                 "OTLP_JOURNAL_PATH": "/journal/receipts.sqlite",
+                "INGESTION_MODE": ingestion_mode,
             },
             "volumes": [
                 mounted("gateway.py", "/gateway.py"),
@@ -146,9 +151,12 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
         service["cap_drop"] = ["ALL"]
         service["logging"] = {"driver": "local"}
         if name in SERVICE_MEMORY:
-            memory = SERVICE_MEMORY[name]
+            memory = (RECOVERY_MEMORY if resource_profile == 'recovery' else SERVICE_MEMORY)[name]
             service["mem_limit"] = f"{memory}m"
-            service.setdefault("environment", {})["GOMEMLIMIT"] = f"{memory * 4 // 5}MiB"
+            soft_limit = memory * 3 // 4 if name == 'tempo' else memory * 4 // 5
+            service.setdefault("environment", {})["GOMEMLIMIT"] = f"{soft_limit}MiB"
+    if resource_profile == 'recovery':
+        services['readiness']['mem_limit'] = '32m'
     collector_config = None
     if host_id is not None:
         from .observability_collector import render_collector
@@ -156,6 +164,15 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
         services["host-collector"], collector_config = render_collector(
             key, host_id, address, otlp_port, port + 22000
         )
+        if endpoints:
+            from .observability_collector import fanout
+            # The local producer owns two persistent queues. On force-recreate,
+            # start it after the replacement available-site gateway, so it
+            # cannot send a fanout marker to the previous strict gateway.
+            services['host-collector']['depends_on'] = {'otlp': {'condition': 'service_started'}}
+            settings = json.loads(collector_config)
+            fanout(settings, endpoints)
+            collector_config = json.dumps(settings)
         services["readiness"]["healthcheck"]["test"][1] += (
             f" && wget -q -O /dev/null http://{address}:{port + 22000}/"
         )
@@ -224,6 +241,7 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
         },
         "mimir.json": {
             "multitenancy_enabled": True,
+            "distributor": {"ha_tracker": {"enable_ha_tracker": True, "kvstore": {"store": "inmemory"}}},
             "ingest_storage": {"enabled": False},
             "server": {"http_listen_port": 9009},
             "blocks_storage": {
@@ -240,6 +258,12 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
                 "filesystem": {"dir": "/mimir/rules"},
             },
             "limits": {
+                "accept_ha_samples": True,
+                "ha_cluster_label": "monitoring_zone",
+                "ha_replica_label": "monitoring_replica",
+                "ha_tracker_update_timeout": "5s",
+                "ha_tracker_update_timeout_jitter_max": "1s",
+                "ha_tracker_failover_timeout": "35s",
                 "compactor_blocks_retention_period": "720h",
                 "out_of_order_time_window": "2h",
                 "promote_otel_resource_attributes": "service.name,platform.vps.id,platform.project.id,platform.application.id,platform.environment.id,platform.service.id,deployment.environment.name",
@@ -289,6 +313,9 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
         "tempo.json": {
             "multitenancy_enabled": True,
             "server": {"http_listen_port": 3200},
+            "querier": {"max_concurrent_queries": 4},
+            "query_frontend": {"search": {"concurrent_jobs": 4}, "metrics": {"concurrent_jobs": 4},
+                               "trace_by_id": {"concurrent_shards": 4}},
             "distributor": {
                 "receivers": {
                     "otlp": {"protocols": {"http": {"endpoint": "0.0.0.0:4318"}}}

@@ -31,6 +31,7 @@ class Replica(Model):
     port: Port
     weight: int = Field(default=1, ge=1, le=100)
     state: Literal["ready", "draining", "disabled"] = "ready"
+    backup: bool = Field(default=False, strict=True)
 
 
 class BackendPool(Model):
@@ -48,6 +49,8 @@ class BackendPool(Model):
             raise ValueError("Replica ids must be unique")
         if len({(r.vpsId, r.port) for r in self.replicas}) != len(self.replicas):
             raise ValueError("Duplicate replica endpoint")
+        if any(r.backup for r in self.replicas) and not any(r.state == 'ready' and not r.backup for r in self.replicas):
+            raise ValueError("A backup pool requires a ready primary replica")
         return self
 
 
@@ -57,6 +60,20 @@ class Route(Model):
     pathPrefix: str = "/"
     backendPoolId: Key
     tls: Literal["disabled", "automatic"] = "automatic"
+    stripPrefix: bool = False
+    retryNonIdempotent: bool = False
+    maxBodyBytes: int | None = Field(default=None, ge=1, le=64 * 1024**2, strict=True)
+    upstreamTimeoutSeconds: int | None = Field(default=None, ge=1, le=300, strict=True)
+    allowedMethods: list[Literal["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]] | None = Field(default=None, min_length=1, max_length=7,
+        description="Optional nginx method allowlist; GET also permits HEAD")
+
+    @model_validator(mode="after")
+    def route_options(self):
+        if self.stripPrefix and not self.pathPrefix.endswith("/"):
+            raise ValueError("Prefix stripping requires a trailing slash")
+        if self.allowedMethods is not None and len(set(self.allowedMethods)) != len(self.allowedMethods):
+            raise ValueError("Allowed methods must be unique")
+        return self
 
     @field_validator("hostname")
     @classmethod

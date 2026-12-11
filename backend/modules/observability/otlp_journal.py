@@ -60,6 +60,17 @@ class Journal:
             }
             if "rejected_at" not in columns:
                 db.execute("ALTER TABLE receipts ADD COLUMN rejected_at REAL")
+            for name, kind in (("accepted_at", "REAL"), ("replica_due_at", "REAL"),
+                               ("replicated_at", "REAL"), ("replica_attempts", "INTEGER NOT NULL DEFAULT 0")):
+                if name not in columns:
+                    db.execute(f"ALTER TABLE receipts ADD COLUMN {name} {kind}")
+            # Legacy pending rows have no acceptance timestamp. Record the
+            # first observation once, so retries/restarts cannot hide a stuck
+            # pre-upgrade backlog from query freshness failover indefinitely.
+            db.execute('UPDATE receipts SET accepted_at=? WHERE accepted_at IS NULL '
+                       'AND delivered_at IS NULL AND rejected_at IS NULL', (time.time(),))
+            db.execute("CREATE INDEX IF NOT EXISTS receipts_replica_due ON receipts(replica_due_at) "
+                       "WHERE replica_due_at IS NOT NULL AND replicated_at IS NULL")
             db.execute(
                 "CREATE INDEX IF NOT EXISTS receipts_rejected ON receipts(rejected_at)"
                 " WHERE rejected_at IS NOT NULL"
@@ -68,6 +79,8 @@ class Journal:
                 "CREATE INDEX IF NOT EXISTS receipts_signal_due ON receipts(route, due_at)"
                 " WHERE delivered_at IS NULL AND rejected_at IS NULL"
             )
+            db.execute('CREATE INDEX IF NOT EXISTS receipts_freshness ON receipts(tenant,route,accepted_at) '
+                       'WHERE delivered_at IS NULL AND rejected_at IS NULL')
 
     @contextmanager
     def connection(self):
@@ -80,14 +93,57 @@ class Journal:
         finally:
             db.close()
 
-    def append(self, tenant, route, data):
+    def append(self, tenant, route, data, *, replicate=False):
         ident = receipt_id(tenant, route, data)
+        now = time.time()
         self.write(
-            """INSERT INTO receipts(id, tenant, route, body, due_at)
-               VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING""",
-            (ident, tenant, route, data, time.time()),
+            """INSERT INTO receipts(id, tenant, route, body, due_at, accepted_at, replica_due_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
+               replica_due_at=COALESCE(receipts.replica_due_at, excluded.replica_due_at)""",
+            (ident, tenant, route, data, now, now, now if replicate else None),
         )
         self.wakeup.set()
+        return ident
+
+    def replicated(self, ident):
+        self.write("UPDATE receipts SET replicated_at=? WHERE id=?", (time.time(), ident))
+
+    def run_replication(self, send, stop, *, route=None):
+        """Independent persistent outbox; local backend delivery cannot starve it.
+
+        The peer's authenticated receipt proves durable append, not successful
+        backend ingestion. Pending peer copies never expire under pressure.
+        """
+        while not stop.is_set():
+            try:
+                with self.connection() as db:
+                    query = """SELECT id,tenant,route,body,replica_attempts FROM receipts
+                        WHERE replica_due_at IS NOT NULL AND replicated_at IS NULL
+                          AND replica_due_at<=?"""
+                    params = (time.time(),)
+                    if route:
+                        query += " AND route=?"
+                        params += (route,)
+                    entry = db.execute(query + " ORDER BY replica_due_at LIMIT 1", params).fetchone()
+                if entry is None:
+                    stop.wait(.5)
+                    continue
+                ident, tenant, entry_route, body, attempts = entry
+                if send(tenant, entry_route, body):
+                    self.replicated(ident)
+                else:
+                    self.write("UPDATE receipts SET replica_attempts=?,replica_due_at=? WHERE id=?",
+                        (attempts+1, time.time()+min(60, 2**min(attempts,6)), ident))
+            except (sqlite3.Error, OSError):
+                stop.wait(1)
+
+    def pending_age(self, tenant, routes):
+        """Positive stale evidence, never infer failure from an empty query."""
+        with self.connection() as db:
+            row = db.execute("SELECT MIN(accepted_at) FROM receipts WHERE tenant=? "
+                "AND route IN (" + ",".join("?" for _ in routes) + ") "
+                "AND delivered_at IS NULL AND rejected_at IS NULL", (tenant, *routes)).fetchone()
+        return max(0, time.time()-row[0]) if row and row[0] is not None else 0
 
     def write(self, statement, params):
         if not self.writer_ready.is_set():
@@ -148,9 +204,13 @@ class Journal:
             db.execute(
                 """DELETE FROM receipts WHERE id IN (
                        SELECT id FROM (
-                           SELECT id FROM receipts WHERE delivered_at < ? ORDER BY delivered_at LIMIT 256
+                           SELECT id FROM receipts WHERE delivered_at < ?
+                             AND (replica_due_at IS NULL OR replicated_at IS NOT NULL)
+                             ORDER BY delivered_at LIMIT 256
                        ) UNION ALL SELECT id FROM (
-                           SELECT id FROM receipts WHERE rejected_at < ? ORDER BY rejected_at LIMIT 256
+                           SELECT id FROM receipts WHERE rejected_at < ?
+                             AND (replica_due_at IS NULL OR replicated_at IS NOT NULL)
+                             ORDER BY rejected_at LIMIT 256
                        )
                    )""",
                 (cutoff, cutoff),

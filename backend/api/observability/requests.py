@@ -12,6 +12,13 @@ class CreateZone(Model):
     ]
     primary: ZonePlacement
     recovery: ZonePlacement | None = None
+    ingestionMode: Literal['two-receipt', 'available-site'] = 'two-receipt'
+
+
+class ConfigureZone(Model):
+    expectedRevision: int = Field(ge=1)
+    recovery: ZonePlacement
+    ingestionMode: Literal['two-receipt', 'available-site']
 
 
 class AssignZone(Model):

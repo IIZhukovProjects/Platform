@@ -45,7 +45,8 @@ class ProjectQueries:
             query_target(path)
         except ValueError:
             raise DomainError("invalid_input", "Invalid observability query") from None
-        records = self.zones.repository.deployment_records(zone_id)
+        records = sorted(self.zones.repository.deployment_records(zone_id),
+                         key=lambda r: (r['site'] != 'primary', r['id']))
         endpoints = []
         for row in records:
             job = self.zones.job_lookup(row["job_id"])

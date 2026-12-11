@@ -21,6 +21,7 @@ from sqlalchemy import (
 )
 
 from .models import MetricWidget, ObservabilityZone
+from .reconcile import allows_host
 
 
 def delivery_safety_configurations(connection):
@@ -78,7 +79,8 @@ MINIMAL_METRICS_VERSION = 16
 TEMPO_PROTOBUF_VERSION = 17
 GRAFANA_VIEWER_EXPLORE_VERSION = 18
 TEMPO_MEMORY_BUNDLE_VERSION = 19
-BUNDLE_VERSION = TEMPO_MEMORY_BUNDLE_VERSION
+AVAILABLE_SITE_HA_VERSION = 20
+BUNDLE_VERSION = AVAILABLE_SITE_HA_VERSION
 
 
 def ingestion_port(deployment_id):
@@ -126,15 +128,15 @@ class ZoneRepository:
                 return key
             return self.store.decrypt(credential)["key"]
 
-    def _enqueue_sites(self, connection, zone_id, placements):
+    def _enqueue_sites(self, connection, zone_id, placements, *, external_collectors=False):
         if self.engine.dialect.name == "postgresql":
             connection.exec_driver_sql("SELECT pg_advisory_xact_lock(721422)")
         for site, host in placements.items():
             registered = connection.execute(
-                select(collectors.c.host_id)
+                select(collectors.c.zone_id)
                 .where(collectors.c.host_id == host["id"], collectors.c.enabled == 1)
             ).first()
-            if registered:
+            if registered and (not external_collectors or registered[0] != zone_id):
                 raise DomainError("conflict", "Stop the standalone collector before deploying a zone site")
             record = connection.execute(
                 insert(deployments)
@@ -177,6 +179,8 @@ class ZoneRepository:
             row = connection.execute(query).mappings().one_or_none()
             if row is None:
                 raise DomainError("not_found", "Deployment site not found")
+            if not allows_host(self.store, row['host_id']):
+                raise DomainError('unavailable', 'Observability VPS is outside reconciliation scope')
             job = self.store.get_job(row["job_id"])
             if job is None or job["status"] in (
                 "failed",
@@ -211,11 +215,31 @@ class ZoneRepository:
             return [dict(row) for row in connection.execute(query).mappings()]
 
     def applied_version(self, row, job):
+        return self.applied_result(row, job).get('bundleVersion', 0)
+
+    def applied_result(self, row, job):
         if not job or job["status"] != "succeeded":
             job = self.store.last_successful_job(
                 row["host_id"], "observability.deploy", f"{row['zone_id']}:{row['site']}:"
             )
-        return json.loads(job["result"]).get("bundleVersion", 0) if job else 0
+        return json.loads(job["result"]) if job else {}
+
+    def fanout_endpoints(self, zone_id, *, applying_site=None):
+        if self.one(zone_id).ingestionMode != 'available-site':
+            return []
+        rows = sorted(self.deployment_records(zone_id), key=lambda row: row['site'] != 'primary')
+        if len(rows) != 2:
+            return []
+        for row in rows:
+            if row['site'] == applying_site:
+                # Only the builder of this exact new bundle may provision its
+                # local independent queues before its deployment commits.
+                continue
+            applied = self.applied_result(row, self.store.get_job(row['job_id']))
+            if (applied.get('bundleVersion', 0) < AVAILABLE_SITE_HA_VERSION or
+                    applied.get('ingestionMode') != 'available-site'):
+                return []
+        return [f"http://{row['mesh_ip']}:{ingestion_port(row['id'])}" for row in rows]
 
     def create(self, zone, placements):
         from sqlalchemy.exc import IntegrityError
@@ -229,10 +253,55 @@ class ZoneRepository:
                         payload=zone.model_dump_json(),
                     )
                 )
-                self._enqueue_sites(connection, zone.id, placements)
+                self._enqueue_sites(connection, zone.id, placements,
+                    external_collectors=zone.ingestionMode == 'available-site')
         except IntegrityError as exc:
             raise DomainError("conflict", "Observability zone already exists") from exc
         return zone
+
+    def configure(self, zone_id, recovery, mode, expected, placements):
+        """Add a recovery site without replacing primary data or collector IDs."""
+        from platform_backend.modules.vps.repository import jobs as control_jobs
+        with self.engine.begin() as connection:
+            if self.engine.dialect.name == 'sqlite':
+                connection.exec_driver_sql('BEGIN IMMEDIATE')
+            else:
+                connection.exec_driver_sql('SELECT pg_advisory_xact_lock(721422)')
+            query = select(zones.c.payload).where(zones.c.id == zone_id)
+            if self.engine.dialect.name == 'postgresql':
+                query = query.with_for_update()
+            raw = connection.scalar(query)
+            if raw is None:
+                raise DomainError('not_found', 'Observability zone not found')
+            zone = ObservabilityZone.model_validate_json(raw)
+            if zone.revision != expected:
+                raise DomainError('revision_mismatch', 'Observability zone changed')
+            if zone.recovery is not None and zone.recovery != recovery:
+                raise DomainError('conflict', 'Existing recovery placement cannot be replaced')
+            if zone.ingestionMode == 'available-site' and mode != zone.ingestionMode:
+                raise DomainError('conflict', 'Drain producer fanout queues before changing durability mode')
+            if mode == 'available-site':
+                from .monitoring_repository import monitoring
+                native = connection.scalar(select(monitoring.c.payload).where(monitoring.c.zone_id == zone_id))
+                if native and json.loads(native)['vpsId'] == recovery.vpsId:
+                    raise DomainError('conflict', 'Monitoring primary and recovery must use different VPS')
+            rows = list(connection.execute(select(deployments).where(
+                deployments.c.zone_id == zone_id)).mappings())
+            for row in rows:
+                status = connection.scalar(select(control_jobs.c.status).where(
+                    control_jobs.c.id == row['job_id']))
+                if status in ('queued', 'running'):
+                    raise DomainError('conflict', 'Observability deployment is in progress')
+            value = zone.model_copy(update=dict(recovery=recovery,
+                ingestionMode=mode, revision=zone.revision+1))
+            connection.execute(update(zones).where(zones.c.id == zone_id).values(payload=value.model_dump_json()))
+            if not any(row['site'] == 'recovery' for row in rows):
+                self._enqueue_sites(connection, zone_id, {'recovery': placements['recovery']},
+                    external_collectors=mode == 'available-site')
+            for row in rows:
+                self._enqueue(connection, row['id'], row['host_id'], zone_id,
+                    row['site'], row['generation']+1)
+        return value
 
     def ensure_deployments(self, zone_id, placements):
         # Serialize site ownership with standalone collector changes before row locks.
@@ -312,8 +381,28 @@ class CollectorRepository:
     def ensure_enabled(self, zone_id, host_id):
         return self.configure(zone_id, host_id, True, None, "service:control")
 
+    def prepare_fanout(self, record):
+        """Reconcile existing collector queues once both new gateways are live."""
+        if not allows_host(self.store, record['host_id']):
+            return
+        with self.store.engine.begin() as connection:
+            if connection.dialect.name == 'sqlite':
+                connection.exec_driver_sql('BEGIN IMMEDIATE')
+            row = connection.execute(select(collectors).where(
+                collectors.c.host_id == record['host_id']).with_for_update()).mappings().first()
+            if not row or not row['enabled'] or row['job_id'] != record['job_id']:
+                return
+            from platform_backend.modules.vps.repository import jobs
+            job = connection.execute(select(jobs.c.status, jobs.c.result).where(
+                jobs.c.id == row['job_id'])).mappings().first()
+            if not job or job['status'] != 'succeeded' or json.loads(job['result'] or '{}').get('fanoutEnabled'):
+                return
+            self.relay_handoff(row['host_id'], connection)
+
     def relay_handoff(self, host_id, connection):
         """One generation change after the first durable ICMP sample."""
+        if not allows_host(self.store, host_id):
+            return
         row = connection.execute(select(collectors).where(collectors.c.host_id == host_id)
                                  .with_for_update()).mappings().first()
         if row is None or not row['enabled']:
@@ -347,9 +436,10 @@ class CollectorRepository:
                     raise DomainError("conflict", "Stop the existing VPS collector before changing zone")
             # A built-in site collector owns host log cursors for that machine.
             built_in = connection.execute(
-                select(deployments.c.id).where(deployments.c.host_id == host_id).limit(1)
+                select(deployments.c.zone_id).where(deployments.c.host_id == host_id).limit(1)
             ).first()
-            if built_in:
+            external = row and row['zone_id'] == zone_id and built_in and built_in[0] == zone_id
+            if built_in and not external:
                 if automatic:
                     return None
                 raise DomainError("conflict", "VPS already has a zone site collector")

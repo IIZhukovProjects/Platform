@@ -61,12 +61,22 @@ class Grafana:
     def sync(self, actor, *, dashboards=False):
         zone = self.zone()
         self.organizations(actor, zone)
-        site = self.zones.grafana_credentials(SYSTEM, zone.id, "primary")
         public = self.platform_url + FLOW
-        with create_http_client(timeout=10, connect_timeout=3) as client:
-            client.base_url = httpx.URL(site["url"])
-            client.auth = (site["username"], site["password"])
-            self.sync_organizations(client, zone, public, dashboards=dashboards)
+        successful = 0
+        for name in ('primary', 'recovery') if zone.recovery else ('primary',):
+            try:
+                site = self.zones.grafana_credentials(SYSTEM, zone.id, name)
+                with create_http_client(timeout=10, connect_timeout=3) as client:
+                    client.base_url = httpx.URL(site["url"])
+                    client.auth = (site["username"], site["password"])
+                    self.sync_organizations(client, zone, public, dashboards=dashboards)
+                successful += 1
+            except (httpx.HTTPError, DomainError):
+                # Both local SQLite Grafana databases need their own org/SSO
+                # mappings. One unavailable site must not disable healthy SSO.
+                continue
+        if not successful:
+            raise DomainError('upstream_unavailable', 'No Grafana site is available')
 
     def sync_organizations(self, client, zone, oauth_base, *, dashboards=False):
         orgs = {org["name"]: org["id"] for org in self.request(client, "GET", "/api/orgs")}

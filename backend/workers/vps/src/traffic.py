@@ -48,7 +48,8 @@ def configuration(repository, pool, node):
                 continue
             host, _ = active_host(store, replica.vpsId)
             endpoints.append(
-                {"ip": host["mesh_ip"], "port": replica.port, "weight": replica.weight}
+                {"ip": host["mesh_ip"], "port": replica.port, "weight": replica.weight,
+                    **({"backup": True} if replica.backup else {})}
             )
         upstreams.append(
             {"id": backend.id, "algorithm": backend.algorithm, "endpoints": endpoints}
@@ -62,7 +63,10 @@ def configuration(repository, pool, node):
         "meshAddress": hosts[node.vpsId]["mesh_ip"],
         "challengeLeader": hosts[pool.spec.nodes[0].vpsId]["mesh_ip"],
         "backends": upstreams,
-        "routes": [route.model_dump(exclude={"id"}) for route in pool.spec.routes],
+        # Older agents reject unknown fields, including false/default options.
+        "routes": [{key: value for key, value in route.model_dump(exclude={"id"}).items()
+            if key not in ("stripPrefix", "retryNonIdempotent", "allowedMethods", "maxBodyBytes", "upstreamTimeoutSeconds") or value not in (False, None)}
+            for route in pool.spec.routes],
         "certificates": certs,
         **(
             {"unavailablePage": pool.spec.unavailablePage.model_dump()}
@@ -104,6 +108,23 @@ def apply_proxy(store, job):
         if request["enabled"] and pool.spec.unavailablePage
         else "public-proxy-v1"
     )
+    required = {feature}
+    if request["enabled"] and any(r.stripPrefix or r.retryNonIdempotent or r.allowedMethods is not None or r.maxBodyBytes is not None or r.upstreamTimeoutSeconds is not None for r in pool.spec.routes):
+        feature = "public-proxy-route-options-v1"
+        required.add(feature)
+    if request["enabled"] and any(r.backup for b in pool.spec.backends for r in b.replicas):
+        feature = "public-proxy-failover-v1"
+        required.add(feature)
+    if len(required) > 1:
+        # Check before releasing an old listener during split/handoff.
+        client = agents.client(node.vpsId)
+        try:
+            capabilities = client.request("GET", "/v1/data/capabilities")
+            if capabilities.get("version") != 1 or not required <= set(capabilities.get("features", ())):
+                raise DomainError("unavailable", "Upgrade proxy agent for route options/failover")
+        finally:
+            client.close()
+    apply_feature = feature if len(required) == 1 else tuple(sorted(required))
     old_node = None
     if request.get("oldPoolId"):
         old_node = SimpleNamespace(
@@ -122,7 +143,7 @@ def apply_proxy(store, job):
     try:
         result = agents.call(
             node, "public-proxy", payload, context(job, pool.revision),
-            "apply-public-proxy", feature=feature,
+            "apply-public-proxy", feature=apply_feature,
         )
     except Exception:
         if old_node is not None and request["enabled"]:
@@ -131,7 +152,7 @@ def apply_proxy(store, job):
                     **payload, "poolId": request["oldPoolId"],
                     "revision": request["oldRevision"],
                 },
-                old_context, "restore-old-public-listener", feature=feature,
+                old_context, "restore-old-public-listener", feature=apply_feature,
             )
         raise
     repository.acknowledge(job["host_id"], job["id"], pool.revision)

@@ -39,9 +39,9 @@ def test_host_metrics_fall_back_to_the_journal_when_mimir_is_unavailable(monkeyp
     key = bytes(range(32))
     payload = b"host-metric"
     appended, replies = [], []
-    journal = SimpleNamespace(append=lambda *args: appended.append(args))
+    journal = SimpleNamespace(append=lambda *args, **kwargs: appended.append(args))
     handler = object.__new__(otlp_gateway.GatewayHandler)
-    handler.server = SimpleNamespace(key=key, journal=journal, peer=None)
+    handler.server = SimpleNamespace(key=key, journal=journal, peer=None, ingestion_mode='two-receipt')
     handler.path = "/v1/metrics"
     handler.headers = Message()
     handler.headers["Authorization"] = "Bearer " + issue_host_token(key, "vps_one")
@@ -68,7 +68,7 @@ def test_grafana_tempo_reads_preserve_the_negotiated_format_and_tenant(monkeypat
     trace_path = "/read/grafana/tempo/api/v2/traces/" + "a" * 32
     reply = []
     handler = object.__new__(otlp_gateway.GatewayHandler)
-    handler.server = SimpleNamespace(key=key, read_slots=BoundedSemaphore(1))
+    handler.server = SimpleNamespace(key=key, read_slots=BoundedSemaphore(1), journal=None)
     handler.path = trace_path
     handler.headers = Message()
     handler.headers["Authorization"] = "Bearer " + issue_token(read_key(key), "platform", int(time()) + 30)

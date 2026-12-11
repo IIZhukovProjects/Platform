@@ -27,7 +27,7 @@ class ZoneService:
         self.job_lookup = job_lookup
         self.decrypt = decrypt
 
-    def create(self, actor, name, primary, recovery):
+    def create(self, actor, name, primary, recovery, ingestion_mode='two-receipt'):
         actor.require("observability.zone.manage")
         if recovery and (
             primary.vpsId == recovery.vpsId
@@ -42,11 +42,21 @@ class ZoneService:
                 name=name,
                 primary=primary,
                 recovery=recovery,
+                ingestionMode=ingestion_mode,
                 status="pending",
                 createdAt=datetime.now(UTC),
             ),
             self._placements(primary, recovery),
         )
+
+    def configure(self, actor, zone_id, recovery, ingestion_mode, expected):
+        actor.require('observability.zone.manage')
+        zone = self.repository.one(zone_id)
+        if (zone.primary.vpsId == recovery.vpsId
+                or zone.primary.failureDomain == recovery.failureDomain):
+            raise DomainError('invalid_input', 'Recovery requires a different VPS and failure domain')
+        placements = self._placements(zone.primary, recovery)
+        return self.repository.configure(zone_id, recovery, ingestion_mode, expected, placements)
 
     def _placements(self, primary, recovery):
         hosts = {}
@@ -129,7 +139,7 @@ class ZoneService:
     def grafana_credentials(self, actor, zone_id, site):
         actor.require("observability.zone.manage")
         self.repository.one(zone_id)
-        for row in self.repository.deployment_records(zone_id):
+        for row in sorted(self.repository.deployment_records(zone_id), key=lambda row: row['site'] != 'primary'):
             if row["site"] == site:
                 deployment = self._deployment(row)
                 if not deployment.grafanaUrl:
@@ -187,21 +197,31 @@ class ZoneService:
             raise DomainError("not_found", "Project has no observability zone")
         config = self.repository.store.network()
         endpoints, fallback_endpoints = [], []
-        for row in self.repository.deployment_records(zone_id):
+        expected_backends = set()
+        for row in sorted(self.repository.deployment_records(zone_id), key=lambda row: row['site'] != 'primary'):
             deployment = self._deployment(row, config)
             if not deployment.otlpUrl:
                 continue
             fallback_endpoints.append(deployment.otlpUrl)
+            expected_backends.add((row['host_id'], row['mesh_ip'], ingestion_port(row['id'])))
             endpoints.append(
                 f"http://{deployment.dnsName}:{ingestion_port(row['id'])}"
                 if deployment.dnsName
                 else deployment.otlpUrl
             )
         expected_sites = 2 if self.repository.one(zone_id).recovery else 1
-        if len(endpoints) != expected_sites:
+        mode = self.repository.one(zone_id).ingestionMode
+        if (not endpoints or mode == 'two-receipt' and len(endpoints) != expected_sites):
             raise DomainError(
                 "unavailable", "Observability ingest sites are not deployed"
             )
+        primary_endpoint = fallback_endpoints[0]
+        if mode == 'available-site' and len(expected_backends) == 2:
+            from platform_backend.modules.traffic.repository import TrafficRepository
+            public_endpoint = TrafficRepository(self.repository.store).public_otlp_endpoint(zone_id, expected_backends)
+            if public_endpoint:
+                endpoints.insert(0, public_endpoint)
+                primary_endpoint = public_endpoint
         expires = datetime.now(UTC) + timedelta(seconds=lifetime_seconds)
         token = issue_token(
             bytes.fromhex(self.repository.signing_key(zone_id)),
@@ -222,7 +242,7 @@ class ZoneService:
             fallbackEndpoints=fallback_endpoints,
             dnsServers=[config["mesh_hub_ip"]] if config.get("mesh_hub_ip") else [],
             environment={
-                "OTEL_EXPORTER_OTLP_ENDPOINT": fallback_endpoints[0],
+                "OTEL_EXPORTER_OTLP_ENDPOINT": primary_endpoint,
                 "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
                 "OTEL_EXPORTER_OTLP_HEADERS": "Authorization="
                 + quote("Bearer " + token, safe=""),

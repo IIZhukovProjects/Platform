@@ -480,6 +480,10 @@ class Installation:
             role: {**common, "command": ["python", "-m", module]}
             for role, module in WORKERS.items()
         }
+        services['vps']['volumes'] = [*common['volumes'], self.root + '/registry-client:/registry-client:ro']
+        services['vps']['environment'] = {**values,
+            'PLATFORM_DELIVERY_PULL_CREDENTIAL_FILE': '/registry-client/pull.json',
+            'PLATFORM_IMAGE_REGISTRY_CA_FILE': '/registry-client/ca.crt'}
         delivery = services["delivery"]
         delivery["volumes"] = [
             *common["volumes"],

@@ -5,11 +5,12 @@ import json
 from types import SimpleNamespace
 from platform_backend.infrastructure.data.agent import AgentTasks
 from platform_backend.infrastructure.execution import checkpoint
-from platform_backend.modules.observability.repository import MonitoringRepository, ZoneRepository, ingestion_port
+from platform_backend.modules.observability.repository import CollectorRepository, MonitoringRepository, ZoneRepository, ingestion_port
 from platform_backend.modules.vps.service import active_host
+from platform_backend.modules.observability.service import allows_host, reconcile_disabled, scoped_job
 from .monitoring_bundle import DIRECTORIES, VERSION, render_monitoring
-from .monitoring_logs import VOLUME, render_logs
-from .observability_collector import render_collector
+from .monitoring_logs import VOLUME, configured_image, render_logs
+from .observability_collector import fanout, render_collector
 
 KIND = "observability.monitoring"
 HOST_KIND = "observability.monitoring-host"
@@ -20,23 +21,40 @@ def catalog_digest(catalog):
 
 
 def schedule_monitoring(store):
+    if reconcile_disabled(store):
+        return
+    # Also retries the handoff if the collector ran before the final site's job
+    # result committed. The collector's own queue/job CAS prevents duplicate work.
+    zones = ZoneRepository(store)
+    collectors = CollectorRepository(store)
+    for zone in zones.list():
+        if zones.fanout_endpoints(zone.id):
+            for record in collectors.list(zone.id):
+                if allows_host(store, record['host_id']):
+                    collectors.prepare_fanout(record)
     repository = MonitoringRepository(store)
     for config in repository.list():
         catalog = repository.catalog(config.zoneId)
         digest = catalog_digest(catalog)
         if config.catalogDigest != digest:
             config = repository.desired_catalog(config.zoneId, digest)
+        key = f"{config.zoneId}:{config.generation}:{VERSION}:{digest}"
         for host in catalog["hosts"]:
-            key = f"{config.zoneId}:{config.generation}:{VERSION}:{digest}"
+            if not allows_host(store, host['id']):
+                continue
             if not store.has_pending_job(host["id"], HOST_KIND):
                 store.enqueue(host["id"], HOST_KIND, {"zoneId": config.zoneId, "generation": config.generation, "catalog": digest}, key)
-        if not store.has_pending_job(config.vpsId, KIND):
-            store.enqueue(config.vpsId, KIND, {"zoneId": config.zoneId, "generation": config.generation, "catalog": digest}, key)
+        for central in catalog.get('centralSites') or [{'vpsId': config.vpsId}]:
+            if not allows_host(store, central['vpsId']):
+                continue
+            if not store.has_pending_job(central['vpsId'], KIND):
+                store.enqueue(central['vpsId'], KIND, {"zoneId": config.zoneId, "generation": config.generation, "catalog": digest}, key)
 
 
-def render_host(node, catalog, key, gateway, platform_project, otlp_port, password_hash):
+def render_host(node, catalog, key, gateway, platform_project, otlp_port, password_hash, *, image):
     host_workloads = [w for w in catalog["workloads"] if w["vpsId"] == node["id"]]
-    files, logs = render_logs(key, node, gateway, catalog["projects"], host_workloads, platform_project, catalog.get("coreLabels"))
+    endpoints = catalog.get("fanoutEndpoints", [])
+    files, logs = render_logs(key, node, gateway, catalog["projects"], host_workloads, platform_project, catalog.get("coreLabels"), image=image, endpoints=endpoints)
     metrics, body = render_collector(key, node["id"], node["mesh_ip"], otlp_port, 19465, workloads=host_workloads, platform_project=platform_project, platform_labels=catalog.get("coreLabels"), pull=True)
     settings = json.loads(body)
     if any(h['id'] == node['id'] and h.get('metricsTransport') == 'icmp' for h in catalog.get('hosts', [])):
@@ -67,6 +85,8 @@ def render_host(node, catalog, key, gateway, platform_project, otlp_port, passwo
         {"key": "service.name", "value": "platform-log-forwarder", "action": "upsert"},
         {"key": "service.instance.id", "value": node["id"], "action": "upsert"}]}
     settings["service"]["pipelines"]["metrics/log-forwarder"] = {"receivers": ["prometheus/log-forwarder"], "processors": ["memory_limiter", "resource/log-forwarder", "batch"], "exporters": ["prometheus"]}
+    if endpoints:
+        fanout(settings, endpoints)
     metrics["mem_limit"] = "192m"
     metrics["volumes"] = [v.replace("volume-host-collector", "volume-metrics") for v in metrics["volumes"]]
     files["collector.json"] = json.dumps(settings)
@@ -76,6 +96,7 @@ def render_host(node, catalog, key, gateway, platform_project, otlp_port, passwo
     return files, directories
 
 
+@scoped_job
 def apply_monitoring(store, job, *, host=False):
     request = json.loads(job["input"])
     repository = MonitoringRepository(store)
@@ -92,14 +113,20 @@ def apply_monitoring(store, job, *, host=False):
     key = zones.signing_key(config.zoneId)
     if host:
         platform_project = config.platformProjectId if node["id"] in config.platformApiVpsIds or node["id"] == site["host_id"] else None
-        files, directories = render_host(node, catalog, key, gateway, platform_project, ingestion_port(site["id"]), repository.credentials(config.zoneId)["webPasswordHash"])
+        files, directories = render_host(node, catalog, key, gateway, platform_project, ingestion_port(site["id"]), repository.credentials(config.zoneId)["webPasswordHash"], image=configured_image(store.config))
         instance = "obs-mon-host-" + hashlib.sha256((config.zoneId + node["id"]).encode()).hexdigest()[:24]
     else:
-        if node["id"] != config.vpsId:
+        central = next((item for item in catalog.get('centralSites', []) if item['vpsId'] == node['id']), None)
+        if node["id"] != config.vpsId and central is None:
             return {"superseded": True}
-        files = render_monitoring(node["mesh_ip"], gateway, key, config, repository.credentials(config.zoneId), catalog)
+        if central:
+            gateway = central['gateway']
+        files = render_monitoring(node["mesh_ip"], gateway, key, config, repository.credentials(config.zoneId), catalog,
+            site=central['site'] if central else 'primary', host_id=node['id'])
         directories = DIRECTORIES
         instance = "obs-mon-" + config.zoneId
+        if central and central['site'] != 'primary':
+            instance += '-' + central['site']
     action = "apply" if config.enabled else "stop"
     # Generation is the ordinary queue fence; this resource does not own any
     # VPN/native network state or restart unrelated containers.

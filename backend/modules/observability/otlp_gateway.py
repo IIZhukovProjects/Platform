@@ -9,11 +9,12 @@ import re
 import sqlite3
 import time
 import zlib
+from collections import OrderedDict
 from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
-from threading import BoundedSemaphore, Event, Thread
+from threading import BoundedSemaphore, Event, Lock, Thread
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 if __package__:
@@ -68,6 +69,8 @@ def authenticate_host(key, authorization):
 
 COLLECTION_TOKEN = re.compile(r"c1\.([0-9a-f]{40})\.([0-9a-f]{40})\.([0-9a-f]{64})")
 COLLECTION_ROUTES = {"/v1/metrics", "/v1/logs", "/loki/write", "/prometheus/write"}
+COLLECTION_FANOUT_HEADER = "X-Platform-Collection-Fanout"
+COLLECTION_FANOUT_VALUE = "independent-sites-v1"
 
 
 def issue_collection_token(key, host_id, project_id):
@@ -236,16 +239,69 @@ def authenticate(key, authorization, now=None):
     return tenant if hmac.compare_digest(signature, expected) else None
 
 
+class ReadRecoveryGate:
+    """Debounce observed local failures; never infer failure from empty data.
+
+    State lives at the gateway, so all API replicas share the same decision.
+    It proves successful local reads and bounded local backlog, not complete
+    historical catch-up or health across an external network partition.
+    """
+
+    def __init__(self, *, hold_seconds=30, clock=None, max_entries=1024, idle_seconds=300):
+        self.clock = clock or time.monotonic
+        self.hold_seconds = hold_seconds
+        self.max_entries = max_entries
+        self.idle_seconds = idle_seconds
+        self.lock = Lock()
+        # A fresh gateway has a startup hold. Its eventual successful read is
+        # still required; readiness never follows from the timer alone.
+        self.started = self.clock()
+        self.unknown_since = {name: self.started for name in ("mimir", "loki", "tempo")}
+        self.states = OrderedDict()
+
+    def forget_oldest(self, now):
+        (_, backend), (since, _) = self.states.popitem(last=False)
+        if since is None or now - since < self.hold_seconds:
+            # Bounded eviction must not turn a forgotten recovering tenant
+            # immediately healthy. Known healthy tenants remain unaffected.
+            self.unknown_since[backend] = now
+
+    def observe(self, tenant, backend, status):
+        if status != 200 and status < 500:
+            return True  # A client error is neither failure nor recovery proof.
+        with self.lock:
+            now = self.clock()
+            while self.states and next(iter(self.states.values()))[1] < now - self.idle_seconds:
+                self.forget_oldest(now)
+            key = (tenant, backend)
+            # First-ever tenants share the gateway startup hold. A tenant's
+            # backlog or quota cannot reset another tenant's healthy state.
+            since, _ = self.states.pop(key, (self.unknown_since[backend], now))
+            if status >= 500:
+                since, ready = None, False
+            else:
+                since = now if since is None else since
+                ready = now - since >= self.hold_seconds
+            self.states[key] = (since, now)
+            while len(self.states) > self.max_entries:
+                self.forget_oldest(now)
+            return ready
+
+
 class GatewayServer(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 64
 
-    def __init__(self, address, key, *, journal=None, peer=None):
-        if peer is not None and journal is None:
+    def __init__(self, address, key, *, journal=None, peer=None, ingestion_mode="two-receipt"):
+        if ingestion_mode not in ("two-receipt", "available-site"):
+            raise ValueError("Invalid ingestion durability mode")
+        if (peer is not None or ingestion_mode == 'available-site') and journal is None:
             raise ValueError("Replication requires a durable journal")
         self.key = key
         self.journal = journal
         self.peer = peer
+        self.ingestion_mode = ingestion_mode
+        self.read_recovery = ReadRecoveryGate() if ingestion_mode == "available-site" else None
         self.replication_key = hmac.digest(
             key, b"observability-replication-v1", "sha256"
         )
@@ -253,6 +309,9 @@ class GatewayServer(ThreadingHTTPServer):
         self.read_slots = BoundedSemaphore(8)
         self.next_journal_warning = 0
         super().__init__(address, GatewayHandler)
+
+    def replicate(self, tenant, route, data):
+        return replicate_to(self.peer, self.replication_key, tenant, route, data)
 
     def process_request(self, request, client_address):
         if not self.slots.acquire(blocking=False):
@@ -305,13 +364,35 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self.reply(503)
             return
         try:
+            recovery = getattr(self.server, "read_recovery", None)
+            if self.server.journal is not None:
+                routes = {"mimir": ("/v1/metrics", "/prometheus/write"),
+                          "loki": ("/v1/logs", "/loki/write"), "tempo": ("/v1/traces",)}
+                try:
+                    age = self.server.journal.pending_age(tenant, routes[host])
+                except sqlite3.Error:
+                    if recovery is not None:
+                        recovery.observe(tenant, host, 503)
+                    self.reply(503)
+                    return
+                if age > 120:
+                    # Positive backend backlog evidence. An empty successful
+                    # query alone is never treated as unavailable or merged.
+                    if recovery is not None:
+                        recovery.observe(tenant, host, 503)
+                    self.reply(503)
+                    return
             media_type = query_media_type(self.path, self.headers.get("Accept", ""))
             status, payload = read_upstream(host, port, path, tenant, media_type)
+            if recovery is not None and not recovery.observe(tenant, host, status):
+                self.reply(503)
+                return
             self.reply(status, payload, content_type=media_type)
         finally:
             self.server.read_slots.release()
 
     def do_POST(self):
+        trusted_collector = False
         replication = self.path.startswith("/internal/replica")
         route = (
             self.path.removeprefix("/internal/replica") if replication else self.path
@@ -337,8 +418,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 tenant = authenticate_host(
                     self.server.key, self.headers.get("Authorization", "")
                 )
+                trusted_collector = tenant is not None
             if tenant is None:
                 tenant = authenticate_collection(self.server.key, self.headers.get("Authorization", ""), route)
+                trusted_collector = tenant is not None
             if not tenant:
                 self.reply(401)
                 return
@@ -405,7 +488,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if self.server.journal is None:
             self.reply(*forward(route, tenant, data))
             return
-        if not replication and self.server.peer is None:
+        if not replication and self.server.peer is None and self.server.ingestion_mode == "two-receipt":
             # An upstream acknowledgment is sufficient for a single-site zone.
             # Use the durable spool during backend outages, rather than writing
             # a second local copy of every accepted log/span/metric batch.
@@ -416,7 +499,13 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 self.reply(status, response)
                 return
         try:
-            self.server.journal.append(tenant, route, data)
+            # A trusted producer opting into direct fanout owns two independent
+            # persistent queues. Avoid re-batching duplicates via peer replay.
+            # Workload tokens cannot opt out; strict mode always requires peer.
+            producer_fanout = (trusted_collector and self.server.ingestion_mode == "available-site"
+                and self.headers.get(COLLECTION_FANOUT_HEADER) == COLLECTION_FANOUT_VALUE)
+            peer_required = bool(self.server.peer and not replication and not producer_fanout)
+            ident = self.server.journal.append(tenant, route, data, replicate=peer_required)
         except sqlite3.Error as exc:
             now = time.monotonic()
             if now >= self.server.next_journal_warning:
@@ -430,9 +519,14 @@ class GatewayHandler(BaseHTTPRequestHandler):
             )
             self.reply(200, proof)
             return
-        if self.server.peer and not self.replicate(tenant, route, data):
-            self.reply(503)
-            return
+        if peer_required and self.server.ingestion_mode == "two-receipt":
+            if not self.replicate(tenant, route, data):
+                self.reply(503)
+                return
+            try:
+                self.server.journal.replicated(ident)
+            except sqlite3.Error:
+                pass  # Both copies are durable; retaining outbox only retries deduplicated data.
         self.reply(200)
 
     def verify_replication(self, tenant, route, data):
@@ -449,25 +543,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         return hmac.compare_digest(signature.encode(), expected.encode())
 
     def replicate(self, tenant, route, data):
-        host, port = self.server.peer
-        stamp = str(int(time.time()))
-        signature = receipt_signature(
-            self.server.replication_key, stamp, tenant, route, data
-        )
-        status, proof = post(
-            host,
-            port,
-            "/internal/replica" + route,
-            data,
-            {
-                "X-Receipt-Tenant": tenant,
-                "X-Receipt-Time": stamp,
-                "X-Receipt-Signature": signature,
-            },
-        )
-        return status == 200 and hmac.compare_digest(
-            proof, receipt_confirmation(self.server.replication_key, signature)
-        )
+        return self.server.replicate(tenant, route, data)
 
     def reply(self, status, payload=b"", *, content_type="application/x-protobuf", content_encoding=None):
         self.send_response(status)
@@ -488,6 +564,15 @@ def receipt_confirmation(key, signature):
 def receipt_signature(key, stamp, tenant, route, data):
     digest = receipt_id(tenant, route, data)
     return hmac.digest(key, f"{stamp}.{digest}".encode(), "sha256").hex()
+
+
+def replicate_to(peer, key, tenant, route, data):
+    host, port = peer
+    stamp = str(int(time.time()))
+    signature = receipt_signature(key, stamp, tenant, route, data)
+    status, proof = post(host, port, "/internal/replica" + route, data,
+        {"X-Receipt-Tenant": tenant, "X-Receipt-Time": stamp, "X-Receipt-Signature": signature})
+    return status == 200 and hmac.compare_digest(proof, receipt_confirmation(key, signature))
 
 
 def post(host, port, path, data, headers, *, response_headers=None):
@@ -571,7 +656,8 @@ if __name__ == "__main__":
     # Keep a connection open so short-lived request connections do not trigger
     # a checkpoint on every last SQLite close.
     with journal.connection(), GatewayServer(
-        ("0.0.0.0", 4318), signing_key, journal=journal, peer=peer
+        ("0.0.0.0", 4318), signing_key, journal=journal, peer=peer,
+        ingestion_mode=os.environ.get("INGESTION_MODE", "two-receipt")
     ) as server:
         Thread(target=journal.run_writer, args=(stop,), daemon=True).start()
         if not journal.writer_ready.wait(8):
@@ -580,6 +666,10 @@ if __name__ == "__main__":
         Thread(target=journal.maintenance, args=(stop,), daemon=True).start()
         for route in ROUTES:
             Thread(target=journal.run, args=(route, forward, stop), daemon=True).start()
+        if peer:
+            for route in ROUTES:
+                Thread(target=journal.run_replication, args=(server.replicate, stop),
+                       kwargs={"route": route}, daemon=True).start()
         try:
             server.serve_forever()
         finally:

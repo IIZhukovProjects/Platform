@@ -22,6 +22,7 @@ class Endpoint(Input):
     ip: str
     port: int = Field(ge=1, le=65535)
     weight: int = Field(ge=1, le=100)
+    backup: bool = Field(default=False, strict=True)
 
 
 class Backend(Input):
@@ -29,12 +30,31 @@ class Backend(Input):
     algorithm: Literal["round_robin", "least_conn"]
     endpoints: list[Endpoint] = Field(max_length=256)
 
+    @model_validator(mode="after")
+    def primary(self):
+        if any(e.backup for e in self.endpoints) and not any(not e.backup for e in self.endpoints):
+            raise ValueError("A backup pool requires a primary endpoint")
+        return self
+
 
 class Route(Input):
     hostname: str
     pathPrefix: str
     backendPoolId: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,100}$")
     tls: Literal["disabled", "automatic"]
+    stripPrefix: bool = False
+    retryNonIdempotent: bool = False
+    maxBodyBytes: int | None = Field(default=None, ge=1, le=64 * 1024**2, strict=True)
+    upstreamTimeoutSeconds: int | None = Field(default=None, ge=1, le=300, strict=True)
+    allowedMethods: list[Literal["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]] | None = Field(default=None, min_length=1, max_length=7)
+
+    @model_validator(mode="after")
+    def route_options(self):
+        if self.stripPrefix and not self.pathPrefix.endswith("/"):
+            raise ValueError("Prefix stripping requires a trailing slash")
+        if self.allowedMethods is not None and len(set(self.allowedMethods)) != len(self.allowedMethods):
+            raise ValueError("Allowed methods must be unique")
+        return self
 
     @field_validator("hostname")
     @classmethod

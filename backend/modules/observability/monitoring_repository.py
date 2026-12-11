@@ -5,6 +5,7 @@ from sqlalchemy import Column, ForeignKey, Table, Text, select, insert, update
 from platform_backend.infrastructure.database import metadata
 from platform_backend.common.errors import DomainError
 from .models import MonitoringConfiguration
+from .reconcile import allows_host
 
 monitoring = Table(
     "observability_monitoring", metadata,
@@ -12,6 +13,17 @@ monitoring = Table(
     Column("payload", Text, nullable=False),
     Column("credential", Text, nullable=False),
 )
+
+
+def telegram_sites(connection, config):
+    from .repository import zones
+    from .models import ObservabilityZone
+    raw = connection.scalar(select(zones.c.payload).where(zones.c.id == config.zoneId))
+    zone = ObservabilityZone.model_validate_json(raw) if raw else None
+    result = {config.vpsId: 'primary'}
+    if zone and zone.ingestionMode == 'available-site' and zone.recovery:
+        result[zone.recovery.vpsId] = 'recovery'
+    return result
 
 
 class MonitoringRepository:
@@ -53,6 +65,8 @@ class MonitoringRepository:
             delivery = {k: v for k, v in json.loads(previous['payload']).items()
                         if k.startswith('telegram') and k != 'telegramConfigured'} if previous else {}
             config = MonitoringConfiguration(zoneId=zone, vpsId=host, platformProjectId=project, platformApiVpsIds=list(api_hosts), generation=generation + 1, **delivery)
+            if telegram_sites(c, config).get(host) == 'recovery':
+                raise DomainError('conflict', 'Monitoring primary and recovery must use different VPS')
             credential = self.store.decrypt(previous["credential"]) if previous else {"webPassword": token_urlsafe(32)}
             import bcrypt
             credential.setdefault("webPasswordHash", bcrypt.hashpw(credential["webPassword"].encode(), bcrypt.gensalt(rounds=10)).decode())
@@ -101,15 +115,20 @@ class MonitoringRepository:
             config.telegramEnabled = enabled
             config.telegramRevision += 1
             config.telegramError = None
+            config.telegramSiteRevisions = {}
+            config.telegramSiteErrors = {}
             c.execute(update(monitoring).where(monitoring.c.zone_id == zone)
                       .values(payload=config.model_dump_json()))
-            self.store.enqueue(config.vpsId, 'observability.telegram-delivery',
-                {'zoneId': zone, 'revision': config.telegramRevision},
-                f'{zone}:{config.telegramRevision}', connection=c,
-                actor=actor if actor.session_id else None)
+            for host, site in telegram_sites(c, config).items():
+                if not allows_host(self.store, host):
+                    raise DomainError('unavailable', 'Monitoring VPS is outside reconciliation scope')
+                self.store.enqueue(host, 'observability.telegram-delivery',
+                    {'zoneId': zone, 'revision': config.telegramRevision, 'site': site},
+                    f'{zone}:{config.telegramRevision}', connection=c,
+                    actor=actor if actor.session_id else None)
             return config
 
-    def telegram_result(self, zone, revision, error=None):
+    def telegram_result(self, zone, revision, error=None, *, host=None):
         with self.store.engine.begin() as c:
             if c.dialect.name == 'sqlite':
                 c.exec_driver_sql('BEGIN IMMEDIATE')
@@ -122,8 +141,17 @@ class MonitoringRepository:
             config = MonitoringConfiguration.model_validate_json(raw)
             if config.telegramRevision != revision:
                 return False
-            config.telegramError = error
+            targets = telegram_sites(c, config)
+            host = host or config.vpsId
+            if host not in targets:
+                return False
             if error is None:
+                config.telegramSiteRevisions[host] = revision
+                config.telegramSiteErrors.pop(host, None)
+            else:
+                config.telegramSiteErrors[host] = error
+            config.telegramError = next(iter(config.telegramSiteErrors.values()), None)
+            if all(config.telegramSiteRevisions.get(target) == revision for target in targets):
                 config.telegramAppliedRevision = revision
             c.execute(update(monitoring).where(monitoring.c.zone_id == zone)
                       .values(payload=config.model_dump_json()))
@@ -219,9 +247,21 @@ class MonitoringRepository:
         if core_environment:
             core_labels.update(platform_environment_id=core_environment.id, platform_environment=core_environment.kind)
         from .repository import ZoneRepository, ingestion_port
-        site = next((row for row in ZoneRepository(self.store).deployment_records(zone) if row["site"] == "primary"), None)
+        zones = ZoneRepository(self.store)
+        sites = sorted(zones.deployment_records(zone), key=lambda row: row['site'] != 'primary')
+        site = next((row for row in sites if row["site"] == "primary"), None)
         gateway = {"address": site["mesh_ip"], "port": ingestion_port(site["id"])} if site else None
+        fanout = zones.fanout_endpoints(zone)
+        centrals = []
+        if config and site:
+            host = self.store.host(config.vpsId)
+            if host and host['mesh_ip']:
+                centrals.append(dict(site='primary', vpsId=config.vpsId, address=host['mesh_ip'],
+                    gateway=f"http://{site['mesh_ip']}:{ingestion_port(site['id'])}"))
+            if fanout:
+                recovery = next(row for row in sites if row['site'] == 'recovery')
+                centrals.append(dict(site='recovery', vpsId=recovery['host_id'], address=recovery['mesh_ip'], gateway=fanout[1]))
         if self.store.config.public_url.startswith("https://"):
             platform = next((p for p in project_rows.values() if p.slug == "platform"), None)
             public.append({"targets": [self.store.config.public_url + "/readyz"], "labels": {"service_name": "platform-api", **core_labels, **({"platform_project_id": platform.id} if platform else {})}})
-        return {"coreLabels": core_labels, "gateway": gateway, "hosts": hosts, "workloads": sorted(workloads, key=lambda w: w["instanceId"]), "public": sorted(public, key=lambda p: p["targets"]), "projects": sorted([{"id": p.id, "name": p.name} for p in project_rows.values()], key=lambda p: p["id"])}
+        return {"coreLabels": core_labels, "gateway": gateway, "fanoutEndpoints": fanout, "centralSites": centrals, "hosts": hosts, "workloads": sorted(workloads, key=lambda w: w["instanceId"]), "public": sorted(public, key=lambda p: p["targets"]), "projects": sorted([{"id": p.id, "name": p.name} for p in project_rows.values()], key=lambda p: p["id"])}

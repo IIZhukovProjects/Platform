@@ -6,6 +6,7 @@ from platform_backend.common.errors import DomainError
 from sqlalchemy import select
 
 from .repository import INGEST_BUNDLE_VERSION, JOURNAL_BUNDLE_VERSION
+from .reconcile import allows_host
 
 
 class JournalBackups:
@@ -40,6 +41,8 @@ class JournalBackups:
 
     def backup_request(self, zone_id, site, target):
         zone, record = self.site(zone_id, site)
+        if not allows_host(self.store, record['host_id']) or not allows_host(self.store, target.vpsId):
+            raise DomainError('unavailable', 'Backup VPS is outside reconciliation scope')
         source = self.store.host(record["host_id"])
         if (
             not source
@@ -67,6 +70,8 @@ class JournalBackups:
         backup = self.backup_job(zone_id, backup_id)
         if backup["status"] != "succeeded":
             raise DomainError("conflict", "Backup has not completed")
+        if not allows_host(self.store, json.loads(backup['result']).get('targetVpsId')):
+            raise DomainError('unavailable', 'Backup VPS is outside reconciliation scope')
         payload = {"zoneId": zone_id, "site": site, "backupId": backup_id}
         if json.loads(backup["result"]).get("scope") == "history":
             if not replace_history:
@@ -79,6 +84,8 @@ class JournalBackups:
         return BackupSchedules(self).register_restore(record, payload, idem)
 
     def enqueue(self, record, kind, payload, idem, connection=None):
+        if not allows_host(self.store, record['host_id']):
+            raise DomainError('unavailable', 'Observability VPS is outside reconciliation scope')
         try:
             job = self.store.enqueue(
                 record["host_id"],

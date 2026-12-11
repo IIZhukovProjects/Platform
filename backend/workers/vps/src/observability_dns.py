@@ -6,6 +6,7 @@ from platform_backend.common.errors import DomainError
 from platform_backend.modules.observability.dns import RECORDS_KEY, site_dns_name
 from platform_backend.modules.observability.repository import ZoneRepository
 from platform_backend.modules.vps.repository import get_agent
+from platform_backend.modules.observability.service import allows_host, reconcile_disabled, scoped_job
 
 from .bootstrap import publish_project_dns
 
@@ -41,9 +42,11 @@ def needs_update(config, desired):
 
 
 def schedule_dns(store, *, now=None):
+    if reconcile_disabled(store):
+        return
     config = store.network()
     hub_id = (config.get("hub_host") or {}).get("id")
-    if not hub_id or not config.get("host_specs", {}).get(hub_id):
+    if not hub_id or not allows_host(store, hub_id) or not config.get("host_specs", {}).get(hub_id):
         return
     hub = store.host(hub_id)
     if not hub or hub["status"] != "ready" or hub["mesh_ip"] != config.get("mesh_hub_ip"):
@@ -56,6 +59,7 @@ def schedule_dns(store, *, now=None):
     store.enqueue(hub_id, KIND, {}, str(bucket))
 
 
+@scoped_job
 def publish_observability_dns(store, job):
     config = store.network()
     if (config.get("hub_host") or {}).get("id") != job["host_id"]:

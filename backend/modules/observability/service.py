@@ -1,4 +1,5 @@
 """Public observability services."""
+from .reconcile import allows_host, reconcile_disabled, scoped_job, superseded_scope
 from .metrics import vps_metrics
 from .audit import vps_audit_page
 from .zones import ZoneService

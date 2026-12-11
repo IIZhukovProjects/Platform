@@ -17,6 +17,7 @@ from platform_backend.infrastructure.vps.client import AgentHTTPError
 from platform_backend.modules.observability.journal_backups import JournalBackups
 from platform_backend.modules.observability.repository import ZoneRepository
 from platform_backend.modules.vps.service import active_host
+from platform_backend.modules.observability.service import allows_host, scoped_job, superseded_scope
 
 logger = logging.getLogger(__name__)
 MAX_ARCHIVE = {
@@ -40,6 +41,7 @@ def encryption(repository, zone, artifact):
     )
 
 
+@scoped_job
 def prune_journal_backup(store, job):
     request = json.loads(job["input"])
     active_host(store, job["host_id"])
@@ -49,6 +51,7 @@ def prune_journal_backup(store, job):
     return {"removed": True}
 
 
+@scoped_job
 def run_journal_job(store, job):
     request = json.loads(job["input"])
     zone_id = request["zoneId"]
@@ -66,11 +69,36 @@ def run_journal_job(store, job):
         job={**job, "generation": record["generation"], "fence": 999999},
         check=checkpoint,
     )
+    # Validate both artifact endpoints before even a capability RPC. A queued
+    # pre-rollout backup or restore must not reach a foreign host indirectly.
+    if job['kind'] == 'observability.journal-backup':
+        target = SimpleNamespace(vpsId=request['target']['vpsId'], directory=zone_id)
+        if not allows_host(store, target.vpsId):
+            return superseded_scope(target.vpsId)
+        active_host(store, target.vpsId)
+    else:
+        source_job = backups.backup_job(zone_id, request['backupId'])
+        if source_job['status'] != 'succeeded':
+            raise DomainError('conflict', 'Journal backup did not complete')
+        archived = json.loads(source_job['result'])
+        if not allows_host(store, archived['targetVpsId']):
+            return superseded_scope(archived['targetVpsId'])
+        if archived.get('scope') == 'history' and not request.get('replaceHistory'):
+            raise DomainError('conflict', 'Historical restore was not authorized')
+        active_host(store, archived['targetVpsId'])
     agents = AgentTasks(store)
+    # Older agents restore a fixed column list and silently lose peer outbox
+    # obligations. Reject before snapshot/upload/publish or any data mutation.
+    client = agents.client(node.vpsId)
+    try:
+        capability = client.request('GET', '/v1/data/capabilities')
+        if (capability.get('version') != 1 or
+                'observability-journal-ha-outbox-v2' not in capability.get('features', ())):
+            raise DomainError('unavailable', 'Upgrade the VPS agent to preserve observability peer outbox')
+    finally:
+        client.close()
     ident = f"oj_{job['id']}_{job['fence']}"
     if job["kind"] == "observability.journal-backup":
-        target = SimpleNamespace(vpsId=request["target"]["vpsId"], directory=zone_id)
-        active_host(store, target.vpsId)
         return backup(
             agents,
             node,
@@ -81,13 +109,6 @@ def run_journal_job(store, job):
             zone_id,
             request.get("scope", "journal"),
         )
-    source_job = backups.backup_job(zone_id, request["backupId"])
-    if source_job["status"] != "succeeded":
-        raise DomainError("conflict", "Journal backup did not complete")
-    archived = json.loads(source_job["result"])
-    if archived.get("scope") == "history" and not request.get("replaceHistory"):
-        raise DomainError("conflict", "Historical restore was not authorized")
-    active_host(store, archived["targetVpsId"])
     return restore(agents, node, context, ident, repository, zone_id, archived)
 
 

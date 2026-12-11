@@ -25,6 +25,7 @@ from .requests import (
     AssignZone,
     ConfigureHostCollector,
     CreateZone,
+    ConfigureZone,
     JournalBackupRequest,
     JournalBackupScheduleRequest,
     JournalRestoreRequest,
@@ -134,8 +135,13 @@ def create_router(service, *, query_client_factory=None):
     )
     def create(body: CreateZone, request: Request):
         return service.create(
-            request.state.principal, body.name, body.primary, body.recovery
+            request.state.principal, body.name, body.primary, body.recovery, body.ingestionMode
         )
+
+    @router.put('/observability/zones/{id}', response_model=ObservabilityZone)
+    def configure_zone(id: str, body: ConfigureZone, request: Request):
+        return service.configure(request.state.principal, id, body.recovery,
+                                 body.ingestionMode, body.expectedRevision)
 
     @router.get("/observability/zones", response_model=list[ObservabilityZone])
     def list_zones(request: Request):

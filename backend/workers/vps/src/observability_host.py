@@ -17,10 +17,12 @@ from platform_backend.modules.observability.repository import (
     ingestion_port,
 )
 from platform_backend.modules.vps.service import active_host
+from platform_backend.modules.observability.service import scoped_job
 
-from .observability_collector import VOLUME, render_collector
+from .observability_collector import VOLUME, fanout, render_collector
 
 
+@scoped_job
 def configure_host_collector(store, job):
     request = json.loads(job["input"])
     record = CollectorRepository(store).get(job["host_id"])
@@ -80,6 +82,9 @@ def configure_host_collector(store, job):
     settings["exporters"]["otlphttp"]["endpoint"] = (
         f"http://{endpoint['mesh_ip']}:{ingestion_port(endpoint['id'])}"
     )
+    endpoints = zones.fanout_endpoints(record['zone_id'])
+    if endpoints:
+        fanout(settings, endpoints)
     bundle = {
         "services": {
             "host-collector": collector,
@@ -134,6 +139,7 @@ def configure_host_collector(store, job):
             and services.get("readiness", {}).get("health") == "healthy"
         ):
             return {"enabled": True, "bundleVersion": HOST_BUNDLE_VERSION,
+                    'fanoutEnabled': bool(endpoints),
                     'transport': 'icmp' if relayed else 'wireguard'}
         attempt += 1
         time.sleep(3)

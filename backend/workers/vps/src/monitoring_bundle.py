@@ -4,7 +4,7 @@ import json
 from platform_backend.modules.observability.otlp_gateway import INFRASTRUCTURE_SCOPE, issue_collection_token, issue_monitoring_token
 
 DIRECTORIES = ("volume-prometheus", "volume-alertmanager")
-VERSION = 6
+VERSION = 7
 PORT = 19090
 ALERTMANAGER_PORT = 19093
 
@@ -69,7 +69,9 @@ def telegram_config(enabled=True):
     return config
 
 
-def render_monitoring(address, gateway, key, configuration, credentials, catalog):
+def render_monitoring(address, gateway, key, configuration, credentials, catalog, *, site='primary', host_id=None):
+    centrals = catalog.get('centralSites', [])
+    ha = len(centrals) == 2
     files = {
         "alerts.json": json.dumps(alert_rules()),
         "alertmanager.json": json.dumps(telegram_config(getattr(configuration, 'telegramEnabled', True))),
@@ -98,7 +100,8 @@ def render_monitoring(address, gateway, key, configuration, credentials, catalog
     scrapes = [{"job_name": "host-telemetry", "file_sd_configs": [{"files": ["/etc/monitoring/hosts.json"]}], "honor_labels": True, "basic_auth": {"username": "platform", "password_file": "/etc/monitoring/web-password"}}]
     for name, file, module in [("vps-availability", "vps", "tcp"), ("service-readiness", "services", "http_ready"), ("public-endpoints", "public", "http_public")]:
         scrapes.append({"job_name": name, "metrics_path": "/probe", "params": {"module": [module]}, "file_sd_configs": [{"files": [f"/etc/monitoring/{file}.json"]}], "relabel_configs": relabel + ([{"source_labels": ["probe_module"], "regex": "(.+)", "target_label": "__param_module"}] if file == "public" else [])})
-    scrapes.append({"job_name": "telemetry-gateway", "metrics_path": "/probe", "params": {"module": ["http_2xx"]}, "static_configs": [{"targets": [gateway + "/healthz"], "labels": {"service_name": "telemetry-gateway", "platform_project_id": configuration.platformProjectId or ""}}], "relabel_configs": relabel})
+    gateway_targets = [item['gateway'] + '/healthz' for item in centrals] if ha else [gateway + '/healthz']
+    scrapes.append({"job_name": "telemetry-gateway", "metrics_path": "/probe", "params": {"module": ["http_2xx"]}, "static_configs": [{"targets": gateway_targets, "labels": {"service_name": "telemetry-gateway", "platform_project_id": configuration.platformProjectId or ""}}], "relabel_configs": relabel})
     scrapes += [{"job_name": "prometheus", "static_configs": [{"targets": ["127.0.0.1:9090"]}], "basic_auth": {"username": "platform", "password_file": "/etc/monitoring/web-password"}}]
     if configuration.platformApiVpsIds:
         files["api-metrics-token"] = credentials["metricsToken"]
@@ -108,7 +111,7 @@ def render_monitoring(address, gateway, key, configuration, credentials, catalog
     remote = []
     for scope in [INFRASTRUCTURE_SCOPE, *(p["id"] for p in catalog["projects"])]:
         filename = "write-" + ("infrastructure" if scope == INFRASTRUCTURE_SCOPE else scope)
-        files[filename] = issue_collection_token(bytes.fromhex(key), configuration.vpsId, scope)
+        files[filename] = issue_collection_token(bytes.fromhex(key), host_id or configuration.vpsId, scope)
         keep = [{"source_labels": ["__name__"], "regex": "system_.*", "action": "drop"}] if scope == INFRASTRUCTURE_SCOPE else [{"source_labels": ["platform_project_id"], "regex": scope, "action": "keep"}]
         remote.append({"url": gateway + "/prometheus/write", "authorization": {"credentials_file": "/etc/monitoring/" + filename}, "write_relabel_configs": keep,
                        "queue_config": {"capacity": 5000, "max_shards": 2, "max_samples_per_send": 1000}})
@@ -118,9 +121,14 @@ def render_monitoring(address, gateway, key, configuration, credentials, catalog
     reads.extend({"url": gateway + "/prometheus/read", "authorization": {"credentials_file": "/etc/monitoring/infrastructure-read-token"}, "read_recent": True, "filter_external_labels": False,
                   "required_matchers": {"__name__": name, "platform_collection_transport": "icmp"}}
                  for name in ('system_cpu_time', 'system_memory_usage', 'system_filesystem_usage'))
-    files["prometheus.json"] = json.dumps({"global": {"scrape_interval": "30s", "evaluation_interval": "30s", "external_labels": {"monitoring_zone": configuration.zoneId}},
+    labels = {'monitoring_zone': configuration.zoneId}
+    if ha:
+        labels['monitoring_replica'] = site
+    alert_targets = [item['address'] + ':' + str(ALERTMANAGER_PORT) for item in centrals] if ha else ['alertmanager:9093']
+    files["prometheus.json"] = json.dumps({"global": {"scrape_interval": "30s", "evaluation_interval": "30s", "external_labels": labels},
         "scrape_configs": scrapes, "rule_files": ["/etc/monitoring/alerts.json"], "remote_write": remote, "remote_read": reads,
-        "alerting": {"alertmanagers": [{"static_configs": [{"targets": ["alertmanager:9093"]}], "basic_auth": {"username": "platform", "password_file": "/etc/monitoring/web-password"}}]}})
+        "alerting": {"alert_relabel_configs": [{"action": "labeldrop", "regex": "monitoring_replica"}],
+            "alertmanagers": [{"static_configs": [{"targets": alert_targets}], "basic_auth": {"username": "platform", "password_file": "/etc/monitoring/web-password"}}]}})
     services = {}
     def service(name, image, command, port=None, memory=128):
         value = {"image": image, "command": command, "restart": "unless-stopped", "user": "999:999", "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"], "mem_limit": f"{memory}m", "pids_limit": 96,
@@ -131,6 +139,11 @@ def render_monitoring(address, gateway, key, configuration, credentials, catalog
         return value
     service("prometheus", "prom/prometheus:v3.5.0", ["--config.file=/etc/monitoring/prometheus.json", "--web.config.file=/etc/monitoring/web.json", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=7d", "--storage.tsdb.retention.size=512MB"], (9090, PORT), 256)["volumes"].append("./volume-prometheus:/prometheus")
     service("alertmanager", "prom/alertmanager:v0.35.1", ["--config.file=/etc/monitoring/alertmanager.json", "--web.config.file=/etc/monitoring/web.json", "--storage.path=/alertmanager", "--cluster.listen-address="], (9093, ALERTMANAGER_PORT), 96)["volumes"].append("./volume-alertmanager:/alertmanager")
+    if ha:
+        am = services['alertmanager']
+        am['command'][-1:] = ['--cluster.listen-address=0.0.0.0:9094', '--cluster.advertise-address=' + address + ':19094',
+            *['--cluster.peer=' + item['address'] + ':19094' for item in centrals if item['address'] != address]]
+        am['ports'] += [{'target': 9094, 'published': '19094', 'host_ip': address, 'protocol': protocol} for protocol in ('tcp', 'udp')]
     service("blackbox", "prom/blackbox-exporter:v0.30.0", ["--config.file=/etc/monitoring/blackbox.json"], memory=96)
     for name, value in services.items():
         selected = ({"alertmanager.json", "web.json", "telegram-token", "telegram-chat-id"} if name == "alertmanager" else

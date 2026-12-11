@@ -24,6 +24,7 @@ class Settings:
     grafana_url: str | None = None
     public_s3_host: str | None = None
     grafana_zone_name: str = "Platform observability"
+    observability_reconcile_vps_ids: frozenset[str] | None = None
     secure_cookies: bool = True
     session_seconds: int = 604800
     session_idle_seconds: int = 86400
@@ -51,6 +52,9 @@ class Settings:
     secret_keyring_file: str | None = field(default=None, repr=False)
     cache_enabled: bool = False
     cache_credentials_file: str | None = field(default=None, repr=False)
+    image_registry: str | None = None
+    image_registry_credentials_file: str | None = field(default=None, repr=False)
+    image_registry_ca_file: str | None = None
 
     documentation_s3_endpoint: str | None = None
     documentation_s3_bucket: str | None = None
@@ -71,6 +75,13 @@ class Settings:
             if value not in ("true", "false"):
                 raise ValueError("Invalid boolean setting: " + key)
             return value == "true"
+
+        reconcile_ids = e.get("PLATFORM_OBSERVABILITY_RECONCILE_VPS_IDS")
+        if reconcile_ids is not None:
+            import re
+            reconcile_ids = frozenset(value.strip() for value in reconcile_ids.split(",") if value.strip())
+            if any(not re.fullmatch(r"vps_[0-9a-f]{32}", value) for value in reconcile_ids):
+                raise ValueError("Invalid PLATFORM_OBSERVABILITY_RECONCILE_VPS_IDS")
 
         public_url = e.get("PLATFORM_PUBLIC_URL", "http://localhost:8080").rstrip("/")
         from urllib.parse import urlsplit
@@ -115,6 +126,9 @@ class Settings:
             secret_keyring_file=e.get("PLATFORM_SECRET_KEYRING_FILE"),
             cache_enabled=boolean("PLATFORM_CACHE_ENABLED", False),
             cache_credentials_file=e.get("PLATFORM_CACHE_CREDENTIALS_FILE") or None,
+            image_registry=e.get("PLATFORM_DELIVERY_REGISTRY") or None,
+            image_registry_credentials_file=e.get("PLATFORM_DELIVERY_PULL_CREDENTIAL_FILE") or None,
+            image_registry_ca_file=e.get("PLATFORM_IMAGE_REGISTRY_CA_FILE") or None,
             encryption_key=e.get("PLATFORM_ENCRYPTION_KEY"),
             state_dir=Path(e.get("PLATFORM_STATE_DIR", ".local/platform")),
             control_token=e.get("PLATFORM_CONTROL_TOKEN"),
@@ -132,6 +146,7 @@ class Settings:
             grafana_url=grafana_url or None,
             public_s3_host=public_s3_host,
             grafana_zone_name=e.get("PLATFORM_GRAFANA_ZONE_NAME", "Platform observability"),
+            observability_reconcile_vps_ids=reconcile_ids,
             secure_cookies=boolean("PLATFORM_SECURE_COOKIES", True),
             session_seconds=int(e.get("PLATFORM_SESSION_SECONDS", 604800)),
             session_idle_seconds=int(e.get("PLATFORM_SESSION_IDLE_SECONDS", 86400)),

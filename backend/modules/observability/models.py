@@ -18,6 +18,8 @@ class ObservabilityZone(Model):
     status: Literal["pending", "deploying", "deployed", "needs_attention"]
     createdAt: AwareDatetime
     grafanaPublicUrl: str | None = None
+    ingestionMode: Literal['two-receipt', 'available-site'] = 'two-receipt'
+    revision: int = Field(default=1, ge=1)
 
 
 class ZoneDeployment(Model):
@@ -225,4 +227,6 @@ class MonitoringConfiguration(Model):
     telegramRevision: int = Field(default=0, ge=0)
     telegramAppliedRevision: int = Field(default=0, ge=0)
     telegramError: str | None = None
+    telegramSiteRevisions: dict[str, int] = Field(default_factory=dict)
+    telegramSiteErrors: dict[str, str] = Field(default_factory=dict)
     catalogDigest: str | None = None

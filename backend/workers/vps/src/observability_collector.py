@@ -1,11 +1,37 @@
 """Host telemetry collector, isolated from application project tenants."""
 
 import json
+from copy import deepcopy
 
 from platform_backend.modules.observability.otlp_gateway import issue_host_token
 
 IMAGE = "otel/opentelemetry-collector-contrib:0.142.0"
 VOLUME = "volume-host-collector"
+
+
+def fanout(config, endpoints):
+    """Drain the unchanged legacy queue; enqueue new samples independently."""
+    if len(endpoints) != 2 or len(set(endpoints)) != 2:
+        raise ValueError("Fanout requires two distinct sites")
+    legacy = config["exporters"]["otlphttp"]
+    config["receivers"]["nop/drain"] = {}
+    pipelines = config["service"]["pipelines"]
+    signals = set()
+    for name, pipeline in list(pipelines.items()):
+        if "otlphttp" not in pipeline["exporters"]:
+            continue
+        signals.add(name.split("/", 1)[0])
+        pipeline["exporters"] = [value for value in pipeline["exporters"] if value != "otlphttp"]
+        pipeline["exporters"] += ["otlphttp/ha_primary", "otlphttp/ha_recovery"]
+    # Never mark historical requests as independently queued in two sites.
+    # nop is a bundled receiver in the pinned collector; it creates no input.
+    for signal in signals:
+        pipelines[signal + "/legacy_drain"] = {"receivers": ["nop/drain"], "exporters": ["otlphttp"]}
+    for site, endpoint in zip(("primary", "recovery"), endpoints):
+        exporter = deepcopy(legacy)
+        exporter["endpoint"] = endpoint
+        exporter["headers"]["X-Platform-Collection-Fanout"] = "independent-sites-v1"
+        config["exporters"]["otlphttp/ha_" + site] = exporter
 
 
 def render_collector(key, host_id, address, otlp_port, health_port, *, workloads=(), platform_project=None, platform_labels=None, pull=False):

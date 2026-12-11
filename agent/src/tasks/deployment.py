@@ -4,7 +4,7 @@ import json
 import re
 from ipaddress import IPv4Address, ip_network
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from ..infrastructure.registry import registry_session
 
 from .data_runtime import safe
 from .delivery_ports import port_conflict, recover_publication, run_published
@@ -94,23 +94,8 @@ class DeploymentRuntime:
         image = payload["image"]
         if not IMAGE.fullmatch(image):
             raise ValueError("Expected a digest-pinned image")
-        registry = image.split("/", 1)[0]
         credentials = payload.get("registry")
-        with TemporaryDirectory(dir=self.root) as directory:
-            docker = ["docker", "--config", directory]
-            if credentials:
-                self.runtime.run(
-                    [
-                        *docker,
-                        "login",
-                        registry,
-                        "--username",
-                        credentials["username"],
-                        "--password-stdin",
-                    ],
-                    input=credentials["password"].encode(),
-                    timeout=20,
-                )
+        with registry_session(self.root, [image], credentials or None) as (docker, directory):
             self.runtime.run([*docker, "pull", image], timeout=900)
             existing = self.inspect()
             if existing:

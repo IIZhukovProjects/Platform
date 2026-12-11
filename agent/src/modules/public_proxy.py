@@ -94,7 +94,7 @@ def render(spec, digest):
             lines.append("least_conn;")
         for endpoint in backend.endpoints:
             lines.append(
-                f"server {endpoint.ip}:{endpoint.port} weight={endpoint.weight} max_fails=2 fail_timeout=10s;"
+                f"server {endpoint.ip}:{endpoint.port} weight={endpoint.weight} max_fails=2 fail_timeout=10s{' backup' if endpoint.backup else ''};"
             )
         lines.extend(["keepalive 32;", "}"])
     by_domain = {}
@@ -133,14 +133,21 @@ def render(spec, digest):
                 directives = ["return 503;"]
             else:
                 directives = [
-                    f"proxy_pass http://u_{route.backendPoolId};",
+                    f"proxy_pass http://u_{route.backendPoolId}{'/' if route.stripPrefix else ''};",
                     "proxy_http_version 1.1; proxy_set_header Host $host;",
                     "proxy_set_header X-Forwarded-For $remote_addr; proxy_set_header X-Forwarded-Proto $scheme;",
                     "proxy_set_header Forwarded ''; proxy_set_header X-Real-IP $remote_addr; proxy_set_header X-Forwarded-Host $host; proxy_set_header X-Forwarded-Port $server_port;",
                     "proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection $connection_upgrade;",
-                    "proxy_connect_timeout 3s; proxy_read_timeout 60s; proxy_next_upstream error timeout http_502 http_503 http_504;",
+                    f"proxy_connect_timeout {min(3, route.upstreamTimeoutSeconds or 3)}s; proxy_read_timeout {route.upstreamTimeoutSeconds or 60}s; proxy_next_upstream error timeout http_502 http_503 http_504"
+                    + (" non_idempotent" if route.retryNonIdempotent else "") + ";",
                     "proxy_next_upstream_tries 2;",
                 ]
+                if route.allowedMethods is not None:
+                    directives.insert(0, "limit_except " + " ".join(route.allowedMethods) + " { deny all; }")
+                if route.maxBodyBytes is not None:
+                    directives.insert(0, "client_max_body_size " + str(route.maxBodyBytes) + ";")
+                if route.upstreamTimeoutSeconds is not None:
+                    directives.insert(0, f"proxy_send_timeout {route.upstreamTimeoutSeconds}s;")
                 if route.pathPrefix == "/":
                     lines.extend(
                         [

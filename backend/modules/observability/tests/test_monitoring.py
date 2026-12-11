@@ -12,8 +12,38 @@ from platform_backend.modules.observability.models import ObservabilityZone, Zon
 from platform_backend.modules.observability.repository import ZoneRepository
 from platform_backend.modules.vps.tests.support import store as store
 from platform_vps_worker.monitoring_bundle import render_monitoring, alert_rules
-from platform_vps_worker.monitoring_logs import render_logs
+from platform_vps_worker.monitoring_logs import IMAGE, configured_image, render_logs
 from datetime import datetime, UTC
+
+TEST_IMAGE = '10.77.0.1:5443/' + IMAGE
+
+
+def test_log_artifact_origin_is_configured_and_official_buggy_image_is_never_a_fallback():
+    from platform_backend.common.errors import DomainError
+    for server in ('10.77.0.2:5443', '10.88.0.9:5443'):
+        assert configured_image(SimpleNamespace(image_registry=server)) == server + '/' + IMAGE
+    for server in (None, '', '127.0.0.1:5443', 'https://10.77.0.1:5443', '8.8.8.8:443'):
+        with pytest.raises(DomainError): configured_image(SimpleNamespace(image_registry=server))
+    for unsafe in ('grafana/alloy:v1.21.1', '10.77.0.2:5443/platform/observability-alloy@sha256:' + '0'*64):
+        with pytest.raises((ValueError, DomainError)):
+            render_logs('ab'*32, {'id': 'qa'}, 'http://10.77.0.1:30001', [], [], None, image=unsafe)
+
+
+def test_actual_host_worker_without_registry_fails_before_agent_rpc(monkeypatch):
+    from platform_backend.common.errors import DomainError
+    from platform_backend.settings import Settings
+    from platform_vps_worker import monitoring as worker
+    catalog = {'hosts': [], 'projects': [], 'workloads': []}
+    config = SimpleNamespace(zoneId='qa-zone', generation=1, platformProjectId=None, platformApiVpsIds=[])
+    monkeypatch.setattr(worker, 'MonitoringRepository', lambda _: SimpleNamespace(
+        get=lambda _: config, catalog=lambda _: catalog, credentials=lambda _: {'webPasswordHash': 'qa-hash'}))
+    monkeypatch.setattr(worker, 'ZoneRepository', lambda _: SimpleNamespace(
+        deployment_records=lambda _: [{'site': 'primary', 'id': 1, 'host_id': 'qa', 'mesh_ip': '10.77.0.1'}],
+        signing_key=lambda _: 'ab'*32))
+    monkeypatch.setattr(worker, 'active_host', lambda *_: ({'id': 'qa', 'mesh_ip': '10.77.0.1'}, None))
+    monkeypatch.setattr(worker, 'AgentTasks', lambda _: pytest.fail('Unconfigured image must fail before RPC'))
+    job = {'host_id': 'qa', 'input': json.dumps({'zoneId': config.zoneId, 'generation': 1, 'catalog': worker.catalog_digest(catalog)})}
+    with pytest.raises(DomainError): worker.apply_monitoring(SimpleNamespace(config=Settings()), job, host=True)
 
 
 def test_collector_tokens_cannot_read_or_change_tenant_or_signal():
@@ -36,7 +66,7 @@ def test_collector_tokens_cannot_read_or_change_tenant_or_signal():
 def test_native_writes_keep_opaque_payload_and_credential_tenant(monkeypatch, route, encoding):
     key = bytes(range(32)); appended=[]; replies=[]
     handler = object.__new__(gateway.GatewayHandler)
-    handler.server=SimpleNamespace(key=key,journal=SimpleNamespace(append=lambda *args:appended.append(args)),peer=None)
+    handler.server=SimpleNamespace(key=key,journal=SimpleNamespace(append=lambda *args, **kwargs:appended.append(args)),peer=None,ingestion_mode='two-receipt')
     handler.path=route;handler.headers=Message()
     payload=b'compressed-native-protobuf'
     handler.headers['Authorization']='Bearer '+gateway.issue_collection_token(key,'vps1','project1')
@@ -94,7 +124,7 @@ def test_native_config_is_private_scoped_and_contains_only_health_resource_alert
 
 def test_docker_logs_route_by_authoritative_instance_not_user_tenant_label():
     workloads=[{'instanceId':'di_one','labels':{'platform_project_id':'p1','service_name':'Backend'}}]
-    files, service=render_logs('ab'*32,{'id':'vps_one'},'http://10.77.0.1:30001',[{'id':'p1'},{'id':'p2'}],workloads,None)
+    files, service=render_logs('ab'*32,{'id':'vps_one'},'http://10.77.0.1:30001',[{'id':'p1'},{'id':'p2'}],workloads,None,image=TEST_IMAGE)
     assert 'di_one' in files['logs.alloy']
     assert gateway.tenant_id('p2')[:16] not in files['logs.alloy'] # no containers for the second project
     assert 'credentials_file' in files['logs.alloy']
@@ -116,9 +146,9 @@ def test_docker_logs_route_by_authoritative_instance_not_user_tenant_label():
 ])
 def test_log_memory_policy_uses_raw_total_ram_without_changing_collector_contents(monkeypatch, observation, expected):
     monkeypatch.setattr('platform_vps_worker.monitoring_logs.issue_collection_token', lambda *args: 'qa-token')
-    baseline_files, baseline = render_logs('ab'*32, {'id': 'vps_one'}, 'http://10.77.0.1:30001', [], [], None)
+    baseline_files, baseline = render_logs('ab'*32, {'id': 'vps_one'}, 'http://10.77.0.1:30001', [], [], None,image=TEST_IMAGE)
     assert baseline['mem_limit'] == '192m'
-    files, service = render_logs('ab'*32, {'id': 'vps_one', 'observation': observation}, 'http://10.77.0.1:30001', [], [], None)
+    files, service = render_logs('ab'*32, {'id': 'vps_one', 'observation': observation}, 'http://10.77.0.1:30001', [], [], None,image=TEST_IMAGE)
     assert service == {**baseline, 'mem_limit': expected}
     assert service['environment']['GOMEMLIMIT'] == '128MiB'
     assert files == baseline_files
@@ -177,7 +207,7 @@ def test_core_compose_logs_and_metrics_belong_to_platform_project():
     from platform_vps_worker.monitoring import render_host
     labels={'platform_project_id':'prj_platform','platform_application_id':'app_platform','platform_environment_id':'env_platform','application':'Platform'}
     catalog={'projects':[{'id':'prj_platform'}],'workloads':[], 'coreLabels':labels}
-    files,_=render_host({'id':'vps_core','mesh_ip':'10.77.0.5'},catalog,'ab'*32,'http://10.77.0.1:30001','prj_platform',30001,'$2b$10$fake')
+    files,_=render_host({'id':'vps_core','mesh_ip':'10.77.0.5'},catalog,'ab'*32,'http://10.77.0.1:30001','prj_platform',30001,'$2b$10$fake',image=TEST_IMAGE)
     log_rules=[json.loads(line.split('=',1)[1].strip()) for line in files['logs.alloy'].splitlines() if line.startswith('regex = ')]
     assert any(re.fullmatch(pattern,'/pd-ctl-5eb2ce291c7d227d-api-1') for pattern in log_rules)
     config=json.loads(files['collector.json'])
@@ -208,7 +238,7 @@ def test_platform_metrics_include_rejected_http_requests_without_raw_paths(store
 @pytest.mark.parametrize('replicated',[False,True])
 def test_healthy_single_site_acknowledges_backend_without_spool_writes(monkeypatch,replicated):
     key=bytes(range(32));handler=object.__new__(gateway.GatewayHandler);appended=[];replies=[];forwarded=[]
-    handler.server=SimpleNamespace(key=key,journal=SimpleNamespace(append=lambda *args:appended.append(args)),peer=('peer',4318) if replicated else None)
+    handler.server=SimpleNamespace(key=key,journal=SimpleNamespace(append=lambda *args, **kwargs:appended.append(args),replicated=lambda ident:None),peer=('peer',4318) if replicated else None,ingestion_mode='two-receipt')
     handler.path='/v1/logs';handler.headers=Message()
     for name,value in {'Authorization':'Bearer '+gateway.issue_token(key,'p1',int(time())+60),'Content-Type':'application/x-protobuf','Content-Length':'4'}.items():handler.headers[name]=value
     handler.rfile=BytesIO(b'data');handler.reply=lambda status,*args:replies.append(status);handler.replicate=lambda *args:True
@@ -228,7 +258,7 @@ def test_gateway_liveness_does_not_open_the_receipt_database():
 
 
 def test_live_logs_do_not_wait_for_initial_docker_history():
-    files, _ = render_logs('ab'*32, {'id':'vps_one'}, 'http://10.77.0.1:30001', [], [], None)
+    files, _ = render_logs('ab'*32, {'id':'vps_one'}, 'http://10.77.0.1:30001', [], [], None,image=TEST_IMAGE)
     config = files['logs.alloy']
     assert 'older_than = "1h"' in config
     assert config.index('stage.drop {') < config.index('stage.json {')

@@ -3,9 +3,14 @@
 import json
 import re
 from platform_backend.modules.observability.otlp_gateway import INFRASTRUCTURE_SCOPE, issue_collection_token, tenant_id
+from platform_backend.infrastructure.registry import registry_server
 
-IMAGE = "grafana/alloy:v1.21.1"
+IMAGE = "platform/observability-alloy@sha256:c57314c82c14c6843932fe384c3ac8802fd57750f5fd944de8d793254db20faa"
 VOLUME = "volume-logs"
+
+
+def configured_image(config):
+    return registry_server(getattr(config, 'image_registry', None)) + '/' + IMAGE
 
 
 def log_memory_limit(host):
@@ -23,7 +28,11 @@ def block_rule(source, regex, *, target=None, replacement=None, action="replace"
     return "\n".join([*lines, "}"])
 
 
-def render_logs(key, host, gateway, projects, workloads, platform_project, core_labels=None):
+def render_logs(key, host, gateway, projects, workloads, platform_project, core_labels=None, *, image, endpoints=()):
+    if not isinstance(image, str) or image != registry_server(image.split('/', 1)[0]) + '/' + IMAGE:
+        raise ValueError('Log collection requires the verified private-registry Alloy artifact')
+    if endpoints and (len(endpoints) != 2 or len(set(endpoints)) != 2):
+        raise ValueError("Fanout requires two distinct sites")
     groups = {p["id"]: [] for p in projects}
     for item in workloads:
         groups.setdefault(item["labels"]["platform_project_id"], []).append(item)
@@ -71,14 +80,20 @@ def render_logs(key, host, gateway, projects, workloads, platform_project, core_
         # Initial Docker discovery must not fill the live WAL with days of history.
         # Already accepted WAL records bypass this stage on retries/restarts.
         stages = 'stage.drop { older_than = "1h"\n drop_counter_reason = "bootstrap_history" }\n' + 'stage.json {\n expressions = {trace_id = "trace_id || traceId || otelTraceID"}\n}\nstage.structured_metadata {\n values = {trace_id = "trace_id"}\n}\n' + stages
-        config.append(f'loki.process "{label}" {{\n' + stages + f'\n forward_to = [loki.write.{label}_live.receiver]\n}}')
+        destinations = (f'loki.write.{label}_ha_primary.receiver, loki.write.{label}_ha_recovery.receiver'
+                        if endpoints else f'loki.write.{label}_live.receiver')
+        config.append(f'loki.process "{label}" {{\n' + stages + f'\n forward_to = [{destinations}]\n}}')
         writer = f'loki.write "{label}" {{\n wal {{\n enabled = true\n max_segment_age = "24h"\n }}\n endpoint {{\n url = ' + json.dumps(gateway + "/loki/write") + '\n authorization { credentials_file = ' + json.dumps("/etc/monitoring/" + filename) + ' }\n batch_wait = "1s"\n batch_size = "256KiB"\n min_backoff_period = "1s"\n max_backoff_period = "30s"\n max_backoff_retries = 0\n }\n}'
         # Keep the existing writer to drain its old WAL; new events use an
         # independent live queue and cannot wait behind historical rejections.
         config.append(writer)
         config.append(writer.replace('loki.write "' + label + '"', 'loki.write "' + label + '_live"', 1))
+        for site, endpoint in zip(("primary", "recovery"), endpoints):
+            config.append(writer.replace('loki.write "' + label + '"', 'loki.write "' + label + '_ha_' + site + '"', 1)
+                          .replace(json.dumps(gateway + "/loki/write"), json.dumps(endpoint + "/loki/write"))
+                          .replace('endpoint {', 'endpoint {\n headers = {"X-Platform-Collection-Fanout" = "independent-sites-v1"}', 1))
     files["logs.alloy"] = "\n\n".join(config)
-    service = {"image": IMAGE, "command": ["run", "--stability.level=experimental", "--server.http.listen-addr=0.0.0.0:19466", "--storage.path=/data", "/etc/monitoring/logs.alloy"],
+    service = {"image": image, "command": ["run", "--stability.level=experimental", "--server.http.listen-addr=0.0.0.0:19466", "--storage.path=/data", "/etc/monitoring/logs.alloy"],
                "ports": [{"target": 19466, "published": "19466", "host_ip": "127.0.0.1"}],
                "restart": "unless-stopped", "user": "0:999", "cap_drop": ["ALL"], "cap_add": ["DAC_READ_SEARCH"], "security_opt": ["no-new-privileges:true"], "mem_limit": log_memory_limit(host), "environment": {"GOMEMLIMIT": "128MiB"}, "pids_limit": 64,
                "logging": {"driver": "local", "options": {"max-size": "10m", "max-file": "3"}},

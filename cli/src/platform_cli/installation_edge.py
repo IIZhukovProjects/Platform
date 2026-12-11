@@ -95,6 +95,7 @@ def configure_builder(installation, registry, password, wheels):
             json.dumps({"username": credential, "password": password}).encode(),
             client + "/pull.json",
         )
+        remote.put(public, client + '/ca.crt', 0o644)
     builder_node.command("install", "-d", "-m", "0700", certs, root + "/wheels")
     if builder_node is not node:
         builder_node.put(public, certs + "/tls.crt", 0o644)
@@ -153,6 +154,8 @@ def configure_builder(installation, registry, password, wheels):
     )
     builder = installation.release_dir + "/deploy/installation/builder.sh"
     builder_node.command("sh", builder, root, registry)
+    from .runtime_artifacts import seed_alloy
+    seed_alloy(builder_node, registry, client, root)
 
 
 def edge_config(topology, upstreams, tls=False):
