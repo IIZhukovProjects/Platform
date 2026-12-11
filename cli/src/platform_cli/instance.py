@@ -497,6 +497,8 @@ def add_commands(sub):
                 help='API-only shared cache toggle; uses /state/platform-cache.json')
             command.add_argument('--sync-database-endpoint', action='store_true',
                 help='Selected data/project/delivery worker only: use the verified canonical database endpoint')
+            command.add_argument('--build-locally', action='store_true',
+                help='UI only: build the immutable source archive as linux/amd64 locally')
         command.add_argument('--password-file', action='append', metavar='VPS=FILE', help='Local root password file; saved as a file reference')
         command.add_argument('--identity-file', action='append', metavar='VPS=FILE', help='Local SSH private key; saved as a file reference')
 

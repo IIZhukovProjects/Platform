@@ -332,12 +332,14 @@ def main():
     def apply(plan, new):
         state = json.loads((root / 'state.json').read_text())
         assert int((live / 'fence').read_text()) in (plan['fence'], state['fence']), 'Superseded rollout'
-        assert digest((live / 'compose.json').read_bytes()) in (plan['beforeHash'], plan['candidateHash']), 'Compose changed'
+        allowed_hashes = (plan['beforeHash'], plan['candidateHash'], plan.get('rollbackHash', plan['beforeHash']))
+        assert digest((live / 'compose.json').read_bytes()) in allowed_hashes, 'Compose changed'
         assert protected(rows()) == plan['protected'], 'Unselected service changed'
         configuration_guard(plan)
-        database_guard(plan, rows(), probe=new)
+        database_guard(plan, rows())
         raw = (root / ('candidate.json' if new else 'previous.json')).read_bytes()
-        assert digest(raw) == plan['candidateHash' if new else 'beforeHash'], 'Saved compose artifact changed'
+        expected_hash = plan['candidateHash'] if new else plan.get('rollbackHash', plan['beforeHash'])
+        assert digest(raw) == expected_hash, 'Saved compose artifact changed'
         config_raw = None
         if plan.get('configuration'):
             configuration = plan['configuration']
@@ -356,7 +358,7 @@ def main():
         # A drain may take 90 seconds. Recheck every shared artifact immediately
         # before replacement so a concurrent operator edit is never overwritten.
         assert int((live / 'fence').read_text()) in (plan['fence'], state['fence']), 'Superseded rollout'
-        assert digest((live / 'compose.json').read_bytes()) in (plan['beforeHash'], plan['candidateHash']), 'Compose changed'
+        assert digest((live / 'compose.json').read_bytes()) in allowed_hashes, 'Compose changed'
         assert protected(rows()) == plan['protected'], 'Unselected service changed'
         configuration_guard(plan)
         database_guard(plan, rows())
@@ -420,7 +422,8 @@ def main():
                         and isinstance(identity['systemId'], str) and identity['systemId'].isdigit()), 'Invalid database identity proof'
                 database_reference = {'path': str(config_path), 'hash': digest(config_raw),
                     'apiContainer': current['api']['Id'], 'identity': identity}
-            value = candidate(before, selected, request['source'], request['removeOverrides'], cache_enabled,
+            pinned = {role: image['new'] for role, image in images.items()}
+            value = candidate(before, pinned, request['source'], request['removeOverrides'], cache_enabled,
                 sync_database, canonical_database_url, api_database_url)
             configuration = None
             if cache_enabled is not None:
@@ -440,8 +443,13 @@ def main():
                             and mounts[0]['Source'] == str(installation_root / 'state')), 'API state mount does not match installation'
                     secret, _ = closed_file(installation_root / 'state' / 'platform-cache.json', 16384)
                     configuration['credentialsHash'] = digest(secret)
-            write(root / 'previous.json', raw); write(root / 'candidate.json', value)
+            rollback = json.loads(raw)
+            for role, image in images.items():
+                rollback['services'][role]['image'] = image['old']
+            write(root / 'original.json', raw)
+            write(root / 'previous.json', rollback); write(root / 'candidate.json', value)
             plan = {'before': before, 'beforeHash': digest(raw), 'candidateHash': digest((root / 'candidate.json').read_bytes()),
+                'rollbackHash': digest((root / 'previous.json').read_bytes()),
                 'requestHash': digest((root / 'request.json').read_bytes()),
                 'images': images, 'protected': protected(current), 'fence': int((live / 'fence').read_text()),
                 'oldContainers': {r: current[r]['Id'] for r in selected},
@@ -475,6 +483,7 @@ def main():
             assert protected(rows()) == plan['protected'], 'Unselected service changed'
             configuration_guard(plan, before_only=True)
             credentials_guard(plan, rows())
+            database_guard(plan, rows(), probe=True)
             command(['systemd-run', '--unit', unit, '--on-active=15m', '/usr/bin/python3', __file__, str(root), 'rollback'])
             write(root / 'state.json', {'state': 'applying', 'fence': plan['fence']})
             try: result = apply(plan, True)

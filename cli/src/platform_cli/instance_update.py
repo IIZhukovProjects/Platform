@@ -2,7 +2,13 @@
 
 import hashlib
 import json
+import os
+import re
+import subprocess
+import tarfile
+import tempfile
 import time
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, UTC
 from pathlib import Path
 from uuid import uuid4
@@ -45,19 +51,167 @@ def ui_url(spec):
     raise ClientError('UI has no published HTTP port')
 
 
-def stage(node, root, archive, source, roles, api_image=None):
+def ui_image_identity(rows, source, expected_id=None):
+    expected_ids = (expected_id,) if isinstance(expected_id, str) else expected_id
+    if (len(rows) != 1 or rows[0].get('Architecture') != 'amd64' or rows[0].get('Os') != 'linux'
+            or (rows[0].get('Config', {}).get('Labels') or {}).get('platform.source') != source
+            or not re.fullmatch(r'sha256:[a-f0-9]{64}', rows[0].get('Id', ''))
+            or expected_ids is not None and rows[0]['Id'] not in expected_ids):
+        raise ClientError('UI image architecture, source or identity does not match')
+    return rows[0]['Id']
+
+
+def ui_archive_identities(path, source, identity, tag):
+    """Prove one runtime image across classic Docker and containerd OCI IDs."""
+    try:
+        def require(condition):
+            if not condition:
+                raise ValueError('Invalid UI image graph')
+
+        require(path.stat().st_size <= 256 * 1024**2)
+        with tarfile.open(path) as saved:
+            members = saved.getmembers()
+            files = [member for member in members if member.isfile()]
+            require(len(members) <= 4096 and len({m.name for m in files}) == len(files)
+                    and all((m.isdir() or m.isfile()) and not m.name.startswith('/')
+                            and '..' not in Path(m.name).parts for m in members))
+
+            def read(name):
+                member = saved.getmember(name)
+                require(member.isfile() and member.size <= 1024**2)
+                return saved.extractfile(member).read()
+
+            def blob(descriptor, *, document=True):
+                digest, size = descriptor['digest'], descriptor['size']
+                require(re.fullmatch(r'sha256:[a-f0-9]{64}', digest)
+                        and type(size) is int and 0 <= size <= 128 * 1024**2)
+                member = saved.getmember('blobs/sha256/' + digest[7:])
+                require(member.isfile() and member.size == size)
+                with saved.extractfile(member) as stream:
+                    require(hashlib.file_digest(stream, 'sha256').hexdigest() == digest[7:])
+                return json.loads(read(member.name)) if document else None
+
+            manifest = json.loads(read('manifest.json'))
+            require(len(manifest) == 1 and manifest[0]['RepoTags'] == [tag])
+            entry = manifest[0]
+            config_raw = read(entry['Config'])
+            config_id = 'sha256:' + hashlib.sha256(config_raw).hexdigest()
+            config = json.loads(config_raw)
+            require(config['os'] == 'linux' and config['architecture'] == 'amd64'
+                    and config['config']['Labels']['platform.source'] == source
+                    and config['rootfs']['type'] == 'layers'
+                    and len(config['rootfs']['diff_ids']) == len(entry['Layers'])
+                    and all(re.fullmatch(r'sha256:[a-f0-9]{64}', d) for d in config['rootfs']['diff_ids']))
+            if 'index.json' not in saved.getnames():
+                require(identity == config_id)
+                for name, digest in zip(entry['Layers'], config['rootfs']['diff_ids']):
+                    member = saved.getmember(name)
+                    require(member.isfile() and member.size <= 128 * 1024**2)
+                    with saved.extractfile(member) as stream:
+                        require(hashlib.file_digest(stream, 'sha256').hexdigest() == digest[7:])
+                return [config_id]
+
+            index = json.loads(read('index.json'))
+            require(index['schemaVersion'] == 2 and index['mediaType'] == 'application/vnd.oci.image.index.v1+json'
+                    and len(index['manifests']) == 1)
+            root = index['manifests'][0]
+            require(root['annotations']['io.containerd.image.name'] == 'docker.io/library/' + tag
+                    and root['annotations']['org.opencontainers.image.ref.name'] == source
+                    and root['mediaType'] in ('application/vnd.oci.image.index.v1+json',
+                        'application/vnd.oci.image.manifest.v1+json'))
+            document = blob(root)
+            require(document['schemaVersion'] == 2 and document['mediaType'] == root['mediaType'])
+            if root['mediaType'] == 'application/vnd.oci.image.index.v1+json':
+                require('config' not in document and 'layers' not in document)
+                children = document['manifests']
+            else:
+                require('manifests' not in document)
+                children = [root]
+            require(isinstance(children, list))
+            require(1 <= len(children) <= 5)
+            runtime = [d for d in children if d is root or d.get('platform') == {'os': 'linux', 'architecture': 'amd64'}]
+            require(len(runtime) == 1)
+            runtime = runtime[0]
+            require(runtime['mediaType'] == 'application/vnd.oci.image.manifest.v1+json')
+            image = document if runtime is root else blob(runtime)
+            require('manifests' not in image and image['schemaVersion'] == 2 and image['mediaType'] == runtime['mediaType']
+                    and image['config']['mediaType'] == 'application/vnd.oci.image.config.v1+json'
+                    and image['config']['digest'] == config_id
+                    and entry['Config'] == 'blobs/sha256/' + config_id[7:]
+                    and entry['Layers'] == ['blobs/sha256/' + d['digest'][7:] for d in image['layers']])
+            blob(image['config'])
+            for layer in image['layers']:
+                require(layer['mediaType'] in ('application/vnd.oci.image.layer.v1.tar+gzip',
+                    'application/vnd.oci.image.layer.v1.tar', 'application/vnd.docker.image.rootfs.diff.tar.gzip'))
+                blob(layer, document=False)
+            for child in children:
+                if child is runtime:
+                    continue
+                require(child['platform'] == {'os': 'unknown', 'architecture': 'unknown'}
+                        and child['mediaType'] == 'application/vnd.oci.image.manifest.v1+json'
+                        and child['annotations']['vnd.docker.reference.type'] == 'attestation-manifest'
+                        and child['annotations']['vnd.docker.reference.digest'] == runtime['digest'])
+                attestation = blob(child)
+                attestation_config = blob(attestation['config'])
+                require(attestation_config['os'] == attestation_config['architecture'] == 'unknown'
+                        and 1 <= len(attestation['layers']) <= 4)
+                for layer in attestation['layers']:
+                    require(layer['mediaType'] == 'application/vnd.in-toto+json')
+                    statement = blob(layer)
+                    require(statement['_type'] in ('https://in-toto.io/Statement/v0.1', 'https://in-toto.io/Statement/v1')
+                            and statement['subject'] == [{'name': 'pkg:docker/platform-install-ui@' + source
+                                + '?platform=linux%2Famd64', 'digest': {'sha256': runtime['digest'][7:]}}])
+            identities = sorted({config_id, root['digest'], runtime['digest']})
+            require(identity in identities)
+            return identities
+    except (OSError, tarfile.TarError, KeyError, TypeError, ValueError, AttributeError, RecursionError):
+        raise ClientError('Local UI archive must contain only the selected image') from None
+
+
+@contextmanager
+def build_ui_locally(archive, source):
+    with tempfile.TemporaryDirectory(prefix='platform-ui-build-') as directory:
+        root = Path(directory)
+        with tarfile.open(archive, 'r:gz') as source_tar:
+            source_tar.extractall(root / 'source', filter='data')
+        tag = 'platform-install-ui:' + source
+        subprocess.run(['docker', 'build', '--platform=linux/amd64', '--label', 'platform.source=' + source,
+                        '-t', tag, str(root / 'source/frontend')], check=True, timeout=1200)
+        identity = ui_image_identity(json.loads(subprocess.check_output(
+            ['docker', 'image', 'inspect', tag], timeout=30)), source)
+        image = root / 'ui-image.tar'
+        image.touch(mode=0o600)
+        subprocess.run(['docker', 'image', 'save', '--output', str(image), tag], check=True, timeout=300)
+        os.chmod(image, 0o600)
+        identities = ui_archive_identities(image, source, identity, tag)
+        with image.open('rb') as stream:
+            checksum = hashlib.file_digest(stream, 'sha256').hexdigest()
+        yield dict(path=image, imageId=identity, imageIds=identities, tag=tag, sha256=checksum, platform='linux/amd64')
+
+
+def stage(node, root, archive, source, roles, api_image=None, *, ui_image=None):
+    if ui_image is not None and roles != ['ui']:
+        raise ClientError('Local image staging requires UI only')
     node.command('mkdir', '-p', '-m', '0700', root)
-    node.put(archive, root + '/source.tgz')
-    expected = hashlib.sha256(archive.read_bytes()).hexdigest()
-    node.command('sha256sum', '-c', '-', stdin=(expected + '  ' + root + '/source.tgz\n').encode())
-    node.command('mkdir', '-p', root + '/source')
-    node.command('tar', '--no-same-owner', '-xzf', root + '/source.tgz', '-C', root + '/source')
+    if ui_image is None:
+        node.put(archive, root + '/source.tgz')
+        expected = hashlib.sha256(archive.read_bytes()).hexdigest()
+        node.command('sha256sum', '-c', '-', stdin=(expected + '  ' + root + '/source.tgz\n').encode())
+        node.command('mkdir', '-p', root + '/source')
+        node.command('tar', '--no-same-owner', '-xzf', root + '/source.tgz', '-C', root + '/source')
     images = {}
     if 'ui' in roles:
         tag = 'platform-install-ui:' + source
-        print('Building UI image', flush=True)
-        node.command('env', 'DOCKER_BUILDKIT=0', 'docker', 'build', '--memory=1g', '--cpu-quota=100000', '--label', 'platform.source=' + source,
-                     '-t', tag, root + '/source/frontend', timeout=1200)
+        if ui_image is None:
+            print('Building UI image', flush=True)
+            node.command('env', 'DOCKER_BUILDKIT=0', 'docker', 'build', '--memory=1g', '--cpu-quota=100000', '--label', 'platform.source=' + source,
+                         '-t', tag, root + '/source/frontend', timeout=1200)
+        else:
+            node.put(ui_image['path'], root + '/ui-image.tar')
+            node.command('sha256sum', '-c', '-', stdin=(ui_image['sha256'] + '  ' + root + '/ui-image.tar\n').encode())
+            node.command('docker', 'image', 'load', '--input', root + '/ui-image.tar', timeout=600)
+            tag = ui_image_identity(json.loads(node.command('docker', 'image', 'inspect', ui_image['tag'])),
+                                    source, ui_image.get('imageIds', [ui_image['imageId']]))
         node.command('docker', 'run', '--rm', '--network=none', '--memory=64m', '--user=nginx',
             '--entrypoint=/bin/sh', tag, '-c', 'test -r /usr/share/nginx/html/index.html && test -x /usr/share/nginx/html/assets && for f in /usr/share/nginx/html/assets/*; do test -r "$f" || exit 1; done')
         node.command('docker', 'run', '--rm', '--network=none', '--memory=64m',
@@ -166,6 +320,9 @@ def resume(args, topology, state, profile):
 
 def redeploy(args, topology, state, profile, source, archive):
     component = args.component
+    build_locally = getattr(args, 'build_locally', False)
+    if build_locally and component != 'ui':
+        raise ClientError('--build-locally requires --component ui')
     cache_setting = getattr(args, 'cache_enabled', None)
     if cache_setting is not None and component != 'api':
         raise ClientError('--cache-enabled requires --component api')
@@ -190,7 +347,11 @@ def redeploy(args, topology, state, profile, source, archive):
         receipt['syncDatabaseEndpoint'] = True
     save = lambda: private_write(history, json.dumps(receipt, indent=2) + '\n')
     save()
-    with profile.connect(connected, pins=state.get('pins'), confirm=lambda host, key: input('Confirm SSH key ' + host + ' ' + key + ' [yes/no]: ') == 'yes') as nodes:
+    local_build = build_ui_locally(archive, source) if build_locally else nullcontext(None)
+    with local_build as ui_image, profile.connect(connected, pins=state.get('pins'), confirm=lambda host, key: input('Confirm SSH key ' + host + ' ' + key + ' [yes/no]: ') == 'yes') as nodes:
+        if ui_image is not None:
+            receipt['localBuild'] = {key: ui_image[key] for key in ('imageId', 'imageIds', 'sha256', 'platform')}
+            save()
         # Prepare every target before mutating any running service.
         for address in addresses:
             node = nodes[address]
@@ -203,8 +364,9 @@ def redeploy(args, topology, state, profile, source, archive):
                 profile.save()
             if not roles: continue
             root = topology.root + '/cli-rollouts/' + run_id
+            options = {'ui_image': ui_image} if ui_image is not None else {}
             images = stage(node, root, archive, source, roles,
-                           placement['services'].get('api', {}).get('image'))
+                           placement['services'].get('api', {}).get('image'), **options)
             request = {'live': live, 'project': 'pd-' + runtime_id, 'source': source,
                 'images': images, 'removeOverrides': args.remove_source_overrides,
                 'uiUrl': ui_url(placement['services']['ui']) if 'ui' in roles else ''}

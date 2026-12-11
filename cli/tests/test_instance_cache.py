@@ -103,10 +103,11 @@ def runtime(tmp_path, monkeypatch):
         assert argv[:2] == ['docker', 'compose']
         role = argv[-1]
         spec = json.loads((live / 'compose.json').read_text())['services'][role]
-        if result.fail_candidate and spec['image'].endswith('-new'):
+        is_new = spec['image'].endswith(('-new', '-new-image'))
+        if result.fail_candidate and is_new:
             return SimpleNamespace(returncode=1)
-        rows[role]['Id'] = role + ('-new' if spec['image'].endswith('-new') else '-restored')
-        rows[role]['Image'] = spec['image'] + '-image'
+        rows[role]['Id'] = role + ('-new' if is_new else '-restored')
+        rows[role]['Image'] = spec['image'] if spec['image'].endswith('-image') else spec['image'] + '-image'
         rows[role]['State']['Running'] = True
         rows[role]['Config']['Env'] = [k + '=' + v for k, v in spec['environment'].items()]
         rows[role]['Config']['Labels']['platform.source'] = 'a' * 40
@@ -159,7 +160,9 @@ def test_rollback_restores_both_files_and_protected_workers(runtime, failed_appl
     else:
         runtime.call('apply')
         runtime.call('rollback')
-    assert (runtime.live / 'compose.json').read_bytes() == runtime.before
+    previous = json.loads(runtime.before)
+    previous['services']['api']['image'] = 'api-old-image'
+    assert json.loads((runtime.live / 'compose.json').read_text()) == previous
     assert runtime.canonical.read_bytes() == runtime.original_config
     assert runtime.rows['api']['Image'] == 'api-old-image'
     assert runtime.rows['data-infra'] == before_workers
@@ -339,7 +342,9 @@ def test_worker_database_sync_uses_canonical_and_preserves_every_other_service(r
     assert protected == {k: v for k, v in runtime.rows.items() if k != 'data-infra'}
     assert len([a for a in runtime.events if a[:3] == ['docker', 'exec', '-i']]) == 2
     runtime.call('rollback')
-    assert (runtime.live / 'compose.json').read_bytes() == runtime.before
+    previous = json.loads(runtime.before)
+    previous['services']['data-infra']['image'] = 'worker-old-image'
+    assert json.loads((runtime.live / 'compose.json').read_text()) == previous
     assert runtime.canonical.read_bytes() == runtime.original_config
 
 
