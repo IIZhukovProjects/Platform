@@ -17,6 +17,15 @@ from sqlalchemy import (
     update,
 )
 
+
+def delivery_safety_configuration(connection):
+    """Current authoritative internet configuration on the caller's checkout."""
+    from .egress_repository import Records
+    from .egress_contracts import InternetConfiguration
+    revision, raw = Records(connection).config()
+    return revision, InternetConfiguration.model_validate(raw) if raw else None
+
+
 devices = Table(
     "network_devices",
     metadata,

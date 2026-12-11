@@ -174,6 +174,7 @@ class RuntimeObservation(Model):
     ip: str | None = None
     portConflict: bool = False
     ports: list[ObservedPort] = Field(max_length=16)
+    relocation: "RelocationProof | None" = None
 
     def publication(self, target):
         ports = [p.port for p in self.ports if p.containerPort == target]
@@ -182,17 +183,37 @@ class RuntimeObservation(Model):
         return self.ip, ports[0]
 
 
+class RelocationProof(Model):
+    safe: bool
+    reasons: list[str] = Field(max_length=16)
+    imageId: Digest
+    imageReference: str
+
+
 class ActiveEnvironment(Model):
     releaseId: str
     deploymentId: str
     instances: list[Endpoint]
     gateway: Gateway
+    configurationRevision: int | None = None
 
 
 class Reservation(Model):
     cpu: float = Field(ge=0)
     memory: int = Field(ge=0)
     disk: int = Field(ge=0)
+
+
+class RelocationCandidate(Model):
+    vpsId: str
+    failureDomain: str
+    architecture: str
+    observedAt: float
+    staleAfterSeconds: int = 180
+    observedFree: Reservation = Field(description="Observation headroom: idle CPU cores, available RAM bytes, free disk bytes; not reserved usage")
+    admissionFree: Reservation = Field(description="Conservative headroom after active workload quotas and other pending reservations")
+    additionalReservation: Reservation = Field(description="Peak additional rolling-start quota; old replicas remain until healthy")
+    predictedFree: Reservation = Field(description="Admission headroom minus additional reservation; estimate from the named observation")
 
 
 class Plan(Model):
@@ -211,3 +232,11 @@ class Plan(Model):
     expiresAt: float
     rollback: bool = False
     schemaCompatible: bool = False
+    kind: Literal["deploy", "relocate"] = "deploy"
+    targetHosts: list[str] | None = None
+    originalHosts: list[str] | None = None
+    candidates: list[RelocationCandidate] = Field(default_factory=list)
+    residualGatewayVpsId: str | None = None
+    requestedBy: str | None = None
+    sourceProofs: dict[str, RuntimeObservation] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)

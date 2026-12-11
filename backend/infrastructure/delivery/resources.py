@@ -158,6 +158,30 @@ class Resources:
                         raise
         return self.data.get(SYSTEM, "resources", resource.id)
 
+    def existing(self, app, env, service, cluster, resource, kind, database, key):
+        """Resolve an already provisioned binding; relocation never creates data."""
+        if resource is None:
+            suffix = hashlib.sha256(f"{env.id}/{key}".encode()).hexdigest()[:14]
+            name = database["name"][:45] + "_" + suffix if kind == "postgresql-database" else "app-" + suffix
+            with self.data.repository.read_transaction() as records:
+                found = [r for r in records.all("resources") if r.clusterId == cluster.id and r.name == name]
+            if len(found) != 1:
+                raise DomainError("conflict", "Relocation requires the existing provisioned resource")
+            resource = found[0]
+        if (resource.clusterId != cluster.id or resource.kind != kind or resource.status != "registered"
+                or not any(matches(binding, app, env, service) for binding in resource.bindings)
+                or not resource.readConnectionId or not resource.writeConnectionId):
+            raise DomainError("conflict", "Relocation resource is missing, unready or outside scope")
+        self.existing_versions(cluster, resource)
+        return resource
+
+    def existing_versions(self, cluster, resource):
+        connections = [self.data.get(SYSTEM, "connections", identity)
+            for identity in (resource.readConnectionId, resource.writeConnectionId)]
+        if any(c.clusterId != cluster.id or c.status == "failed" for c in connections):
+            raise DomainError("conflict", "Relocation requires existing ready resource connections")
+        return [resource.id, resource.revision, *[c.model_dump(mode="json") for c in connections]]
+
     def wait(self, identity, check):
         deadline = time.monotonic() + 360
         while time.monotonic() < deadline:

@@ -20,6 +20,8 @@ class Capacity:
     total_cpu: float | None = None
     total_memory: int | None = None
     total_disk: int | None = None
+    observed_at: float | None = None
+    observed_free: tuple[float, int, int] | None = None
 
 
 MIB = 1024**2
@@ -193,6 +195,8 @@ def available(host, assigned):
     architecture = {"x86_64": "amd64", "aarch64": "arm64"}.get(
         observed["architecture"], observed["architecture"]
     )
+    free = (cpu["cores"] * (1 - cpu["usageRatio"]), memory["availableBytes"],
+            (observed.get("disk") or {}).get("freeBytes", 0))
     return Capacity(
         host["id"],
         zone,
@@ -203,4 +207,6 @@ def available(host, assigned):
         cpu["cores"],
         memory["totalBytes"],
         (observed.get("disk") or {}).get("totalBytes"),
+        observed_at=observed.get("observedAt"),
+        observed_free=free,
     )

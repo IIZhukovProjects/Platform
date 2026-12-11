@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header
 from platform_backend.api.common.security import authenticated
 from platform_backend.common.models import Model
-from platform_backend.modules.delivery.contracts import TargetSettings
+from platform_backend.modules.delivery.contracts import Plan, TargetSettings
 from pydantic import Field
 
 Key = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)]
@@ -24,6 +24,11 @@ class PlanRequest(Model):
 
 class Confirmation(Model):
     planId: str
+
+
+class RelocationRequest(Model):
+    hosts: list[str] = Field(min_length=1, max_length=32)
+    expectedRevision: int = Field(ge=0)
 
 
 def create_router(service):
@@ -74,6 +79,18 @@ def create_router(service):
     @router.post("/environments/{environment}/reconciliation", status_code=202)
     def reconcile(application: str, environment: str, actor: Actor, key: Key):
         return service.reconcile(actor, application, environment, key)
+
+    @router.post("/environments/{environment}/relocation-plans", status_code=201)
+    def relocation_plan(application: str, environment: str, body: RelocationRequest, actor: Actor) -> Plan:
+        return service.relocation_plan(actor, application, environment, body.hosts, body.expectedRevision)
+
+    @router.get("/environments/{environment}/relocation-plans/{identity}")
+    def relocation_plan_detail(application: str, environment: str, identity: str, actor: Actor) -> Plan:
+        return service.relocation_plan_detail(actor, application, environment, identity)
+
+    @router.post("/environments/{environment}/relocations", status_code=202)
+    def relocate(application: str, environment: str, body: Confirmation, actor: Actor, key: Key):
+        return service.confirm(actor, application, environment, body.planId, key, kind="relocate")
 
     root = APIRouter(tags=['delivery'])
 

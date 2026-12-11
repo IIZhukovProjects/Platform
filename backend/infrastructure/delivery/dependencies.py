@@ -2,6 +2,9 @@
 
 import ipaddress
 import re
+import json
+import time
+import math
 
 from platform_backend.common.errors import DomainError
 from platform_backend.modules.delivery.contracts import SecretReference
@@ -26,6 +29,78 @@ class Dependencies:
         self.resources = Resources(
             data, infra, secrets, store.config.data_allowed_networks
         )
+
+    def relocation_guard(self, app, env, hosts, connection):
+        """Use authoritative metadata; no host names, IPs or project IDs are guessed."""
+        from platform_backend.modules.network.repository import delivery_safety_configuration
+        from platform_backend.modules.observability.repository import delivery_safety_configurations
+
+        monitors = delivery_safety_configurations(connection)
+        protected_projects = {m.platformProjectId for m in monitors if m.platformProjectId}
+        if app.projectId in protected_projects:
+            raise DomainError("conflict", "Control-plane projects require their dedicated relocation provider")
+        if not protected_projects:
+            # Old installations without the authoritative pointer must opt in.
+            if app.labels.get("delivery.relocation") != "stateless":
+                raise DomainError("conflict", "Configure the platform project pointer or explicit stateless relocation policy")
+        if any(app.labels.get(key) in ("true", "platform", "system", "control")
+               for key in ("system", "platform", "type", "role")):
+            raise DomainError("conflict", "System applications require their dedicated relocation provider")
+        revision, network = delivery_safety_configuration(connection)
+        blocked = {m.vpsId for m in monitors} | {h for m in monitors for h in m.platformApiVpsIds}
+        # A network cohost may also be an explicit application host. Its VPN
+        # processes/network remain outside this HTTP-workload relocation flow.
+        mesh = self.store.network(connection=connection)
+        if mesh.get("hub_host"):
+            blocked.add(mesh["hub_host"]["id"])
+        if network:
+            if network.controller and network.controller.applicationId == app.id:
+                raise DomainError("conflict", "VPN controller applications require their dedicated relocation provider")
+            blocked.update(p.vpsId for p in (*network.proxies, *network.ingresses, *network.topology.gateways))
+            blocked.update(h for pool in network.topology.pools for h in pool.exits)
+            if network.controller:
+                blocked.add(network.controller.vpsId)
+        for ident in hosts:
+            host = self.store.host(ident, connection=connection)
+            if not host:
+                raise DomainError("not_found", "VPS not found")
+            public = json.loads(host["public"])
+            labels = public.get("labels") or {}
+            network_host = ident in blocked or any(labels.get("vpn." + role) == "true"
+                for role in ("exit", "proxy", "ingress"))
+            if labels.get("type") == "vpn" or network_host and labels.get("type") != "app":
+                raise DomainError("conflict", "Dedicated VPN VPS are not relocation destinations")
+            assigned = host_project_ids(self.store, ident, connection=connection)
+            if assigned and app.projectId not in assigned:
+                raise DomainError("conflict", "Selected VPS is assigned to another project")
+        observations = self.relocation_observations(hosts, connection)
+        return dict(versions=[revision, sorted(blocked), sorted(protected_projects),
+                [(m.zoneId, m.generation, m.platformProjectId, m.platformApiVpsIds) for m in monitors]],
+            capacity=[observations[h]["capacity"] for h in hosts],
+            hosts=[(h, observations[h]["capacity"].datacenter, observations[h]["capacity"].architecture,
+                self.store.host(h, connection=connection)["mesh_ip"]) for h in hosts])
+
+    def relocation_observations(self, hosts, connection):
+        result = {}
+        for ident in hosts:
+            host = self.store.host(ident, connection=connection)
+            try:
+                capacity = available(host, ())
+                observed = json.loads(host["observation"])
+                timestamp = observed.get("observedAt", 0)
+                if (type(timestamp) not in (int, float) or not 0 <= time.time() - timestamp <= 180
+                        or any(not math.isfinite(v) or v < 0 for v in
+                            (capacity.cpu, capacity.memory, capacity.disk))):
+                    raise ValueError("Invalid observation")
+            except (KeyError, TypeError, ValueError):
+                raise DomainError("conflict", "Relocation requires fresh valid VPS observations") from None
+            result[ident] = dict(observedAt=timestamp, capacity=capacity,
+                free=dict(cpu=max(0, capacity.cpu), memory=max(0, capacity.memory), disk=max(0, capacity.disk)))
+        return result
+
+    def relocation_proofs(self, endpoints):
+        from .agents import Agents
+        return Agents(self.store).relocation_proofs(endpoints)
 
     def references_changed(self, env, manifest, active):
         gateways = self.delivery.gateway_endpoints()
@@ -59,7 +134,7 @@ class Dependencies:
         if config.ingressPoolId:
             self.traffic.repository.one(config.ingressPoolId)
 
-    def inspect(self, actor, app, env, manifest, declared, config, services):
+    def inspect(self, actor, app, env, manifest, declared, config, services, *, existing_only=False):
         self.validate_settings(app, env, config)
         hosts = [available(self.store.host(vps), ()) for vps in config.hosts]
         versions = {
@@ -146,9 +221,12 @@ class Dependencies:
                         secret.revision,
                     ]
             for kind, dependency in component.resources.items():
-                cluster, resource, _, _ = self.resources.selection(
+                cluster, resource, resource_kind, database = self.resources.selection(
                     app, env, config, manifest, kind, dependency, service
                 )
+                if existing_only:
+                    logical = dependency.resource + ("/" + dependency.database if dependency.database else "")
+                    resource = self.resources.existing(app, env, service, cluster, resource, resource_kind, database, logical)
                 if resource is None:
                     actor.require("data.resource.manage")
                 if cluster.kind != "s3" or cluster.engine == "garage":
@@ -159,6 +237,8 @@ class Dependencies:
                     cluster.adminConnectionId,
                     [resource.id, resource.revision] if resource else None,
                 ]
+                if existing_only:
+                    versions[f"existing-data:{key}/{kind}"] = self.resources.existing_versions(cluster, resource)
         return hosts, versions
 
     def secret(self, app, env, service, config, component, variable, value):
@@ -191,6 +271,8 @@ class Dependencies:
         step,
         check,
         use,
+        *,
+        provision=True,
     ):
         values = {
             "SERVICE_ENVIRONMENT": env.kind,
@@ -240,17 +322,8 @@ class Dependencies:
                 logical = dependency.resource + (
                     "/" + dependency.database if dependency.database else ""
                 )
-                resource = self.resources.provision(
-                    actor,
-                    app,
-                    env,
-                    cluster,
-                    resource,
-                    resource_kind,
-                    database,
-                    logical,
-                    check,
-                )
+                resource = (self.resources.provision(actor, app, env, cluster, resource, resource_kind, database, logical, check)
+                    if provision else self.resources.existing(app, env, service, cluster, resource, resource_kind, database, logical))
                 use("resources", resource.id)
                 use("clusters", cluster.id)
                 values.update(

@@ -18,8 +18,8 @@ def test_active_disk_uses_total_ceiling_and_preserves_pending_reservations(free,
     state={'id':'existing','active':{'releaseId':'release','deploymentId':'deployment',
         'gateway':{'vpsId':'host','ip':'10.0.0.2','port':30000},'instances':[endpoint]},
         'pendingReservations':{'host':{'cpu':0,'memory':0,'disk':int(pending*GIB)}}}
-    records=SimpleNamespace(all_environments=lambda:[state],one=lambda *_:{'manifest':spec.model_dump(by_alias=True)})
-    catalog=SimpleNamespace(one=lambda *_:SimpleNamespace(kind='test'))
+    records=SimpleNamespace(connection=None,all_environments=lambda:[state],one=lambda *_:{'manifest':spec.model_dump(by_alias=True)})
+    catalog=SimpleNamespace(one=lambda *_,**kwargs:SimpleNamespace(kind='test'))
     service=Delivery(None,catalog,None,None)
     host=Capacity('host','dc','amd64',1,6*GIB,int(free*GIB),4,8*GIB,int(total*GIB))
     hosts,_=service.reserved_capacity(records,[host],'new',None)

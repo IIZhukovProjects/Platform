@@ -222,8 +222,8 @@ class Store:
                 .values(updated_at=time.time(), **values)
             )
 
-    def network(self):
-        with self.engine.connect() as c:
+    def network(self, *, connection=None):
+        with (nullcontext(connection) if connection is not None else self.engine.connect()) as c:
             row = (
                 c.execute(select(settings).where(settings.c.key == "network"))
                 .mappings()
@@ -867,8 +867,8 @@ host_projects = Table(
 )
 
 
-def host_project_ids(store, host_id):
-    with store.engine.connect() as c:
+def host_project_ids(store, host_id, *, connection=None):
+    with (nullcontext(connection) if connection is not None else store.engine.connect()) as c:
         return list(
             c.execute(
                 select(host_projects.c.project_id).where(

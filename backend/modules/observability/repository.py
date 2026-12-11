@@ -22,6 +22,15 @@ from sqlalchemy import (
 
 from .models import MetricWidget, ObservabilityZone
 
+
+def delivery_safety_configurations(connection):
+    """Control-project/host metadata only; never credentials or another checkout."""
+    from .monitoring_repository import monitoring
+    from .models import MonitoringConfiguration
+    return [MonitoringConfiguration.model_validate_json(raw) for raw in
+        connection.scalars(select(monitoring.c.payload))]
+
+
 zones = Table(
     "observability_zones",
     metadata,

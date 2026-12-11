@@ -249,7 +249,7 @@ class Delivery:
                 manifest = Manifest.model_validate(
                     records.one(releases, deployed.releaseId)["manifest"]
                 )
-                kind = self.catalog.one("environments", state["id"]).kind
+                kind = self.catalog.one("environments", state["id"], connection=records.connection).kind
                 workloads = manifest.environments[kind].workloads
                 for endpoint in deployed.instances:
                     resources = endpoint.resources or workload_resources(
@@ -289,7 +289,51 @@ class Delivery:
             previous = previous.model_copy(update={"instances": previous_endpoints})
         return hosts, previous
 
-    def context(self, actor, records, app, env, release, state):
+    @staticmethod
+    def relocation_baseline(app, env, release, state):
+        return fingerprint([app.model_dump(mode="json"), env.model_dump(mode="json"), release,
+            state["active"], state["configuration"], state["revision"], state["configurationRevision"]])
+
+    def prepare_relocation(self, actor, app, env, release_id, hosts):
+        """Resolve modules and remote metadata with no delivery transaction held."""
+        with self.repository.transaction() as records:
+            state = records.environment(env.id)
+            release = records.one(releases, release_id)
+            if not state["active"]:
+                raise DomainError("conflict", "An active deployment is required")
+            active_job = records.one(jobs, state["active"]["deploymentId"])
+            active_revision = state["active"].get("configurationRevision")
+            if active_revision is None:
+                active_plan_id = active_job.get("request", {}).get("planId")
+                if not active_plan_id:
+                    raise DomainError("conflict", "Active configuration proof is unavailable")
+                active_plan = Plan.model_validate(records.one(plans, active_plan_id))
+                active_revision = active_plan.configurationRevision + int(active_plan.kind == "relocate"
+                    and active_plan.targetHosts != active_plan.originalHosts)
+            if active_revision != state["configurationRevision"]:
+                raise DomainError("conflict", "Deploy changed bindings before relocating the active workload")
+        manifest = Manifest.model_validate(release["manifest"])
+        declared = manifest.environments.get(env.kind)
+        if not declared or not declared.enabled or not state["configuration"]:
+            raise DomainError("conflict", "An enabled configured environment is required")
+        config = TargetSettings.model_validate({**state["configuration"], "hosts": hosts})
+        entries = self.catalog.all("services", application_id=app.id)
+        services = {s.key: s.id for s in entries if s.discoveryStatus == "present" and s.key in manifest.components}
+        _capacity, versions = self.dependencies.inspect(actor, app, env, manifest, declared, config, services, existing_only=True)
+        if isinstance(versions, dict):
+            resolved = {value[0] for key, value in versions.items() if key.startswith("existing-data:")}
+            if resolved and resolved != set(active_job.get("dependencies", {}).get("resources", [])):
+                raise DomainError("conflict", "Existing resources differ from the active deployment binding proof")
+        return dict(baseline=self.relocation_baseline(app, env, release, state),
+            services=services, versions=versions)
+
+    def context(self, actor, records, app, env, release, state, *, target_hosts=None, prepared=None):
+        if target_hosts is not None:
+            app = self.catalog.one("applications", app.id, connection=records.connection)
+            env = self.catalog.one("environments", env.id, connection=records.connection)
+            actor.require("application.deploy", [app.projectId])
+            if not prepared or prepared["baseline"] != self.relocation_baseline(app, env, release, state):
+                raise DomainError("revision_mismatch", "Relocation inputs changed during inspection")
         if release["applicationId"] != app.id:
             raise DomainError("not_found", "Release not found in application")
         manifest = Manifest.model_validate(release["manifest"])
@@ -301,14 +345,27 @@ class Delivery:
         if not state["configuration"]:
             raise DomainError("conflict", "Configure placement and bindings first")
         config = TargetSettings.model_validate(state["configuration"])
+        if target_hosts is not None:
+            config = TargetSettings.model_validate({**config.model_dump(), "hosts": target_hosts})
         previous = (
             ActiveEnvironment.model_validate(state["active"])
             if state["active"]
             else None
         )
+        relocation_versions = None
+        if target_hosts is not None:
+            from .relocation import validate_active
+            if not previous or release["id"] != previous.releaseId:
+                raise DomainError("revision_mismatch", "Active release changed; create a new relocation plan")
+            validate_active(manifest, declared, previous, target_hosts)
+            guard = getattr(self.dependencies, "relocation_guard", None)
+            if guard is None:
+                raise DomainError("conflict", "Relocation safety metadata is unavailable")
+            relocation_snapshot = guard(app, env, target_hosts, records.connection)
+            relocation_versions = relocation_snapshot["versions"]
         services = {
             s.key: s.id
-            for s in self.catalog.all("services", application_id=app.id)
+            for s in self.catalog.all("services", application_id=app.id, connection=records.connection)
             if s.discoveryStatus == "present"
         }
         if (
@@ -320,9 +377,16 @@ class Delivery:
                 "Release components are not synchronized with the application catalog",
             )
         services = {key: services[key] for key in manifest.components}
-        capacity, versions = self.dependencies.inspect(
-            actor, app, env, manifest, declared, config, services
-        )
+        if target_hosts is not None:
+            if services != prepared["services"]:
+                raise DomainError("revision_mismatch", "Application services changed during inspection")
+            capacity, versions = relocation_snapshot["capacity"], prepared["versions"]
+            if isinstance(versions, dict) and versions.get("hosts") != relocation_snapshot["hosts"]:
+                raise DomainError("revision_mismatch", "Destination host identity changed during inspection")
+        else:
+            capacity, versions = self.dependencies.inspect(
+                actor, app, env, manifest, declared, config, services
+            )
         capacity, previous = self.reserved_capacity(records, capacity, env.id, previous)
         return (
             manifest,
@@ -340,9 +404,66 @@ class Delivery:
                     release["id"],
                     versions,
                     services,
+                    *([target_hosts, relocation_versions] if target_hosts is not None else []),
                 ]
             ),
         )
+
+    def relocation_plan(self, actor, application, ident, hosts, expected):
+        app, env = self.environment(actor, application, ident, "application.deploy")
+        # Validate duplicates and bounded hosts using the existing placement contract.
+        if len(hosts) != len(set(hosts)):
+            raise DomainError("invalid_input", "VPS selections must be unique")
+        hosts = TargetSettings(hosts=hosts).hosts
+        # Agent I/O must not hold the global delivery write lock or a DB checkout.
+        with self.repository.transaction() as records:
+            original = records.environment(env.id)
+        if not original["active"]:
+            raise DomainError("conflict", "An idle active environment is required")
+        previous = ActiveEnvironment.model_validate(original["active"])
+        proof_reader = getattr(self.dependencies, "relocation_proofs", None)
+        if proof_reader is None:
+            raise DomainError("conflict", "Source runtime proof provider is unavailable")
+        proofs = proof_reader(previous.instances)
+        from .relocation import validate_proofs
+        validate_proofs(previous.instances, proofs)
+        prepared = self.prepare_relocation(actor, app, env, previous.releaseId, hosts)
+        with self.repository.transaction(write=True) as records:
+            state = records.environment(env.id)
+            if state["revision"] != expected:
+                raise DomainError("revision_mismatch", "Environment changed")
+            if state["operationId"] or state["needsAttention"] or not state["active"]:
+                raise DomainError("conflict", "An idle active environment is required")
+            if state["active"] != original["active"]:
+                raise DomainError("revision_mismatch", "Source environment changed during inspection")
+            release = records.one(releases, state["active"]["releaseId"])
+            manifest, declared, _, previous, services, capacity, signature = self.context(
+                actor, records, app, env, release, state, target_hosts=hosts, prepared=prepared)
+            assignments, reservations = placement(manifest, declared, capacity,
+                previous.instances, include_reservations=True)
+            from .relocation import projections
+            plan = Plan(id=identifier("plan"), applicationId=app.id, environmentId=env.id,
+                releaseId=release["id"], baseRevision=state["revision"],
+                configurationRevision=state["configurationRevision"], fingerprint=signature,
+                previous=previous, placement=assignments, services=services, reservations=reservations,
+                errors=[], expiresAt=time.time() + 600, kind="relocate", targetHosts=hosts,
+                requestedBy=actor.user_id,
+                sourceProofs=proofs,
+                originalHosts=state["configuration"]["hosts"],
+                residualGatewayVpsId=previous.gateway.vpsId,
+                warnings=["The private gateway remains on its current VPS; this plan moves HTTP replicas only.",
+                    "Container writable layers are recreated; only stateless workloads are supported."],
+                candidates=projections(capacity, reservations))
+            records.add(plans, plan.id, plan.model_dump(), application=app.id)
+            return plan
+
+    def relocation_plan_detail(self, actor, application, ident, identity):
+        app, env = self.environment(actor, application, ident, "application.read")
+        with self.repository.transaction() as records:
+            plan = Plan.model_validate(records.one(plans, identity))
+            if (plan.applicationId, plan.environmentId, plan.kind) != (app.id, env.id, "relocate"):
+                raise DomainError("not_found", "Relocation plan not found in environment")
+            return plan
 
     def plan(self, actor, application, ident, release_id, rollback, compatible):
         app, env = self.environment(actor, application, ident, "application.deploy")
@@ -426,9 +547,24 @@ class Delivery:
             for job in records.list(jobs, application, limit=1000)
         )
 
-    def confirm(self, actor, application, ident, plan_id, key):
+    def confirm(self, actor, application, ident, plan_id, key, *, kind="deploy"):
         app, env = self.environment(actor, application, ident, "application.deploy")
-        idem = fingerprint([actor.user_id, app.id, env.id, "deployment", key])
+        idem = fingerprint([actor.user_id, app.id, env.id, "deployment" if kind == "deploy" else kind, key])
+        prepared = None
+        if kind == "relocate":
+            with self.repository.transaction() as records:
+                existing = records.by_key(idem)
+                candidate = Plan.model_validate(records.one(plans, plan_id)) if not existing else None
+            if not existing:
+                if ((candidate.applicationId, candidate.environmentId, candidate.kind)
+                        != (app.id, env.id, "relocate")):
+                    raise DomainError("not_found", "Relocation plan not found in environment")
+                if candidate.requestedBy != actor.user_id:
+                    raise DomainError("forbidden", "Relocation plan belongs to another actor")
+                from .relocation import validate_proofs
+                validate_proofs(candidate.previous.instances,
+                    self.dependencies.relocation_proofs(candidate.previous.instances), candidate.sourceProofs)
+                prepared = self.prepare_relocation(actor, app, env, candidate.releaseId, candidate.targetHosts)
         with self.repository.transaction(write=True) as records:
             previous = records.by_key(idem)
             if previous:
@@ -440,6 +576,10 @@ class Delivery:
             plan = Plan.model_validate(records.one(plans, plan_id))
             if (plan.applicationId, plan.environmentId) != (app.id, env.id):
                 raise DomainError("not_found", "Plan not found in environment")
+            if plan.kind != kind:
+                raise DomainError("conflict", "Plan kind does not match this operation")
+            if kind == "relocate" and plan.requestedBy != actor.user_id:
+                raise DomainError("forbidden", "Relocation plan belongs to another actor")
             state = records.environment(env.id)
             if state["operationId"] or state["needsAttention"]:
                 raise DomainError(
@@ -450,7 +590,7 @@ class Delivery:
                 raise DomainError("conflict", "Create a new deployable plan")
             release = records.one(releases, plan.releaseId)
             _, _, _, _, _, capacity, signature = self.context(
-                actor, records, app, env, release, state
+                actor, records, app, env, release, state, target_hosts=plan.targetHosts, prepared=prepared
             )
             if signature != plan.fingerprint:
                 raise DomainError(
@@ -469,7 +609,7 @@ class Delivery:
             operation = records.queue(
                 app.id,
                 actor.user_id,
-                "rollback" if plan.rollback else "deploy",
+                "relocate" if plan.kind == "relocate" else "rollback" if plan.rollback else "deploy",
                 {"planId": plan.id},
                 idem,
                 env.id,

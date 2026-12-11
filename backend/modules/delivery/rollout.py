@@ -30,15 +30,24 @@ class Rollout:
             plan = Plan.model_validate(
                 records.one(plans, operation["request"]["planId"])
             )
+        prepared = (service.prepare_relocation(actor, app, env, plan.releaseId, plan.targetHosts)
+            if plan.kind == "relocate" else None)
+        with service.repository.transaction() as records:
             release = records.one(releases, plan.releaseId)
             state = records.environment(env.id)
             manifest, declared, config, previous, services, _capacities, signature = (
-                service.context(actor, records, app, env, release, state)
+                service.context(actor, records, app, env, release, state,
+                    target_hosts=plan.targetHosts, prepared=prepared)
             )
             if signature != plan.fingerprint or state["operationId"] != operation["id"]:
                 raise DomainError(
                     "revision_mismatch", "Confirmed deployment inputs have changed"
                 )
+            if plan.kind == "relocate":
+                from .relocation import require_capacity
+                if operation["kind"] != "relocate":
+                    raise DomainError("conflict", "Relocation operation kind changed")
+                require_capacity(plan, _capacities)
             previous_operation = (
                 records.one(jobs, previous.deploymentId) if previous else None
             )
@@ -50,6 +59,9 @@ class Rollout:
                 else None
             )
         dependencies = service.dependencies
+        if plan.kind == "relocate":
+            from .relocation import validate_proofs
+            validate_proofs(previous.instances, dependencies.relocation_proofs(previous.instances), plan.sourceProofs)
         old = (
             {endpoint.id: endpoint for endpoint in previous.instances}
             if previous
@@ -96,9 +108,10 @@ class Rollout:
                     context.step,
                     context.check,
                     context.use,
+                    **({"provision": False} if plan.kind == "relocate" else {}),
                 )
             for key, component in manifest.components.items():
-                if operation["kind"] != "rollback":
+                if operation["kind"] not in {"rollback", "relocate"}:
                     self.migrate(
                         context, key, component, selected[key], plan, dependencies
                     )
@@ -191,7 +204,9 @@ class Rollout:
                             edge_before.id, env, live.values(), context.check
                         )
                 if replaced:
-                    self.retire(context, replaced, previous_manifest)
+                    if plan.kind == "relocate":
+                        validate_proofs([replaced], dependencies.relocation_proofs([replaced]), plan.sourceProofs)
+                    self.retire(context, replaced, previous_manifest, expected=source_reference(plan, replaced.id))
             with context.step("route-cutover"):
                 gateway = self.routes.gateway(
                     operation, env, gateway_host, new, context.check, "-final"
@@ -214,14 +229,17 @@ class Rollout:
                     self.routes.probe_public(edge, config, declared, context.check)
             for endpoint in old.values():
                 if endpoint.id in live:
-                    self.retire(context, endpoint, previous_manifest)
+                    self.retire(context, endpoint, previous_manifest, expected=source_reference(plan, endpoint.id))
             active = ActiveEnvironment(
                 releaseId=release["id"],
                 deploymentId=operation["id"],
                 instances=new,
                 gateway=gateway,
             )
-            context.activate(active)
+            if plan.kind == "relocate":
+                context.activate(active, target_hosts=plan.targetHosts)
+            else:
+                context.activate(active)
             context.operation["result"] = active.model_dump()
         except Exception:
             restored = self.compensate(
@@ -238,11 +256,14 @@ class Rollout:
                         endpoint.id,
                         endpoint.vpsId,
                         "stop",
-                        {},
+                        source_reference(plan, endpoint.id),
                         context.check,
                         suffix="-remove",
                     )
             except Exception as exc:  # noqa: BLE001 - cutover has already committed
+                if plan.kind == "relocate":
+                    context.attention("Relocation source cleanup requires inspection")
+                    raise DomainError("conflict", "Relocation source cleanup requires inspection") from None
                 logger.warning(
                     "Retired replica cleanup failed (%s)", type(exc).__name__
                 )
@@ -285,7 +306,7 @@ class Rollout:
                         ),
                     )
 
-    def retire(self, context, endpoint, previous_manifest):
+    def retire(self, context, endpoint, previous_manifest, *, expected=None):
         port = (
             endpoint.containerPort
             or previous_manifest.components[endpoint.component].httpPort
@@ -295,6 +316,7 @@ class Rollout:
             instanceId=endpoint.id,
             vpsId=endpoint.vpsId,
             containerPort=port,
+            **(expected or {}),
         ):
             # Give workers using the old nginx configuration time to drain.
             time.sleep(3)
@@ -303,7 +325,7 @@ class Rollout:
                 endpoint.id,
                 endpoint.vpsId,
                 "stop",
-                {"retain": True},
+                {"retain": True, **(expected or {})},
                 context.check,
                 suffix="-retain",
             )
@@ -413,7 +435,7 @@ class Rollout:
                         identity,
                         ep.vpsId,
                         "restore",
-                        {"port": port},
+                        {"port": port, **source_reference(plan, identity)},
                         context.check,
                     )
                     ep = ep.model_copy(
@@ -489,9 +511,11 @@ class Rollout:
                         suffix="-restore",
                     )
                 if previous and retire:
-                    context.activate(
-                        previous.model_copy(update={"instances": list(old.values())})
-                    )
+                    restored = previous.model_copy(update={"instances": list(old.values())})
+                    if plan.kind == "relocate":
+                        context.activate(restored, target_hosts=plan.originalHosts)
+                    else:
+                        context.activate(restored)
                 context.service.dependencies.revoke(app.id, steps)
             return True
         except Exception as exc:  # noqa: BLE001 - compensation boundary
@@ -504,3 +528,10 @@ def instance_id(operation, key, ordinal):
         "di_"
         + hashlib.sha256(f"{operation['id']}/{key}/{ordinal}".encode()).hexdigest()[:32]
     )
+
+
+def source_reference(plan, identity):
+    if plan.kind != "relocate":
+        return {}
+    proof = plan.sourceProofs[identity]
+    return dict(expectedContainerId=proof.containerId, expectedImageId=proof.relocation.imageId)

@@ -65,13 +65,18 @@ class OperationContext:
         self.operation["attention"] = reason
         self.persist()
 
-    def activate(self, active, *, clients_need_refresh=None):
+    def activate(self, active, *, clients_need_refresh=None, target_hosts=None):
         with self.repository.transaction(write=True) as records:
             self.repository.check(records, self.operation["id"], self.owner)
             state = records.environment(self.operation["environmentId"])
             if state["operationId"] != self.operation["id"]:
                 raise LeaseLost("Environment ownership lost")
             state.update(active=active.model_dump(), revision=state["revision"] + 1)
+            if target_hosts is not None and state["configuration"]["hosts"] != target_hosts:
+                state["configuration"] = {**state["configuration"], "hosts": target_hosts}
+                state["configurationRevision"] += 1
+            if active.deploymentId == self.operation["id"]:
+                state["active"]["configurationRevision"] = state["configurationRevision"]
             if clients_need_refresh is not None:
                 state["clientsNeedRefresh"] = clients_need_refresh
             elif active.deploymentId == self.operation["id"]:
@@ -122,7 +127,7 @@ class DeliveryWorker:
         if self.runner is not None:
             kinds.add("build")
         if self.rollout is not None:
-            kinds.update(("deploy", "rollback", "recover"))
+            kinds.update(("deploy", "rollback", "relocate", "recover"))
         if self.reconciler is not None:
             kinds.add("reconcile")
         operation = repository.claim(self.owner, kinds)

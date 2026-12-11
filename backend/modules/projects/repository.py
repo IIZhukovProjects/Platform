@@ -226,9 +226,9 @@ class ProjectRepository:
                 "conflict", "Catalog resource already exists or is referenced"
             ) from exc
 
-    def all(self, kind, **filters):
-        with self.engine.connect() as connection:
-            return Records(connection).all(kind, **filters)
+    def all(self, kind, *, connection=None, **filters):
+        with (nullcontext(connection) if connection is not None else self.engine.connect()) as current:
+            return Records(current).all(kind, **filters)
 
     def repositories_for_project(self, project_id):
         # Preserve application ordering, while fetching only this project's

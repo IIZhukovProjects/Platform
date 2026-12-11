@@ -17,7 +17,7 @@ class Agents:
         self.store = store
         self.tasks = AgentTasks(store)
 
-    def observe(self, host, identities):
+    def observe(self, host, identities, *, relocation=False):
         from platform_backend.modules.delivery.contracts import RuntimeObservation
 
         client = self.tasks.client(host)
@@ -25,7 +25,8 @@ class Agents:
         try:
             for start in range(0, len(identities), 64):
                 batch = identities[start:start + 64]
-                body = client.request("GET", "/v1/delivery/instances?" + urlencode({"ids": batch}, doseq=True))
+                query = {"ids": batch, **({"relocation": "true"} if relocation else {})}
+                body = client.request("GET", "/v1/delivery/instances?" + urlencode(query, doseq=True))
                 rows = [RuntimeObservation.model_validate(row) for row in body["instances"]]
                 if len(rows) != len(batch) or {row.id for row in rows} != set(batch):
                     raise ValueError("Agent workload observations do not match request")
@@ -36,6 +37,19 @@ class Agents:
             return result
         finally:
             client.close()
+
+    def relocation_proofs(self, endpoints):
+        result = {}
+        for host in sorted({e.vpsId for e in endpoints}):
+            client = self.tasks.client(host)
+            try:
+                features = client.request("GET", "/v1/data/capabilities").get("features", ())
+                if "delivery-relocation-proof-v1" not in features:
+                    raise DomainError("conflict", "Upgrade source agent for safe relocation")
+            finally:
+                client.close()
+            result.update(self.observe(host, [e.id for e in endpoints if e.vpsId == host], relocation=True))
+        return result
 
     def call(self, operation, identity, host, action, payload, check, *, suffix=""):
         node = SimpleNamespace(instanceId=identity, vpsId=host)
@@ -53,7 +67,7 @@ class Agents:
             payload,
             context,
             action + suffix,
-            feature="delivery-v1",
+            feature="delivery-relocation-proof-v1" if ("expectedContainerId" in payload or "expectedImageId" in payload) else "delivery-v1",
         )
 
     def verify(self, hosts, *, rolling=False):
