@@ -1,0 +1,28 @@
+{
+  "upstreamRepository": "https://github.com/grafana/alloy",
+  "upstreamRevision": "bd570c68ab36fd1328a7d50e79a4e70932a84c54",
+  "upstreamVersion": "v1.21.1",
+  "verifiedArtifact": {
+    "publicArchiveUrl": "https://github.com/IIZhukovProjects/Platform/releases/download/alloy-v1.21.1-platform-wal1/platform-alloy-linux-amd64.docker.tar.gz",
+    "archiveSha256": "6335b923da04521546a4eb9739aac7c5f2ebc813ee77adc654431b666f294048",
+    "archiveBytes": 390584469,
+    "manifestDigest": "sha256:c57314c82c14c6843932fe384c3ac8802fd57750f5fd944de8d793254db20faa",
+    "configDigest": "sha256:f61ae5bca945c60543a700a60da5d9ef9596beb1c64ab770040f558011804f49",
+    "binarySha256": "de6a77ed065a44b063eb8446ffda6db4ab0906bd3b91372c359b37daf1851761",
+    "binaryBytes": 568965288,
+    "packagingRecipe": "package.Dockerfile",
+    "packagingRecipeSha256": "82cce838ee60bd8b8eb4c163113d1ca6435d4781090c16ef714b0c609107d575",
+    "reproducibility": "The published archive and binary are pinned verified artifacts from the full public-source build. package.Dockerfile is the exact final packaging recipe used after finite extraction of the successful binary build snapshot. Image rebuild timestamps are not promised to be bit-identical."
+  },
+  "sourceArchiveSha256": "c3cca8ad8ccac74bc40a081ef9764b0ff78714e536467ece131de17f981f85dd",
+  "upstreamBuilder": "grafana/alloy-build-image:v0.1.37@sha256:716ebb596222e7d046384e7bcc908ad8db8e1eaf5efb89bef3183d8c9fdf6c54",
+  "runtimeBase": "grafana/alloy:v1.21.1@sha256:4039c971193053a84e53dd9ed3e7d4561c069256b024631cd3498a353ed7ece8",
+  "change": "Start retained WAL at oldest segment only when checkpoint is absent (-1); valid checkpoint replay remains unchanged. This may replay previously accepted entries (at least once). No checkpoint files are written or modified by this patch.",
+  "buildTransportChange": "The build-only Beyla release downloader timeout is extended from 2 to 20 minutes. Both architectures remain enabled and their original committed SHA256 verification and size limits remain unchanged.",
+  "optionalPrewarm": "The prewarm target derives the exact Go command and environment from make -n alloy (including gore2regex, CGO/CC, ldflags and any trimpath flag). Targets are actual River component dependencies plus direct library imports of the collector main, in the same dependency graph order. A first -x component probe must reuse the existing final-build cache without compiler invocations before package-by-package warming. Per-package WORK is released; the default runtime still uses the unchanged full make alloy command. Only a small JSON proof is exported.",
+  "finalBuildScratch": "The unchanged full make alloy runs with GOTMPDIR and TMPDIR in a bounded 2GiB BuildKit tmpfs; GOMEMLIMIT remains 1GiB and the final /src/alloy/build/alloy output stays on disk. No runtime configuration or compiler/linker flags change.",
+  "focusedTests": [
+    "TestWatcher",
+    "TestWatcher_Replay"
+  ]
+}

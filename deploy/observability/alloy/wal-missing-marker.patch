@@ -1,0 +1,80 @@
+--- a/internal/component/common/loki/wal/watcher.go
++++ b/internal/component/common/loki/wal/watcher.go
+@@ -149,12 +149,18 @@
+ 
+ // Run the watcher, which will tail the WAL until the quit channel is closed or an error case is hit.
+ func (w *Watcher) run() error {
+-	_, lastSegment, err := w.firstAndLast()
++	firstSegment, lastSegment, err := w.firstAndLast()
+ 	if err != nil {
+ 		return fmt.Errorf("wal.Segments: %w", err)
+ 	}
+ 
+ 	currentSegment := lastSegment
++	// Without an acknowledged checkpoint every retained segment can contain
++	// undelivered entries. Opening the WAL on restart creates a new last
++	// segment; starting there would silently skip the previous pending tail.
++	if w.savedSegment == -1 {
++		currentSegment = firstSegment
++	}
+ 
+ 	// if the marker contains a valid segment number stored, and we correctly find the segment that follows that one,
+ 	// start tailing from there.
+--- a/internal/component/common/loki/wal/watcher_test.go
++++ b/internal/component/common/loki/wal/watcher_test.go
+@@ -218,7 +218,7 @@
+ 		}
+ 	},
+ 
+-	"start reading from last segment": func(t *testing.T, res *watcherTestResources) {
++	"start reading from first retained segment without marker": func(t *testing.T, res *watcherTestResources) {
+ 		linesAfter := []string{
+ 			"holis2",
+ 			"holus2",
+@@ -233,7 +233,7 @@
+ 			Labels: testLabels,
+ 			Entry: push.Entry{
+ 				Timestamp: time.Now(),
+-				Line:      "this shouldn't be read",
++				Line:      "retained before watcher startup",
+ 			},
+ 		})
+ 
+@@ -258,13 +258,10 @@
+ 		res.notifyWrite()
+ 
+ 		require.Eventually(t, func() bool {
+-			return res.writeTo.ReadEntries.Length() == 3
++			return res.writeTo.ReadEntries.Length() == 4
+ 		}, time.Second*10, time.Second, "expected watcher to catch up after new wal segment is cut")
+-		// assert over second half of entries
+-		defer res.writeTo.ReadEntries.DoneIterate()
+-		for _, readEntry := range res.writeTo.ReadEntries.StartIterate()[3:] {
+-			require.Contains(t, linesAfter, readEntry.Line, "not expected log line")
+-		}
++		res.writeTo.AssertContainsLines(t, "retained before watcher startup")
++		res.writeTo.AssertContainsLines(t, linesAfter...)
+ 	},
+ 
+ 	"watcher receives segments reclaimed notifications correctly": func(t *testing.T, res *watcherTestResources) {
+@@ -481,7 +478,7 @@
+ 		writeTo.AssertContainsLines(t, segment2Lines...)
+ 	})
+ 
+-	t.Run("do not replay at all if invalid marker", func(t *testing.T) {
++	t.Run("replay retained segments when no marker exists", func(t *testing.T) {
+ 		reg := prometheus.NewRegistry()
+ 		logger := autil.TestAlloyLogger(t).Slog()
+ 		dir := t.TempDir()
+@@ -557,8 +554,10 @@
+ 		require.NoError(t, wl.Sync())
+ 
+ 		require.Eventually(t, func() bool {
+-			return writeTo.ReadEntries.Length() == 3 // wait for watcher to catch up with both segments
++			return writeTo.ReadEntries.Length() == 7 // include the unacknowledged historical tail
+ 		}, time.Second*10, time.Second, "timed out waiting for watcher to catch up")
++		writeTo.AssertContainsLines(t, "this line should appear in received entries")
++		writeTo.AssertContainsLines(t, segment1Lines...)
+ 		writeTo.AssertContainsLines(t, segment2Lines...)
+ 	})
+ }
