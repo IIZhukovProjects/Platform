@@ -18,6 +18,7 @@ import urllib.error
 
 import instance_remote as common
 import instance_host_observer as host_observer
+import instance_mesh_relay as mesh_relay
 
 ROLES = ('api', 'ui')
 FILES = frozenset(('PLATFORM_CACHE_CREDENTIALS_FILE', 'PLATFORM_SECRET_KEYRING_FILE',
@@ -406,6 +407,11 @@ def main():
             capsule = json.loads((root / 'capsule.json').read_bytes())
             assert common.digest((root / 'capsule.json').read_bytes()) == request['capsuleHash'], 'Source capsule changed'
             value = candidate(before, capsule, request)
+            relay = mesh_relay.discover(request, common.command, owner=common._ROOT_UID)
+            if relay:
+                assert relay['running'] == (request['action'] == 'add'), 'Private API relay conflicts with existing replica'
+            elif request.get('targetIsHub') and request['action'] == 'remove':
+                raise AssertionError('Hub replica removal requires a retained private API relay')
             observers = {}
             configuration = file_plan(capsule, request, retired=retired, observers=observers) if request['action'] == 'add' else {}
             if request['action'] == 'add':
@@ -418,7 +424,8 @@ def main():
                 extra_cpu = sum(max(request[role + 'Cpu'], float(value['services'][role].get('cpus', 0))) for role in ROLES)
                 assert max(reserved, busy_cpu() * os.cpu_count()) + extra_cpu <= 0.6 * os.cpu_count(), 'CPU admission would exceed 60 percent of observed host capacity'
                 for number in (8000, port(value['services']['ui'])[1]):
-                    assert not common.command(['ss', '-H', '-ltn', 'sport = :' + str(number)]).strip(), 'Replica port is occupied'
+                    occupied = common.command(['ss', '-H', '-ltn', 'sport = :' + str(number)]).strip()
+                    assert not occupied or (number == 8000 and relay and relay['running']), 'Replica port is occupied'
                 missing = []
                 for image_id in dict.fromkeys(value['services'][role]['image'] for role in ROLES):
                     try:
@@ -448,7 +455,7 @@ def main():
                 'candidateHash': common.digest((root / 'candidate.json').read_bytes()), 'fence': int((live / 'fence').read_text()),
                 'requestHash': common.digest((root / 'request.json').read_bytes()), 'capsuleHash': request['capsuleHash'],
                 'protected': snapshot({r: v for r, v in current.items() if r not in ROLES}),
-                'selected': snapshot({r: v for r, v in current.items() if r in ROLES}), 'retired': retired, 'files': configuration, 'observers': observers}
+                'selected': snapshot({r: v for r, v in current.items() if r in ROLES}), 'relay': relay, 'retired': retired, 'files': configuration, 'observers': observers}
             common.write(root / 'plan.json', plan)
             print('{"state":"prepared"}')
             return
@@ -469,6 +476,9 @@ def main():
                 expected = item['candidate']['hash'] if new else item['beforeHash']
                 actual = common.digest(common.closed_file(path)[0]) if path.exists() else None
                 assert actual == expected, 'Canonical configuration or credential file differs'
+            if plan.get('relay'):
+                relay = mesh_relay.checked(request, state.get('relay', plan['relay']), common.command, owner=common._ROOT_UID)
+                assert relay['running'] != present, 'Private API relay and API placement disagree'
             if present:
                 assert set(ROLES) <= set(observed), 'Replica did not start'
                 assert same_selected(snapshot({r: observed[r] for r in ROLES}), state['owned']), 'Replica ownership changed'
@@ -543,6 +553,10 @@ def main():
             if present:
                 if new:
                     write_files(plan, request, new=True)
+                if plan.get('relay'):
+                    state['relay'] = mesh_relay.transition(request, state.get('relay', plan['relay']), False, common.command, owner=common._ROOT_UID)
+                    common.write(root / 'state.json', state)
+                assert not common.command(['ss', '-H', '-ltn', 'sport = :8000']).strip(), 'API port occupied after relay drain'
                 with (root / 'compose.log').open('ab') as log:
                     result = subprocess.run(['docker', 'compose', '--project-name', project, '--file', str(live / 'compose.json'),
                         'up', '--detach', '--no-deps', '--no-build', '--pull', 'never', *ROLES], stdout=log, stderr=subprocess.STDOUT, timeout=180)
@@ -558,6 +572,9 @@ def main():
                 state['owned'] = {}; common.write(root / 'state.json', state)
                 if not new:
                     write_files(plan, request, new=False)
+                if plan.get('relay'):
+                    state['relay'] = mesh_relay.transition(request, state.get('relay', plan['relay']), True, common.command, owner=common._ROOT_UID)
+                    common.write(root / 'state.json', state)
             result = verify_ready(new)
             if not new and request['action'] == 'remove':
                 restore_ingress(root, request)

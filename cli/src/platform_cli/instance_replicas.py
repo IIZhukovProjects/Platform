@@ -108,7 +108,7 @@ def helpers(repo, commit, directory):
     if len(sha) != 40 or any(c not in '0123456789abcdef' for c in sha):
         raise ClientError('Expected an immutable helper revision')
     result = {}
-    for name in ('instance_remote.py', 'instance_replica_remote.py', 'instance_host_observer.py'):
+    for name in ('instance_remote.py', 'instance_replica_remote.py', 'instance_host_observer.py', 'instance_mesh_relay.py'):
         try:
             raw = subprocess.check_output(['git', '-C', str(repo), 'show', sha + ':cli/src/platform_cli/' + name], stderr=subprocess.DEVNULL)
         except (OSError, subprocess.CalledProcessError):
@@ -168,7 +168,7 @@ def run(args, topology, state, profile, repo):
     request = {'action': args.replica_action, 'project': 'pd-' + runtime_id,
         'live': '/var/lib/platform-agent/data-runtime/instances/' + runtime_id, 'installationRoot': topology.root,
         'source': source, 'target': target, 'apiMemory': args.api_memory, 'uiMemory': args.ui_memory,
-        'apiCpu': args.api_cpus, 'uiCpu': args.ui_cpus,
+        'apiCpu': args.api_cpus, 'uiCpu': args.ui_cpus, 'targetIsHub': target_address == topology.hub,
         'adoptRetiredRuntime': getattr(args, 'adopt_retired_runtime', False),
         'replaceRetiredConfiguration': getattr(args, 'replace_retired_configuration', False)}
     if request['replaceRetiredConfiguration'] and not request['adoptRetiredRuntime']:

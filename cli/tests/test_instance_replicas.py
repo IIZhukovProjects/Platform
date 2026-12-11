@@ -15,13 +15,14 @@ import pytest
 
 from platform_cli import instance_remote as common
 from platform_cli import instance_replicas as cli
-from platform_cli import instance_host_observer
+from platform_cli import instance_host_observer, instance_mesh_relay
 from platform_cli.client import ClientError
 from platform_cli.instance import Topology
 from platform_cli.main import parser
 
 sys.modules.setdefault('instance_remote', common)
 sys.modules.setdefault('instance_host_observer', instance_host_observer)
+sys.modules.setdefault('instance_mesh_relay', instance_mesh_relay)
 spec = importlib.util.spec_from_file_location('replica_remote_review', Path(common.__file__).with_name('instance_replica_remote.py'))
 remote = importlib.util.module_from_spec(spec); spec.loader.exec_module(remote)
 
@@ -117,6 +118,7 @@ def runtime(tmp_path, monkeypatch):
 
     def call(mode):
         monkeypatch.setattr(sys, 'argv', ['replica.py', str(root), mode]); remote.main()
+    monkeypatch.setattr(remote.mesh_relay, 'discover', lambda *args, **kwargs: None)
     monkeypatch.setattr(common, 'command', command)
     monkeypatch.setattr(remote.subprocess, 'run', run)
     monkeypatch.setattr(common, '_ROOT_UID', os.geteuid())
@@ -526,6 +528,7 @@ def test_replica_helpers_fetch_default_main_or_missing_explicit_ref_without_touc
     (files/'instance_remote.py').write_text('new common helper')
     (files/'instance_replica_remote.py').write_text('new replica helper')
     (files/'instance_host_observer.py').write_text('committed observer proof')
+    (files/'instance_mesh_relay.py').write_text('committed relay proof')
     subprocess.run(['git','-C',str(origin),'add','.'],check=True,capture_output=True)
     expected=commit('complete helper pair')
     output=tmp_path/'helpers';output.mkdir()
@@ -569,3 +572,39 @@ def test_ui_explicit_mounts_still_require_separate_review(runtime, volumes):
     spec['volumes'] = volumes
     with pytest.raises(AssertionError, match='UI overlays require separate review'):
         remote.ui_baseline(spec, row, runtime.images[UI_IMAGE]['Config'])
+
+
+@pytest.mark.parametrize('outcome', ['confirm', 'rollback'])
+def test_hub_api_adopts_only_saved_relay_and_rollback_restores_it(runtime, monkeypatch, outcome):
+    relay = {'id': 'd' * 64, 'fingerprint': 'f' * 64, 'configurationHash': 'c' * 64, 'started': 'old', 'running': True}
+    monkeypatch.setattr(remote.mesh_relay, 'discover', lambda *args, **kwargs: deepcopy(relay))
+    command = common.command
+    def wrapped(args, **kwargs):
+        if args[:2] == ['docker', 'stop'] and args[-1] == relay['id']:
+            relay['running'] = False; runtime.events.append(args); return b''
+        if args[:2] == ['docker', 'start'] and args[-1] == relay['id']:
+            relay.update(running=True, started='own-restart'); runtime.events.append(args); return b''
+        if args[0] == 'ss' and args[-1] == 'sport = :8000':
+            return b'known private API relay' if relay['running'] else b''
+        return command(args, **kwargs)
+    monkeypatch.setattr(common, 'command', wrapped)
+    protected = deepcopy(runtime.current)
+    runtime.call('prepare')
+    assert relay['running']  # Preflight never interrupts the current endpoint.
+    runtime.call('apply')
+    assert not relay['running'] and set(remote.ROLES) <= set(runtime.current)
+    runtime.call(outcome)
+    if outcome == 'rollback':
+        assert relay['running'] and runtime.current == protected
+    else:
+        assert not relay['running']
+    stops = [item for item in runtime.events if item[:2] == ['docker', 'stop']]
+    assert stops == [['docker', 'stop', '--time', '90', relay['id']]]
+
+
+def test_changed_relay_is_not_stopped_or_replaced(runtime, monkeypatch):
+    relay = {'id': 'd' * 64, 'fingerprint': 'f' * 64, 'configurationHash': 'c' * 64, 'started': 'old', 'running': True}
+    monkeypatch.setattr(remote.mesh_relay, 'discover', lambda *args, **kwargs: deepcopy(relay))
+    runtime.call('prepare'); relay['id'] = 'e' * 64
+    with pytest.raises(AssertionError, match='changed concurrently'): runtime.call('apply')
+    assert relay['running'] and not any(item[:2] == ['docker', 'stop'] for item in runtime.events)

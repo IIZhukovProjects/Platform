@@ -308,28 +308,12 @@ def configure_mesh_api(installation, hosts):
     hub = installation.hub
     root = installation.root + "/mesh-api"
     address = hosts[installation.topology.hub]["mesh"]
-    upstreams = [
-        f"server {hosts[value]['mesh']}:{CONTROL_PORT} max_fails=1 fail_timeout=5s;"
-        for value in installation.topology.replicas
-    ]
-    config = f"""
-worker_processes 1;
-events {{ worker_connections 1024; }}
-http {{
-    access_log off;
-    upstream platform {{ {" ".join(upstreams)} }}
-    server {{
-        listen {address}:{CONTROL_PORT};
-        location / {{
-            proxy_pass http://platform;
-            proxy_http_version 1.1;
-            proxy_next_upstream error timeout http_502 http_503 http_504;
-        }}
-    }}
-}}
-"""
+    if installation.topology.hub in installation.topology.replicas:
+        return  # The real API owns :8000; never create a self-forwarding relay.
+    from .instance_mesh_relay import configuration
+    config = configuration(address, [hosts[value]['mesh'] for value in installation.topology.replicas])
     hub.command("install", "-d", "-m", "0700", root)
-    hub.put(config.encode(), root + "/nginx.conf", 0o644)
+    hub.put(config, root + "/nginx.conf", 0o644)
     hub.command(
         "docker",
         "run",
