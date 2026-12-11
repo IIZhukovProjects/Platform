@@ -276,6 +276,17 @@ def candidate(previous, images, source, remove_overrides=False, cache_enabled=No
     return result
 
 
+def base_container_guard(request, current):
+    proofs = request.get('baseContainers', {})
+    if not proofs:
+        return
+    assert len(proofs) == 1 and set(proofs) == set(request['images']), 'Invalid worker base proof'
+    for role, proof in proofs.items():
+        assert role in ('vps', 'projects', 'data-access', 'data-infra', 'delivery', 'documentation'), 'Unsupported worker base'
+        assert set(proof) == {'id', 'image'} and re.fullmatch(r'[a-f0-9]{64}', proof['id']) and re.fullmatch(r'sha256:[a-f0-9]{64}', proof['image']), 'Invalid worker base identity'
+        assert role in current and current[role]['Id'] == proof['id'] and current[role]['Image'] == proof['image'] and current[role]['State']['Running'], 'Worker base changed during build or before apply'
+
+
 def main():
     os.umask(0o077)
     root, mode = Path(sys.argv[1]), sys.argv[2]
@@ -494,6 +505,7 @@ def main():
     with (live / 'lock').open('rb') as guard:
         fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if mode == 'prepare':
+            base_container_guard(request, rows())
             assert not (root / 'plan.json').exists(), 'Already prepared'
             raw = (live / 'compose.json').read_bytes(); before = json.loads(raw); current = rows()
             assert set(before['services']) == set(current) and set(selected) <= set(current), 'Service placement changed'
@@ -622,6 +634,7 @@ def main():
             result = {**adopted, **result, 'state': 'applied'}
             write(root / 'state.json', result)
         elif mode == 'apply':
+            base_container_guard(request, rows())
             assert not (root / 'state.json').exists(), 'Rollout was already started'
             assert digest((live / 'compose.json').read_bytes()) == plan['beforeHash']
             assert int((live / 'fence').read_text()) == plan['fence']

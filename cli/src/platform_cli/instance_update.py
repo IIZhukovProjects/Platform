@@ -189,7 +189,26 @@ def build_ui_locally(archive, source):
         yield dict(path=image, imageId=identity, imageIds=identities, tag=tag, sha256=checksum, platform='linux/amd64')
 
 
-def stage(node, root, archive, source, roles, api_image=None, *, ui_image=None):
+def running_worker_base(node, project, role):
+    if role not in ('vps', 'projects', 'data-access', 'data-infra', 'delivery', 'documentation'):
+        raise ClientError('Incremental base requires one supported non-VPN worker')
+    ids = node.command('docker', 'ps', '-q', '--no-trunc', '--filter',
+        'label=com.docker.compose.project=' + project, '--filter',
+        'label=com.docker.compose.service=' + role).split()
+    if len(ids) != 1 or not re.fullmatch(r'[a-f0-9]{64}', ids[0]):
+        raise ClientError('Expected one uniquely running worker')
+    template = '{"id":{{json .Id}},"image":{{json .Image}},"running":{{json .State.Running}},"labels":{{json .Config.Labels}}}'
+    row = json.loads(node.command('docker', 'inspect', ids[0], '--format', template))
+    labels = row.get('labels') or {}
+    if (row.get('id') != ids[0] or row.get('running') is not True
+            or not re.fullmatch(r'sha256:[a-f0-9]{64}', row.get('image', ''))
+            or labels.get('com.docker.compose.project') != project
+            or labels.get('com.docker.compose.service') != role):
+        raise ClientError('Running worker identity differs')
+    return {'id': row['id'], 'image': row['image']}
+
+
+def stage(node, root, archive, source, roles, api_image=None, *, ui_image=None, worker_image=None):
     if ui_image is not None and roles != ['ui']:
         raise ClientError('Local image staging requires UI only')
     node.command('mkdir', '-p', '-m', '0700', root)
@@ -222,9 +241,17 @@ def stage(node, root, archive, source, roles, api_image=None, *, ui_image=None):
         tag = 'platform-install-control:' + source
         print('Building control-plane image', flush=True)
         build = ['--target=installation', '-f', root + '/source/backend/Dockerfile']
-        if backend == ['api'] and api_image:
-            base = node.command('docker', 'image', 'inspect', api_image, '--format', '{{.Id}}').strip()
+        worker_paths = {'vps': 'vps', 'projects': 'projects', 'data-access': 'data_access',
+                        'data-infra': 'data_infra', 'delivery': 'delivery', 'documentation': 'documentation'}
+        worker = worker_paths.get(backend[0]) if len(backend) == 1 and worker_image else None
+        if backend == ['api'] and api_image or worker:
+            base_image = worker_image if worker else api_image
+            base = node.command('docker', 'image', 'inspect', base_image, '--format', '{{.Id}}').strip()
+            if not re.fullmatch(r'sha256:[a-f0-9]{64}', base):
+                raise ClientError('Expected immutable backend base image')
             paths = ['agent/pyproject.toml', 'backend/pyproject.toml']
+            if worker:
+                paths.append('backend/workers/' + worker + '/pyproject.toml')
             script = 'import hashlib,json,pathlib;print(json.dumps({p:hashlib.sha256(pathlib.Path("/app",p).read_bytes()).hexdigest() for p in '+repr(paths)+'}))'
             try:
                 previous = json.loads(node.command('docker', 'run', '--rm', '--network=none',
@@ -233,15 +260,23 @@ def stage(node, root, archive, source, roles, api_image=None, *, ui_image=None):
                 previous = {}
             current = {p: hashlib.sha256(node.read(root + '/source/' + p)).hexdigest() for p in paths}
             same = previous == current
-            print('Reusing API base; ' + ('dependencies unchanged' if same else 'resolving changed dependencies'), flush=True)
+            print('Reusing ' + (backend[0] if worker else 'API') + ' base; '
+                  + ('dependencies unchanged' if same else 'resolving changed dependencies'), flush=True)
             build = ['--build-arg', 'BASE_IMAGE=' + base, '--build-arg',
-                'DEPENDENCY_OPTIONS=' + ('--no-deps' if same else ''),
-                '-f', root + '/source/deploy/installation/api-update.Dockerfile']
+                'DEPENDENCY_OPTIONS=' + ('--no-deps' if same else '')]
+            if worker:
+                build += ['--build-arg', 'WORKER_DIRECTORY=' + worker]
+            build += ['-f', root + '/source/deploy/installation/'
+                      + ('worker-update.Dockerfile' if worker else 'api-update.Dockerfile')]
         node.command('env', 'DOCKER_BUILDKIT=0', 'docker', 'build', '--memory=1g', '--cpu-quota=100000', '--label', 'platform.source=' + source,
             '-t', tag, *build, root + '/source', timeout=1800)
         node.command('docker', 'run', '--rm', '--network=none', '--memory=768m',
             '--tmpfs', '/tmp:rw,size=64m', '--env', 'PLATFORM_TRACING_ENABLED=false', tag,
             'python', '-c', "import tempfile;from pathlib import Path;from cryptography.fernet import Fernet;from platform_backend.modules.vps.repository import Store;from platform_backend.app import create_app;p=Path(tempfile.mkdtemp());s=Store('sqlite:///'+str(p/'qa.db'),Fernet.generate_key(),p);assert create_app(s,'offline-test-control-token');s.engine.dispose()")
+        if worker:
+            module = 'platform_' + worker + '_worker.main'
+            node.command('docker', 'run', '--rm', '--network=none', '--memory=256m',
+                tag, 'python', '-c', 'import importlib;importlib.import_module(' + repr(module) + ')')
         images.update({r: tag for r in backend})
     node.put(Path(instance_remote.__file__), root + '/rollout.py')
     return images
@@ -374,6 +409,11 @@ def redeploy(args, topology, state, profile, source, archive, *, helper=None):
             if not roles: continue
             root = topology.root + '/cli-rollouts/' + run_id
             options = {'ui_image': ui_image} if ui_image is not None else {}
+            base_containers = {}
+            if not configuration_only and len(roles) == 1 and roles[0] in ('vps', 'projects', 'data-access', 'data-infra', 'delivery', 'documentation'):
+                proof = running_worker_base(node, 'pd-' + runtime_id, roles[0])
+                options['worker_image'] = proof['image']
+                base_containers[roles[0]] = proof
             if configuration_only:
                 node.command('mkdir', '-p', '-m', '0700', root)
                 node.put(helper, root + '/rollout.py')
@@ -384,6 +424,8 @@ def redeploy(args, topology, state, profile, source, archive, *, helper=None):
             request = {'live': live, 'project': 'pd-' + runtime_id, 'source': source,
                 'images': images, 'removeOverrides': args.remove_source_overrides,
                 'uiUrl': ui_url(placement['services']['ui']) if 'ui' in roles else ''}
+            if base_containers:
+                request['baseContainers'] = base_containers
             if configuration_only:
                 request.update(configurationOnly=True, cliSource=request.pop('source'))
             if cache_enabled is not None:
