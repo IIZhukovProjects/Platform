@@ -1,5 +1,15 @@
+import { useEffect, useState } from 'react'
+import './pipeline.css'
 import { Label } from '@gravity-ui/uikit'
-import { AlertCircle, ArrowRight, Check, Circle, LoaderCircle } from 'lucide-react'
+import {
+  AlertCircle,
+  ArrowRight,
+  Check,
+  Circle,
+  LoaderCircle,
+  Clock,
+  ChevronDown,
+} from 'lucide-react'
 import { date } from '../../shared/ui'
 import {
   deliveryStepComponent,
@@ -122,27 +132,40 @@ function splitPhases(operation: DeliveryOperation) {
 }
 
 const labels: Record<string, string> = {
+  queued: 'Ожидает',
+  pending: 'Ожидает',
+  skipped: 'Пропущено',
+  cancelled: 'Отменено',
   failed: 'Ошибка',
   running: 'Выполняется',
   succeeded: 'Завершено',
   interrupted: 'Прервано',
   unknown: 'Статус неизвестен',
+  not_run: 'Не выполнялся',
+  needs_attention: 'Требуется внимание',
 }
 function stepStatus(step: DeliveryStep, operation: DeliveryOperation) {
-  return step.status === 'running' && !isDeliveryRunning(operation) ? 'interrupted' : step.status
+  if (!isDeliveryRunning(operation)) {
+    if (step.status === 'running') return 'interrupted'
+    if (['queued', 'pending'].includes(step.status)) return 'not_run'
+  }
+  return step.status
 }
 function groupStatus(steps: DeliveryStep[], operation: DeliveryOperation) {
   const statuses = new Set(steps.map((step) => stepStatus(step, operation)))
   if (statuses.has('failed')) return 'failed'
   if (statuses.has('running')) return 'running'
   if (statuses.has('interrupted')) return 'interrupted'
+  if (statuses.has('not_run')) return 'not_run'
+  if ([...statuses].some((status) => ['queued', 'pending'].includes(status))) return 'queued'
+  if ([...statuses].every((status) => ['succeeded', 'skipped'].includes(status))) return 'succeeded'
   return statuses.size === 1 ? [...statuses][0] : 'unknown'
 }
 function StepStatus({ value }: { value: string }) {
-  if (value === 'interrupted')
+  if (value === 'interrupted' || value === 'not_run')
     return (
       <Label size="xs" theme="normal">
-        Прервано
+        {labels[value]}
       </Label>
     )
   return <DeliveryStatus value={value} />
@@ -155,7 +178,9 @@ function Marker({ status }: { status: string }) {
         ? AlertCircle
         : status === 'running'
           ? LoaderCircle
-          : Circle
+          : ['queued', 'pending'].includes(status)
+            ? Clock
+            : Circle
   return (
     <span className={'delivery-pipeline-marker ' + status}>
       <Icon size={15} className={status === 'running' ? 'spin' : undefined} aria-hidden="true" />
@@ -184,7 +209,9 @@ function StepRow({
       </span>
       <StepStatus value={status} />
       <time title={date(step.startedAt)}>
-        {status === 'interrupted' ? '—' : elapsed(step.startedAt, step.finishedAt)}
+        {['interrupted', 'queued', 'pending', 'not_run'].includes(status)
+          ? '—'
+          : elapsed(step.startedAt || undefined, step.finishedAt)}
       </time>
     </li>
   )
@@ -197,6 +224,15 @@ export function Pipeline({
   operation: DeliveryOperation
   component?: string
 }) {
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [, tick] = useState(0)
+  const active = isDeliveryRunning(operation)
+  useEffect(() => {
+    if (!active) return
+    const timer = setInterval(() => tick((value) => value + 1), 1000)
+    return () => clearInterval(timer)
+  }, [active])
+  useEffect(() => setSelectedId(null), [operation.id, component])
   const allPhases = splitPhases(operation)
   const phases = component
     ? allPhases.flatMap((phase) => {
@@ -207,140 +243,247 @@ export function Pipeline({
 
   if (!phases.length)
     return (
-      <p className="delivery-pipeline-empty">
-        {component
-          ? 'В этой операции пока нет шагов для выбранного сервиса.'
-          : isDeliveryRunning(operation)
-            ? 'Ожидает выполнения'
-            : 'Шаги не записаны'}
-      </p>
+      <div className="pipeline-view">
+        <div className="pipeline-summary">
+          <div className="pipeline-summary-title">
+            <Marker status={active ? 'queued' : operation.status} />
+            <div>
+              <strong>
+                {active ? 'Ожидание первого шага' : (labels[operation.status] ?? operation.status)}
+              </strong>
+              <span>
+                {component
+                  ? 'Шагов для выбранного сервиса пока нет.'
+                  : active
+                    ? 'Граф появится после начала выполнения.'
+                    : 'Шаги операции не записаны.'}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
     )
 
-  const latestPhaseId = allPhases.at(-1)?.id
-  const phaseStatus = (phase: Phase) => {
-    const status = groupStatus(
+  const steps = phases.flatMap((phase) => phase.units.flatMap((unit) => unit.steps))
+  const complete = steps.filter((step) =>
+    ['succeeded', 'skipped'].includes(stepStatus(step, operation)),
+  ).length
+  const running = steps.filter((step) => stepStatus(step, operation) === 'running').length
+  const waiting = steps.filter((step) =>
+    ['queued', 'pending'].includes(stepStatus(step, operation)),
+  ).length
+  const failed = steps.filter((step) => stepStatus(step, operation) === 'failed').length
+  const phaseState = (phase: Phase) =>
+    groupStatus(
       phase.units.flatMap((unit) => unit.steps),
       operation,
     )
-    return !component &&
-      status === 'succeeded' &&
-      latestPhaseId === phase.id &&
-      isDeliveryRunning(operation)
-      ? 'running'
-      : status
-  }
-  const startIndex = phases.findIndex((phase) =>
-    phase.units.some((unit) => unit.steps.some((step) => step.status === 'failed')),
-  )
-  const runningIndex = phases.findIndex((phase) =>
-    phase.units.some((unit) => unit.steps.some((step) => step.status === 'running')),
-  )
-  const expandedIndex =
-    startIndex >= 0
-      ? startIndex
-      : runningIndex >= 0
-        ? runningIndex
-        : component
-          ? 0
-          : phases.length - 1
-
-  const visibleSteps = phases.flatMap((phase) => phase.units.flatMap((unit) => unit.steps))
-  const focused =
-    visibleSteps.find((step) => step.status === 'failed') ??
-    visibleSteps.find((step) => stepStatus(step, operation) === 'running')
-  const [focusedKind = '', focusedComponent, focusedReplica] = focused?.name.split('/') ?? []
-
+  const focus =
+    phases.find((phase) => phaseState(phase) === 'failed') ??
+    phases.find((phase) => phaseState(phase) === 'running') ??
+    phases.at(-1)!
+  const selected = phases.find((phase) => phase.id === selectedId) ?? focus
+  const percent = Math.round((complete / steps.length) * 100)
+  const operationName = {
+    build: 'Сборка',
+    deploy: 'Выкладка',
+    rollback: 'Откат',
+    recover: 'Восстановление',
+  }[operation.kind]
   return (
-    <div className="delivery-pipeline">
-      {focused && (
-        <div className={'delivery-pipeline-focus ' + focused.status}>
-          <Marker status={focused.status} />
-          <span>
-            <strong>{stepNames[focusedKind] ?? focusedKind}</strong>
-            {deliveryStepComponent(focused) && ' · ' + focusedComponent}
-            {focusedReplica &&
-              placementSteps.has(focusedKind) &&
-              /^[0-9]+$/.test(focusedReplica) &&
-              ' · реплика ' + (Number(focusedReplica) + 1)}
-          </span>
+    <div className="pipeline-view">
+      <div className="pipeline-summary">
+        <div className="pipeline-summary-title">
+          <Marker status={active ? 'running' : operation.status} />
+          <div>
+            <strong>
+              {active
+                ? operation.status === 'queued'
+                  ? 'Ожидает запуска'
+                  : operationName + ' выполняется'
+                : (labels[operation.status] ?? operation.status)}
+            </strong>
+            <span>
+              Готово {complete} из {steps.length} {active ? 'известных шагов' : 'шагов'}
+            </span>
+          </div>
+        </div>
+        <dl className="pipeline-counters">
+          <div>
+            <dt>Готово</dt>
+            <dd>{complete}</dd>
+          </div>
+          {running > 0 && (
+            <div>
+              <dt>В работе</dt>
+              <dd>{running}</dd>
+            </div>
+          )}
+          {waiting > 0 && (
+            <div>
+              <dt>Ожидают</dt>
+              <dd>{waiting}</dd>
+            </div>
+          )}
+          {failed > 0 && (
+            <div className="pipeline-counter-error">
+              <dt>Ошибки</dt>
+              <dd>{failed}</dd>
+            </div>
+          )}
+          <div>
+            <dt>Длительность</dt>
+            <dd>{elapsed(operation.startedAt, active ? undefined : operation.finishedAt)}</dd>
+          </div>
+        </dl>
+      </div>
+      <div
+        className="pipeline-progress-track"
+        aria-label="Прогресс записанных шагов"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={steps.length}
+        aria-valuenow={complete}
+        aria-valuetext={`${complete} из ${steps.length} записанных шагов готовы`}
+      >
+        <span style={{ width: percent + '%' }} data-failed={failed > 0} />
+      </div>
+      {active && (
+        <div className="pipeline-live-note">
+          <span className="pipeline-live-dot" />
+          Обновляется автоматически<span>Оставшееся время пока неизвестно</span>
         </div>
       )}
-      <ol className="delivery-pipeline-rail" aria-label="Этапы операции">
-        {phases.map((phase, index) => {
-          const status = phaseStatus(phase)
-          return (
-            <li key={phase.id}>
-              <a
-                href={'#pipeline-' + operation.id + '-' + phase.id}
-                onClick={(event) => {
-                  const target = document.getElementById(event.currentTarget.hash.slice(1))
-                  if (target instanceof HTMLDetailsElement) target.open = true
-                }}
-              >
-                <Marker status={status} />
-                <span>
+      <div className="pipeline-canvas" aria-label="Граф пайплайна">
+        <ol
+          className="pipeline-graph"
+          style={{ gridTemplateColumns: `repeat(${phases.length}, minmax(200px, 1fr))` }}
+        >
+          {phases.map((phase, index) => {
+            const status = phaseState(phase),
+              phaseSteps = phase.units.flatMap((unit) => unit.steps)
+            const done = phaseSteps.filter((step) =>
+              ['succeeded', 'skipped'].includes(step.status),
+            ).length
+            return (
+              <li className="pipeline-column" key={phase.id} data-status={status}>
+                <button
+                  type="button"
+                  className="pipeline-node"
+                  data-status={status}
+                  aria-pressed={selected.id === phase.id}
+                  onClick={() => setSelectedId(phase.id)}
+                >
+                  <span className="pipeline-node-top">
+                    <span className="pipeline-node-number">
+                      {String(index + 1).padStart(2, '0')}
+                    </span>
+                    <Marker status={status} />
+                  </span>
                   <strong>{phaseLabels[phase.key]}</strong>
-                  <small>{labels[status] ?? status}</small>
-                </span>
-              </a>
-              {index < phases.length - 1 && (
-                <ArrowRight className="delivery-pipeline-arrow" size={15} aria-hidden="true" />
-              )}
-            </li>
-          )
-        })}
-      </ol>
-      <div className="delivery-pipeline-details">
-        {phases.map((phase, index) => {
-          const status = phaseStatus(phase)
-          return (
-            <details
-              key={phase.id + ':' + (index === expandedIndex)}
-              id={'pipeline-' + operation.id + '-' + phase.id}
-              open={index === expandedIndex}
-            >
-              <summary>
-                <span>{phaseLabels[phase.key]}</span>
-                <StepStatus value={status} />
-              </summary>
-              {phase.units.map((unit, i) => {
-                const expanded =
-                  !!component ||
-                  unit.steps.some((step) =>
-                    ['failed', 'running'].includes(stepStatus(step, operation)),
-                  )
-                const rows = (
-                  <ul>
-                    {unit.steps.map((step, index) => (
-                      <StepRow
-                        key={step.name + ':' + index}
-                        step={step}
-                        operation={operation}
-                        grouped={!!unit.name}
-                      />
-                    ))}
-                  </ul>
-                )
-                return unit.name ? (
-                  <details
-                    key={i + ':' + expanded}
-                    className="delivery-pipeline-unit"
-                    open={expanded}
+                  <span className="pipeline-node-state">
+                    {labels[status] ?? status}
+                    <span>
+                      {done}/{phaseSteps.length}
+                    </span>
+                  </span>
+                </button>
+                {index < phases.length - 1 && (
+                  <span className="pipeline-edge" aria-hidden="true">
+                    <ArrowRight size={18} />
+                  </span>
+                )}
+                <ul className="pipeline-branches">
+                  {[
+                    ...phase.units.filter((unit) =>
+                      ['running', 'failed'].includes(groupStatus(unit.steps, operation)),
+                    ),
+                    ...phase.units.filter(
+                      (unit) => !['running', 'failed'].includes(groupStatus(unit.steps, operation)),
+                    ),
+                  ]
+                    .slice(0, 3)
+                    .sort((a, b) => phase.units.indexOf(a) - phase.units.indexOf(b))
+                    .map((unit, i) => {
+                      const unitStatus = groupStatus(unit.steps, operation),
+                        first = unit.steps[0]
+                      const kind = first.name.split('/')[0]
+                      return (
+                        <li key={i}>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedId(phase.id)}
+                            className="pipeline-unit-node"
+                            data-status={unitStatus}
+                          >
+                            <Marker status={unitStatus} />
+                            <span>
+                              <strong>
+                                {unit.name ??
+                                  (unit.component
+                                    ? unit.component + ' · ' + (stepNames[kind] ?? kind)
+                                    : (stepNames[kind] ?? kind))}
+                              </strong>
+                              <small>
+                                {unit.steps.length > 1 ? 'Шагов: ' + unit.steps.length + ' · ' : ''}
+                                {['queued', 'pending', 'not_run'].includes(unitStatus)
+                                  ? '—'
+                                  : elapsed(
+                                      first.startedAt || undefined,
+                                      unit.steps.at(-1)?.finishedAt,
+                                    )}
+                              </small>
+                            </span>
+                          </button>
+                        </li>
+                      )
+                    })}
+                </ul>
+                {phase.units.length > 3 && (
+                  <button
+                    className="pipeline-more"
+                    type="button"
+                    onClick={() => setSelectedId(phase.id)}
                   >
-                    <summary>
-                      <span>{unit.name}</span>
-                      <StepStatus value={groupStatus(unit.steps, operation)} />
-                    </summary>
-                    {rows}
-                  </details>
-                ) : (
-                  <div key={i}>{rows}</div>
-                )
-              })}
-            </details>
-          )
-        })}
+                    Ещё {phase.units.length - 3} · показать <ChevronDown size={13} />
+                  </button>
+                )}
+              </li>
+            )
+          })}
+        </ol>
       </div>
+      <section className="pipeline-inspector" aria-label="Шаги выбранного этапа">
+        <div className="pipeline-inspector-title">
+          <h3>{phaseLabels[selected.key]}</h3>
+          <span>{labels[phaseState(selected)] ?? phaseState(selected)}</span>
+          {selected.id !== focus.id && (
+            <button type="button" onClick={() => setSelectedId(null)}>
+              К текущему этапу <ArrowRight size={13} />
+            </button>
+          )}
+        </div>
+        {selected.units.map((unit, index) => (
+          <div className="pipeline-inspector-unit" key={index}>
+            {unit.name && <h4>{unit.name}</h4>}
+            <ul>
+              {unit.steps.map((step, i) => (
+                <StepRow
+                  key={step.name + ':' + i}
+                  step={step}
+                  operation={operation}
+                  grouped={!!unit.name}
+                />
+              ))}
+            </ul>
+          </div>
+        ))}
+      </section>
+      {active && (
+        <p className="pipeline-plan-note">
+          Новые шаги появятся по ходу выполнения. Прогресс показан для уже известных шагов.
+        </p>
+      )}
     </div>
   )
 }
