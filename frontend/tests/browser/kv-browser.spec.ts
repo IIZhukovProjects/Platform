@@ -368,3 +368,51 @@ test('KV collection editors validate types before writing and send native collec
   await expect(page.locator('.kv-key-row')).toHaveCount(10)
   await page.screenshot({ path: test.info().outputPath('kv-typed-list-desktop.png') })
 })
+
+test('KV browser history never reuses a different key snapshot or submits it under another heading', async ({
+  page,
+}) => {
+  const api = await fixture(page)
+  await page.goto('/data/kv-review/resources/kv-space?key=session%3A42')
+  await expect(page.locator('.kv-text-value')).toHaveText('active')
+  await choose(page, 'welcome')
+  await page.getByRole('button', { name: 'Изменить ключ', exact: true }).click()
+  await page.getByRole('textbox', { name: 'Значение ключа', exact: true }).fill('draft for A')
+  await page.goBack()
+  await expect(page.locator('.kv-value-panel .panel-head h2')).toHaveText('session:42')
+  await expect(page.locator('.kv-editor')).toHaveCount(0)
+  await expect(page.locator('.kv-text-value')).toHaveText('active')
+  await page.getByRole('button', { name: 'Изменить ключ', exact: true }).click()
+  await expect(page.getByRole('textbox', { name: 'Значение ключа', exact: true })).toHaveValue(
+    'active',
+  )
+  await page.getByRole('textbox', { name: 'Значение ключа', exact: true }).fill('B saved')
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
+  await expect(page.locator('.kv-text-value')).toHaveText('B saved')
+  expect(api.mutations).toHaveLength(1)
+  expect(api.mutations[0]).toMatchObject({
+    key: 'session:42',
+    value: 'B saved',
+    expectedToken: token(1),
+  })
+  expect(api.keys.get('welcome')!.value).toBe('Hello, world')
+  await page.goForward()
+  await expect(page.locator('.kv-value-panel .panel-head h2')).toHaveText('welcome')
+  await expect(page.locator('.kv-editor')).toHaveCount(0)
+  await expect(page.locator('.kv-text-value')).toHaveText('Hello, world')
+  await page.getByRole('button', { name: 'Изменить ключ', exact: true }).click()
+  await expect(page.getByRole('textbox', { name: 'Значение ключа', exact: true })).toHaveValue(
+    'Hello, world',
+  )
+  await page
+    .getByRole('textbox', { name: 'Значение ключа', exact: true })
+    .fill('second draft for A')
+  await page.goBack()
+  await expect(page.locator('.kv-value-panel .panel-head h2')).toHaveText('session:42')
+  await expect(page.locator('.kv-editor')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Изменить ключ', exact: true }).click()
+  await expect(page.getByRole('textbox', { name: 'Значение ключа', exact: true })).toHaveValue(
+    'B saved',
+  )
+  expect(api.mutations).toHaveLength(1)
+})

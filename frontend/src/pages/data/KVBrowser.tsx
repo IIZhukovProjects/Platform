@@ -18,9 +18,12 @@ export function KVBrowser({ resource }: { resource: DataResource }) {
   const [cursors, setCursors] = useState<string[]>([])
   const [params, setParams] = useSearchParams()
   const selected = params.get('key') ?? undefined
-  const [editing, setEditing] = useState(false),
-    [creating, setCreating] = useState(false)
-  const [editSnapshot, setEditSnapshot] = useState<Result>()
+  const [editingRequested, setEditing] = useState(false),
+    [creatingRequested, setCreating] = useState(false)
+  const [editSnapshot, setEditSnapshot] = useState<{ key: string; value: Result }>()
+  // Route changes must hide a mismatched editor during render, before effects run.
+  const editing = editingRequested && selected !== undefined && editSnapshot?.key === selected
+  const creating = creatingRequested && selected === undefined
   const workspace = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if ((selected !== undefined || creating) && window.matchMedia('(max-width: 760px)').matches)
@@ -45,8 +48,12 @@ export function KVBrowser({ resource }: { resource: DataResource }) {
     )
   }
   useEffect(() => {
+    setEditing(false)
+    setEditSnapshot(undefined)
+    if (selected !== undefined) setCreating(false)
+    resetWrite()
     if (selected !== undefined) void loadKey('keys/read', { key: selected, limit: 1000 })
-  }, [selected, loadKey])
+  }, [selected, loadKey, resetWrite])
   useEffect(() => {
     void load('keys/scan', { cursor: 0, pattern: '*', limit: 100, includeValues: true })
   }, [load])
@@ -124,6 +131,16 @@ export function KVBrowser({ resource }: { resource: DataResource }) {
     else if (mutation.current?.key) navigateKey(mutation.current.key)
   }
   const mutate = (body: Record<string, unknown>) => {
+    if (body.operation === 'replace') {
+      if (creating) {
+        if (body.expectedToken != null) return
+      } else if (
+        !editing ||
+        body.key !== selected ||
+        body.expectedToken !== editSnapshot?.value.token
+      )
+        return
+    } else if (body.key !== selected) return
     mutation.current = { key: String(body.key), operation: String(body.operation) }
     void write.run('keys/mutations', body)
   }
@@ -278,7 +295,7 @@ export function KVBrowser({ resource }: { resource: DataResource }) {
                   iconOnly
                   disabled={write.busy || failed}
                   onClick={() => {
-                    setEditSnapshot(data)
+                    setEditSnapshot({ key: selected!, value: data })
                     setEditing(true)
                   }}
                 >
@@ -373,9 +390,9 @@ export function KVBrowser({ resource }: { resource: DataResource }) {
         )}
         {canMutate && (creating || (editing && editSnapshot)) && (
           <KVEditor
-            key={creating ? 'new' : selected}
+            key={creating ? 'create' : 'edit:' + editSnapshot!.key}
             creating={creating}
-            initial={creating ? undefined : editSnapshot}
+            initial={creating ? undefined : editSnapshot?.value}
             busy={write.busy}
             blocked={failed}
             submit={mutate}
