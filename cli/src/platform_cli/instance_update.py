@@ -124,11 +124,20 @@ def wait_applied(node, item, topology, address, save):
         raise ClientError('Public ingress serves another UI artifact')
 
 
-def finish(nodes, receipt, save, state):
+def finish(nodes, receipt, save, state, profile=None):
     for address, item in receipt['hosts'].items():
-        if item['status']['state'] != 'committed':
+        if (item['status']['state'] != 'committed' or 'cacheEnabled' in receipt
+                or receipt.get('syncDatabaseEndpoint')):
             item['status'] = json.loads(nodes[address].command('python3', item['root'] + '/rollout.py', item['root'], 'confirm'))
             save()
+    # Persist only a configuration all selected hosts have confirmed. Resume
+    # repeats this safely after an interrupted local profile write.
+    if 'cacheEnabled' in receipt:
+        if profile is None:
+            raise ClientError('Cache rollout requires the local access profile')
+        profile.data['configuration'] = instance_remote.cache_environment(
+            profile.configuration(), receipt['cacheEnabled'])
+        profile.save()
     receipt['state'] = 'committed'; save()
     state.setdefault('componentCommits', {})[receipt['component']] = receipt['source']
     if receipt['component'] == 'all': state['commit'] = receipt['source']
@@ -150,13 +159,20 @@ def resume(args, topology, state, profile):
     with profile.connect(list(receipt['hosts']), pins=state.get('pins')) as nodes:
         for address, item in receipt['hosts'].items():
             wait_applied(nodes[address], item, topology, address, save)
-        finish(nodes, receipt, save, state)
+        finish(nodes, receipt, save, state, profile)
     print('Resumed ' + receipt['id'] + '; source ' + receipt['source'] + '; receipt: ' + str(history))
     return receipt
 
 
 def redeploy(args, topology, state, profile, source, archive):
     component = args.component
+    cache_setting = getattr(args, 'cache_enabled', None)
+    if cache_setting is not None and component != 'api':
+        raise ClientError('--cache-enabled requires --component api')
+    cache_enabled = cache_setting == 'true' if cache_setting is not None else None
+    sync_database = getattr(args, 'sync_database_endpoint', False)
+    if sync_database and (component not in instance_remote.DATABASE_SYNC_ROLES or cache_enabled is not None):
+        raise ClientError('--sync-database-endpoint requires one supported worker component')
     addresses = list(dict.fromkeys(args.on or (topology.replicas if component in ('ui', 'api', 'vpn') else topology.service_hosts)))
     if not addresses or set(addresses) - set(topology.hosts):
         raise ClientError('--on must select VPS addresses from this installation')
@@ -168,6 +184,10 @@ def redeploy(args, topology, state, profile, source, archive):
     history = args.config_dir / 'rollouts' / topology.name / (run_id + '.json')
     receipt = {'id': run_id, 'source': source, 'component': component, 'hosts': {}, 'state': 'preparing',
                'cliHelperHash': hashlib.sha256(Path(instance_remote.__file__).read_bytes()).hexdigest()}
+    if cache_enabled is not None:
+        receipt['cacheEnabled'] = cache_enabled
+    if sync_database:
+        receipt['syncDatabaseEndpoint'] = True
     save = lambda: private_write(history, json.dumps(receipt, indent=2) + '\n')
     save()
     with profile.connect(connected, pins=state.get('pins'), confirm=lambda host, key: input('Confirm SSH key ' + host + ' ' + key + ' [yes/no]: ') == 'yes') as nodes:
@@ -188,6 +208,10 @@ def redeploy(args, topology, state, profile, source, archive):
             request = {'live': live, 'project': 'pd-' + runtime_id, 'source': source,
                 'images': images, 'removeOverrides': args.remove_source_overrides,
                 'uiUrl': ui_url(placement['services']['ui']) if 'ui' in roles else ''}
+            if cache_enabled is not None:
+                request.update(cacheEnabled=cache_enabled, installationRoot=topology.root)
+            if sync_database:
+                request.update(syncDatabaseEndpoint=True, installationRoot=topology.root)
             node.put(json.dumps(request), root + '/request.json')
             prepared = json.loads(node.command('python3', root + '/rollout.py', root, 'prepare'))
             receipt['hosts'][address] = {'root': root, 'prepared': prepared}
@@ -215,6 +239,6 @@ def redeploy(args, topology, state, profile, source, archive):
                     # No blind resubmission. The independent timer owns uncertain changes.
                     raise
             # Keep all rollback timers armed until every selected host passed.
-            finish(nodes, receipt, save, state)
+            finish(nodes, receipt, save, state, profile)
     print('Deployed ' + source + ' (' + component + '); receipt: ' + str(history))
     return receipt

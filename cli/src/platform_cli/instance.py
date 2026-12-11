@@ -493,6 +493,10 @@ def add_commands(sub):
             command.add_argument('--on', nargs='+', help='Redeploy only selected VPS addresses')
             command.add_argument('--recovery', action='store_true', help='SSH recovery without a running API; save local and host rollout journals')
             command.add_argument('--remove-source-overrides', action='store_true', help='Remove reviewed Python/static source bind overrides on updated services')
+            command.add_argument('--cache-enabled', choices=('true', 'false'),
+                help='API-only shared cache toggle; uses /state/platform-cache.json')
+            command.add_argument('--sync-database-endpoint', action='store_true',
+                help='Selected data/project/delivery worker only: use the verified canonical database endpoint')
         command.add_argument('--password-file', action='append', metavar='VPS=FILE', help='Local root password file; saved as a file reference')
         command.add_argument('--identity-file', action='append', metavar='VPS=FILE', help='Local SSH private key; saved as a file reference')
 

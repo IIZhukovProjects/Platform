@@ -2,14 +2,167 @@
 
 import fcntl
 import hashlib
+import ipaddress
 import json
 import os
+import re
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.request
+from urllib.parse import unquote, urlsplit
 from pathlib import Path
+
+_ROOT_UID = 0
+CACHE_KEYS = frozenset(('PLATFORM_CACHE_ENABLED', 'PLATFORM_CACHE_CREDENTIALS_FILE'))
+CACHE_CREDENTIALS_FILE = '/state/platform-cache.json'
+DATABASE_SYNC_ROLES = frozenset(('data-infra', 'data-access', 'projects', 'documentation', 'delivery'))
+
+
+def database_endpoint(raw):
+    """Retain raw URL bytes outside exactly one explicit IPv4 host/port pair."""
+    if not isinstance(raw, str) or any(c.isspace() for c in raw):
+        raise ValueError('Database URL is ambiguous')
+    parsed = urlsplit(raw)
+    if parsed.scheme not in ('postgresql', 'postgresql+psycopg') or parsed.fragment:
+        raise ValueError('Unsupported database URL')
+    tokens = parsed.query.split('&') if parsed.query else []
+    fields = {}
+    for index, token in enumerate(tokens):
+        key, separator, value = token.partition('=')
+        decoded = unquote(key)
+        if decoded in ('host', 'port', 'hostaddr', 'service'):
+            if key != decoded or not separator or decoded in fields:
+                raise ValueError('Database endpoint is ambiguous')
+            fields[decoded] = (index, value)
+    if 'hostaddr' in fields or 'service' in fields:
+        raise ValueError('Database endpoint is ambiguous')
+    if 'host' in fields:
+        if 'port' not in fields:
+            raise ValueError('Database endpoint must include a port')
+        host, number = (unquote(fields[k][1]) for k in ('host', 'port'))
+        template_tokens = list(tokens)
+        for key in ('host', 'port'):
+            template_tokens[fields[key][0]] = key + '={' + key + '}'
+        prefix, separator, _ = raw.partition('?')
+        assert separator
+        template = prefix + '?' + '&'.join(template_tokens)
+        def replaced(target_host, target_port):
+            changed = list(tokens)
+            changed[fields['host'][0]] = 'host=' + target_host
+            changed[fields['port'][0]] = 'port=' + str(target_port)
+            return prefix + '?' + '&'.join(changed)
+    else:
+        if 'port' in fields or parsed.hostname is None or parsed.port is None:
+            raise ValueError('Database endpoint must include one host and port')
+        host, number = parsed.hostname, str(parsed.port)
+        userinfo, at, _ = parsed.netloc.rpartition('@')
+        authority_prefix = userinfo + at
+        prefix, separator, remainder = raw.partition('://')
+        assert separator and remainder.startswith(parsed.netloc)
+        suffix = remainder[len(parsed.netloc):]
+        template = prefix + '://' + authority_prefix + '{host}:{port}' + suffix
+        def replaced(target_host, target_port):
+            return prefix + '://' + authority_prefix + target_host + ':' + str(target_port) + suffix
+    address = ipaddress.IPv4Address(host)
+    if not address.is_private or address.is_loopback or address.is_link_local:
+        raise ValueError('Database endpoint must be a private mesh IPv4 address')
+    if not number.isdigit() or not 1 <= int(number) <= 65535:
+        raise ValueError('Database endpoint port is invalid')
+    return template, str(address), int(number), replaced
+
+
+def sync_database_endpoint(worker_url, api_url, canonical_url):
+    worker, api, canonical = (database_endpoint(value) for value in (worker_url, api_url, canonical_url))
+    if not worker[0] == api[0] == canonical[0]:
+        raise ValueError('Database credentials, database or non-endpoint options differ')
+    return worker[3](canonical[1], canonical[2])
+
+
+_DATABASE_PROBE = '''import json,sys
+from sqlalchemy import create_engine
+from platform_backend.settings import Settings
+try:
+    canonical = json.load(sys.stdin)['canonicalDatabaseUrl']
+    results = []
+    for url in (Settings.load().database_url, canonical):
+        engine = create_engine(url, connect_args={'connect_timeout': 3})
+        try:
+            with engine.connect() as connection:
+                connection.exec_driver_sql('SET TRANSACTION READ ONLY')
+                connection.exec_driver_sql("SET LOCAL statement_timeout = '3s'")
+                results.append(tuple(connection.exec_driver_sql(
+                    'SELECT current_database(), system_identifier::text FROM pg_control_system()').one()))
+        finally:
+            engine.dispose()
+    if results[0] != results[1]:
+        raise ValueError('Different database identity')
+    print(json.dumps({'database': results[0][0], 'systemId': results[0][1]}))
+except Exception:
+    print('{"error":"Database identity verification failed"}')
+    sys.exit(1)
+'''
+
+
+def cache_environment(environment, enabled):
+    if type(enabled) is not bool:
+        raise ValueError('Cache toggle must be boolean')
+    result = dict(environment)
+    result['PLATFORM_CACHE_ENABLED'] = 'true' if enabled else 'false'
+    result.pop('PLATFORM_CACHE_CREDENTIALS_FILE', None)
+    if enabled:
+        result['PLATFORM_CACHE_CREDENTIALS_FILE'] = CACHE_CREDENTIALS_FILE
+    return result
+
+
+def environment(specification):
+    value = specification.get('environment', {})
+    if isinstance(value, list):
+        if any(not isinstance(item, str) or '=' not in item for item in value):
+            raise ValueError('Cache toggle requires explicit service environment')
+        value = dict(item.split('=', 1) for item in value)
+    if not isinstance(value, dict) or any(not isinstance(v, str) for v in value.values()):
+        raise ValueError('Cache toggle requires explicit service environment')
+    return value
+
+
+def closed_file(path, max_bytes=1024 * 1024):
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != _ROOT_UID
+                or stat.S_IMODE(info.st_mode) not in (0o400, 0o600)
+                or info.st_size > max_bytes):
+            raise ValueError('Configuration file is not root-owned and private')
+        value = stream.read(max_bytes + 1)
+        if len(value) > max_bytes:
+            raise ValueError('Configuration file is too large')
+    return value, stat.S_IMODE(info.st_mode)
+
+
+def configuration_values(raw):
+    result = {}
+    for line in raw.decode().splitlines():
+        if not line.strip() or line.startswith('#'):
+            continue
+        key, separator, value = line.partition('=')
+        if not separator or not re.fullmatch('[A-Z_][A-Z0-9_]*', key) or key in result:
+            raise ValueError('Canonical configuration is ambiguous')
+        result[key] = value
+    return result
+
+
+def cache_configuration(raw, enabled):
+    values = cache_environment(configuration_values(raw), enabled)
+    keys = {key.encode() for key in CACHE_KEYS}
+    unchanged = b''.join(line for line in raw.splitlines(keepends=True)
+                         if line.partition(b'=')[0] not in keys)
+    if unchanged and not unchanged.endswith(b'\n'):
+        unchanged += b'\n'
+    return unchanged + ''.join(key + '=' + values[key] + '\n'
+        for key in sorted(CACHE_KEYS) if key in values).encode()
 
 
 def digest(raw):
@@ -22,10 +175,15 @@ def write(path, value):
     with os.fdopen(descriptor, 'wb') as stream:
         stream.write(raw); stream.flush(); os.fsync(stream.fileno())
     os.replace(temporary, path)
+    descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
-def command(argv, timeout=120):
-    return subprocess.check_output(argv, stderr=subprocess.DEVNULL, timeout=timeout)
+def command(argv, timeout=120, stdin=None):
+    return subprocess.check_output(argv, input=stdin, stderr=subprocess.DEVNULL, timeout=timeout)
 
 
 def code_volume(value):
@@ -39,7 +197,13 @@ def code_volume(value):
         'platform_data_access_worker', 'platform_data_infra_worker')
 
 
-def candidate(previous, images, source, remove_overrides=False):
+def candidate(previous, images, source, remove_overrides=False, cache_enabled=None,
+              sync_database=False, canonical_database_url=None, api_database_url=None):
+    if cache_enabled is not None and (type(cache_enabled) is not bool or set(images) != {'api'}):
+        raise ValueError('Cache configuration requires an API-only rollout')
+    if sync_database and (cache_enabled is not None or len(images) != 1
+                          or not set(images) <= DATABASE_SYNC_ROLES):
+        raise ValueError('Database endpoint sync requires one supported worker')
     result = json.loads(json.dumps(previous))
     for role, image in images.items():
         spec = result['services'][role]
@@ -49,6 +213,13 @@ def candidate(previous, images, source, remove_overrides=False):
         spec['volumes'] = [v for v in spec.get('volumes', []) if not (remove_overrides and code_volume(v))]
         spec['image'] = image
         spec.setdefault('labels', {})['platform.source'] = source
+        if cache_enabled is not None:
+            spec['environment'] = cache_environment(environment(spec), cache_enabled)
+        if sync_database:
+            values = dict(environment(spec))
+            values['DATABASE_URL'] = sync_database_endpoint(values['DATABASE_URL'],
+                api_database_url, canonical_database_url)
+            spec['environment'] = values
     return result
 
 
@@ -58,6 +229,13 @@ def main():
     request = json.loads((root / 'request.json').read_text())
     live = Path(request['live'])
     project, selected = request['project'], request['images']
+    cache_enabled = request.get('cacheEnabled')
+    if cache_enabled is not None and (type(cache_enabled) is not bool or set(selected) != {'api'}):
+        raise ValueError('Cache configuration requires an API-only rollout')
+    sync_database = request.get('syncDatabaseEndpoint', False)
+    if (type(sync_database) is not bool or sync_database and
+            (cache_enabled is not None or len(selected) != 1 or not set(selected) <= DATABASE_SYNC_ROLES)):
+        raise ValueError('Database endpoint sync requires one supported worker')
     unit = 'platform-cli-' + root.name + '-rollback'
     # State files are replaced atomically. Status must remain readable while an
     # apply/rollback owns the exclusive runtime lock.
@@ -80,12 +258,48 @@ def main():
         actual = dict(v.split('=', 1) for v in row['Config']['Env'] if '=' in v)
         wanted = specification.get('environment', {})
         keys = wanted if isinstance(wanted, dict) else [v.split('=', 1)[0] for v in wanted]
+        if cache_enabled is not None:
+            keys = set(keys) | CACHE_KEYS
         return digest(json.dumps({'environment': {k: actual.get(k) for k in keys},
             'cmd': row['Config']['Cmd'], 'entrypoint': row['Config']['Entrypoint'],
             'network': row['HostConfig']['NetworkMode'], 'ports': row['HostConfig'].get('PortBindings'),
             'memory': row['HostConfig']['Memory'], 'cpu': row['HostConfig']['NanoCpus'],
             'mounts': sorted([(m['Type'], m['Source'], m['Destination'], m['RW']) for m in row['Mounts']
                 if not (request['removeOverrides'] and code_volume({'target': m['Destination']}))])}, sort_keys=True).encode())
+
+    def configuration_guard(plan, *, before_only=False):
+        configuration = plan.get('configuration')
+        if not configuration:
+            return
+        current, _ = closed_file(Path(configuration['path']))
+        allowed = {configuration['beforeHash']}
+        if not before_only:
+            allowed.add(configuration['candidateHash'])
+        assert digest(current) in allowed, 'Canonical configuration changed'
+
+    def database_guard(plan, current, *, probe=False):
+        reference = plan.get('databaseReference')
+        if not reference:
+            return
+        raw, _ = closed_file(Path(reference['path']))
+        assert digest(raw) == reference['hash'], 'Canonical database reference changed'
+        assert current['api']['Id'] == reference['apiContainer'], 'API database reference container changed'
+        if probe:
+            payload = json.dumps({'canonicalDatabaseUrl': configuration_values(raw)['DATABASE_URL']}).encode()
+            identity = json.loads(command(['docker', 'exec', '-i', current['api']['Id'],
+                'python', '-c', _DATABASE_PROBE], timeout=30, stdin=payload))
+            assert identity == reference['identity'], 'Database identity changed'
+
+    def credentials_guard(plan, current):
+        configuration = plan.get('configuration')
+        if not configuration or cache_enabled is not True:
+            return
+        installation_root = Path(request['installationRoot'])
+        mounts = [m for m in current['api']['Mounts'] if m['Destination'] == '/state']
+        assert (len(mounts) == 1 and mounts[0]['Type'] == 'bind'
+                and mounts[0]['Source'] == str(installation_root / 'state')), 'API state mount does not match installation'
+        raw, _ = closed_file(installation_root / 'state' / 'platform-cache.json', 16384)
+        assert digest(raw) == configuration['credentialsHash'], 'Cache credential file changed'
 
     def verify(plan, new):
         current = rows()
@@ -96,7 +310,16 @@ def main():
             assert value['Image'] == plan['images'][role]['new' if new else 'old'], 'Wrong image'
             if new:
                 assert value['Config']['Labels'].get('platform.source') == request['source'], 'Wrong source'
-            assert signature(value, plan['before']['services'][role]) == plan['signatures'][role], 'Runtime settings changed'
+            signatures = plan.get('candidateSignatures', plan['signatures']) if new else plan['signatures']
+            assert signature(value, plan['before']['services'][role]) == signatures[role], 'Runtime settings changed'
+        configuration_guard(plan)
+        if plan.get('configuration'):
+            raw, _ = closed_file(Path(plan['configuration']['path']))
+            expected = plan['configuration']['candidateHash' if new else 'beforeHash']
+            assert digest(raw) == expected, 'Wrong canonical configuration'
+        database_guard(plan, current)
+        if new:
+            credentials_guard(plan, current)
         if 'api' in current:
             with urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=10) as response:
                 assert response.status == 200
@@ -111,10 +334,18 @@ def main():
         assert int((live / 'fence').read_text()) in (plan['fence'], state['fence']), 'Superseded rollout'
         assert digest((live / 'compose.json').read_bytes()) in (plan['beforeHash'], plan['candidateHash']), 'Compose changed'
         assert protected(rows()) == plan['protected'], 'Unselected service changed'
+        configuration_guard(plan)
+        database_guard(plan, rows(), probe=new)
         raw = (root / ('candidate.json' if new else 'previous.json')).read_bytes()
         assert digest(raw) == plan['candidateHash' if new else 'beforeHash'], 'Saved compose artifact changed'
+        config_raw = None
+        if plan.get('configuration'):
+            configuration = plan['configuration']
+            config_raw = (root / ('candidate.env' if new else 'previous.env')).read_bytes()
+            assert digest(config_raw) == configuration['candidateHash' if new else 'beforeHash'], 'Saved configuration changed'
         if new:
             current = rows()
+            credentials_guard(plan, current)
             for role in selected:
                 assert current[role]['Id'] == plan['oldContainers'][role], 'Selected service changed'
                 command(['docker', 'kill', '--signal=TERM', current[role]['Id']])
@@ -122,8 +353,19 @@ def main():
             while any(json.loads(command(['docker', 'inspect', current[r]['Id']]))[0]['State']['Running'] for r in selected):
                 assert time.monotonic() < deadline, 'Services did not drain; no forced kill'
                 time.sleep(1)
+        # A drain may take 90 seconds. Recheck every shared artifact immediately
+        # before replacement so a concurrent operator edit is never overwritten.
+        assert int((live / 'fence').read_text()) in (plan['fence'], state['fence']), 'Superseded rollout'
+        assert digest((live / 'compose.json').read_bytes()) in (plan['beforeHash'], plan['candidateHash']), 'Compose changed'
+        assert protected(rows()) == plan['protected'], 'Unselected service changed'
+        configuration_guard(plan)
+        database_guard(plan, rows())
         fence = (int((live / 'fence').read_text()) // 1_000_000 + 1) * 1_000_000 + 1
         write(live / 'fence', str(fence).encode()); write(root / 'state.json', {**state, 'fence': fence})
+        if plan.get('configuration'):
+            configuration = plan['configuration']
+            write(Path(configuration['path']), config_raw)
+            os.chmod(configuration['path'], configuration['mode'])
         write(live / 'compose.json', raw)
         marker = live / 'bundle.hash'
         if marker.exists():
@@ -156,13 +398,70 @@ def main():
                 image = json.loads(command(['docker', 'image', 'inspect', tag]))[0]
                 assert image['Config']['Labels'].get('platform.source') == request['source']
                 images[role] = {'old': current[role]['Image'], 'new': image['Id']}
-            value = candidate(before, selected, request['source'], request['removeOverrides'])
+            database_reference, canonical_database_url, api_database_url = None, None, None
+            if sync_database:
+                assert 'api' in current and 'api' in before['services'], 'Database endpoint sync requires a colocated API reference'
+                installation_root = Path(request['installationRoot'])
+                assert installation_root.is_absolute() and installation_root.resolve() == installation_root, 'Invalid installation root'
+                config_path = installation_root / 'config.env'
+                config_raw, _ = closed_file(config_path)
+                canonical_database_url = configuration_values(config_raw)['DATABASE_URL']
+                api_database_url = dict(v.split('=', 1) for v in current['api']['Config']['Env'] if '=' in v)['DATABASE_URL']
+                assert api_database_url == environment(before['services']['api'])['DATABASE_URL'], 'API database reference differs from compose'
+                # Check raw non-endpoint components before any connection. The
+                # URL is sent only through private stdin, never argv or output.
+                role = next(iter(selected))
+                sync_database_endpoint(environment(before['services'][role])['DATABASE_URL'],
+                    api_database_url, canonical_database_url)
+                identity = json.loads(command(['docker', 'exec', '-i', current['api']['Id'],
+                    'python', '-c', _DATABASE_PROBE], timeout=30,
+                    stdin=json.dumps({'canonicalDatabaseUrl': canonical_database_url}).encode()))
+                assert (set(identity) == {'database', 'systemId'} and isinstance(identity['database'], str)
+                        and isinstance(identity['systemId'], str) and identity['systemId'].isdigit()), 'Invalid database identity proof'
+                database_reference = {'path': str(config_path), 'hash': digest(config_raw),
+                    'apiContainer': current['api']['Id'], 'identity': identity}
+            value = candidate(before, selected, request['source'], request['removeOverrides'], cache_enabled,
+                sync_database, canonical_database_url, api_database_url)
+            configuration = None
+            if cache_enabled is not None:
+                installation_root = Path(request['installationRoot'])
+                assert installation_root.is_absolute() and installation_root.resolve() == installation_root, 'Invalid installation root'
+                config_path = installation_root / 'config.env'
+                config_raw, config_mode = closed_file(config_path)
+                canonical, api_environment = configuration_values(config_raw), environment(before['services']['api'])
+                assert all(canonical.get(k) == api_environment.get(k) for k in CACHE_KEYS), 'Canonical cache configuration does not match API'
+                changed_raw = cache_configuration(config_raw, cache_enabled)
+                write(root / 'previous.env', config_raw); write(root / 'candidate.env', changed_raw)
+                configuration = {'path': str(config_path), 'beforeHash': digest(config_raw),
+                    'candidateHash': digest(changed_raw), 'mode': config_mode}
+                if cache_enabled:
+                    mounts = [m for m in current['api']['Mounts'] if m['Destination'] == '/state']
+                    assert (len(mounts) == 1 and mounts[0]['Type'] == 'bind'
+                            and mounts[0]['Source'] == str(installation_root / 'state')), 'API state mount does not match installation'
+                    secret, _ = closed_file(installation_root / 'state' / 'platform-cache.json', 16384)
+                    configuration['credentialsHash'] = digest(secret)
             write(root / 'previous.json', raw); write(root / 'candidate.json', value)
             plan = {'before': before, 'beforeHash': digest(raw), 'candidateHash': digest((root / 'candidate.json').read_bytes()),
                 'requestHash': digest((root / 'request.json').read_bytes()),
                 'images': images, 'protected': protected(current), 'fence': int((live / 'fence').read_text()),
                 'oldContainers': {r: current[r]['Id'] for r in selected},
                 'signatures': {r: signature(current[r], before['services'][r]) for r in selected}}
+            if configuration:
+                plan['configuration'] = configuration
+                planned = json.loads(json.dumps(current['api']))
+                actual = dict(v.split('=', 1) for v in planned['Config']['Env'] if '=' in v)
+                planned['Config']['Env'] = [k + '=' + v for k, v in cache_environment(actual, cache_enabled).items()]
+                plan['candidateSignatures'] = {'api': signature(planned, before['services']['api'])}
+            if database_reference:
+                plan['databaseReference'] = database_reference
+                role = next(iter(selected))
+                planned = json.loads(json.dumps(current[role]))
+                values = dict(v.split('=', 1) for v in planned['Config']['Env'] if '=' in v)
+                expected_before = environment(before['services'][role])['DATABASE_URL']
+                assert values.get('DATABASE_URL') == expected_before, 'Worker database reference differs from compose'
+                values['DATABASE_URL'] = environment(value['services'][role])['DATABASE_URL']
+                planned['Config']['Env'] = [k + '=' + v for k, v in values.items()]
+                plan['candidateSignatures'] = {role: signature(planned, before['services'][role])}
             write(root / 'plan.json', plan)
             print(json.dumps({'state': 'prepared', 'source': request['source'], 'roles': list(selected),
                               'protectedRoles': len(plan['protected']), 'images': images}))
@@ -174,6 +473,8 @@ def main():
             assert digest((live / 'compose.json').read_bytes()) == plan['beforeHash']
             assert int((live / 'fence').read_text()) == plan['fence']
             assert protected(rows()) == plan['protected'], 'Unselected service changed'
+            configuration_guard(plan, before_only=True)
+            credentials_guard(plan, rows())
             command(['systemd-run', '--unit', unit, '--on-active=15m', '/usr/bin/python3', __file__, str(root), 'rollback'])
             write(root / 'state.json', {'state': 'applying', 'fence': plan['fence']})
             try: result = apply(plan, True)
@@ -181,8 +482,13 @@ def main():
                 apply(plan, False)
                 raise
         elif mode == 'confirm':
-            state = json.loads((root / 'state.json').read_text()); assert state['state'] == 'applied'
+            state = json.loads((root / 'state.json').read_text()); assert state['state'] in ('applied', 'committed')
+            assert int((live / 'fence').read_text()) == state['fence'], 'Superseded rollout'
+            assert digest((live / 'compose.json').read_bytes()) == plan['candidateHash'], 'Compose changed'
             result = verify(plan, True); assert result['containers'] == state['containers']
+            if state['state'] == 'committed':
+                print(json.dumps(state))
+                return
             result = {**state, 'state': 'committed'}; write(root / 'state.json', result)
             command(['systemctl', 'stop', unit + '.timer'])
         elif mode == 'rollback':
