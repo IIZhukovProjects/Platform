@@ -141,6 +141,51 @@ def test_hit_is_one_live_sql_and_has_fresh_user_and_session(identity_cache):
     assert result['session']['csrfToken'] == 'rotated-csrf'
 
 
+@pytest.mark.parametrize('user_admin', [False, True])
+def test_ordinary_auth_snapshot_matches_live_join_for_mixed_scopes_and_inactive_grants(identity_cache, user_admin):
+    env = identity_cache
+    with env.repo.transaction() as r:
+        r.change('users', 'member', is_admin=user_admin)
+        for identity, key, permissions in (
+            ('project_role', 'project_reader', '["project.read","observability.read"]'),
+            ('manager_role', 'invitation_manager', '["identity.invitations.manage"]'),
+            ('inactive_admin', 'administrator', '["*"]'),
+        ):
+            r.add('roles', id=identity, key=key, name=key, description='',
+                permissions=permissions, scope_types='["platform","project"]', built_in=False)
+        for identity, role, scope, project, status in (
+            ('a_project', 'project_role', 'project', 'one', 'active'),
+            ('b_revoked_project', 'project_role', 'project', 'two', 'revoked'),
+            ('c_manager', 'manager_role', 'platform', '', 'active'),
+            ('d_inactive_admin', 'inactive_admin', 'platform', '', 'disabled'),
+        ):
+            r.add('memberships', id=identity, user_id='member', role_id=role,
+                scope_type=scope, project_id=project, status=status,
+                created_at=time.time(), revision=1)
+    live = Sessions(env.repo, env.auth.settings).authenticate('qa-only-cookie')
+    assert env.auth.authenticate('qa-only-cookie') == live  # Fill from ordinary request.
+    statements = []
+    def counted(c, cursor, statement, params, context, many):
+        statements.append(statement)
+    event.listen(env.writer, 'before_cursor_execute', counted)
+    try:
+        cached = env.replica.authenticate('qa-only-cookie')
+    finally:
+        event.remove(env.writer, 'before_cursor_execute', counted)
+    assert cached == live
+    assert len(statements) == 1 and statements[0].lstrip().upper().startswith('SELECT')
+    assert cached.admin is user_admin
+    assert cached.allows('project.read', ['one'])
+    assert cached.allows('identity.invitations.read')  # READ_MANAGERS parity.
+    if not user_admin:
+        assert not cached.allows('project.read', ['two'])
+        assert not cached.allows('identity.users.manage')
+    assert cached.csrf == 'qa-only-csrf' and cached.session_id == 'session'
+    # Bootstrap uses the same protected entry written by authenticate().
+    assert env.replica.bootstrap('qa-only-cookie')[0] == cached
+    assert env.repo.engine.pool.checkedout() == env.writer.pool.checkedout() == 0
+
+
 @pytest.mark.parametrize('table,changes', [
     (users, {'is_admin': True}), (users, {'status': 'disabled'}),
     (users, {'password_hash': 'changed'}), (users, {'revision': 2}),
@@ -203,13 +248,14 @@ def test_activity_and_noop_updates_do_not_invalidate(identity_cache):
     (sessions, {'revoked': True}), (sessions, {'expires_at': 1}),
     (sessions, {'last_seen_at': 1}), (users, {'status': 'disabled'}),
 ])
-def test_warm_cache_cannot_bypass_revocation_expiry_idle_or_disable(identity_cache, target, changes):
+@pytest.mark.parametrize('method', ['view', 'authenticate'])
+def test_warm_cache_cannot_bypass_revocation_expiry_idle_or_disable(identity_cache, target, changes, method):
     env = identity_cache
-    env.auth.view('qa-only-cookie')
+    getattr(env.auth, method)('qa-only-cookie')
     with env.writer.begin() as c:
         c.execute(update(target).values(**changes))
     with pytest.raises(DomainError) as error:
-        env.replica.view('qa-only-cookie')
+        getattr(env.replica, method)('qa-only-cookie')
     assert error.value.code == 'unauthenticated'
 
 
@@ -308,6 +354,28 @@ def test_miss_race_retries_and_never_uses_old_grants(identity_cache, monkeypatch
     assert env.repo.engine.pool.checkedout() == 0
 
 
+def test_ordinary_auth_miss_race_and_outage_keep_live_permissions(identity_cache, monkeypatch):
+    env = identity_cache
+    original = Records.roles_by_id
+    raced = []
+    def changed(records, ids):
+        result = original(records, ids)
+        if not raced:
+            raced.append(True)
+            with env.writer.begin() as c:
+                c.execute(update(roles).values(permissions='["project.read"]'))
+        return result
+    monkeypatch.setattr(Records, 'roles_by_id', changed)
+    current = env.auth.authenticate('qa-only-cookie')
+    assert current.allows('project.read') and not current.allows('vps.read')
+    env.cache.unavailable = True
+    with env.writer.begin() as c:
+        c.execute(update(roles).values(permissions='["vps.read"]'))
+    current = env.replica.authenticate('qa-only-cookie')
+    assert current.allows('vps.read') and not current.allows('project.read')
+    assert env.repo.engine.pool.checkedout() == env.writer.pool.checkedout() == 0
+
+
 def test_delayed_old_fill_cannot_overwrite_current_generation(identity_cache):
     env = identity_cache
     old_version = env.version()
@@ -370,6 +438,31 @@ def test_fallback_does_not_mix_old_membership_with_new_administrator_role(identi
     assert len(reads) == 4
     assert not principal.admin and principal.allows('vps.read')
     assert not env.replica.bootstrap('qa-only-cookie')[0].admin
+
+
+def test_ordinary_auth_write_storm_fallback_is_consistent(identity_cache, monkeypatch):
+    env = identity_cache
+    original_version, original_join = Records.security_version, Records.role_grants
+    versions, joined = [], []
+    def changed_version(records):
+        version = original_version(records)
+        versions.append(True)
+        return version[0], version[1]+1, version[2]
+    def changed_grants(records, user_id):
+        if not joined:
+            joined.append(True)
+            with env.writer.begin() as c:
+                # The user never owns this promoted administrator membership
+                # in a committed state. Fallback must use one coherent DB view.
+                c.execute(update(memberships).values(status='revoked'))
+                c.execute(update(roles).values(key='administrator', permissions='["*"]'))
+        return original_join(records, user_id)
+    monkeypatch.setattr(Records, 'security_version', changed_version)
+    monkeypatch.setattr(Records, 'role_grants', changed_grants)
+    principal = env.auth.authenticate('qa-only-cookie')
+    assert len(versions) == 3 and len(joined) == 1 and not env.cache.values
+    assert not principal.admin and principal.allows('vps.read')
+    assert env.repo.engine.pool.checkedout() == 0
 
 
 def test_postgres_truncate_advances_epoch(identity_cache):

@@ -80,9 +80,9 @@ class Sessions:
     def _read_session(self, token, *, view=False):
         if not token:
             raise DomainError('unauthenticated', 'Session is invalid or expired')
-        # Only bootstrap/session projections are cached. Every path still
-        # validates the cookie and session/user state in the database.
-        cache = self.security_cache if view else None
+        # Reuse the same role projection for human-session authorization and
+        # bootstrap. Every request validates live session/user/generation in DB.
+        cache = self.security_cache
         for _ in range(3):
             try:
                 return self._read_session_once(token, view=view, cache=cache)
@@ -108,7 +108,7 @@ class Sessions:
             if not user or user['status'] != 'active':
                 raise DomainError('unauthenticated', 'Session is invalid or expired')
             result = None
-            if view:
+            if view or cache:
                 version = found[2] if cache else None
                 snapshot = cache.get(user['id'], version) if cache else None
                 if snapshot is None:
@@ -122,6 +122,7 @@ class Sessions:
                     memberships, roles = snapshot
                 principal = principal_for(records, user, session,
                     memberships=memberships, roles=roles)
+            if view:
                 active = [m for m in memberships if m['status']=='active']
                 result = dict(
                     memberships=[public_membership(m) for m in active],
@@ -140,7 +141,7 @@ class Sessions:
                     scopedPermissions=[dict(scope=scope,projectId=project,
                         permissions=list(permissions))
                         for scope,project,permissions in principal.grants])
-            else:
+            elif not cache:
                 principal = principal_for(records, user, session)
             # A bounded KV read may cross an absolute/idle deadline. Do not
             # extend session lifetime by serving a cached projection.

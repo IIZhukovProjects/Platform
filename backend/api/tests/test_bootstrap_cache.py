@@ -19,7 +19,7 @@ from sqlalchemy import create_engine, event, update
 from platform_backend.app import create_app
 from platform_backend.api.tests.support import store
 from platform_backend.modules.identity.passwords import token_hash
-from platform_backend.modules.identity.repository import memberships, sessions, users
+from platform_backend.modules.identity.repository import memberships, roles, sessions, users
 from platform_backend.modules.identity.security_cache import IdentitySnapshotCache
 from platform_backend.modules.identity.tests.test_security_cache import MemoryCache
 from platform_backend.infrastructure.cache import RedisCache
@@ -70,6 +70,59 @@ def test_two_http_apis_keep_acl_csrf_revocation_and_audit_live(store):
         a.cookies.clear()
         missing = a.get('/api/v1/bootstrap')
         assert missing.status_code == 401 and missing.headers['x-request-id']
+
+
+def test_ordinary_get_shared_projection_keeps_live_acl_and_session_security(store):
+    apps = [create_app(store), create_app(store)]
+    cache, sealer = MemoryCache(), Fernet(Fernet.generate_key())
+    for app in apps:
+        app.state.identity.sessions.security_cache = IdentitySnapshotCache(cache, sealer)
+    repo = apps[0].state.identity.repository
+    now = time.time()
+    with repo.transaction() as r:
+        r.add('users', id='ordinary', name='Ordinary', login='ordinary',
+            email='ordinary@example.invalid', status='active', is_admin=False,
+            email_verified=True, created_at=now, last_seen_at=now, revision=1)
+        r.add('roles', id='ordinary_role', key='ordinary_reader', name='Reader',
+            description='', permissions='["vps.read"]', scope_types='["platform"]', built_in=False)
+        r.add('memberships', id='ordinary_membership', user_id='ordinary',
+            role_id='ordinary_role', scope_type='platform', project_id='',
+            status='active', created_at=now, revision=1)
+        r.add('sessions', id='ordinary_session', user_id='ordinary',
+            token_hash=token_hash('qa-only-ordinary-cookie'), csrf='qa-only-csrf',
+            created_at=now, expires_at=now+3600, last_seen_at=now, revoked=False)
+    with TestClient(apps[0]) as first, TestClient(apps[1]) as second:
+        for client in (first, second):
+            client.cookies.set('platform_session', 'qa-only-ordinary-cookie')
+        assert first.get('/api/v1/vps').status_code == 200  # Ordinary auth fills shared entry.
+        with _queries([store.engine]) as statements:
+            response = second.get('/api/v1/vps')
+        assert response.status_code == 200 and _identity_selects(statements) == 1
+        assert response.headers['x-request-id']
+        with store.engine.begin() as c:
+            c.execute(update(roles).where(roles.c.id == 'ordinary_role').values(permissions='[]'))
+        assert second.get('/api/v1/vps').status_code == 403
+        with store.engine.begin() as c:
+            c.execute(update(roles).where(roles.c.id == 'ordinary_role').values(permissions='["vps.read"]'))
+        assert second.get('/api/v1/vps').status_code == 200
+        for target, changes, restore in (
+            (sessions, {'revoked': True}, {'revoked': False}),
+            (users, {'status': 'disabled'}, {'status': 'active'}),
+            (sessions, {'expires_at': 1}, {'expires_at': now+3600}),
+            (sessions, {'last_seen_at': 1}, {'last_seen_at': now}),
+        ):
+            condition = target.c.id == ('ordinary' if target is users else 'ordinary_session')
+            with store.engine.begin() as c:
+                c.execute(update(target).where(condition).values(**changes))
+            assert second.get('/api/v1/vps').status_code == 401
+            with store.engine.begin() as c:
+                c.execute(update(target).where(condition).values(**restore))
+            assert first.get('/api/v1/vps').status_code == 200
+        cache.unavailable = True
+        assert second.get('/api/v1/vps').status_code == 200
+        with store.engine.begin() as c:
+            c.execute(update(roles).where(roles.c.id == 'ordinary_role').values(permissions='[]'))
+        assert second.get('/api/v1/vps').status_code == 403
 
 
 @contextmanager
@@ -190,6 +243,10 @@ def test_real_redis_two_independent_pg_apis_acceptance_and_latency(tmp_path, red
             assert _identity_selects(statements) == 1
             assert redis_admin.info('stats')['keyspace_hits'] > redis_hits
             report['checks']['cross_instance_redis_hit_one_identity_select'] = True
+            with _queries(engines) as statements:
+                ordinary = second.get('/api/v1/vps')
+            assert ordinary.status_code == 200 and _identity_selects(statements) == 1
+            report['checks']['ordinary_get_shared_redis_hit_one_identity_select'] = True
 
             # Compare the same two APIs and PG dataset, with and without their
             # optional cache; retain the normal HTTP audit writes in both modes.
@@ -197,6 +254,8 @@ def test_real_redis_two_independent_pg_apis_acceptance_and_latency(tmp_path, red
                 item.security_cache = None
             report['view_no_cache'] = _benchmark(
                 lambda i: auth[i % 2].view('qa-only-http-token'), engines)
+            report['ordinary_auth_no_cache'] = _benchmark(
+                lambda i: auth[i % 2].authenticate('qa-only-http-token'), engines)
             report['http_bootstrap_no_cache'] = _benchmark(
                 lambda i: clients[i % 2].get('/api/v1/bootstrap'), engines)
             for item, cache in zip(auth, caches):
@@ -204,10 +263,14 @@ def test_real_redis_two_independent_pg_apis_acceptance_and_latency(tmp_path, red
                 item.view('qa-only-http-token')
             report['view_shared_warm'] = _benchmark(
                 lambda i: auth[i % 2].view('qa-only-http-token'), engines)
+            report['ordinary_auth_shared_warm'] = _benchmark(
+                lambda i: auth[i % 2].authenticate('qa-only-http-token'), engines)
             report['http_bootstrap_shared_warm'] = _benchmark(
                 lambda i: clients[i % 2].get('/api/v1/bootstrap'), engines)
             assert report['view_no_cache']['identity_selects_per_call'] == {3: 100}
             assert report['view_shared_warm']['identity_selects_per_call'] == {1: 100}
+            assert report['ordinary_auth_no_cache']['identity_selects_per_call'] == {2: 100}
+            assert report['ordinary_auth_shared_warm']['identity_selects_per_call'] == {1: 100}
 
             with stores[0].engine.begin() as c:
                 from platform_backend.modules.identity.repository import roles
@@ -216,7 +279,9 @@ def test_real_redis_two_independent_pg_apis_acceptance_and_latency(tmp_path, red
             assert updated.status_code == 200
             assert 'vps.read' not in updated.json()['session']['permissions']
             assert 'project.read' in updated.json()['session']['permissions']
+            assert second.get('/api/v1/vps').status_code == 403
             report['checks']['cross_instance_direct_sql_acl_invalidation'] = True
+            report['checks']['ordinary_get_cross_instance_acl_invalidation'] = True
             for target, changes, restore, check in (
                 (sessions, {'revoked': True}, {'revoked': False}, 'live_revoke'),
                 (users, {'status': 'disabled'}, {'status': 'active'}, 'live_user_block'),
@@ -228,9 +293,11 @@ def test_real_redis_two_independent_pg_apis_acceptance_and_latency(tmp_path, red
                 with stores[0].engine.begin() as c:
                     c.execute(update(target).where(condition).values(**changes))
                 assert second.get('/api/v1/bootstrap').status_code == 401
+                assert second.get('/api/v1/me/sessions').status_code == 401
                 with stores[0].engine.begin() as c:
                     c.execute(update(target).where(condition).values(**restore))
                 assert second.get('/api/v1/bootstrap').status_code == 200
+                assert second.get('/api/v1/me/sessions').status_code == 200
                 report['checks'][check] = True
             # Stop the actual owned Redis server; adapter errors must become
             # DB reads and successful JSON, with authoritative ACL preserved.
@@ -243,7 +310,10 @@ def test_real_redis_two_independent_pg_apis_acceptance_and_latency(tmp_path, red
                 assert response.status_code == 200
                 assert 'project.read' in response.json()['session']['permissions']
                 assert 'vps.read' not in response.json()['session']['permissions']
+                assert client.get('/api/v1/me/sessions').status_code == 200
+                assert client.get('/api/v1/vps').status_code == 403
             report['checks']['real_redis_shutdown_db_fallback_both_apis'] = True
+            report['checks']['ordinary_get_redis_shutdown_db_fallback_both_apis'] = True
             report['redis_down_http_ms'] = outage
             assert all(engine.pool.checkedout() == 0 for engine in engines)
             report['checks']['all_pg_checkouts_released'] = True

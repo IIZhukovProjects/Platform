@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from redis.backoff import NoBackoff
 from redis.retry import Retry
 
+from agent.src.infrastructure.tracing import span
 from platform_backend.common.cache import CacheUnavailable, NullCache
 
 _TIMEOUT = 0.1
@@ -77,20 +78,29 @@ class RedisCache:
             raise CacheUnavailable('Invalid cache key')
         return key
 
-    def _call(self, operation):
+    def _call(self, operation, command):
         with self._lock:
             if self._closed or self._clock() < self._unavailable_until:
                 raise CacheUnavailable('Cache unavailable')
-        try:
-            return operation()
-        except (redis.RedisError, OSError, ValueError, TypeError, RecursionError):
-            with self._lock:
-                self._unavailable_until = self._clock() + 1.0
-            raise CacheUnavailable('Cache unavailable') from None
+        attributes = {'db.system.name': 'valkey', 'db.operation.name': command}
+        options = getattr(self._client.connection_pool, 'connection_kwargs', {})
+        if isinstance(options, dict):
+            for source, target in (('host', 'server.address'), ('port', 'server.port')):
+                if isinstance(options.get(source), (str, int)):
+                    attributes[target] = options[source]
+        # Catch inside the span: transport errors may contain private server
+        # messages. Traces receive only the sanitized cache failure.
+        with span('valkey cache ' + command, attributes=attributes):
+            try:
+                return operation()
+            except (redis.RedisError, OSError, ValueError, TypeError, RecursionError):
+                with self._lock:
+                    self._unavailable_until = self._clock() + 1.0
+                raise CacheUnavailable('Cache unavailable') from None
 
     def get(self, key):
         key = self._key(key)
-        value = self._call(lambda: self._client.get(key))
+        value = self._call(lambda: self._client.get(key), 'GET')
         if value is not None and (not isinstance(value, bytes) or len(value) > _MAX_VALUE_BYTES):
             raise CacheUnavailable('Invalid cache response')
         return value
@@ -100,13 +110,13 @@ class RedisCache:
         if (not isinstance(value, bytes) or len(value) > _MAX_VALUE_BYTES
                 or type(ttl_seconds) is not int or not 1 <= ttl_seconds <= 86400):
             raise CacheUnavailable('Invalid cache value')
-        result = self._call(lambda: self._client.set(key, value, ex=ttl_seconds))
+        result = self._call(lambda: self._client.set(key, value, ex=ttl_seconds), 'SET')
         if result is not True:
             raise CacheUnavailable('Invalid cache response')
 
     def delete(self, key):
         key = self._key(key)
-        result = self._call(lambda: self._client.delete(key))
+        result = self._call(lambda: self._client.delete(key), 'DEL')
         if type(result) is not int or result < 0:
             raise CacheUnavailable('Invalid cache response')
 

@@ -323,3 +323,39 @@ def test_app_configured_without_key_keeps_database_path(store):
 
 # Reuse the repository's isolated SQLite Store fixture; no production DB access.
 from platform_backend.api.tests.support import store
+
+
+def test_cache_network_spans_exclude_credentials_keys_values_and_private_errors(monkeypatch):
+    from contextlib import contextmanager
+    observed = []
+
+    @contextmanager
+    def recorded(name, *, attributes):
+        record = dict(name=name, attributes=attributes)
+        observed.append(record)
+        try:
+            yield
+        except Exception as exc:
+            record['error'] = str(exc)
+            raise
+
+    monkeypatch.setattr('platform_backend.infrastructure.cache.span', recorded)
+    client = Client()
+    client.connection_pool.connection_kwargs = dict(host='10.77.0.5', port=28032,
+        username='private-user', password='private-password')
+    cache = RedisCache(client)
+    cache.set(KEY, b'private-payload', 300)
+    assert cache.get(KEY) == b'private-payload'
+    cache.delete(KEY)
+    def failure(key):
+        raise redis.ConnectionError('private-password private-payload')
+    client.get = failure
+    with pytest.raises(CacheUnavailable):
+        cache.get(KEY)
+    assert [r['attributes']['db.operation.name'] for r in observed] == ['SET', 'GET', 'DEL', 'GET']
+    assert observed[-1]['error'] == 'Cache unavailable'
+    text = json.dumps(observed)
+    for private in (KEY, 'private-user', 'private-password', 'private-payload'):
+        assert private not in text
+    assert observed[0]['attributes']['server.address'] == '10.77.0.5'
+    assert observed[0]['attributes']['server.port'] == 28032
