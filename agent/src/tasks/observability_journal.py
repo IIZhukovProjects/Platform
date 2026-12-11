@@ -88,12 +88,23 @@ def restore_journal(root, archive):
                     OR live.body!=saved.body LIMIT 1""").fetchone():
                 raise ValueError("Receipt identity conflicts with the live journal")
             with db:
-                extra = ",accepted_at,replica_due_at,replicated_at,replica_attempts" if has_ha else ""
+                observed = time.time()
+                if has_ha:
+                    extra = ",accepted_at,replica_due_at,replicated_at,replica_attempts"
+                    selected = ",COALESCE(accepted_at,?),replica_due_at,replicated_at,replica_attempts"
+                elif ha_columns <= target_columns:
+                    extra, selected = ",accepted_at", ",?"
+                else:
+                    extra, selected = "", ""
                 added = db.execute(
                     "INSERT INTO receipts (id,tenant,route,body,due_at" + extra + ") "
-                    "SELECT id,tenant,route,body,?" + extra + " FROM snapshot.receipts "
-                    "WHERE 1 ON CONFLICT(id) DO NOTHING", (time.time(),),
+                    "SELECT id,tenant,route,body,?" + selected + " FROM snapshot.receipts "
+                    "WHERE 1 ON CONFLICT(id) DO NOTHING", (observed, observed) if extra else (observed,),
                 ).rowcount
+                if ha_columns <= target_columns:
+                    stamp = "COALESCE((SELECT saved.accepted_at FROM snapshot.receipts AS saved WHERE saved.id=receipts.id),?)" if has_ha else "?"
+                    db.execute("UPDATE receipts SET accepted_at=" + stamp + " WHERE accepted_at IS NULL "
+                        "AND id IN (SELECT id FROM snapshot.receipts)", (observed,))
                 if has_ha:
                     # An existing local-only row must not erase a promised peer
                     # copy. Preserve live delivery/ack state and never replace a

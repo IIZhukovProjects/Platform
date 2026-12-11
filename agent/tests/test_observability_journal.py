@@ -73,7 +73,12 @@ def test_old_snapshot_still_restores_into_ha_journal(tmp_path):
     saved, live = journal(source, ha=False), journal(target, ha=True)
     row(saved)
     assert restore_journal(target, archive(tmp_path, source)) == {"receiptsAdded": 1}
-    assert read(live)[0]["replica_due_at"] is None
+    result = read(live)[0]
+    assert result["replica_due_at"] is None
+    assert result["accepted_at"] > 0
+    accepted_at = result["accepted_at"]
+    restore_journal(target, archive(tmp_path, source))
+    assert read(live)[0]["accepted_at"] == accepted_at
 
 
 def test_conflicting_body_cannot_partially_merge_other_receipts(tmp_path):
@@ -87,3 +92,12 @@ def test_conflicting_body_cannot_partially_merge_other_receipts(tmp_path):
     with pytest.raises(ValueError, match="identity"):
         restore_journal(target, archive(tmp_path, source))
     assert read(live) == before
+
+
+def test_known_older_acceptance_is_not_reset_when_merging_pending_local_row(tmp_path):
+    source, target = tmp_path / "source", tmp_path / "target"
+    saved, live = journal(source, ha=True), journal(target, ha=True)
+    row(saved, accepted_at=10, replica_due_at=20)
+    row(live)
+    restore_journal(target, archive(tmp_path, source))
+    assert read(live)[0]["accepted_at"] == 10
