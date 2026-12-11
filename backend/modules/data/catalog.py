@@ -1,7 +1,7 @@
 """Current data catalog contracts. Values and SQL inputs never appear in metadata."""
 
 from typing import Annotated, Literal
-from pydantic import AwareDatetime, Field, JsonValue, model_validator
+from pydantic import AwareDatetime, Field, JsonValue, model_validator, model_serializer
 from platform_backend.common.models import Id, Model
 
 Name = Annotated[str, Field(min_length=1, max_length=128, pattern=r".*\S.*")]
@@ -125,6 +125,7 @@ class AccessJob(Model):
         "keys.mutate",
     ]
     write: bool
+    requiredPermission: Literal['data.content.write', 'data.content.delete'] | None = None
     status: Literal[
         "queued",
         "running",
@@ -139,6 +140,13 @@ class AccessJob(Model):
     expiresAt: AwareDatetime | None = None
     error: str | None = None
     resultAvailable: bool = False
+
+    @model_serializer(mode='wrap')
+    def omit_legacy_permission(self, handler):
+        value = handler(self)
+        if self.requiredPermission is None:
+            value.pop('requiredPermission', None)
+        return value
 
 
 class InfraJob(Model):
