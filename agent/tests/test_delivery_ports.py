@@ -71,6 +71,126 @@ def test_observation_is_private_minimal_and_owned(tmp_path):
         dep.observation()
 
 
+@pytest.mark.parametrize('unsafe', ['none', 'image-volume', 'mount', 'bind', 'privileged', 'devices', 'host-network', 'namespace'])
+def test_relocation_proof_is_read_only_and_refuses_local_state_or_privileges(tmp_path, unsafe):
+    identity = 'di_' + 'a' * 32
+    info = inspection(identity)
+    info['Mounts'] = []
+    image = dict(Id=info['Image'], Config={})
+    if unsafe == 'image-volume':
+        image['Config']['Volumes'] = {'/qa-private-data': {}}
+    if unsafe == 'mount':
+        info['Mounts'] = [dict(Type='volume', Source='/qa-private-data')]
+    if unsafe == 'bind':
+        info['HostConfig']['Binds'] = ['/qa-private-data:/data']
+    if unsafe == 'privileged':
+        info['HostConfig']['Privileged'] = True
+    if unsafe == 'devices':
+        info['HostConfig']['Devices'] = [dict(PathOnHost='/dev/qa-private-device')]
+    if unsafe == 'host-network':
+        info['HostConfig']['NetworkMode'] = 'host'
+    if unsafe == 'namespace':
+        info['HostConfig']['PidMode'] = 'host'
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return json.dumps([image if argv[1:3] == ['image', 'inspect'] else info]).encode()
+
+    runtime = SimpleNamespace(settings=SimpleNamespace(private_ip='10.77.0.4'), run=run)
+    result = DeploymentRuntime(runtime, tmp_path / identity).observation(relocation=True)
+    assert result['relocation']['safe'] is (unsafe == 'none')
+    assert bool(result['relocation']['reasons']) is (unsafe != 'none')
+    encoded = json.dumps(result)
+    assert 'qa-private' not in encoded and 'SECRET' not in encoded and 'never-return' not in encoded
+    assert all(argv[1] in ('inspect', 'image') for argv in calls)
+
+
+def test_relocation_proof_detects_concurrent_container_replacement(tmp_path):
+    identity = 'di_' + 'a' * 32
+    info = inspection(identity)
+    info['Mounts'] = []
+    reads = 0
+
+    def run(argv, **kwargs):
+        nonlocal reads
+        if argv[1:3] == ['image', 'inspect']:
+            return json.dumps([dict(Id=info['Image'], Config={})]).encode()
+        reads += 1
+        row = copy.deepcopy(info)
+        if reads > 1:
+            row['Id'] = 'd' * 64
+        return json.dumps([row]).encode()
+
+    runtime = SimpleNamespace(settings=SimpleNamespace(private_ip='10.77.0.4'), run=run)
+    result = DeploymentRuntime(runtime, tmp_path / identity).observation(relocation=True)
+    assert result['relocation']['safe'] is False
+    assert result['relocation']['reasons'] == ['runtime_changed']
+
+
+@pytest.mark.parametrize('action', ['delivery-stop-retain', 'delivery-stop-remove', 'delivery-restore'])
+@pytest.mark.parametrize('race', [False, True])
+def test_guarded_relocation_actions_use_exact_id_and_never_mutate_replacement(tmp_path, action, race):
+    identity = 'di_' + 'a' * 32
+    info = inspection(identity, running=action != 'delivery-restore')
+    info['Mounts'] = []
+    expected = info['Id']
+    image = dict(Id=info['Image'], Config={})
+    mutations = []
+    replacement = 'd' * 64
+    present = True
+
+    def run(argv, **kwargs):
+        nonlocal present
+        if argv[1:3] == ['image', 'inspect']:
+            return json.dumps([image]).encode()
+        if argv[1] == 'inspect':
+            if not present:
+                raise RuntimeError('No such QA container')
+            return json.dumps([info]).encode()
+        mutations.append(argv)
+        if race:
+            info['Id'] = replacement
+            info['State']['Running'] = True
+        if argv[-1] == info['Id']:
+            if argv[1] == 'rm':
+                present = False
+            else:
+                info['State']['Running'] = argv[1] == 'start'
+        return b''
+
+    dep = DeploymentRuntime(SimpleNamespace(settings=SimpleNamespace(private_ip='10.77.0.4'), run=run), tmp_path / identity)
+    payload = dict(expectedContainerId=expected, expectedImageId=info['Image'], port=8080)
+    if action == 'delivery-stop-retain':
+        payload['retain'] = True
+    perform = lambda: dep.perform('delivery-restore' if action == 'delivery-restore' else 'delivery-stop', payload)
+    if race:
+        with pytest.raises(ValueError):
+            perform()
+        assert info['Id'] == replacement and info['State']['Running'] is True
+    else:
+        perform()
+    assert len(mutations) == 1 and mutations[0][-1] == expected
+
+
+def test_guarded_relocation_rejects_replaced_source_before_any_mutation(tmp_path):
+    identity = 'di_' + 'a' * 32
+    info = inspection(identity)
+    info['Mounts'] = []
+    info['Id'] = 'd' * 64
+    mutations = []
+    def run(argv, **kwargs):
+        if argv[1] != 'inspect':
+            mutations.append(argv)
+        return json.dumps([info]).encode()
+    dep = DeploymentRuntime(SimpleNamespace(settings=SimpleNamespace(private_ip='10.77.0.4'), run=run), tmp_path / identity)
+    payload = dict(expectedContainerId='c' * 64, expectedImageId=info['Image'])
+    for action in ('delivery-stop', 'delivery-restore'):
+        with pytest.raises(ValueError, match='identity changed'):
+            dep.perform(action, {**payload, 'port': 8080})
+    assert not mutations
+
+
 def test_repair_preserves_docker_configuration_and_secrets_on_host_only(tmp_path, monkeypatch):
     identity = 'di_' + 'a' * 32
     old = inspection(identity, running=False)

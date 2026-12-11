@@ -75,11 +75,35 @@ def restore_journal(root, archive):
                 "ATTACH DATABASE ? AS snapshot",
                 (database.absolute().as_uri() + "?mode=ro&immutable=1",),
             )
+            source_columns = {row[1] for row in db.execute("PRAGMA snapshot.table_info(receipts)")}
+            target_columns = {row[1] for row in db.execute("PRAGMA main.table_info(receipts)")}
+            ha_columns = {"accepted_at", "replica_due_at", "replicated_at", "replica_attempts"}
+            has_ha = ha_columns <= source_columns
+            if source_columns & ha_columns and not has_ha:
+                raise ValueError("Incomplete HA journal snapshot")
+            if has_ha and not ha_columns <= target_columns:
+                raise ValueError("Upgrade the live journal before restoring HA peer obligations")
+            if db.execute("""SELECT 1 FROM receipts AS live JOIN snapshot.receipts AS saved
+                    ON live.id=saved.id WHERE live.tenant!=saved.tenant OR live.route!=saved.route
+                    OR live.body!=saved.body LIMIT 1""").fetchone():
+                raise ValueError("Receipt identity conflicts with the live journal")
             with db:
+                extra = ",accepted_at,replica_due_at,replicated_at,replica_attempts" if has_ha else ""
                 added = db.execute(
-                    """INSERT INTO receipts (id, tenant, route, body, due_at)
-                       SELECT id, tenant, route, body, ? FROM snapshot.receipts
-                       WHERE 1 ON CONFLICT(id) DO NOTHING""",
-                    (time.time(),),
+                    "INSERT INTO receipts (id,tenant,route,body,due_at" + extra + ") "
+                    "SELECT id,tenant,route,body,?" + extra + " FROM snapshot.receipts "
+                    "WHERE 1 ON CONFLICT(id) DO NOTHING", (time.time(),),
                 ).rowcount
+                if has_ha:
+                    # An existing local-only row must not erase a promised peer
+                    # copy. Preserve live delivery/ack state and never replace a
+                    # newer peer acknowledgment with an older pending snapshot.
+                    db.execute("""UPDATE receipts SET
+                        replica_due_at=COALESCE(replica_due_at,
+                            (SELECT saved.replica_due_at FROM snapshot.receipts AS saved WHERE saved.id=receipts.id)),
+                        accepted_at=COALESCE(accepted_at,
+                            (SELECT saved.accepted_at FROM snapshot.receipts AS saved WHERE saved.id=receipts.id))
+                        WHERE replicated_at IS NULL AND replica_due_at IS NULL
+                        AND EXISTS (SELECT 1 FROM snapshot.receipts AS saved WHERE saved.id=receipts.id
+                            AND saved.replica_due_at IS NOT NULL AND saved.replicated_at IS NULL)""")
     return {"receiptsAdded": added}

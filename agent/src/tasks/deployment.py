@@ -32,18 +32,45 @@ class DeploymentRuntime:
             raise ValueError("Container name is already owned")
         return info
 
-    def remove(self):
-        if self.inspect():
+    def relocation_reference(self, payload):
+        expected, image = payload.get("expectedContainerId"), payload.get("expectedImageId")
+        if not (isinstance(expected, str) and re.fullmatch(r"[0-9a-f]{64}", expected)
+                and isinstance(image, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", image)):
+            raise ValueError("Exact relocation source identity required")
+        info = self.inspect()
+        if not info or (info["Id"], info["Image"]) != (expected, image):
+            raise ValueError("Relocation source identity changed")
+        if not self.relocation_proof(info, require_running=False)["safe"]:
+            raise ValueError("Relocation source is no longer safe")
+        return expected
+
+    def remove(self, payload=None):
+        if payload and ("expectedContainerId" in payload or "expectedImageId" in payload):
+            identity = self.relocation_reference(payload)
+            self.runtime.run(["docker", "rm", "-f", identity], timeout=35)
+            if self.inspect() is not None:
+                raise ValueError("Relocation source name was replaced during removal")
+        elif self.inspect():
             self.runtime.run(["docker", "rm", "-f", self.name], timeout=35)
         return {}
 
-    def stop(self):
+    def stop(self, payload=None):
+        if payload and ("expectedContainerId" in payload or "expectedImageId" in payload):
+            identity = self.relocation_reference(payload)
+            self.runtime.run(["docker", "stop", "-t", "15", identity], timeout=35)
+            self.relocation_reference(payload)
+            return {}
         info = self.inspect()
         if info and info["State"]["Running"]:
             self.runtime.run(["docker", "stop", "-t", "15", self.name], timeout=35)
         return {}
 
-    def restore(self, port):
+    def restore(self, port, payload=None):
+        if payload and ("expectedContainerId" in payload or "expectedImageId" in payload):
+            identity = self.relocation_reference(payload)
+            self.runtime.run(["docker", "start", identity], timeout=35)
+            self.relocation_reference(payload)
+            return self.state(port, expected_id=identity)
         info = self.inspect()
         if not info:
             raise ValueError("Retired container is missing")
@@ -159,7 +186,7 @@ class DeploymentRuntime:
             return recover_publication(self, failed, port)
         return self.state(port)
 
-    def observation(self):
+    def observation(self, *, relocation=False):
         info = self.inspect()
         if not info:
             return {"id": self.root.name, "running": False, "ports": []}
@@ -168,14 +195,47 @@ class DeploymentRuntime:
             target, protocol = key.split("/")
             if protocol == "tcp" and bindings and len(bindings) == 1 and bindings[0]["HostIp"] == self.ip:
                 ports.append({"containerPort": int(target), "port": int(bindings[0]["HostPort"])})
-        return {"id": self.root.name, "containerId": info["Id"],
+        result = {"id": self.root.name, "containerId": info["Id"],
                 "running": info["State"]["Running"], "ip": self.ip,
                 "portConflict": port_conflict(info), "ports": ports}
+        if relocation:
+            result["relocation"] = self.relocation_proof(info)
+        return result
 
-    def state(self, port):
+    def relocation_proof(self, info, *, require_running=True):
+        """Return only finite safety facts; inspect bodies never leave this host."""
+        image_id = info["Image"]
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
+            raise ValueError("Invalid immutable workload image")
+        image = json.loads(self.runtime.run(["docker", "image", "inspect", image_id], timeout=8))[0]
+        if image.get("Id") != image_id:
+            raise ValueError("Workload image changed during inspection")
+        config, host = info["Config"], info["HostConfig"]
+        reasons = []
+        checks = {
+            "volumes": bool(info.get("Mounts") or host.get("Mounts") or host.get("Binds")
+                or host.get("Tmpfs") or host.get("VolumesFrom") or config.get("Volumes")
+                or (image.get("Config") or {}).get("Volumes")),
+            "privileged": bool(host.get("Privileged") or host.get("CapAdd")),
+            "devices": bool(host.get("Devices") or host.get("DeviceRequests") or host.get("DeviceCgroupRules")),
+            "host_network": host.get("NetworkMode") not in ("default", "bridge"),
+            "host_namespaces": bool(host.get("PidMode") or host.get("IpcMode") not in (None, "", "private")
+                or host.get("UTSMode") or host.get("UsernsMode")),
+        }
+        reasons.extend(key for key, unsafe in checks.items() if unsafe)
+        current = self.inspect()
+        if (not current or (current["Id"], current["Image"]) != (info["Id"], image_id)
+                or require_running and not current["State"]["Running"]):
+            reasons.append("runtime_changed")
+        return dict(safe=not reasons, reasons=reasons, imageId=image_id,
+            imageReference=config["Image"])
+
+    def state(self, port, *, expected_id=None):
         info = self.inspect()
         if not info or not info["State"]["Running"]:
             raise RuntimeError("Container is not running")
+        if expected_id is not None and info["Id"] != expected_id:
+            raise ValueError("Relocation source identity changed")
         bindings = info["NetworkSettings"]["Ports"].get(f"{int(port)}/tcp") or []
         if len(bindings) != 1 or bindings[0]["HostIp"] != self.ip:
             raise RuntimeError("Missing private port mapping")
@@ -314,9 +374,9 @@ class DeploymentRuntime:
         if action == "delivery-command":
             return self.start(payload, one_shot=True)
         if action == "delivery-stop":
-            return self.stop() if payload.get("retain") is True else self.remove()
+            return self.stop(payload) if payload.get("retain") is True else self.remove(payload)
         if action == "delivery-restore":
-            return self.restore(payload["port"])
+            return self.restore(payload["port"], payload)
         if action == "delivery-repair":
             return self.repair(payload["port"], payload["containerId"])
         if action == "delivery-gateway":
@@ -328,7 +388,7 @@ def install_observation_routes(app, auth, runtime):
     from fastapi import Depends, HTTPException, Query
 
     @app.get("/v1/delivery/instances", dependencies=[Depends(auth)])
-    def observations(ids: list[str] = Query(min_length=1, max_length=64)):
+    def observations(ids: list[str] = Query(min_length=1, max_length=64), relocation: bool = False):
         if len(set(ids)) != len(ids) or any(not re.fullmatch(r"(?:di_|delivery_)[a-f0-9]{32}", value) for value in ids):
             raise HTTPException(422, "Invalid workload identities")
         result = []
@@ -337,5 +397,5 @@ def install_observation_routes(app, auth, runtime):
             if not root.is_dir():
                 result.append({"id": identity, "running": False, "ports": []})
             else:
-                result.append(DeploymentRuntime(runtime, root).observation())
+                result.append(DeploymentRuntime(runtime, root).observation(relocation=relocation))
         return {"instances": result}
