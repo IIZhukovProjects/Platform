@@ -166,6 +166,12 @@ export function DocumentationListPage() {
   const projects = useResource<Project[]>(allows(session, 'project.read') ? '/projects' : null)
   const [params] = useSearchParams()
   const projectFilter = params.get('project')
+  const applications = useResource<Application[]>(
+    projectFilter && allows(session, 'application.read', [projectFilter])
+      ? '/projects/' + encodeURIComponent(projectFilter) + '/applications'
+      : null,
+  )
+  const applicationById = new Map(applications.data?.map((app) => [app.id, app]))
   const [creating, setCreating] = useState(false)
   const [query, setQuery] = useState('')
   const search = query.trim().toLocaleLowerCase()
@@ -182,7 +188,9 @@ export function DocumentationListPage() {
         ' ' +
         (source.meta?.name ?? '') +
         ' ' +
-        (source.meta?.description ?? '')
+        (source.meta?.description ?? '') +
+        ' ' +
+        (applicationById.get(source.applicationId)?.name ?? '')
       )
         .toLocaleLowerCase()
         .includes(search)
@@ -192,6 +200,13 @@ export function DocumentationListPage() {
     group.push(source)
     groups.set(source.projectId, group)
   }
+  const applicationGroups = new Map<string, DocumentationSource[]>()
+  if (projectFilter)
+    for (const entries of groups.values())
+      for (const source of entries) {
+        const id = source.applicationId || source.id
+        applicationGroups.set(id, [...(applicationGroups.get(id) ?? []), source])
+      }
   const canManage = allows(
     session,
     'documentation.manage',
@@ -211,7 +226,7 @@ export function DocumentationListPage() {
         </nav>
       )}
       <div className="docs-catalog-header">
-        <h1>{projectName ?? 'Документация'}</h1>
+        <h1>Документация</h1>
         <div className="row-actions">
           {canManage && (
             <ControlButton
@@ -229,7 +244,9 @@ export function DocumentationListPage() {
         <label className="documentation-search">
           <ControlInput
             aria-label="Поиск документации"
-            placeholder="Проект или репозиторий"
+            placeholder={
+              projectFilter ? 'Найти приложение или документацию' : 'Найти проект или документацию'
+            }
             type="search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
@@ -248,27 +265,65 @@ export function DocumentationListPage() {
       ) : (
         !sources.error &&
         (groups.size ? (
-          <div className="docs-directory-groups">
-            {Array.from(groups, ([id, group]) => (
-              <section key={id}>
-                <h2>{names.get(id) ?? 'Проект'}</h2>
-                <div className="docs-directory-grid">
-                  {group.map((source) => (
-                    <Link className="docs-directory-card" to={sourceUrl(source.id)} key={source.id}>
-                      <div>
-                        <h2>{source.meta?.name || source.repositoryName.split('/').at(-1)}</h2>
+          <div className="docs-project-grid">
+            {projectFilter
+              ? Array.from(applicationGroups, ([applicationId, entries]) => {
+                  const app = applicationById.get(applicationId)
+                  if (
+                    (sources.data ?? []).filter(
+                      (source) =>
+                        source.projectId === projectFilter &&
+                        (source.applicationId || source.id) === applicationId,
+                    ).length === 1
+                  ) {
+                    const source = entries[0]
+                    const title =
+                      app?.name || source.meta?.name || source.repositoryName.split('/').at(-1)
+                    const caption =
+                      source.meta?.name && source.meta.name !== title ? source.meta.name : null
+                    return (
+                      <Link
+                        className="docs-group-card docs-application-card"
+                        key={applicationId}
+                        to={sourceUrl(source.id)}
+                      >
+                        <div>
+                          <h2>{title}</h2>
+                          <ChevronRight size={17} />
+                        </div>
+                        {caption && <span>{caption}</span>}
+                        {(source.meta?.description || app?.description) && (
+                          <p>{source.meta?.description || app?.description}</p>
+                        )}
+                        {!source.latestBuildId && <small>Пока нет публикации</small>}
+                      </Link>
+                    )
+                  }
+                  return (
+                    <article className="docs-group-card" key={applicationId}>
+                      <header className="docs-group-heading">
+                        <h2>{app?.name || entries[0].repositoryName.split('/').at(-1)}</h2>
+                        <span className="docs-group-count">{entries.length}</span>
+                      </header>
+                      {app?.description && (
+                        <p className="docs-group-description">{app.description}</p>
+                      )}
+                      <DocumentationLinks entries={entries} />
+                    </article>
+                  )
+                })
+              : Array.from(groups, ([id, entries]) => (
+                  <article className="docs-group-card" key={id}>
+                    <header className="docs-group-heading">
+                      <Link to={projectDocs(id)}>
+                        <h2>{names.get(id) ?? entries[0].repositoryName.split('/').at(-1)}</h2>
                         <ChevronRight size={17} />
-                      </div>
-
-                      <p>
-                        {source.meta?.description ||
-                          (source.latestBuildId ? 'Открыть документацию' : 'Пока нет публикации')}
-                      </p>
-                    </Link>
-                  ))}
-                </div>
-              </section>
-            ))}
+                      </Link>
+                      <span className="docs-group-count">{entries.length}</span>
+                    </header>
+                    <DocumentationLinks entries={entries} />
+                  </article>
+                ))}
           </div>
         ) : (
           <Panel>
@@ -277,6 +332,30 @@ export function DocumentationListPage() {
         ))
       )}
     </div>
+  )
+}
+
+function DocumentationLinks({ entries }: { entries: DocumentationSource[] }) {
+  return (
+    <ul className="docs-source-links">
+      {entries.map((source) => {
+        const duplicate =
+          entries.filter((entry) => entry.repositoryName === source.repositoryName).length > 1
+        return (
+          <li key={source.id}>
+            <Link to={sourceUrl(source.id)}>
+              <span>
+                <strong>{source.meta?.name || source.repositoryName.split('/').at(-1)}</strong>
+                {source.meta?.description && <small>{source.meta.description}</small>}
+                {duplicate && !source.meta?.name && source.path && <small>{source.path}</small>}
+                {!source.latestBuildId && <small>Пока нет публикации</small>}
+              </span>
+              <ChevronRight size={16} aria-hidden="true" />
+            </Link>
+          </li>
+        )
+      })}
+    </ul>
   )
 }
 
@@ -321,7 +400,8 @@ function DocumentationReader({ sourceId, section }: { sourceId: string; section?
   else if (reader.data) cachedReader.current = { sourceId, value: reader.data }
   const currentReader = reader.error
     ? undefined
-    : (reader.data ?? (cachedReader.current?.sourceId === sourceId ? cachedReader.current.value : undefined))
+    : (reader.data ??
+      (cachedReader.current?.sourceId === sourceId ? cachedReader.current.value : undefined))
   const details = useResource<DocumentationSource>(reading ? null : base, 30000)
   const info = reading ? currentReader?.source : details.data
   const source = reading ? { ...reader, data: info } : details
