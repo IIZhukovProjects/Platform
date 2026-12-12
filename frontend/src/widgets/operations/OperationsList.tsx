@@ -1,9 +1,11 @@
-import { ControlButton, ControlInput, ControlSelect } from '../../shared/ui/controls'
+import { ControlInput, ControlSelect } from '../../shared/ui/controls'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useUnit } from 'effector-react'
 import { $session, allows } from '../../entities/session/model'
 import { useResource } from '../../shared/api/model'
+import { useCursorPages } from '../../shared/api/useCursorPages'
+import { LoadMore } from '../../shared/ui/LoadMore'
 import { values, type Envelope, type Operation, type Vps } from '../../shared/api/types'
 import { operationStatuses, operationTitle } from '../../entities/operation/labels'
 import { OperationReceipt } from '../../entities/operation/ui'
@@ -26,6 +28,17 @@ import {
 
 import '../../shared/ui/section.css'
 
+function decodeOperationsPage(response: unknown) {
+  const envelope = response as Envelope<Operation> | null
+  if (!envelope?.data || !envelope.entities)
+    throw new Error('API вернул ответ в неизвестном формате.')
+  return {
+    items: values(envelope, 'operations'),
+    nextCursor: envelope.page?.nextCursor ?? null,
+    hasMore: envelope.page?.hasMore,
+  }
+}
+
 export function OperationsList({
   vpsId,
   commandsEnabled = false,
@@ -33,10 +46,8 @@ export function OperationsList({
   vpsId?: string
   commandsEnabled?: boolean
 }) {
-  const session = useUnit($session),
-    [status, setStatus] = useState(''),
-    [cursor, setCursor] = useState(''),
-    [previous, setPrevious] = useState<string[]>([])
+  const session = useUnit($session)
+  const [status, setStatus] = useState('')
   const [operationId, setOperationId] = useState('')
   const [serverId, setServerId] = useState('')
   const read = allows(session, 'vps.operations.read', [])
@@ -47,13 +58,12 @@ export function OperationsList({
   const p = new URLSearchParams({ limit: '25', summary: 'true' })
   if (vpsId || serverId) p.set('vpsId', vpsId ?? serverId)
   if (status) p.set('status', status)
-  if (cursor) p.set('cursor', cursor)
-  const query = useResource<Envelope<Operation>>(read ? '/operations?' + p : null, 15000)
-  const operations = values(query.data, 'operations')
-  const resetPage = () => {
-    setCursor('')
-    setPrevious([])
-  }
+  const query = useCursorPages({
+    path: read ? '/operations?' + p : null,
+    decode: decodeOperationsPage,
+    interval: 15000,
+  })
+  const operations = query.items
   return (
     <>
       {!vpsId && <Heading title="Операции" />}
@@ -79,10 +89,7 @@ export function OperationsList({
               <ControlSelect
                 aria-label="Статус операций"
                 value={status}
-                onChange={(e) => {
-                  setStatus(e.target.value)
-                  resetPage()
-                }}
+                onChange={(e) => setStatus(e.target.value)}
               >
                 <option value="">Все статусы</option>
                 {Object.entries(operationStatuses).map(([value, label]) => (
@@ -97,10 +104,7 @@ export function OperationsList({
                 <ControlSelect
                   aria-label="Сервер операций"
                   value={serverId}
-                  onChange={(e) => {
-                    setServerId(e.target.value)
-                    resetPage()
-                  }}
+                  onChange={(e) => setServerId(e.target.value)}
                 >
                   <option value="">Все серверы</option>
                   {servers.map((server) => (
@@ -112,11 +116,9 @@ export function OperationsList({
               </Field>
             )}
           </div>
-          <ErrorNotice error={query.error} retry={query.reload} stale={!!query.data} />
-          {query.loading && !query.data ? (
-            <Busy />
-          ) : (
-            query.data &&
+          <ErrorNotice error={query.error} retry={query.retry} stale={operations.length > 0} />
+          {!query.ready && query.loading && <Busy />}
+          {query.ready &&
             (operations.length ? (
               <Table
                 heads={['Операция', ...(!vpsId ? ['Сервер'] : []), 'Статус', 'Создана']}
@@ -152,40 +154,13 @@ export function OperationsList({
               />
             ) : (
               <Empty>Операций не найдено.</Empty>
-            ))
-          )}
-          {(previous.length > 0 || query.data?.page?.hasMore) && (
-            <div className="panel-footer">
-              <span>
-                {query.data?.page?.total != null
-                  ? `Всего: ${query.data.page.total}`
-                  : `Страница ${previous.length + 1}`}
-              </span>
-              <div className="row-actions">
-                <ControlButton
-                  className="btn"
-                  disabled={query.loading || !previous.length}
-                  onClick={() => {
-                    setCursor(previous.at(-1) ?? '')
-                    setPrevious(previous.slice(0, -1))
-                  }}
-                >
-                  Назад
-                </ControlButton>
-                <ControlButton
-                  className="btn"
-                  disabled={query.loading || !query.data?.page?.nextCursor}
-                  onClick={() => {
-                    const next = query.data?.page?.nextCursor
-                    if (!next) return
-                    setPrevious([...previous, cursor])
-                    setCursor(next)
-                  }}
-                >
-                  Далее
-                </ControlButton>
-              </div>
-            </div>
+            ))}
+          {query.hasMore && (
+            <LoadMore
+              load={query.error ? query.retry : query.loadMore}
+              busy={query.loading}
+              automatic={!query.error}
+            />
           )}
         </Panel>
       )}

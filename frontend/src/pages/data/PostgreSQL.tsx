@@ -1,6 +1,8 @@
 import { JsonCode, JsonEditor } from '../../shared/ui/JsonCode'
 import { confirmAction } from '../../shared/ui/Confirmations'
 import { ModalSurface, type ModalHandle } from '../../shared/ui/ModalSurface'
+import { LoadMore } from '../../shared/ui/LoadMore'
+import { isPageAccessError, usePaginationSession } from '../../shared/api/useCursorPages'
 import {
   ButtonLink,
   ControlButton,
@@ -9,12 +11,13 @@ import {
   ControlTextarea,
 } from '../../shared/ui/controls'
 import { ArrowLeft, List, Pencil, Plus, RefreshCw, Table2, Terminal, X } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, Navigate, useSearchParams } from 'react-router-dom'
 import type { DataCluster, DataResource } from '../../entities/data/types'
-import { Empty, Field, Panel, Submit, formData } from '../../shared/ui'
-import { Grid, JobState, json, render, useJob, type Result } from './BrowserShared'
+import { Busy, Empty, ErrorNotice, Field, Panel, Submit, formData } from '../../shared/ui'
+import { Grid, JobState, json, pending, render, useJob, type Result } from './BrowserShared'
 import { clusterUrl, DataBreadcrumb, resourceUrl } from './Navigation'
+import { usePostgresRows } from './usePostgresRows'
 
 type TableName = { schema: string; name: string }
 const delimited = (name: string) => '"' + name.replaceAll('"', '""') + '"'
@@ -36,6 +39,7 @@ export function PostgreSQL({
   view?: string
 }) {
   const [params] = useSearchParams()
+  const session = usePaginationSession()
   const schema = params.get('schema')
   const name = params.get('table')
   const table = schema && name ? { schema, name } : undefined
@@ -112,9 +116,9 @@ export function PostgreSQL({
             <div className={table ? 'postgres-sidebar' : undefined}>
               <TableList resource={resource} root={root} active={table} />
             </div>
-            {table && (
+            {table && session && (
               <TableRows
-                key={tableSearch(table)}
+                key={JSON.stringify([tableSearch(table), resource.revision, session])}
                 resource={resource}
                 table={table}
                 canSql={canSql}
@@ -211,6 +215,102 @@ function TableList({
   )
 }
 
+type RowSnapshot = Pick<Result, 'columns' | 'primaryKey' | 'editable'> & {
+  values: unknown[]
+  index: number
+}
+
+function TableRowsPanel({
+  resource,
+  table,
+  canSql,
+  restart,
+  denyAccess,
+  addRow,
+  openRow,
+}: {
+  resource: DataResource
+  table: TableName
+  canSql: boolean
+  restart: () => void
+  denyAccess: () => void
+  addRow?: () => void
+  openRow: (record: RowSnapshot) => void
+}) {
+  const rows = usePostgresRows({
+    resource,
+    schema: table.schema,
+    table: table.name,
+    restart,
+    denyAccess,
+  })
+  const data = rows.data
+  return (
+    <Panel
+      title="Строки"
+      className="postgres-rows"
+      action={
+        <div className="row-actions">
+          {addRow && !isPageAccessError(rows.error) && (
+            <ControlButton type="button" className="btn" onClick={addRow} iconOnly>
+              <Plus size={15} /> Добавить строку
+            </ControlButton>
+          )}
+          <ControlButton
+            className="btn postgres-icon-button"
+            type="button"
+            aria-label="Обновить строки"
+            title="Обновить строки"
+            onClick={restart}
+          >
+            <RefreshCw size={15} />
+          </ControlButton>
+        </div>
+      }
+    >
+      <ErrorNotice error={rows.error} retry={rows.retry} stale={!!data} />
+      {rows.loading && !data && <Busy />}
+      {data && (
+        <>
+          <Grid
+            data={data}
+            compact
+            onRowClick={(values, index) =>
+              openRow({
+                values,
+                index,
+                columns: data.columns,
+                primaryKey: data.primaryKey,
+                editable: data.editable,
+              })
+            }
+            footer={
+              rows.hasMore && (
+                <LoadMore
+                  load={rows.error ? rows.retry : rows.loadMore}
+                  busy={rows.loading}
+                  automatic={!rows.error}
+                />
+              )
+            }
+          />
+          <div className="postgres-row-footer">
+            <span>Загружено строк: {data.rows.length}</span>
+          </div>
+          {data.truncated && !rows.hasMore && (
+            <p className="postgres-list-note">
+              {data.paginationReason === 'no_primary_key'
+                ? 'Дальнейшая загрузка недоступна для таблицы без первичного ключа.'
+                : 'Показана часть строк.'}
+              {canSql && ' Для другой выборки используйте SQL.'}
+            </p>
+          )}
+        </>
+      )}
+    </Panel>
+  )
+}
+
 function TableRows({
   resource,
   table,
@@ -220,139 +320,92 @@ function TableRows({
   table: TableName
   canSql: boolean
 }) {
-  const rows = useJob(resource)
-  const mutate = useJob(resource)
+  const mutate = useJob(resource, undefined, { pauseOnAccessError: true })
   const resetMutation = mutate.reset
-  const load = rows.run
-  const [record, setRecord] = useState<{ values: unknown[]; index: number } | 'new'>()
+  const [record, setRecord] = useState<RowSnapshot | 'new'>()
   const [editing, setEditing] = useState(false)
-  const [cursors, setCursors] = useState<NonNullable<Result['nextKey']>[]>([])
+  const [generation, setGeneration] = useState(0)
+  const [mutationLocked, setMutationLocked] = useState(false)
+  const mutationInFlight = useRef(false)
+  const invalidatedMutation = useRef(false)
   const { schema: schemaName, name: tableName } = table
   const canWrite = resource.allowedActions.includes('data.content.write')
   const canDelete = canWrite && resource.allowedActions.includes('data.content.delete')
-  const displayed = rows.busy ? undefined : rows.data
   const dialog = useRef<ModalHandle>(null)
-  const limit = 100
-  useEffect(() => {
-    void load('rows', { schema: schemaName, table: tableName, limit })
-  }, [load, schemaName, tableName])
+  const restart = useCallback(() => {
+    setGeneration((current) => current + 1)
+  }, [])
+  const denyAccess = useCallback(() => {
+    setRecord(undefined)
+  }, [])
   useEffect(() => {
     if (record && dialog.current && !dialog.current.open) dialog.current.showModal()
   }, [record])
-  const openPage = (page: typeof cursors) => {
-    setCursors(page)
-    void load('rows', {
-      schema: schemaName,
-      table: tableName,
-      limit,
-      after: page.at(-1) ?? null,
-    })
-  }
-  const refresh = mutate.status === 'succeeded' && !mutate.busy
+  useEffect(() => {
+    if (isPageAccessError(mutate.error) && !invalidatedMutation.current) {
+      invalidatedMutation.current = true
+      denyAccess()
+      restart()
+    }
+  }, [denyAccess, mutate.error, restart])
+  const settled =
+    !mutate.busy && ((!mutate.id && !!mutate.error) || (!!mutate.status && !pending(mutate.status)))
+  useEffect(() => {
+    if (!settled) return
+    mutationInFlight.current = false
+    setMutationLocked(false)
+  }, [settled])
+  const refresh = mutate.status === 'succeeded' && !mutate.busy && !isPageAccessError(mutate.error)
   useEffect(() => {
     if (!refresh) return
     dialog.current?.close()
     resetMutation()
-    void load('rows', {
-      schema: schemaName,
-      table: tableName,
-      limit,
-      after: cursors.at(-1) ?? null,
-    })
-  }, [refresh, load, schemaName, tableName, cursors, resetMutation])
+    restart()
+  }, [refresh, restart, resetMutation])
   const isNew = record === 'new'
-  const values = record && record !== 'new' ? record.values : undefined
-  const canEditRecord = canWrite && (isNew || Boolean(displayed?.editable && values))
-  const hasPages = cursors.length > 0 || Boolean(displayed?.nextKey)
+  const snapshot = record && record !== 'new' ? record : undefined
+  const values = snapshot?.values
+  const mutationBusy = mutate.busy || mutationLocked
+  const canEditRecord =
+    canWrite && (isNew || Boolean(snapshot?.editable && (editing || !mutationBusy)))
+  const changeRows = (changes: unknown[]) => {
+    if (!canEditRecord || !dialog.current?.open || mutationInFlight.current) return
+    mutationInFlight.current = true
+    invalidatedMutation.current = false
+    setMutationLocked(true)
+    void mutate.run('row-mutations', { schema: schemaName, table: tableName, changes })
+  }
   return (
     <div className="postgres-result">
-      <Panel
-        title="Строки"
-        className="postgres-rows"
-        action={
-          <div className="row-actions">
-            {canWrite && (
-              <ControlButton
-                type="button"
-                className="btn"
-                onClick={() => {
-                  setEditing(true)
-                  setRecord('new')
-                }}
-                iconOnly
-              >
-                <Plus size={15} /> Добавить строку
-              </ControlButton>
-            )}
-            <ControlButton
-              className="btn postgres-icon-button"
-              type="button"
-              aria-label="Обновить строки"
-              title="Обновить строки"
-              disabled={rows.busy}
-              onClick={() => openPage(cursors)}
-            >
-              <RefreshCw size={15} />
-            </ControlButton>
-          </div>
+      {!record && <JobState job={mutate} />}
+      <TableRowsPanel
+        key={generation}
+        resource={resource}
+        table={table}
+        canSql={canSql}
+        restart={restart}
+        denyAccess={denyAccess}
+        addRow={
+          canWrite && !mutationBusy
+            ? () => {
+                setEditing(true)
+                setRecord('new')
+              }
+            : undefined
         }
-      >
-        <JobState job={rows} />
-        {displayed && (
-          <Grid
-            data={displayed}
-            compact
-            onRowClick={(values, index) => {
-              setEditing(false)
-              setRecord({ values, index })
-            }}
-          />
-        )}
-        {displayed && (
-          <div className="postgres-row-footer">
-            <span>Строк на странице: {displayed.rows.length}</span>
-            {hasPages && (
-              <div className="row-actions">
-                <ControlButton
-                  type="button"
-                  className="btn"
-                  disabled={!cursors.length}
-                  onClick={() => openPage(cursors.slice(0, -1))}
-                >
-                  Назад
-                </ControlButton>
-                <ControlButton
-                  type="button"
-                  className="btn"
-                  disabled={!displayed.nextKey}
-                  onClick={() => {
-                    if (displayed.nextKey) openPage([...cursors, displayed.nextKey])
-                  }}
-                >
-                  Далее
-                </ControlButton>
-              </div>
-            )}
-          </div>
-        )}
-        {displayed?.truncated && !displayed.nextKey && (
-          <p className="postgres-list-note">
-            Показана часть строк.
-            {canSql && ' Для другой выборки используйте SQL.'}
-          </p>
-        )}
-      </Panel>
+        openRow={(row) => {
+          setEditing(false)
+          setRecord(row)
+        }}
+      />
       {record && (
         <ModalSurface
           className="postgres-record"
           ref={dialog}
           aria-labelledby="postgres-record-title"
-          onCancel={(event) => {
-            if (mutate.busy) event.preventDefault()
-          }}
           onClose={() => {
             setRecord(undefined)
-            resetMutation()
+            if (!mutationInFlight.current) resetMutation()
           }}
         >
           <div className="postgres-record-tools">
@@ -362,12 +415,7 @@ function TableRows({
                 Изменить строку
               </ControlButton>
             )}
-            <ControlButton
-              iconOnly
-              className="btn"
-              disabled={mutate.busy}
-              onClick={() => dialog.current?.close()}
-            >
+            <ControlButton iconOnly className="btn" onClick={() => dialog.current?.close()}>
               <X />
               Закрыть запись
             </ControlButton>
@@ -379,14 +427,15 @@ function TableRows({
             className="form postgres-record-form"
             onSubmit={(event) => {
               event.preventDefault()
+              if (!canEditRecord || mutationInFlight.current) return
               const form = event.currentTarget
               const meta =
-                values && displayed
-                  ? Object.fromEntries(displayed.columns.map(({ name }, i) => [name, values[i]]))
+                values && snapshot
+                  ? Object.fromEntries(snapshot.columns.map(({ name }, i) => [name, values[i]]))
                   : {}
               const key =
-                values && displayed
-                  ? Object.fromEntries(displayed.primaryKey.map((name) => [name, meta[name]]))
+                values && snapshot
+                  ? Object.fromEntries(snapshot.primaryKey.map((name) => [name, meta[name]]))
                   : undefined
               let changes: Record<string, unknown> = {}
               if (isNew) {
@@ -396,8 +445,8 @@ function TableRows({
                 )
                 if (parsed === undefined) return
                 changes = parsed
-              } else if (values && displayed) {
-                for (const [index, column] of displayed.columns.entries()) {
+              } else if (values && snapshot) {
+                for (const [index, column] of snapshot.columns.entries()) {
                   const input = form.elements.namedItem('column-' + index) as HTMLInputElement
                   const raw = input.value
                   try {
@@ -415,13 +464,9 @@ function TableRows({
                 setEditing(false)
                 return
               }
-              void mutate.run('row-mutations', {
-                schema: schemaName,
-                table: tableName,
-                changes: [
-                  { operation: isNew ? 'insert' : 'update', values: changes, key, expected: meta },
-                ],
-              })
+              changeRows([
+                { operation: isNew ? 'insert' : 'update', values: changes, key, expected: meta },
+              ])
             }}
           >
             {isNew ? (
@@ -430,7 +475,7 @@ function TableRows({
               </Field>
             ) : (
               <dl className="postgres-record-fields">
-                {displayed?.columns.map(({ name }, index) => (
+                {snapshot?.columns.map(({ name }, index) => (
                   <div key={name}>
                     <dt>{name}</dt>
                     <dd>
@@ -445,7 +490,7 @@ function TableRows({
                           rows={
                             typeof values?.[index] === 'object' && values?.[index] !== null ? 4 : 1
                           }
-                          disabled={mutate.busy}
+                          disabled={mutationBusy}
                           onInput={(event) => event.currentTarget.setCustomValidity('')}
                         />
                       ) : values?.[index] !== null && typeof values?.[index] === 'object' ? (
@@ -464,31 +509,27 @@ function TableRows({
                   <ControlButton
                     type="button"
                     className="btn danger"
-                    disabled={mutate.busy}
+                    disabled={mutationBusy}
                     onClick={async () => {
                       if (
                         !values ||
-                        !displayed ||
+                        !snapshot ||
                         !(await confirmAction('Удалить выбранную строку?'))
                       )
                         return
                       const meta = Object.fromEntries(
-                        displayed.columns.map(({ name }, i) => [name, values[i]]),
+                        snapshot.columns.map(({ name }, i) => [name, values[i]]),
                       )
-                      void mutate.run('row-mutations', {
-                        schema: schemaName,
-                        table: tableName,
-                        changes: [
-                          {
-                            operation: 'delete',
-                            values: {},
-                            key: Object.fromEntries(
-                              displayed.primaryKey.map((name) => [name, meta[name]]),
-                            ),
-                            expected: meta,
-                          },
-                        ],
-                      })
+                      changeRows([
+                        {
+                          operation: 'delete',
+                          values: {},
+                          key: Object.fromEntries(
+                            snapshot.primaryKey.map((name) => [name, meta[name]]),
+                          ),
+                          expected: meta,
+                        },
+                      ])
                     }}
                   >
                     Удалить
@@ -498,13 +539,15 @@ function TableRows({
                   <ControlButton
                     type="button"
                     className="btn"
-                    disabled={mutate.busy}
+                    disabled={mutationBusy}
                     onClick={() => setEditing(false)}
                   >
                     Отмена
                   </ControlButton>
                 )}
-                <Submit busy={mutate.busy}>Сохранить</Submit>
+                <Submit busy={mutationBusy} disabled={mutationBusy}>
+                  Сохранить
+                </Submit>
               </div>
             )}
             <JobState job={mutate} />

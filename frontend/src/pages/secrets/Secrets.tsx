@@ -23,6 +23,9 @@ import type {
 import { secretPath } from '../../entities/secret/types'
 import { createSecretValue } from '../../features/secret-value/model'
 import { isRevisionError, useResource } from '../../shared/api/model'
+import type { Page } from '../../shared/api/types'
+import { useCursorPages } from '../../shared/api/useCursorPages'
+import { LoadMore } from '../../shared/ui/LoadMore'
 import {
   Heading,
   Panel,
@@ -84,30 +87,52 @@ function Rules({ bindings }: { bindings: Binding[] }) {
   )
 }
 
+function decodeSecretsPage(response: unknown) {
+  const page = response as (Page & { items: ManagedSecret[] }) | null
+  if (!Array.isArray(page?.items)) throw new Error('API вернул ответ в неизвестном формате.')
+  return { items: page.items, nextCursor: page.nextCursor, hasMore: page.hasMore }
+}
+
 export function SecretsPage() {
-  const session = useUnit($session),
-    resource = useResource<ManagedSecret[]>('/secrets')
+  const session = useUnit($session)
   const projects = useResource<Project[]>(allows(session, 'project.read') ? '/projects' : null)
-  const [query, setQuery] = useState(''),
-    [projectId, setProjectId] = useState(''),
-    [status, setStatus] = useState('active')
+  const [query, setQuery] = useState('')
+  const [search, setSearch] = useState('')
+  const [projectId, setProjectId] = useState('')
+  const [status, setStatus] = useState('active')
+  const searchInput = query.trim()
+  const searchPending = searchInput !== search
+  useEffect(() => {
+    const timeout = setTimeout(() => setSearch(searchInput), 250)
+    return () => clearTimeout(timeout)
+  }, [searchInput])
+
+  const selectedProject = projectId && allows(session, 'secret.read', [projectId]) ? projectId : ''
+  const params = new URLSearchParams({ limit: '100' })
+  if (search) params.set('search', search)
+  if (status !== 'all') params.set('status', status)
+  if (selectedProject) params.set('projectId', selectedProject)
+  const resource = useCursorPages({
+    path: session && !searchPending ? '/secrets/page?' + params : null,
+    decode: decodeSecretsPage,
+  })
   const names = new Map(projects.data?.map((project) => [project.id, project.name]))
-  const entries = (resource.data ?? []).map((secret) => ({
+  const entries = resource.items.map((secret) => ({
     secret,
     projectIds: [...new Set(secret.bindings.map((binding) => binding.projectId))],
   }))
   const label = (id: string) => names.get(id) ?? id
-  const options = [...new Set(entries.flatMap((entry) => entry.projectIds))].sort((a, b) =>
-    label(a).localeCompare(label(b), 'ru'),
-  )
-  const selectedProject = options.includes(projectId) ? projectId : ''
-  const search = query.trim().toLocaleLowerCase('ru')
-  const visible = entries.filter(
-    ({ secret, projectIds }) =>
-      (status === 'all' || secret.status === status) &&
-      (!selectedProject || projectIds.includes(selectedProject)) &&
-      (secret.name + ' ' + secret.description).toLocaleLowerCase('ru').includes(search),
-  )
+  const projectOptions = new Set([
+    ...names.keys(),
+    ...(session?.scopedPermissions ?? [])
+      .filter((grant) => grant.scope === 'project' && grant.permissions.includes('secret.read'))
+      .map((grant) => grant.projectId ?? ''),
+    ...entries.flatMap((entry) => entry.projectIds),
+    selectedProject,
+  ])
+  const options = [...projectOptions]
+    .filter((id) => id && allows(session, 'secret.read', [id]))
+    .sort((a, b) => label(a).localeCompare(label(b), 'ru'))
   const platformRead = allows(session, 'secret.read', [])
   return (
     <>
@@ -127,6 +152,7 @@ export function SecretsPage() {
           <Field label="Поиск">
             <ControlInput
               type="search"
+              maxLength={128}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Название или описание"
@@ -154,17 +180,16 @@ export function SecretsPage() {
             </ControlSelect>
           </Field>
         </div>
-        <ErrorNotice error={resource.error} retry={resource.reload} />
-        {!resource.data && resource.loading ? (
-          <Busy />
-        ) : (
-          resource.data &&
-          (visible.length ? (
+        <ErrorNotice error={resource.error} retry={resource.retry} stale={entries.length > 0} />
+        {!resource.ready && (resource.loading || searchPending) && <Busy />}
+        {resource.ready &&
+          (entries.length ? (
             <Table
               heads={['Секрет', 'Проекты', 'Версия', 'Статус', 'Обновлён']}
-              rows={visible.map(({ secret, projectIds }) => {
+              rowKeys={entries.map(({ secret }) => secret.id)}
+              rows={entries.map(({ secret, projectIds }) => {
                 const names = (
-                  selectedProject
+                  selectedProject && projectIds.includes(selectedProject)
                     ? [selectedProject, ...projectIds.filter((id) => id !== selectedProject)]
                     : projectIds
                 ).map(label)
@@ -200,7 +225,13 @@ export function SecretsPage() {
             />
           ) : (
             <Empty>Секреты не найдены.</Empty>
-          ))
+          ))}
+        {resource.hasMore && (
+          <LoadMore
+            load={resource.error ? resource.retry : resource.loadMore}
+            busy={resource.loading}
+            automatic={!resource.error}
+          />
         )}
       </Panel>
     </>

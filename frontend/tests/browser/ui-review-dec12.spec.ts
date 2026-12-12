@@ -88,21 +88,27 @@ test('secret names wrap without horizontal scrolling and plus actions align with
   page,
 }) => {
   await login(page)
-  await page.route('**/api/v1/secrets', (route) =>
-    route.fulfill({
-      json: [
-        {
-          id: 'secret-ui-review',
-          name: 'Flowline prod orchestrator endpoint '.repeat(3),
-          description: 'Private endpoint for main deployment deploy_' + 'a'.repeat(100),
-          status: 'active',
-          currentVersion: 12,
-          bindings: [],
-          updatedAt: new Date().toISOString(),
-          allowedActions: ['secret.read'],
+  await page.route(
+    (url) => url.pathname === '/api/v1/secrets/page',
+    (route) =>
+      route.fulfill({
+        json: {
+          items: [
+            {
+              id: 'secret-ui-review',
+              name: 'Flowline prod orchestrator endpoint '.repeat(3),
+              description: 'Private endpoint for main deployment deploy_' + 'a'.repeat(100),
+              status: 'active',
+              currentVersion: 12,
+              bindings: [],
+              updatedAt: new Date().toISOString(),
+              allowedActions: ['secret.read'],
+            },
+          ],
+          nextCursor: null,
+          hasMore: false,
         },
-      ],
-    }),
+      }),
   )
   for (const width of [1306, 820, 761, 650, 390]) {
     await page.setViewportSize({ width, height: 900 })

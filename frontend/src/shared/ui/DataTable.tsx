@@ -11,6 +11,7 @@ export function DataTable<T>({
   responsive = true,
   emptyContent,
   onRowClick,
+  footer,
 }: {
   columns: ColumnDef<T>[]
   data: T[]
@@ -19,6 +20,7 @@ export function DataTable<T>({
   responsive?: boolean
   emptyContent?: ReactNode
   onRowClick?: (row: T, index: number) => void
+  footer?: ReactNode
 }) {
   const navigate = useNavigate()
   const table = useTable({
@@ -71,6 +73,7 @@ export function DataTable<T>({
           }) as TdHTMLAttributes<HTMLTableCellElement>
         }
       />
+      {footer}
     </div>
   )
 }

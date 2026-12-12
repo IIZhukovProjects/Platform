@@ -3,6 +3,7 @@ import { DataTable } from '../../shared/ui/DataTable'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { dataPath, type DataResource } from '../../entities/data/types'
 import { discardResponse, useResource } from '../../shared/api/model'
+import { isPageAccessError } from '../../shared/api/useCursorPages'
 import { Busy, Empty, ErrorNotice, useCommand } from '../../shared/ui'
 
 export type Result = {
@@ -11,6 +12,9 @@ export type Result = {
   cursor: string | null
   nextKey: Record<string, unknown> | null
   nextOffset: number | null
+  nextCursor?: string | null
+  paginationMode?: 'keyset' | 'unavailable'
+  paginationReason?: string | null
   primaryKey: string[]
   editable: boolean
   truncated: boolean
@@ -41,7 +45,7 @@ const readActions = new Set([
   'keys/read',
 ])
 
-export function useJob(resource: DataResource, limit = 200) {
+export function useJob(resource: DataResource, limit = 200, { pauseOnAccessError = false } = {}) {
   const command = useCommand()
   const submit = command.run
   const resourcePath = dataPath('data-resources', resource.id)
@@ -61,9 +65,11 @@ export function useJob(resource: DataResource, limit = 200) {
   const path = id ? jobRoot + encodeURIComponent(id) : null
   const [finished, setFinished] = useState<string>()
   const state = useResource<Job>(path, id && id !== finished ? 1200 : 0)
+  const accessDenied = pauseOnAccessError && isPageAccessError(state.error)
   useEffect(() => {
-    if (id && id === state.data?.id && !pending(state.data.status)) setFinished(id)
-  }, [id, state.data?.id, state.data?.status])
+    if (id && (accessDenied || (id === state.data?.id && !pending(state.data.status))))
+      setFinished(id)
+  }, [accessDenied, id, state.data?.id, state.data?.status])
   const running = Boolean(id) && !state.error && pending(state.data?.status)
   const resultPath =
     path && state.data?.status === 'succeeded' && state.data.resultAvailable
@@ -78,10 +84,20 @@ export function useJob(resource: DataResource, limit = 200) {
   )
   return {
     reset: command.reset,
+    id,
+    offset,
     data: result.data,
     status: state.data?.status,
+    resultAvailable: state.data?.resultAvailable,
     error: command.error ?? state.error ?? result.error ?? state.data?.error,
-    retry: state.error ? state.reload : result.error ? result.reload : undefined,
+    retry: state.error
+      ? () => {
+          if (accessDenied) setFinished(undefined)
+          return state.reload()
+        }
+      : result.error
+        ? result.reload
+        : undefined,
     busy: command.busy || running || result.loading,
     setOffset,
     run,
@@ -106,11 +122,13 @@ export function Grid({
   action,
   compact = false,
   onRowClick,
+  footer,
 }: {
   data: Result
   action?: (row: unknown[], index: number) => ReactNode
   compact?: boolean
   onRowClick?: (row: unknown[], index: number) => void
+  footer?: ReactNode
 }) {
   if (!data.columns.length)
     return (
@@ -138,6 +156,7 @@ export function Grid({
       columns={columns}
       responsive={false}
       className={'data-result-grid' + (compact ? ' postgres-grid' : '')}
+      footer={footer}
     />
   )
 }
