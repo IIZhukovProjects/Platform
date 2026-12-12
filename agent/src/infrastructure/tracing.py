@@ -33,14 +33,24 @@ class TraceTarget:
 
 
 class GatewayExporter(SpanExporter):
-    def __init__(self, targets):
+    def __init__(self, targets, *, export_context=None):
         self.targets = targets
+        self.export_context = export_context
 
     def export(self, spans):
-        targets = self.targets()
+        targets, attributes = self.export_context() if self.export_context else (self.targets(), ())
         if not targets:
             return SpanExportResult.FAILURE
-        payload = encode_spans(spans).SerializeToString()
+        message = encode_spans(spans)
+        if attributes:
+            for group in message.resource_spans:
+                existing = {attribute.key: attribute for attribute in group.resource.attributes}
+                for key, value in attributes:
+                    attribute = existing.get(key)
+                    if attribute is None:
+                        attribute = group.resource.attributes.add(key=key)
+                    attribute.value.string_value = value
+        payload = message.SerializeToString()
         for target in targets:
             if target.expires <= time():
                 continue
@@ -66,7 +76,7 @@ class GatewayExporter(SpanExporter):
 
 
 class Tracing:
-    def __init__(self, service, targets, instance=None, *, processor=None):
+    def __init__(self, service, targets, instance=None, *, processor=None, export_context=None):
         attributes = {"service.name": service}
         if instance:
             attributes["service.instance.id"] = instance
@@ -78,7 +88,7 @@ class Tracing:
         self.provider.add_span_processor(
             processor
             or BatchSpanProcessor(
-                GatewayExporter(targets),
+                GatewayExporter(targets, export_context=export_context),
                 max_queue_size=4096,
                 max_export_batch_size=128,
                 schedule_delay_millis=1000,

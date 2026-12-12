@@ -2,6 +2,7 @@
 
 import json
 import re
+from contextlib import nullcontext
 
 from sqlalchemy import Column, ForeignKey, Table, Text, select, insert, update
 from platform_backend.infrastructure.database import metadata
@@ -88,8 +89,10 @@ class MonitoringRepository:
         with self.store.engine.connect() as c:
             return [MonitoringConfiguration.model_validate_json(v) for v in c.scalars(select(monitoring.c.payload))]
 
-    def get(self, zone):
-        return next((v for v in self.list() if v.zoneId == zone), None)
+    def get(self, zone, *, connection=None):
+        with (nullcontext(connection) if connection is not None else self.store.engine.connect()) as current:
+            raw = current.scalar(select(monitoring.c.payload).where(monitoring.c.zone_id == zone))
+        return MonitoringConfiguration.model_validate_json(raw) if raw is not None else None
 
     def credentials(self, zone):
         with self.store.engine.connect() as c:
