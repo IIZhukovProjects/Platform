@@ -1,12 +1,14 @@
 """Authorization and operation selection for offsite journal snapshots."""
 
 import json
+from contextlib import nullcontext
 
 from platform_backend.common.errors import DomainError
 from sqlalchemy import select
 
 from .repository import INGEST_BUNDLE_VERSION, JOURNAL_BUNDLE_VERSION
 from .reconcile import allows_host
+from .recovery_staging import journal_maintenance_paused, lock_placement
 
 
 class JournalBackups:
@@ -87,13 +89,14 @@ class JournalBackups:
         if not allows_host(self.store, record['host_id']):
             raise DomainError('unavailable', 'Observability VPS is outside reconciliation scope')
         try:
-            job = self.store.enqueue(
-                record["host_id"],
-                kind,
-                payload,
-                payload["zoneId"] + ":" + idem,
-                connection=connection,
-            )
+            with (nullcontext(connection) if connection is not None else self.store.engine.begin()) as current:
+                if connection is None:
+                    lock_placement(current)
+                if journal_maintenance_paused(current, payload['zoneId']):
+                    raise DomainError('conflict', 'Journal maintenance is held during storage-only recovery')
+                job = self.store.enqueue(
+                    record['host_id'], kind, payload, payload['zoneId'] + ':' + idem, connection=current,
+                )
         except ValueError:
             raise DomainError(
                 "conflict", "Idempotency key has different parameters"

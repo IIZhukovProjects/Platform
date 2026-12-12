@@ -71,6 +71,10 @@ def authorize_queued_command(store, job):
     if job.get('kind') == 'observability.telegram-delivery':
         actor.require('observability.alerts.channels.manage')
         return
+    if job.get('kind') == 'observability.recovery-fence-witness':
+        actor.require('observability.zone.manage')
+        actor.require('vps.command')
+        return
     if job.get('kind') == 'observability.deploy':
         if 'operatorFenceFloor' in json.loads(job['input']):
             actor.require('observability.zone.manage')

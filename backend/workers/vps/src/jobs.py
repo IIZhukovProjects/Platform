@@ -15,6 +15,7 @@ from .readiness import await_identity
 from .dns import update_project_dns
 from platform_backend.infrastructure.execution import checkpoint, ReceiptWaitExpired
 from platform_backend.modules.observability.collectors import ensure_default_collector
+from platform_backend.modules.observability.recovery_staging import trace_configuration_paused
 from platform_backend.modules.observability.service import allows_host
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -44,7 +45,8 @@ def read_observation(store, host, client_factory, trace_targets=None):
             sample = client.request("GET", "/v1/system")
         expires = sample.get("traceExpiresAt")
         if (allows_host(store, host['id']) and trace_targets is not None
-                and type(expires) is int and expires < time.time() + 600):
+                and type(expires) is int and expires < time.time() + 600
+                and not trace_configuration_paused(store, host['id'])):
             targets = trace_targets()
             if targets:
                 try:

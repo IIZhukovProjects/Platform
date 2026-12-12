@@ -17,6 +17,7 @@ from .models import (
 )
 from .otlp_gateway import issue_token
 from .repository import INGEST_BUNDLE_VERSION, grafana_port, ingestion_port
+from . import recovery_staging
 
 
 class ZoneService:
@@ -49,17 +50,48 @@ class ZoneService:
             self._placements(primary, recovery),
         )
 
-    def configure(self, actor, zone_id, recovery, ingestion_mode, expected, *, storage_recovery_only=False):
-        actor.require('observability.zone.manage')
-        if storage_recovery_only:
-            actor.require('vps.command')
-            if not (actor.session_id or (actor.admin and actor.user_id == 'service:control')):
-                raise DomainError('forbidden', 'Storage recovery staging requires a human session or trusted control service')
-        zone = self.repository.one(zone_id)
+    def _recovery_placements(self, zone, recovery):
         if (zone.primary.vpsId == recovery.vpsId
                 or zone.primary.failureDomain == recovery.failureDomain):
             raise DomainError('invalid_input', 'Recovery requires a different VPS and failure domain')
-        placements = self._placements(zone.primary, recovery)
+        return self._placements(zone.primary, recovery)
+
+    def prepare_recovery_hold(self, actor, zone_id, recovery, expected):
+        recovery_staging.require_operator(actor)
+        zone = self.repository.one(zone_id)
+        self._recovery_placements(zone, recovery)
+        return self.repository.prepare_recovery_hold(zone_id, recovery, expected, actor)
+
+    def recovery_hold(self, actor, zone_id):
+        recovery_staging.require_operator(actor)
+        self.repository.one(zone_id)
+        return self.repository.recovery_hold(zone_id)
+
+    def cancel_recovery_hold(self, actor, zone_id, hold_id, expected):
+        recovery_staging.require_operator(actor)
+        return self.repository.cancel_recovery_hold(zone_id, hold_id, expected, actor)
+
+    def request_recovery_inspect(self, actor, zone_id, hold_id, request):
+        recovery_staging.require_operator(actor)
+        return self.repository.request_recovery_inspect(zone_id, hold_id, request, actor)
+
+    def resume_recovery_inspect(self, actor, zone_id, hold_id, request):
+        recovery_staging.require_operator(actor)
+        return self.repository.resume_recovery_inspect(zone_id, hold_id, request, actor)
+
+    def configure(self, actor, zone_id, recovery, ingestion_mode, expected, *, storage_recovery_only=False,
+                  recovery_hold_id=None, monitoring_proofs=()):
+        actor.require('observability.zone.manage')
+        if storage_recovery_only:
+            recovery_staging.require_operator(actor)
+        zone = self.repository.one(zone_id)
+        placements = self._recovery_placements(zone, recovery)
+        if recovery_hold_id is not None:
+            if not storage_recovery_only or ingestion_mode != 'available-site':
+                raise DomainError('invalid_input', 'A recovery hold may activate only storage-only available-site recovery')
+            return self.repository.configure_with_recovery_proof(
+                zone_id, recovery, expected, placements, recovery_hold_id, monitoring_proofs, actor,
+            )
         return self.repository.configure(
             zone_id, recovery, ingestion_mode, expected, placements,
             storage_recovery_only=storage_recovery_only,

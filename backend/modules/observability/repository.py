@@ -1,6 +1,7 @@
 """Persistence for observability zone desired state."""
 
 import json
+import time
 from contextlib import nullcontext
 from secrets import token_hex, token_urlsafe
 
@@ -309,25 +310,158 @@ class ZoneRepository:
             raise DomainError("conflict", "Observability zone already exists") from exc
         return zone
 
-    def configure(self, zone_id, recovery, mode, expected, placements, *, storage_recovery_only=False):
-        """Add a recovery site without replacing primary data or collector IDs."""
-        from platform_backend.modules.vps.repository import jobs as control_jobs
+    def _locked_zone(self, connection, zone_id, expected):
+        query = select(zones.c.payload).where(zones.c.id == zone_id)
+        if self.engine.dialect.name == 'postgresql':
+            query = query.with_for_update()
+        raw = connection.scalar(query)
+        if raw is None:
+            raise DomainError('not_found', 'Observability zone not found')
+        zone = ObservabilityZone.model_validate_json(raw)
+        if zone.revision != expected:
+            raise DomainError('revision_mismatch', 'Observability zone changed')
+        return zone
+
+    def prepare_recovery_hold(self, zone_id, recovery, expected, actor):
+        from platform_backend.modules.vps.repository import audit
+
         with self.engine.begin() as connection:
             recovery_staging.lock_placement(connection)
-            query = select(zones.c.payload).where(zones.c.id == zone_id)
-            if self.engine.dialect.name == 'postgresql':
-                query = query.with_for_update()
-            raw = connection.scalar(query)
-            if raw is None:
-                raise DomainError('not_found', 'Observability zone not found')
-            zone = ObservabilityZone.model_validate_json(raw)
-            if zone.revision != expected:
-                raise DomainError('revision_mismatch', 'Observability zone changed')
+            zone = self._locked_zone(connection, zone_id, expected)
+            if zone.recovery is not None:
+                raise DomainError('conflict', 'Recovery is already configured')
+            hold = recovery_staging.current_hold(connection, zone_id)
+            if hold is not None:
+                if hold.revision != expected or hold.recovery != recovery:
+                    raise DomainError('conflict', 'A different storage recovery plan is held')
+                return recovery_staging.hold_status(connection, zone_id, hold)
+            if recovery_staging.storage_recovery_only(connection, zone_id):
+                raise DomainError('conflict', 'Storage recovery is already staged')
+            self._require_staged_primary_ready(connection, zone_id)
+            self._validate_staged_collectors(connection, zone, recovery)
+            hold = recovery_staging.create_hold(connection, zone_id, zone.primary.vpsId, recovery, expected)
+            blockers = recovery_staging.admission_blockers(connection, hold)
+            if (len(blockers) > recovery_staging.MAX_BLOCKERS
+                    or any(recovery_staging.monitoring_attempt(row, zone_id) is None for row in blockers)):
+                recovery_staging.reject_blockers(blockers)
+            audit(self.store, zone.primary.vpsId, 'observability.recovery-hold.requested', actor=actor.user_id,
+                  details={'zoneId': zone.id, 'holdId': hold.id, 'recoveryVpsId': recovery.vpsId,
+                           'zoneRevision': expected}, connection=connection)
+            return recovery_staging.hold_status(connection, zone_id, hold)
+
+    def recovery_hold(self, zone_id):
+        with self.engine.connect() as connection:
+            hold = recovery_staging.current_hold(connection, zone_id)
+            return recovery_staging.hold_status(connection, zone_id, hold) if hold is not None else None
+
+    def cancel_recovery_hold(self, zone_id, hold_id, expected, actor):
+        from platform_backend.modules.vps.repository import audit, jobs
+
+        with self.engine.begin() as connection:
+            recovery_staging.lock_placement(connection)
+            zone = self._locked_zone(connection, zone_id, expected)
+            hold = recovery_staging.current_hold(connection, zone_id)
+            if hold is None or hold.id != hold_id or hold.revision != expected or zone.recovery is not None:
+                raise DomainError('conflict', 'Storage recovery hold changed')
+            if hold.inspectWitness is not None:
+                # Claim and this conditional update serialize on the same row.
+                # A nonzero claim may already have handed off work to the agent.
+                inspection = hold.inspectWitness
+                changed = connection.execute(update(jobs).where(
+                    jobs.c.id == inspection.operationId, jobs.c.host_id == hold.primaryVpsId,
+                    jobs.c.kind == recovery_staging.INSPECT_WITNESS_KIND,
+                    jobs.c.fence == 0, jobs.c.status.in_(('queued', 'cancelled')),
+                ).values(status='cancelled', updated_at=time.time(), lease_until=0)).rowcount
+                if changed != 1:
+                    raise DomainError('conflict', 'A claimed native fence requires activation or explicit floor reconciliation')
+            recovery_staging.remove_hold(connection, zone_id)
+            audit(self.store, zone.primary.vpsId, 'observability.recovery-hold.cancelled', actor=actor.user_id,
+                  details={'zoneId': zone.id, 'holdId': hold.id, 'zoneRevision': expected}, connection=connection)
+
+    def request_recovery_inspect(self, zone_id, hold_id, request, actor):
+        with self.engine.begin() as connection:
+            recovery_staging.lock_placement(connection)
+            zone = self._locked_zone(connection, zone_id, request.expectedRevision)
+            hold = recovery_staging.current_hold(connection, zone_id)
+            if (hold is None or hold.id != hold_id or hold.revision != request.expectedRevision
+                    or hold.primaryVpsId != zone.primary.vpsId or zone.recovery is not None):
+                raise DomainError('conflict', 'Storage recovery hold changed')
+            if hold.inspectWitness is not None:
+                if hold.inspectWitness.request != request:
+                    raise DomainError('conflict', 'An immutable inspection is already held')
+                return hold.inspectWitness
+            return recovery_staging.save_inspect_intent(connection, self.store, zone_id, hold, request, actor)
+
+    def resume_recovery_inspect(self, zone_id, hold_id, request, actor):
+        from platform_backend.modules.vps.repository import audit, jobs
+
+        with self.engine.begin() as connection:
+            recovery_staging.lock_placement(connection)
+            zone = self._locked_zone(connection, zone_id, request.expectedRevision)
+            hold = recovery_staging.current_hold(connection, zone_id)
+            if (hold is None or hold.id != hold_id or hold.revision != request.expectedRevision
+                    or hold.primaryVpsId != zone.primary.vpsId or zone.recovery is not None
+                    or hold.inspectWitness is None):
+                raise DomainError('conflict', 'Storage recovery inspection changed')
+            now = time.time()
+            if (not hold.inspectWitness.request.observedAt <= request.observedAt <= now
+                    or now - request.observedAt > recovery_staging.MAX_WITNESS_AGE):
+                raise DomainError('conflict', 'Resume requires a fresh pinned observation of the same instance')
+            recovery_staging.inspect_plan(connection, zone_id, hold, lock=True)
+            operation = hold.inspectWitness.operationId
+            previous = connection.execute(select(jobs.c.status, jobs.c.error, jobs.c.fence)
+                .where(jobs.c.id == operation)).mappings().one()
+            if (previous['fence'] != request.expectedAttempt or previous['status'] != 'succeeded'
+                    and (previous['status'] != 'needs_attention'
+                         or previous['error'] != recovery_staging.INSPECT_RECEIPT_UNAVAILABLE)):
+                raise DomainError('conflict', 'The inspection attempt is not eligible to resume')
+            inspection = hold.inspectWitness
+            if previous['status'] == 'succeeded' and not inspection.lookupOnly:
+                inspection = inspection.model_copy(update={'lookupOnly': True})
+                recovery_staging.store_hold(connection, zone_id, hold.model_copy(update={'inspectWitness': inspection}))
+            connection.execute(update(jobs).where(jobs.c.id == operation).values(
+                status='queued', owner=None, updated_at=now, lease_until=0,
+                actor_user_id=actor.user_id if actor.session_id else None,
+                actor_session_id=actor.session_id,
+            ))
+            audit(self.store, hold.primaryVpsId, 'observability.recovery-hold.inspect-resumed', actor=actor.user_id,
+                  operation_id=operation, details={'zoneId': zone.id, 'holdId': hold.id,
+                      'expectedAttempt': request.expectedAttempt, 'previousStatus': previous['status'],
+                      'previousError': previous['error'], 'evidenceSha256': request.evidenceSha256},
+                  connection=connection)
+            return inspection
+
+    def _hold_for_activation(self, connection, zone_id, hold_id, expected, recovery):
+        hold = recovery_staging.current_hold(connection, zone_id)
+        if hold is None or hold.id != hold_id or hold.revision != expected or hold.recovery != recovery:
+            raise DomainError('conflict', 'Storage recovery hold or plan changed')
+        return hold
+
+    def configure_with_recovery_proof(self, zone_id, recovery, expected, placements, hold_id, proofs, actor):
+        with self.engine.connect() as connection:
+            hold = self._hold_for_activation(connection, zone_id, hold_id, expected, recovery)
+            plan = recovery_staging.witness_plan(connection, zone_id, hold, proofs)
+        recovery_staging.verify_native_witnesses(self.store, plan)
+        return self.configure(zone_id, recovery, 'available-site', expected, placements,
+            storage_recovery_only=True, verified_hold=(hold_id, proofs, plan, actor))
+
+    def configure(self, zone_id, recovery, mode, expected, placements, *, storage_recovery_only=False,
+                  verified_hold=None):
+        """Add a recovery site without replacing primary data or collector IDs."""
+        from platform_backend.modules.vps.repository import audit, jobs as control_jobs
+        with self.engine.begin() as connection:
+            recovery_staging.lock_placement(connection)
+            zone = self._locked_zone(connection, zone_id, expected)
             if zone.recovery is not None and zone.recovery != recovery:
                 raise DomainError('conflict', 'Existing recovery placement cannot be replaced')
             if zone.ingestionMode == 'available-site' and mode != zone.ingestionMode:
                 raise DomainError('conflict', 'Drain producer fanout queues before changing durability mode')
-            stage = storage_recovery_only and not recovery_staging.storage_recovery_only(connection, zone_id)
+            hold = recovery_staging.current_hold(connection, zone_id)
+            if hold is not None and verified_hold is None:
+                raise DomainError('conflict', 'Activate or cancel the existing storage recovery hold')
+            if verified_hold is not None and hold is None:
+                raise DomainError('conflict', 'Storage recovery hold changed')
+            stage = storage_recovery_only and (hold is not None or not recovery_staging.storage_recovery_only(connection, zone_id))
             if stage and (mode != 'available-site' or zone.recovery is not None):
                 raise DomainError('conflict', 'Stage storage-only before adding available-site recovery')
             if mode == 'available-site':
@@ -349,7 +483,22 @@ class ZoneRepository:
             if stage:
                 self._require_staged_primary_ready(connection, zone_id)
                 self._validate_staged_collectors(connection, zone, recovery)
-                recovery_staging.stage_storage_recovery(connection, zone_id)
+                if verified_hold is None:
+                    recovery_staging.stage_storage_recovery(connection, zone_id)
+                else:
+                    hold_id, proofs, verified_plan, actor = verified_hold
+                    hold = self._hold_for_activation(connection, zone_id, hold_id, expected, recovery)
+                    if recovery_staging.witness_plan(connection, zone_id, hold, proofs, lock=True) != verified_plan:
+                        raise DomainError('conflict', 'Monitoring witness changed after receipt verification')
+                    recovery_staging.stage_storage_recovery(connection, zone_id, held=True,
+                                                           inspection=hold.inspectWitness)
+                    recovery_staging.remove_hold(connection, zone_id)
+                    audit(self.store, zone.primary.vpsId, 'observability.recovery-hold.activated',
+                          actor=actor.user_id, connection=connection,
+                          details={'zoneId': zone.id, 'holdId': hold.id, 'zoneRevision': expected + 1,
+                                   'witnesses': [proof.model_dump(mode='json') for proof in proofs],
+                                   **({'inspectWitness': hold.inspectWitness.model_dump(mode='json')}
+                                      if hold.inspectWitness else {})})
             value = zone.model_copy(update=dict(recovery=recovery,
                 ingestionMode=mode, revision=zone.revision+1))
             connection.execute(update(zones).where(zones.c.id == zone_id).values(payload=value.model_dump_json()))

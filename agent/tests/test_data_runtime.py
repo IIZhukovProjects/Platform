@@ -30,6 +30,36 @@ def test_data_tasks_do_not_persist_plaintext_and_reject_stale_fence(tmp_path,mon
     runtime.close()
 
 
+def test_successor_inspect_advances_only_fence_and_uses_compose_ps(tmp_path, monkeypatch):
+    runtime = DataRuntime(Settings.load(tmp_path, 'test-agent-token-that-is-long-enough'))
+    calls = []
+
+    def compose(root, *args):
+        calls.append((root, args))
+        return json.dumps([{'Service': 'logs', 'State': 'running'}, {'Service': 'metrics', 'State': 'running'}]).encode()
+
+    monkeypatch.setattr(runtime, 'compose', compose)
+    task = DataTask(taskId='successor', instanceId='obs-mon-host-fixture', fence=4000002,
+                    action='inspect', payload='{}')
+    with runtime.instance(task.instanceId, 3000001) as root:
+        (root / 'compose.json').write_text('existing bundle')
+        (root / 'queue').mkdir()
+        inode = (root / 'queue').stat().st_ino
+    try:
+        runtime.submit(task)
+        assert runtime.wait(task.taskId, 3)['status'] == 'succeeded'
+        assert runtime.submit(task)['status'] == 'succeeded'
+        assert calls == [(root, ('ps', '--format', 'json'))]
+        assert (root / 'fence').read_text() == '4000002'
+        assert (root / 'compose.json').read_text() == 'existing bundle'
+        assert (root / 'queue').stat().st_ino == inode
+        with pytest.raises(ValueError, match='Stale'):
+            with runtime.instance(task.instanceId, 4000001):
+                pytest.fail('A lower fence re-entered the instance')
+    finally:
+        runtime.close()
+
+
 def test_backup_chunks_are_atomic_and_published_only_after_verification(tmp_path):
     storage=BackupStorage(tmp_path)
     payload=b"opaque encrypted bytes"

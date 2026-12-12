@@ -3,6 +3,7 @@ from typing import Annotated, Literal
 
 from platform_backend.common.models import Id, Model
 from platform_backend.modules.observability.models import TelegramTokenSecretRef, ZonePlacement
+from platform_backend.modules.observability.recovery_staging import HoldId, MonitoringHostProof
 from pydantic import Field, StringConstraints
 
 
@@ -15,11 +16,24 @@ class CreateZone(Model):
     ingestionMode: Literal['two-receipt', 'available-site'] = 'two-receipt'
 
 
-class ConfigureZone(Model):
+class RecoveryPlacement(Model):
     expectedRevision: int = Field(ge=1)
     recovery: ZonePlacement
+
+
+class ConfigureZone(RecoveryPlacement):
     ingestionMode: Literal['two-receipt', 'available-site']
     storageRecoveryOnly: bool = Field(default=False, strict=True)
+    recoveryHoldId: HoldId | None = None
+    monitoringHostProofs: list[MonitoringHostProof] = Field(default_factory=list, max_length=2)
+
+    @model_validator(mode='after')
+    def held_recovery_proof(self):
+        if self.recoveryHoldId is not None and (not self.storageRecoveryOnly or self.ingestionMode != 'available-site'):
+            raise ValueError('A recovery hold may activate only storage-only available-site recovery')
+        if self.monitoringHostProofs and self.recoveryHoldId is None:
+            raise ValueError('Monitoring witness proofs require a recovery hold')
+        return self
 
 
 class RetryZoneDeployment(Model):

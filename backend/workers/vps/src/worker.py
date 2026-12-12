@@ -5,6 +5,7 @@ from platform_backend.infrastructure.vps.control import AgentControlRoutes
 import threading
 from contextlib import contextmanager
 from uuid import uuid4
+from platform_backend.common.errors import DomainError
 from platform_backend.modules.vps.repository import Store
 from platform_backend.infrastructure.vps.client import AgentClient,agent_authority_scope
 from platform_backend.modules.vps import service as state
@@ -18,6 +19,7 @@ from platform_backend.infrastructure.execution import (
     ReceiptWaitExpired,
     guarded,
 )
+from platform_backend.modules.observability.recovery_staging import INSPECT_RECEIPT_UNAVAILABLE, INSPECT_WITNESS_KIND
 from .execution import JobExecution
 from platform_backend.infrastructure.vps.endpoints import (
     AgentEndpointResolver,
@@ -87,7 +89,7 @@ def prepare_agent_for_job(store, job):
     if job['kind'] == 'internet.reconcile':
         return
     if job['kind'] in ('internet.transport.dispatch', 'internet.relay.dispatch',
-                       'internet.wg-forward.dispatch'):
+                       'internet.wg-forward.dispatch', INSPECT_WITNESS_KIND):
         # Typed deliveries require an already enrolled agent. They cannot
         # create one, even for configure/withdraw. The dispatcher reads the
         # existing row; the typed handler takes ordered authority locks and
@@ -142,12 +144,15 @@ def _execute(store, job, resolver):
                     httpx.ConnectError,
                 ),
             )
+            inspection_unavailable = (job['kind'] == INSPECT_WITNESS_KIND
+                                      and isinstance(exc, DomainError) and exc.code == 'unavailable')
+            error = INSPECT_RECEIPT_UNAVAILABLE if inspection_unavailable else type(exc).__name__
             if delay is not None:
                 store.retry(job,delay,'CONTROL_CHANNEL_RETRY')
-            elif retryable and job["fence"] < 3:
-                store.retry(job, min(30, 2 ** job["fence"]), type(exc).__name__)
+            elif (retryable or inspection_unavailable) and job["fence"] < 3:
+                store.retry(job, min(30, 2 ** job["fence"]), error)
             else:
-                store.finish(job, "needs_attention", error=type(exc).__name__)
+                store.finish(job, "needs_attention", error=error)
                 if job["kind"] == "vps.onboard":
                     store.save_host(job["host_id"], status="failed")
         finally:

@@ -11,6 +11,7 @@ from sqlalchemy import Column, Float, ForeignKey, String, Table, insert, select,
 
 from .models import ZonePlacement
 from .repository import zones
+from .recovery_staging import journal_maintenance_paused, lock_placement
 
 schedules = Table(
     "observability_backup_schedules",
@@ -51,8 +52,8 @@ class BackupSchedules:
         self.backups = backups
         self.store = backups.store
 
-    def locked(self, connection, zone_id):
-        if self.store.engine.dialect.name == "sqlite":
+    def locked(self, connection, zone_id, *, locked_placement=False):
+        if self.store.engine.dialect.name == "sqlite" and not locked_placement:
             connection.exec_driver_sql("BEGIN IMMEDIATE")
         zone_query = select(zones.c.id).where(zones.c.id == zone_id)
         if self.store.engine.dialect.name == "postgresql":
@@ -137,7 +138,8 @@ class BackupSchedules:
 
     def register_restore(self, record, payload, idem):
         with self.store.engine.begin() as connection:
-            self.locked(connection, payload["zoneId"])
+            lock_placement(connection)
+            self.locked(connection, payload["zoneId"], locked_placement=True)
             retired = connection.execute(
                 select(copies.c.prune_id).where(
                     copies.c.backup_id == payload["backupId"]
@@ -221,8 +223,10 @@ class BackupSchedules:
             )
         for zone_id in due:
             with self.store.engine.begin() as connection:
-                row = self.locked(connection, zone_id)
-                if row is None or row["next_at"] is None or row["next_at"] > now:
+                lock_placement(connection)
+                row = self.locked(connection, zone_id, locked_placement=True)
+                if (row is None or row["next_at"] is None or row["next_at"] > now
+                        or journal_maintenance_paused(connection, zone_id)):
                     continue
                 previous = self.store.get_job(row["job_id"]) if row["job_id"] else None
                 values = self.advance(connection, row, previous, now)

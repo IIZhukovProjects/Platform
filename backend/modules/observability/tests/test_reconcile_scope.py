@@ -112,7 +112,7 @@ def test_foreign_dns_hub_is_not_scheduled_or_contacted(monkeypatch):
 
 
 @pytest.mark.parametrize('host_id,renews', [('foreign', False), ('allowed', True)])
-def test_observation_keeps_foreign_health_read_without_trace_config_or_credentials(host_id, renews):
+def test_observation_keeps_foreign_health_read_without_trace_config_or_credentials(host_id, renews, store):
     from platform_vps_worker.jobs import read_observation
     @dataclass
     class Target:
@@ -126,6 +126,8 @@ def test_observation_keeps_foreign_health_read_without_trace_config_or_credentia
             calls.append(('close', ''))
     value = SimpleNamespace(config=SimpleNamespace(observability_reconcile_vps_ids=frozenset({'allowed'})),
         decrypt=lambda _: {'agent_token': 'qa-only'})
+    if renews:
+        value.engine = store.engine
     host = {'id': host_id, 'public': json.dumps({'agentUrl': 'http://qa-agent'}), 'credential': 'qa-only'}
     def trace_targets():
         targets.append(True)

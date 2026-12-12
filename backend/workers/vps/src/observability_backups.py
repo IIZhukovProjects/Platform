@@ -15,6 +15,7 @@ from platform_backend.infrastructure.data.agent import AgentTasks
 from platform_backend.infrastructure.execution import checkpoint
 from platform_backend.infrastructure.vps.client import AgentHTTPError
 from platform_backend.modules.observability.journal_backups import JournalBackups
+from platform_backend.modules.observability.recovery_staging import require_journal_maintenance
 from platform_backend.modules.observability.repository import ZoneRepository
 from platform_backend.modules.vps.service import active_host
 from platform_backend.modules.observability.service import allows_host, scoped_job, superseded_scope
@@ -44,6 +45,7 @@ def encryption(repository, zone, artifact):
 @scoped_job
 def prune_journal_backup(store, job):
     request = json.loads(job["input"])
+    require_journal_maintenance(store, request['zoneId'])
     active_host(store, job["host_id"])
     target = SimpleNamespace(vpsId=job["host_id"], directory=request["zoneId"])
     checkpoint()
@@ -55,6 +57,7 @@ def prune_journal_backup(store, job):
 def run_journal_job(store, job):
     request = json.loads(job["input"])
     zone_id = request["zoneId"]
+    require_journal_maintenance(store, zone_id)
     repository = ZoneRepository(store)
     backups = JournalBackups(repository)
     _, record = backups.site(zone_id, request["site"])

@@ -26,6 +26,8 @@ from .observability_backups import prune_journal_backup, run_journal_job
 from .observability_dns import KIND as OBSERVABILITY_DNS
 from .observability_dns import publish_observability_dns
 from .observability_host import configure_host_collector
+from .recovery_inspect import inspect_recovery_fence
+from platform_backend.modules.observability.recovery_staging import INSPECT_WITNESS_KIND
 from .traffic import apply_proxy, issue_certificates, observe_proxy
 
 
@@ -93,6 +95,7 @@ def create_dispatcher(client_factory):
             'observability.telegram-delivery': JobDefinition(
                 partial(set_telegram_delivery, client_factory=client_factory)),
             "observability.monitoring-host": JobDefinition(partial(apply_monitoring, host=True)),
+            INSPECT_WITNESS_KIND: JobDefinition(inspect_recovery_fence, check_access=False),
             "observability.collector": JobDefinition(configure_host_collector),
             "observability.deploy": JobDefinition(deploy_zone_site),
             "vps.observe": JobDefinition(jobs.ObserveJob(client_factory)),

@@ -14,6 +14,9 @@ from platform_backend.modules.observability.models import (
     ZoneDeployment,
 )
 from platform_backend.modules.observability.repository import CollectorRepository
+from platform_backend.modules.observability.recovery_staging import (
+    HoldId, HeldInspectWitness, RecoveryInspectRequest, RecoveryInspectResume,
+)
 from platform_backend.modules.observability.service import (
     BackupSchedules,
     CollectorService,
@@ -26,6 +29,7 @@ from .requests import (
     ConfigureHostCollector,
     CreateZone,
     ConfigureZone,
+    RecoveryPlacement,
     RetryZoneDeployment,
     JournalBackupRequest,
     JournalBackupScheduleRequest,
@@ -157,7 +161,40 @@ def create_router(service, *, query_client_factory=None):
     def configure_zone(id: str, body: ConfigureZone, request: Request):
         return service.configure(request.state.principal, id, body.recovery,
                                  body.ingestionMode, body.expectedRevision,
-                                 storage_recovery_only=body.storageRecoveryOnly)
+                                 storage_recovery_only=body.storageRecoveryOnly,
+                                 recovery_hold_id=body.recoveryHoldId,
+                                 monitoring_proofs=body.monitoringHostProofs)
+
+    hold_path = '/observability/zones/{id}/storage-recovery-hold'
+
+    @router.put(hold_path)
+    def hold_storage_recovery(id: str, body: RecoveryPlacement, request: Request, response: Response):
+        response.headers['Cache-Control'] = 'no-store'
+        return service.prepare_recovery_hold(request.state.principal, id, body.recovery, body.expectedRevision)
+
+    @router.get(hold_path)
+    def read_storage_recovery_hold(id: str, request: Request, response: Response):
+        response.headers['Cache-Control'] = 'no-store'
+        return service.recovery_hold(request.state.principal, id)
+
+    @router.post(hold_path + '/{hold_id}/inspect-witness', status_code=202,
+                 response_model=HeldInspectWitness, response_model_exclude={'authoritySha256'})
+    def request_storage_inspection(id: str, hold_id: HoldId, body: RecoveryInspectRequest,
+                                   request: Request, response: Response):
+        response.headers['Cache-Control'] = 'no-store'
+        return service.request_recovery_inspect(request.state.principal, id, hold_id, body)
+
+    @router.post(hold_path + '/{hold_id}/inspect-witness/resume', status_code=202,
+                 response_model=HeldInspectWitness, response_model_exclude={'authoritySha256'})
+    def resume_storage_inspection(id: str, hold_id: HoldId, body: RecoveryInspectResume,
+                                  request: Request, response: Response):
+        response.headers['Cache-Control'] = 'no-store'
+        return service.resume_recovery_inspect(request.state.principal, id, hold_id, body)
+
+    @router.delete(hold_path + '/{hold_id}', status_code=204)
+    def cancel_storage_recovery_hold(id: str, hold_id: HoldId, request: Request, expectedRevision: int = Query(ge=1)):
+        service.cancel_recovery_hold(request.state.principal, id, hold_id, expectedRevision)
+        return Response(status_code=204)
 
     @router.get("/observability/zones", response_model=list[ObservabilityZone])
     def list_zones(request: Request):
