@@ -58,8 +58,9 @@ def configure_host_collector(store, job):
     from platform_backend.modules.observability.host_relay_repository import HostRelayRepository
     relayed = host['id'] in HostRelayRepository(store).active_hosts()
     zones = ZoneRepository(store)
+    sites = zones.deployment_records(record["zone_id"])
     endpoint = None
-    for site in zones.deployment_records(record["zone_id"]):
+    for site in sites:
         operation = store.get_job(site["job_id"])
         if zones.applied_version(site, operation) >= INGEST_BUNDLE_VERSION:
             try:
@@ -78,6 +79,8 @@ def configure_host_collector(store, job):
         ingestion_port(endpoint["id"]),
         43190,
     )
+    if any(site["site"] == "recovery" and site["host_id"] == host["id"] for site in sites):
+        collector["mem_limit"] = "512m"
     settings = json.loads(config)
     if relayed:
         # Keep journald/Docker log cursors and durable queues. Only host counters

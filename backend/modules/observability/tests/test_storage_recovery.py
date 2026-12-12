@@ -224,6 +224,62 @@ def test_staged_external_collector_handoff_retains_queue_and_preserves_legacy_dr
     assert all(call[0].instanceId == node.instanceId for call in calls)
 
 
+def test_manual_recovery_collector_reconcile_uses_placement_and_keeps_queue(api, store, monkeypatch):
+    repo, zone, recovery, _ = setup_zone(store)
+    collectors = CollectorRepository(store)
+    record = collectors.configure(zone.id, recovery.vpsId, True, 0, 'service:control')
+    applies = []
+
+    class Agents:
+        def __init__(self, _): pass
+
+        def call(self, node, action, payload, context, step, *, feature=None):
+            if action == 'apply':
+                applies.append((node, payload))
+            return {'services': [
+                {'service': 'host-collector', 'state': 'running'},
+                {'service': 'readiness', 'health': 'healthy'},
+            ]}
+
+    monkeypatch.setattr(observability_host, 'AgentTasks', Agents)
+    original = observability_host.configure_host_collector(store, store.get_job(record['job_id']))
+    succeeded(store, record['job_id'], **original)
+    configure(repo, zone, recovery)
+    for row in repo.deployment_records(zone.id):
+        succeeded(store, row['job_id'], bundleVersion=25, ingestionMode='available-site')
+
+    path = f'/api/v1/observability/zones/{zone.id}/collectors'
+    listing = api.get(path)
+    assert listing.status_code == 200
+    observed, = listing.json()
+    assert observed['vpsId'] == recovery.vpsId and observed['enabled'] is True
+    before_jobs = {job['id'] for job in store.list_jobs()}
+    response = api.put(f'{path}/{recovery.vpsId}', json={'enabled': True, 'generation': observed['generation']})
+    assert response.status_code == 200, response.text
+    operation = response.json()
+    assert operation['generation'] == record['generation'] + 1
+    job = store.get_job(operation['operationId'])
+    assert {row['id'] for row in store.list_jobs()} - before_jobs == {job['id']}
+    assert job['host_id'] == recovery.vpsId and job['kind'] == 'observability.collector'
+    result = observability_host.configure_host_collector(store, job)
+    assert original['bundleVersion'] == result['bundleVersion'] == 5
+
+    (before_node, before_payload), (after_node, after_payload) = applies
+    assert before_node.instanceId == after_node.instanceId
+    assert before_payload['directories'] == after_payload['directories'] == ['volume-host-collector']
+    before = json.loads(before_payload['files']['compose.json'])['services']['host-collector']
+    after = json.loads(after_payload['files']['compose.json'])['services']['host-collector']
+    assert before['mem_limit'] == '256m'
+    assert after == {**before, 'mem_limit': '512m'}
+    old_config = json.loads(before_payload['files']['collector.json'])
+    new_config = json.loads(after_payload['files']['collector.json'])
+    assert old_config['processors']['memory_limiter'] == new_config['processors']['memory_limiter'] == {
+        'check_interval': '1s', 'limit_mib': 192, 'spike_limit_mib': 32,
+    }
+    assert old_config['extensions'] == new_config['extensions']
+    assert old_config['exporters']['otlphttp']['sending_queue'] == new_config['exporters']['otlphttp']['sending_queue']
+
+
 def test_staged_zone_holds_all_offsite_collector_paths_even_with_wider_worker_scope(store, monkeypatch):
     repo, zone, recovery, _ = setup_zone(store)
     store.config = replace(store.config, observability_reconcile_vps_ids=None)
