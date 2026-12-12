@@ -420,6 +420,12 @@ def test_ha_renderer_preserves_existing_grafana_encryption_key_semantics_and_bud
     assert primary['tempo']['environment']['GOMEMLIMIT'] == '1536MiB'
     assert recovery['tempo']['environment']['GOMEMLIMIT'] == '768MiB'
     assert primary['tempo']['volumes'] == recovery['tempo']['volumes']
+    for services in (primary, recovery):
+        gateway = services['otlp']
+        assert gateway['read_only'] is True
+        assert gateway['environment']['SQLITE_TMPDIR'] == '/tmp'
+        assert gateway['tmpfs'] == ['/tmp:size=32m,mode=1777,noexec,nosuid,nodev']
+        assert gateway['mem_limit'] == '384m'
     tempo = json.loads(render_bundle('10.77.0.1', 19001, 'qa-password', 30001, KEY.hex())['tempo.json'])
     assert tempo['compactor']['compaction']['block_retention'] == '168h'
     assert tempo['storage']['trace']['wal']['path'] == '/var/tempo/wal'

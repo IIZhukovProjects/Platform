@@ -104,6 +104,7 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
                 "SIGNING_KEY_FILE": "/signing-key",
                 "OTLP_JOURNAL_PATH": "/journal/receipts.sqlite",
                 "INGESTION_MODE": ingestion_mode,
+                "SQLITE_TMPDIR": "/tmp",
             },
             "volumes": [
                 mounted("gateway.py", "/gateway.py"),
@@ -112,6 +113,8 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
                 f"./{JOURNAL_VOLUME}:/journal",
             ],
             "read_only": True,
+            # SQLite may spill statement journals during batched appends.
+            "tmpfs": ["/tmp:size=32m,mode=1777,noexec,nosuid,nodev"],
             "pids_limit": 64,
             "mem_limit": "384m",
         },
