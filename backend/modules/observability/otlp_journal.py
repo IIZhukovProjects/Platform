@@ -1,6 +1,7 @@
 """Durable local receipt and replay queue for the OTLP gateway."""
 
 import hashlib
+import math
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -13,6 +14,18 @@ PRESSURE_RETENTION = 5 * 60
 RECENT_SECONDS = 60
 RECENT_BURST = 4
 PERMANENT_FAILURES = {400, 413, 415, 422}
+METADATA_HEADROOM = 8 * 1024**2
+INDEX_ROW_LIMIT = 50_000
+INDEX_WORK_LIMIT = 1_000_000
+INDEX_SECONDS = 1.0
+INDEX_RETRY_SECONDS = 60
+INDEXES = {
+    'receipts_due': 'ON receipts(due_at) WHERE delivered_at IS NULL',
+    'receipts_delivered': 'ON receipts(delivered_at) WHERE delivered_at IS NOT NULL',
+    'receipts_replica_due': 'ON receipts(replica_due_at) WHERE replica_due_at IS NOT NULL AND replicated_at IS NULL',
+    'receipts_rejected': 'ON receipts(rejected_at) WHERE rejected_at IS NOT NULL',
+    'receipts_freshness': 'ON receipts(tenant,route,accepted_at) WHERE delivered_at IS NULL AND rejected_at IS NULL',
+}
 
 
 @dataclass
@@ -21,6 +34,7 @@ class Write:
     params: tuple
     done: Event = field(default_factory=Event)
     error: sqlite3.Error | None = None
+    new_receipt: bool = False
 
 
 def receipt_id(tenant, route, data):
@@ -30,16 +44,21 @@ def receipt_id(tenant, route, data):
 
 
 class Journal:
-    def __init__(self, path, *, size_limit=2 * 1024**3):
+    def __init__(self, path, *, size_limit=2 * 1024**3, keep_open=False, prepare=True):
         self.path = path
         self.max_pages = size_limit // 4096
         self.wakeup = Event()
         self.writes = Queue(maxsize=48)
         self.writer_ready = Event()
-        with self.connection() as db:
+        self._keeper = None
+        self.indexes = set()
+        self._prune_after = None
+        db = self._connect()
+        try:
             db.execute("PRAGMA page_size=4096")
             db.execute("PRAGMA journal_mode=WAL")
-            db.executescript("""
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""
                 CREATE TABLE IF NOT EXISTS receipts (
                     id TEXT PRIMARY KEY,
                     tenant TEXT NOT NULL,
@@ -48,46 +67,95 @@ class Journal:
                     delivered_at REAL,
                     due_at REAL NOT NULL,
                     attempts INTEGER NOT NULL DEFAULT 0
-                );
-                CREATE INDEX IF NOT EXISTS receipts_due ON receipts(due_at)
-                    WHERE delivered_at IS NULL;
-                CREATE INDEX IF NOT EXISTS receipts_delivered ON receipts(delivered_at)
-                    WHERE delivered_at IS NOT NULL;
+                )
             """)
-            db.execute("BEGIN IMMEDIATE")
             columns = {
-                column[1] for column in db.execute("PRAGMA table_info(receipts)")
+                column[1]: column for column in db.execute("PRAGMA table_info(receipts)")
             }
+            origin = (float(columns['legacy_observed_at'][4]) if 'legacy_observed_at' in columns
+                      else time.time())
+            if not math.isfinite(origin) or origin < 0:
+                raise ValueError('Invalid legacy journal acceptance origin')
+            self.legacy_origin = origin
+            # Constant ADD COLUMN defaults are virtual for pre-existing rows:
+            # persist first-observed age in schema without rewriting body BLOBs.
+            if 'legacy_observed_at' not in columns:
+                db.execute(f'ALTER TABLE receipts ADD COLUMN legacy_observed_at REAL DEFAULT {origin!r}')
             if "rejected_at" not in columns:
                 db.execute("ALTER TABLE receipts ADD COLUMN rejected_at REAL")
-            for name, kind in (("accepted_at", "REAL"), ("replica_due_at", "REAL"),
+            for name, kind in (("accepted_at", f"REAL DEFAULT {origin!r}"), ("replica_due_at", "REAL"),
                                ("replicated_at", "REAL"), ("replica_attempts", "INTEGER NOT NULL DEFAULT 0")):
                 if name not in columns:
                     db.execute(f"ALTER TABLE receipts ADD COLUMN {name} {kind}")
-            # Legacy pending rows have no acceptance timestamp. Record the
-            # first observation once, so retries/restarts cannot hide a stuck
-            # pre-upgrade backlog from query freshness failover indefinitely.
-            db.execute('UPDATE receipts SET accepted_at=? WHERE accepted_at IS NULL '
-                       'AND delivered_at IS NULL AND rejected_at IS NULL', (time.time(),))
-            db.execute("CREATE INDEX IF NOT EXISTS receipts_replica_due ON receipts(replica_due_at) "
-                       "WHERE replica_due_at IS NOT NULL AND replicated_at IS NULL")
-            db.execute(
-                "CREATE INDEX IF NOT EXISTS receipts_rejected ON receipts(rejected_at)"
-                " WHERE rejected_at IS NOT NULL"
-            )
-            db.execute(
-                "CREATE INDEX IF NOT EXISTS receipts_signal_due ON receipts(route, due_at)"
-                " WHERE delivered_at IS NULL AND rejected_at IS NULL"
-            )
-            db.execute('CREATE INDEX IF NOT EXISTS receipts_freshness ON receipts(tenant,route,accepted_at) '
-                       'WHERE delivered_at IS NULL AND rejected_at IS NULL')
+            db.commit()
+            self.indexes = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='index'")}
+            if prepare:
+                self.prepare_indexes(db)
+            if keep_open:
+                self._keeper = db
+        finally:
+            if self._keeper is None:
+                db.close()
 
-    @contextmanager
-    def connection(self):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def close(self):
+        if self._keeper is not None:
+            self._keeper.close()
+            self._keeper = None
+
+    @property
+    def indexes_ready(self):
+        return set(INDEXES) <= self.indexes
+
+    def prepare_indexes(self, db=None):
+        if db is None:
+            with self.connection() as connection:
+                return self.prepare_indexes(connection)
+        if self.indexes_ready:
+            return True
+        # Count through the primary-key covering index, never load receipt bodies.
+        count = db.execute('SELECT COUNT(*) FROM (SELECT id FROM receipts LIMIT ?)',
+                           (INDEX_ROW_LIMIT + 1,)).fetchone()[0]
+        if count > INDEX_ROW_LIMIT:
+            return False
+        for name, definition in INDEXES.items():
+            if name in self.indexes:
+                continue
+            started, work = time.monotonic(), 0
+            def budget():
+                nonlocal work
+                work += 1000
+                return work > INDEX_WORK_LIMIT or time.monotonic() - started > INDEX_SECONDS
+            try:
+                db.set_progress_handler(budget, 1000)
+                with db:
+                    db.execute('CREATE INDEX IF NOT EXISTS ' + name + ' ' + definition)
+            except sqlite3.Error:
+                return False  # Durable queue survives; reads/readiness fail closed until retried.
+            finally:
+                db.set_progress_handler(None, 0)
+            self.indexes.add(name)
+        return True
+
+    def _connect(self):
         db = sqlite3.connect(self.path, timeout=3)
         try:
             db.execute("PRAGMA synchronous=FULL")
-            db.execute(f"PRAGMA max_page_count={self.max_pages:d}")
+            db.execute(f"PRAGMA max_page_count={self.max_pages + METADATA_HEADROOM // 4096:d}")
+            return db
+        except BaseException:
+            db.close()
+            raise
+
+    @contextmanager
+    def connection(self):
+        db = self._connect()
+        try:
             with db:
                 yield db
         finally:
@@ -101,6 +169,7 @@ class Journal:
                VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
                replica_due_at=COALESCE(receipts.replica_due_at, excluded.replica_due_at)""",
             (ident, tenant, route, data, now, now, now if replicate else None),
+            new_receipt=True,
         )
         self.wakeup.set()
         return ident
@@ -115,6 +184,9 @@ class Journal:
         backend ingestion. Pending peer copies never expire under pressure.
         """
         while not stop.is_set():
+            if 'receipts_replica_due' not in self.indexes:
+                stop.wait(1)
+                continue
             try:
                 with self.connection() as db:
                     query = """SELECT id,tenant,route,body,replica_attempts FROM receipts
@@ -139,18 +211,48 @@ class Journal:
 
     def pending_age(self, tenant, routes):
         """Positive stale evidence, never infer failure from an empty query."""
+        if 'receipts_freshness' not in self.indexes:
+            raise sqlite3.OperationalError('Receipt freshness index is not ready')
+        stamps = []
         with self.connection() as db:
-            row = db.execute("SELECT MIN(accepted_at) FROM receipts WHERE tenant=? "
-                "AND route IN (" + ",".join("?" for _ in routes) + ") "
-                "AND delivered_at IS NULL AND rejected_at IS NULL", (tenant, *routes)).fetchone()
-        return max(0, time.time()-row[0]) if row and row[0] is not None else 0
+            for route in routes:
+                where = (' FROM receipts INDEXED BY receipts_freshness WHERE tenant=? AND route=? '
+                         'AND delivered_at IS NULL AND rejected_at IS NULL ')
+                stamp = db.execute('SELECT MIN(accepted_at)' + where + 'AND accepted_at IS NOT NULL',
+                                   (tenant, route)).fetchone()[0]
+                if stamp is not None:
+                    stamps.append(stamp)
+                if db.execute('SELECT 1' + where + 'AND accepted_at IS NULL LIMIT 1', (tenant, route)).fetchone():
+                    stamps.append(self.legacy_origin)
+        return max(0, time.time()-min(stamps)) if stamps else 0
 
-    def write(self, statement, params):
+    def _execute_write(self, db, item):
+        # Metadata headroom is never an increased ingestion quota. Check inside
+        # the same writer transaction and isolate a full new append from ACKs.
+        if item.new_receipt and not db.in_transaction:
+            db.execute('BEGIN IMMEDIATE')
+        if item.new_receipt and not db.execute('SELECT 1 FROM receipts WHERE id=?', (item.params[0],)).fetchone():
+            db.execute('SAVEPOINT receipt_append')
+            try:
+                db.execute(item.statement, item.params)
+                used = db.execute('PRAGMA page_count').fetchone()[0] - db.execute('PRAGMA freelist_count').fetchone()[0]
+                if used > self.max_pages:
+                    raise sqlite3.OperationalError('Receipt journal full')
+            except sqlite3.Error:
+                if db.in_transaction:
+                    db.execute('ROLLBACK TO receipt_append')
+                    db.execute('RELEASE receipt_append')
+                raise
+            db.execute('RELEASE receipt_append')
+        else:
+            db.execute(item.statement, item.params)
+
+    def write(self, statement, params, *, new_receipt=False):
+        item = Write(statement, params, new_receipt=new_receipt)
         if not self.writer_ready.is_set():
             with self.connection() as db:
-                db.execute(statement, params)
+                self._execute_write(db, item)
             return
-        item = Write(statement, params)
         try:
             self.writes.put(item, timeout=0.1)
         except Full as exc:
@@ -179,7 +281,13 @@ class Journal:
                     try:
                         with db:
                             for item in batch:
-                                db.execute(item.statement, item.params)
+                                try:
+                                    self._execute_write(db, item)
+                                except sqlite3.OperationalError as exc:
+                                    if item.new_receipt and str(exc) == 'Receipt journal full':
+                                        item.error = exc
+                                    else:
+                                        raise
                     except sqlite3.Error as exc:
                         for item in batch:
                             item.error = exc
@@ -200,20 +308,39 @@ class Journal:
     def prune(self, cutoff):
         # Never batch cleanup with incoming writes. At the hard size limit an
         # INSERT can fail and roll back the entire writer batch, including DELETE.
+        cleanup_indexes = {'receipts_delivered', 'receipts_rejected'}
+        if not cleanup_indexes <= self.indexes:
+            # A large legacy queue can be above the index preparation budget.
+            # Walk bounded primary-key pages so completed receipts can drain
+            # without a cleanup index or an unbounded table scan. Read no bodies;
+            # recheck retention and peer obligations inside the DELETE itself.
+            with self.connection() as db:
+                query = 'SELECT id FROM receipts'
+                params = ()
+                if self._prune_after is not None:
+                    query += ' WHERE id > ?'
+                    params = (self._prune_after,)
+                rows = db.execute(query + ' ORDER BY id LIMIT 512', params).fetchall()
+                if rows:
+                    ids = [row[0] for row in rows]
+                    db.execute('DELETE FROM receipts WHERE id IN (' + ','.join('?' for _ in ids) +
+                        ') AND (delivered_at < ? OR rejected_at < ?) '
+                        'AND (replica_due_at IS NULL OR replicated_at IS NOT NULL)',
+                        (*ids, cutoff, cutoff))
+                after = rows[-1][0] if len(rows) == 512 else None
+            # A failed transaction must not skip the page on the next attempt.
+            self._prune_after = after
+            return
         with self.connection() as db:
+            branches, params = [], []
+            for name, column in (('receipts_delivered', 'delivered_at'), ('receipts_rejected', 'rejected_at')):
+                branches.append(f'''SELECT id FROM (
+                    SELECT id FROM receipts INDEXED BY {name} WHERE {column} < ?
+                    AND (replica_due_at IS NULL OR replicated_at IS NOT NULL)
+                    ORDER BY {column} LIMIT 256)''')
+                params.append(cutoff)
             db.execute(
-                """DELETE FROM receipts WHERE id IN (
-                       SELECT id FROM (
-                           SELECT id FROM receipts WHERE delivered_at < ?
-                             AND (replica_due_at IS NULL OR replicated_at IS NOT NULL)
-                             ORDER BY delivered_at LIMIT 256
-                       ) UNION ALL SELECT id FROM (
-                           SELECT id FROM receipts WHERE rejected_at < ?
-                             AND (replica_due_at IS NULL OR replicated_at IS NOT NULL)
-                             ORDER BY rejected_at LIMIT 256
-                       )
-                   )""",
-                (cutoff, cutoff),
+                'DELETE FROM receipts WHERE id IN (' + ' UNION ALL '.join(branches) + ')', params,
             )
 
     def maintenance(self, stop):
@@ -223,8 +350,12 @@ class Journal:
         completed payloads can be discarded after five minutes: their upstream
         has already acknowledged them. Pending receipts are never removed.
         """
+        next_index_attempt = 0
         while not stop.is_set():
             try:
+                if not self.indexes_ready and time.monotonic() >= next_index_attempt:
+                    next_index_attempt = time.monotonic() + INDEX_RETRY_SECONDS
+                    self.prepare_indexes()
                 with self.connection() as db:
                     pages = db.execute("PRAGMA page_count").fetchone()[0]
                     free = db.execute("PRAGMA freelist_count").fetchone()[0]
@@ -241,6 +372,9 @@ class Journal:
                        AND due_at <= ?"""
         oldest = " ORDER BY due_at LIMIT 1"
         while not stop.is_set():
+            if 'receipts_due' not in self.indexes:
+                stop.wait(1)
+                continue
             try:
                 now = time.time()
                 with self.connection() as db:

@@ -346,6 +346,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
             # Liveness must not wait for SQLite locks or backend I/O.
             self.reply(204)
             return
+        if self.path == '/readyz':
+            journal = self.server.journal
+            self.reply(204 if journal is not None and journal.indexes_ready and journal.writer_ready.is_set() else 503)
+            return
         if not self.path.startswith("/read/"):
             self.reply(404)
             return
@@ -651,11 +655,11 @@ if __name__ == "__main__":
         raise ValueError("Invalid signing key")
     peer_host = os.environ.get("REPLICA_HOST")
     peer = (peer_host, int(os.environ["REPLICA_PORT"])) if peer_host else None
-    journal = Journal(os.environ["OTLP_JOURNAL_PATH"])
     stop = Event()
-    # Keep a connection open so short-lived request connections do not trigger
-    # a checkpoint on every last SQLite close.
-    with journal.connection(), GatewayServer(
+    # Pin before schema work, so closing the initializer cannot checkpoint the
+    # entire retained WAL before HTTP starts. Index preparation is bounded and
+    # deferred until after listener/writer startup; readiness remains closed.
+    with Journal(os.environ['OTLP_JOURNAL_PATH'], keep_open=True, prepare=False) as journal, GatewayServer(
         ("0.0.0.0", 4318), signing_key, journal=journal, peer=peer,
         ingestion_mode=os.environ.get("INGESTION_MODE", "two-receipt")
     ) as server:

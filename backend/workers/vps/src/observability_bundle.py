@@ -127,7 +127,7 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
                         "wget -q -O /dev/null http://loki:3100/ready && "
                         "wget -q -O /dev/null http://tempo:3200/ready && "
                         "wget -q -O /dev/null http://mimir:9009/ready && "
-                        "wget -q -O /dev/null http://otlp:4318/healthz"
+                        "wget -q -O /dev/null http://otlp:4318/readyz"
                     ),
                 ],
                 "interval": "5s",

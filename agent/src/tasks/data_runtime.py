@@ -715,6 +715,7 @@ def install_data_routes(app, auth, settings):
                 "bundle-registry-pull-v1",
                 "observability-journal-backup",
                 "observability-journal-ha-outbox-v2",
+                "observability-journal-virtual-age-v3",
                 "observability-history-backup",
                 "fencing",
                 "snapshots",
