@@ -2,6 +2,7 @@
 
 PROMETHEUS = {"type": "prometheus", "uid": "platform-prometheus"}
 LOKI = {"type": "loki", "uid": "platform-loki"}
+TEMPO = {"type": "tempo", "uid": "platform-tempo"}
 
 
 def metric(title, expression, unit="short", legend=None):
@@ -170,8 +171,17 @@ def project_dashboards(project):
         {"title": "Ошибки", "type": "logs", "datasource": LOKI,
          "targets": [{"refId": "A", "expr": '{service_name=~".+",' + FILTER + '} |~ "(?i)error|exception|critical|traceback"'}]},
     ))
+    traces = board("platform-project-traces", project.name + " · Трассировки", (
+        {"title": "Трассировки за выбранный период", "type": "table", "datasource": TEMPO,
+         "targets": [{"refId": "A", "datasource": TEMPO, "queryType": "traceql",
+                      "query": "{}", "filters": [], "limit": 20, "spss": 3, "tableType": "traces"}]},
+    ))
+    traces["time"] = {"from": "now-15m", "to": "now"}
+    traces["refresh"] = ""
+    traces["panels"][0]["gridPos"] = {"x": 0, "y": 0, "w": 24, "h": 12}
     for dashboard in (overview, logs):
         dashboard["templating"] = project_variables()
+    for dashboard in (overview, logs, traces):
         dashboard["tags"] += ["project", project.slug]
         dashboard["links"] = [{"type": "dashboards", "tags": [project.slug], "title": project.name, "asDropdown": True, "includeVars": True, "keepTime": True}]
     extra = []
@@ -183,7 +193,7 @@ def project_dashboards(project):
     if queries:
         extra.append(board("platform-project-runtime", project.name + " · Работа приложения", tuple(metric(*query) for query in queries)))
         extra[-1]["tags"] += ["project", project.slug]
-    return (overview, logs, *extra)
+    return (overview, logs, traces, *extra)
 
 
 # Kept for consumers that need a generic provisioned dashboard.
