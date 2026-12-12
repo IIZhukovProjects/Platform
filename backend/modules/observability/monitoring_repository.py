@@ -168,10 +168,13 @@ class MonitoringRepository:
                     raise DomainError("conflict", "The existing Telegram chat is unavailable")
             else:
                 credential["chatId"] = chat
-            if token_reference is not None:
-                credential.pop("token", None)
-            else:
+            if token_reference is None:
                 credential["token"] = token
+            elif not preserve_chat:
+                credential.pop("token", None)
+            # A paused, reference-only update preserves the existing encrypted
+            # record for rollback. Reference-mode rendering resolves only the
+            # managed secret and never uses the legacy credential.
             values = dict(payload=monitoring_payload(config), credential=self.store.encrypt(credential))
             if previous:
                 c.execute(update(monitoring).where(monitoring.c.zone_id == zone).values(**values))

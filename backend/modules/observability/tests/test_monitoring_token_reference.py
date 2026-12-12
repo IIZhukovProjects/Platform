@@ -135,7 +135,7 @@ def test_paused_reference_can_keep_existing_chat_and_collector_generation(setup,
     assert config.generation == 2 and config.hostCollectorGeneration == 1
     assert config.catalogDigest == "fixture-catalog" and config.telegramAppliedRevision == 1
     assert repository.credentials(zone_id)["chatId"] == "-321"
-    assert "token" not in repository.credentials(zone_id)
+    assert repository.credentials(zone_id)["token"] == LEGACY_TOKEN
 
 
 def test_paused_reference_requires_receipt_from_each_current_site(setup, api):
@@ -187,7 +187,7 @@ def test_paused_reference_accepts_exact_legacy_single_site_command_receipt(setup
                            .values(result=json.dumps({**result, "commandId": job_id})))
     assert api.put(path, json=body).status_code == 200
     assert repository.credentials(zone_id)["chatId"] == "-321"
-    assert "token" not in repository.credentials(zone_id)
+    assert repository.credentials(zone_id)["token"] == LEGACY_TOKEN
 
 
 def test_reference_requires_active_platform_project_scope_and_reveal_grant(setup):
