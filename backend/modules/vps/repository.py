@@ -669,11 +669,11 @@ def observe_agent(
 
 
 def audit(
-    store, host_id, action, actor="administrator", operation_id=None, details=None
+    store, host_id, action, actor="administrator", operation_id=None, details=None, *, connection=None
 ):
     from .state_repository import audit as implementation
 
-    return implementation(store, host_id, action, actor, operation_id, details)
+    return implementation(store, host_id, action, actor, operation_id, details, connection=connection)
 
 
 def step(store, operation_id, key, status, attempt=1, details=None):

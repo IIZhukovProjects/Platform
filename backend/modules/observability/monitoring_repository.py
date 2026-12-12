@@ -4,7 +4,9 @@ import json
 from sqlalchemy import Column, ForeignKey, Table, Text, select, insert, update
 from platform_backend.infrastructure.database import metadata
 from platform_backend.common.errors import DomainError
+from platform_backend.modules.vps.repository import audit
 from .models import MonitoringConfiguration
+from .monitoring_tokens import validate_reference
 from .reconcile import allows_host
 
 monitoring = Table(
@@ -26,6 +28,23 @@ def telegram_sites(connection, config):
     return result
 
 
+def monitoring_payload(config):
+    # Legacy rows must stay readable by workers that predate references.
+    return config.model_dump_json(exclude_none=True)
+
+
+def new_telegram_revision(config):
+    config.telegramRevision += 1
+    config.telegramError = None
+    config.telegramSiteRevisions = {}
+    config.telegramSiteErrors = {}
+
+
+def central_reconcile(config):
+    config.hostCollectorGeneration = config.hostCollectorGeneration or config.generation
+    config.generation += 1
+
+
 class MonitoringRepository:
     def __init__(self, store):
         self.store = store
@@ -44,39 +63,75 @@ class MonitoringRepository:
             raise DomainError("not_found", "Monitoring is not configured")
         return self.store.decrypt(value)
 
-    def save(self, zone, host, project, revision, token, chat, api_hosts=()):
+    def save(self, zone, host, project, revision, token, chat, api_hosts=(), *, token_reference=None, actor=None):
         from secrets import token_urlsafe
+        if (token is None) == (token_reference is None):
+            raise DomainError("invalid_input", "Provide exactly one Telegram token source")
+        if token_reference is not None and actor is None:
+            raise DomainError("forbidden", "Telegram token references require an authorized actor")
         with self.store.engine.begin() as c:
             if c.dialect.name == "sqlite":
                 c.exec_driver_sql("BEGIN IMMEDIATE")
             query = select(monitoring).where(monitoring.c.zone_id == zone)
             if c.dialect.name == "postgresql":
+                if token_reference is not None:
+                    c.exec_driver_sql("SELECT pg_advisory_xact_lock(721411)")
                 # Also serialize the first insert, when there is no row to lock.
                 c.exec_driver_sql("SELECT pg_advisory_xact_lock(721424)")
+                query = query.with_for_update()
             other = c.scalar(select(monitoring.c.zone_id).where(monitoring.c.zone_id != zone))
             if other is not None:
                 raise DomainError("conflict", "Global native monitoring is already configured for another zone")
             previous = c.execute(query).mappings().first()
-            if previous and json.loads(previous["payload"])["vpsId"] != host:
+            old = MonitoringConfiguration.model_validate_json(previous["payload"]) if previous else None
+            if old and old.vpsId != host:
                 raise DomainError("conflict", "Monitoring VPS cannot be changed in place")
-            generation = json.loads(previous["payload"])["generation"] if previous else 0
+            generation = old.generation if old else 0
             if generation != revision:
                 raise DomainError("conflict", "Monitoring configuration changed")
-            delivery = {k: v for k, v in json.loads(previous['payload']).items()
-                        if k.startswith('telegram') and k != 'telegramConfigured'} if previous else {}
-            config = MonitoringConfiguration(zoneId=zone, vpsId=host, platformProjectId=project, platformApiVpsIds=list(api_hosts), generation=generation + 1, **delivery)
+            delivery = {k: v for k, v in old.model_dump().items()
+                        if k.startswith("telegram") and k not in {
+                            "telegramConfigured", "telegramTokenSecretRef", "telegramSecretVersion",
+                        }} if old else {}
+            version = None
+            if token_reference is not None:
+                version = validate_reference(c, actor, project, token_reference).currentVersion
+                if old is None:
+                    delivery["telegramEnabled"] = False
+            else:
+                delivery.pop("telegramEnablePendingRevision", None)
+            config = MonitoringConfiguration(
+                zoneId=zone, vpsId=host, platformProjectId=project, platformApiVpsIds=list(api_hosts),
+                generation=generation + 1, telegramTokenSecretRef=token_reference,
+                telegramSecretVersion=version, enabled=old.enabled if old and token_reference else True,
+                **delivery,
+            )
+            if old and config.telegramEnabled and not old.telegramEnablePendingRevision and (
+                old.telegramTokenSecretRef != token_reference or old.telegramSecretVersion != version
+            ):
+                new_telegram_revision(config)
             if telegram_sites(c, config).get(host) == 'recovery':
                 raise DomainError('conflict', 'Monitoring primary and recovery must use different VPS')
             credential = self.store.decrypt(previous["credential"]) if previous else {"webPassword": token_urlsafe(32)}
             import bcrypt
             credential.setdefault("webPasswordHash", bcrypt.hashpw(credential["webPassword"].encode(), bcrypt.gensalt(rounds=10)).decode())
             credential.setdefault("metricsToken", token_urlsafe(32))
-            credential.update(token=token, chatId=chat)
-            values = dict(payload=config.model_dump_json(), credential=self.store.encrypt(credential))
+            credential["chatId"] = chat
+            if token_reference is not None:
+                credential.pop("token", None)
+            else:
+                credential["token"] = token
+            values = dict(payload=monitoring_payload(config), credential=self.store.encrypt(credential))
             if previous:
                 c.execute(update(monitoring).where(monitoring.c.zone_id == zone).values(**values))
             else:
                 c.execute(insert(monitoring).values(zone_id=zone, **values))
+            if actor is not None:
+                audit(self.store, host, "observability.monitoring.configure", actor=actor.user_id,
+                      details={"zoneId": zone, "generation": config.generation,
+                               "source": "project-secret" if token_reference else "encrypted-value",
+                               **({"credentialRef": token_reference} if token_reference else {})},
+                      connection=c)
             return config
 
 
@@ -95,7 +150,8 @@ class MonitoringRepository:
                 raise DomainError("conflict", "Monitoring configuration changed")
             config.enabled = False
             config.generation += 1
-            c.execute(update(monitoring).where(monitoring.c.zone_id == zone).values(payload=config.model_dump_json()))
+            config.hostCollectorGeneration = None
+            c.execute(update(monitoring).where(monitoring.c.zone_id == zone).values(payload=monitoring_payload(config)))
             return config
 
     def set_telegram(self, zone, enabled, revision, actor):
@@ -113,12 +169,12 @@ class MonitoringRepository:
             if config.telegramRevision != revision:
                 raise DomainError('revision_mismatch', 'Notification settings changed')
             config.telegramEnabled = enabled
-            config.telegramRevision += 1
-            config.telegramError = None
-            config.telegramSiteRevisions = {}
-            config.telegramSiteErrors = {}
+            new_telegram_revision(config)
+            config.telegramEnablePendingRevision = (
+                config.telegramRevision if enabled and config.telegramTokenSecretRef else None
+            )
             c.execute(update(monitoring).where(monitoring.c.zone_id == zone)
-                      .values(payload=config.model_dump_json()))
+                      .values(payload=monitoring_payload(config)))
             for host, site in telegram_sites(c, config).items():
                 if not allows_host(self.store, host):
                     raise DomainError('unavailable', 'Monitoring VPS is outside reconciliation scope')
@@ -128,7 +184,28 @@ class MonitoringRepository:
                     actor=actor if actor.session_id else None)
             return config
 
-    def telegram_result(self, zone, revision, error=None, *, host=None):
+    def authorize_telegram_enable(self, zone, revision):
+        """Only the live-authorized delivery job may release a reference enable."""
+        with self.store.engine.begin() as c:
+            query = select(monitoring.c.payload).where(monitoring.c.zone_id == zone)
+            if c.dialect.name == "sqlite":
+                c.exec_driver_sql("BEGIN IMMEDIATE")
+            elif c.dialect.name == "postgresql":
+                query = query.with_for_update()
+            raw = c.scalar(query)
+            if raw is None:
+                return False
+            config = MonitoringConfiguration.model_validate_json(raw)
+            if config.telegramRevision != revision or not config.telegramEnabled or not config.telegramTokenSecretRef:
+                return False
+            if config.telegramEnablePendingRevision == revision:
+                config.telegramEnablePendingRevision = None
+                central_reconcile(config)
+                c.execute(update(monitoring).where(monitoring.c.zone_id == zone)
+                          .values(payload=monitoring_payload(config)))
+            return True
+
+    def telegram_result(self, zone, revision, error=None, *, host=None, generation=None):
         with self.store.engine.begin() as c:
             if c.dialect.name == 'sqlite':
                 c.exec_driver_sql('BEGIN IMMEDIATE')
@@ -139,7 +216,7 @@ class MonitoringRepository:
             if raw is None:
                 return False
             config = MonitoringConfiguration.model_validate_json(raw)
-            if config.telegramRevision != revision:
+            if config.telegramRevision != revision or (generation is not None and config.generation != generation):
                 return False
             targets = telegram_sites(c, config)
             host = host or config.vpsId
@@ -154,8 +231,27 @@ class MonitoringRepository:
             if all(config.telegramSiteRevisions.get(target) == revision for target in targets):
                 config.telegramAppliedRevision = revision
             c.execute(update(monitoring).where(monitoring.c.zone_id == zone)
-                      .values(payload=config.model_dump_json()))
+                      .values(payload=monitoring_payload(config)))
             return True
+
+    def desired_telegram_version(self, config, version):
+        """Fence a rotation or loss of authority on the central bundles only."""
+        with self.store.engine.begin() as c:
+            query = select(monitoring.c.payload).where(monitoring.c.zone_id == config.zoneId)
+            if c.dialect.name == "sqlite":
+                c.exec_driver_sql("BEGIN IMMEDIATE")
+            elif c.dialect.name == "postgresql":
+                query = query.with_for_update()
+            current = MonitoringConfiguration.model_validate_json(c.scalar(query))
+            if (current.generation, current.telegramRevision) != (config.generation, config.telegramRevision):
+                return current
+            if current.telegramSecretVersion != version:
+                current.telegramSecretVersion = version
+                central_reconcile(current)
+                new_telegram_revision(current)
+                c.execute(update(monitoring).where(monitoring.c.zone_id == current.zoneId)
+                          .values(payload=monitoring_payload(current)))
+            return current
 
     def reconcile(self, zone, revision):
         with self.store.engine.begin() as c:
@@ -171,7 +267,8 @@ class MonitoringRepository:
             if config.generation != revision:
                 raise DomainError("conflict", "Monitoring configuration changed")
             config.generation += 1
-            c.execute(update(monitoring).where(monitoring.c.zone_id == zone).values(payload=config.model_dump_json()))
+            config.hostCollectorGeneration = None
+            c.execute(update(monitoring).where(monitoring.c.zone_id == zone).values(payload=monitoring_payload(config)))
             return config
 
     def desired_catalog(self, zone, digest):
@@ -184,9 +281,11 @@ class MonitoringRepository:
                 query = query.with_for_update()
             config = MonitoringConfiguration.model_validate_json(c.scalar(query))
             if config.catalogDigest != digest:
-                config.generation += int(config.catalogDigest is not None)
+                if config.catalogDigest is not None:
+                    config.generation += 1
+                    config.hostCollectorGeneration = None
                 config.catalogDigest = digest
-                c.execute(update(monitoring).where(monitoring.c.zone_id == zone).values(payload=config.model_dump_json()))
+                c.execute(update(monitoring).where(monitoring.c.zone_id == zone).values(payload=monitoring_payload(config)))
             return config
 
     def catalog(self, zone):

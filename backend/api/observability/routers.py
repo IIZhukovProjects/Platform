@@ -49,24 +49,38 @@ def create_router(service, *, query_client_factory=None):
     host_metrics = HostMetrics(queries)
     router = APIRouter(prefix="/api/v1", tags=["observability"])
 
+    def public_monitoring(configuration, actor):
+        if configuration is not None:
+            exclude = {
+                "telegramSecretVersion", "telegramEnablePendingRevision", "hostCollectorGeneration",
+            }
+            if not actor.allows("secret.read", [configuration.platformProjectId]):
+                exclude.add("telegramTokenSecretRef")
+            return configuration.model_dump(mode="json", exclude=exclude)
+
     @router.get("/observability/zones/{id}/monitoring")
     def get_monitoring(id: str, request: Request):
-        return monitoring.get(request.state.principal, id)
+        actor = request.state.principal
+        return public_monitoring(monitoring.get(actor, id), actor)
 
     @router.post("/observability/zones/{id}/monitoring/reconcile")
     def reconcile_monitoring(id: str, request: Request, revision: int = Query(ge=1)):
-        return monitoring.reconcile(request.state.principal, id, revision)
+        actor = request.state.principal
+        return public_monitoring(monitoring.reconcile(actor, id, revision), actor)
 
     @router.delete("/observability/zones/{id}/monitoring")
     def disable_monitoring(id: str, request: Request, revision: int = Query(ge=1)):
-        return monitoring.disable(request.state.principal, id, revision)
+        actor = request.state.principal
+        return public_monitoring(monitoring.disable(actor, id, revision), actor)
 
     @router.put("/observability/zones/{id}/monitoring")
     def configure_monitoring(id: str, body: ConfigureMonitoring, request: Request):
-        return monitoring.configure(
-            request.state.principal, id, body.vpsId, body.platformProjectId,
-            body.revision, body.telegramToken.get_secret_value(), body.telegramChatId, body.platformApiVpsIds,
-        )
+        actor = request.state.principal
+        return public_monitoring(monitoring.configure(
+            actor, id, body.vpsId, body.platformProjectId,
+            body.revision, body.telegramToken.get_secret_value() if body.telegramToken else None,
+            body.telegramChatId, body.platformApiVpsIds, token_reference=body.telegramTokenSecretRef,
+        ), actor)
 
     @router.get("/data-clusters/{id}/prometheus-metrics")
     def cluster_metrics(id: str, request: Request, seconds: int = Query(3600, ge=60, le=86400)):

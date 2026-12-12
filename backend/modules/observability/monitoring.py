@@ -17,7 +17,7 @@ class MonitoringService:
         self.zones.one(zone)
         return self.repository.get(zone)
 
-    def configure(self, actor, zone, host, project, revision, token, chat, api_hosts=()):
+    def configure(self, actor, zone, host, project, revision, token, chat, api_hosts=(), *, token_reference=None):
         actor.require("observability.zone.manage")
         actor.require("observability.alerts.channels.manage")
         self.zones.one(zone)
@@ -26,10 +26,10 @@ class MonitoringService:
             active_host(self.store, ident)
         if project:
             ProjectRepository(self.store.engine).one("projects", project)
-        result = self.repository.save(zone, host, project, revision, token, chat, api_hosts)
-        audit(self.store, host, "observability.monitoring.configure", actor=actor.user_id,
-              details={"zoneId": zone, "generation": result.generation})
-        return result
+        return self.repository.save(
+            zone, host, project, revision, token, chat, api_hosts,
+            token_reference=token_reference, actor=actor,
+        )
 
     def disable(self, actor, zone, revision):
         actor.require("observability.zone.manage")

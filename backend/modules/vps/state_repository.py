@@ -385,9 +385,11 @@ def observe_agent(
 
 
 def audit(
-    store, host_id, action, actor="administrator", operation_id=None, details=None
+    store, host_id, action, actor="administrator", operation_id=None, details=None, *, connection=None
 ):
-    with store.engine.begin() as c:
+    from contextlib import nullcontext
+
+    with (nullcontext(connection) if connection is not None else store.engine.begin()) as c:
         c.execute(
             insert(audit_events).values(
                 id=identifier("audit"),

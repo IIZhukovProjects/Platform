@@ -69,12 +69,14 @@ def telegram_config(enabled=True):
     return config
 
 
-def render_monitoring(address, gateway, key, configuration, credentials, catalog, *, site='primary', host_id=None):
+def render_monitoring(address, gateway, key, configuration, credentials, catalog, *,
+                      site='primary', host_id=None, telegram_enabled=None):
     centrals = catalog.get('centralSites', [])
     ha = len(centrals) == 2
+    telegram_enabled = getattr(configuration, 'telegramEnabled', True) if telegram_enabled is None else telegram_enabled
     files = {
         "alerts.json": json.dumps(alert_rules()),
-        "alertmanager.json": json.dumps(telegram_config(getattr(configuration, 'telegramEnabled', True))),
+        "alertmanager.json": json.dumps(telegram_config(telegram_enabled)),
         "telegram-token": credentials["token"], "telegram-chat-id": credentials["chatId"],
         "web.json": json.dumps({"basic_auth_users": {"platform": credentials["webPasswordHash"]}}),
         "web-password": credentials["webPassword"],

@@ -13,6 +13,25 @@ def now():
     return datetime.now(timezone.utc)
 
 
+def reference_secret(records, principal, ident, *, project=None):
+    if project is not None:
+        principal.require("secret.reveal", [project])
+    secret = records.one(ident)
+    if is_control_credential(records.connection, ident):
+        raise DomainError("conflict", "Platform control credentials cannot be used by application connections")
+    if project is None:
+        principal.require("secret.reveal", [binding.projectId for binding in secret.bindings])
+    elif not any(
+        binding.projectId == project
+        and not (binding.applicationId or binding.environmentId or binding.serviceId or binding.runtime)
+        for binding in secret.bindings
+    ):
+        raise DomainError("forbidden", "Secret is not available at project scope")
+    if secret.status != "active":
+        raise DomainError("conflict", "Secret is archived")
+    return secret
+
+
 class SecretService:
     def __init__(self, repository, catalog, storage: SecretStorage, *, encrypt=None, decrypt=None):
         self.repository, self.catalog, self.storage = repository, catalog, storage
@@ -289,9 +308,4 @@ class SecretService:
     def authorize_reference(self, principal, ident):
         """Binding credentials to a connection may disclose them to its endpoint."""
         with self.repository.transaction() as records:
-            secret = records.one(ident)
-            if is_control_credential(records.connection,ident):
-                raise DomainError("conflict","Platform control credentials cannot be used by application connections")
-            self._authorize(principal, secret, "secret.reveal")
-            if secret.status != "active":
-                raise DomainError("conflict", "Secret is archived")
+            reference_secret(records, principal, ident)

@@ -216,6 +216,9 @@ class MetricWidget(MetricWidgetDefinition):
     revision: int
 
 
+TelegramTokenSecretRef = Annotated[str, Field(pattern=r"^sec_[a-f0-9]{32}$")]
+
+
 class MonitoringConfiguration(Model):
     zoneId: Id
     vpsId: Id
@@ -225,9 +228,13 @@ class MonitoringConfiguration(Model):
     enabled: bool = True
     telegramConfigured: bool = True
     telegramEnabled: bool = True
+    telegramTokenSecretRef: TelegramTokenSecretRef | None = None
+    telegramSecretVersion: int | None = Field(default=None, ge=1)
+    telegramEnablePendingRevision: int | None = Field(default=None, ge=1)
     telegramRevision: int = Field(default=0, ge=0)
     telegramAppliedRevision: int = Field(default=0, ge=0)
     telegramError: str | None = None
     telegramSiteRevisions: dict[str, int] = Field(default_factory=dict)
     telegramSiteErrors: dict[str, str] = Field(default_factory=dict)
     catalogDigest: str | None = None
+    hostCollectorGeneration: int | None = Field(default=None, ge=1)

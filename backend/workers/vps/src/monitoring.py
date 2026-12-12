@@ -3,8 +3,12 @@
 import hashlib
 import json
 from types import SimpleNamespace
+from platform_backend.common.errors import DomainError
 from platform_backend.infrastructure.data.agent import AgentTasks
 from platform_backend.infrastructure.execution import checkpoint
+from platform_backend.modules.observability.monitoring_tokens import (
+    current_version, reference_delivery_enabled, reveal_token,
+)
 from platform_backend.modules.observability.repository import CollectorRepository, MonitoringRepository, ZoneRepository, ingestion_port
 from platform_backend.modules.vps.service import active_host
 from platform_backend.modules.observability.service import allows_host, reconcile_disabled, scoped_job
@@ -34,16 +38,22 @@ def schedule_monitoring(store):
                     collectors.prepare_fanout(record)
     repository = MonitoringRepository(store)
     for config in repository.list():
+        if reference_delivery_enabled(config):
+            version = current_version(store, config)
+            if version != config.telegramSecretVersion:
+                config = repository.desired_telegram_version(config, version)
         catalog = repository.catalog(config.zoneId)
         digest = catalog_digest(catalog)
         if config.catalogDigest != digest:
             config = repository.desired_catalog(config.zoneId, digest)
+        host_generation = getattr(config, "hostCollectorGeneration", None) or config.generation
+        host_key = f"{config.zoneId}:{host_generation}:{VERSION}:{digest}"
         key = f"{config.zoneId}:{config.generation}:{VERSION}:{digest}"
         for host in catalog["hosts"]:
             if not allows_host(store, host['id']):
                 continue
             if not store.has_pending_job(host["id"], HOST_KIND):
-                store.enqueue(host["id"], HOST_KIND, {"zoneId": config.zoneId, "generation": config.generation, "catalog": digest}, key)
+                store.enqueue(host["id"], HOST_KIND, {"zoneId": config.zoneId, "generation": host_generation, "catalog": digest}, host_key)
         for central in catalog.get('centralSites') or [{'vpsId': config.vpsId}]:
             if not allows_host(store, central['vpsId']):
                 continue
@@ -101,7 +111,10 @@ def apply_monitoring(store, job, *, host=False):
     request = json.loads(job["input"])
     repository = MonitoringRepository(store)
     config = repository.get(request["zoneId"])
-    if config is None or config.generation != request["generation"]:
+    if config is None:
+        return {"superseded": True}
+    generation = (getattr(config, 'hostCollectorGeneration', None) or config.generation) if host else config.generation
+    if generation != request["generation"]:
         return {"superseded": True}
     catalog = repository.catalog(config.zoneId)
     if request["catalog"] != catalog_digest(catalog):
@@ -111,6 +124,8 @@ def apply_monitoring(store, job, *, host=False):
     site = next(row for row in zones.deployment_records(config.zoneId) if row["site"] == "primary")
     gateway = f"http://{site['mesh_ip']}:{ingestion_port(site['id'])}"
     key = zones.signing_key(config.zoneId)
+    manages_telegram_reference = False
+    telegram_error = None
     if host:
         platform_project = config.platformProjectId if node["id"] in config.platformApiVpsIds or node["id"] == site["host_id"] else None
         files, directories = render_host(node, catalog, key, gateway, platform_project, ingestion_port(site["id"]), repository.credentials(config.zoneId)["webPasswordHash"], image=configured_image(store.config))
@@ -121,8 +136,21 @@ def apply_monitoring(store, job, *, host=False):
             return {"superseded": True}
         if central:
             gateway = central['gateway']
-        files = render_monitoring(node["mesh_ip"], gateway, key, config, repository.credentials(config.zoneId), catalog,
-            site=central['site'] if central else 'primary', host_id=node['id'])
+        credentials = repository.credentials(config.zoneId)
+        telegram_enabled = config.telegramEnabled
+        if config.telegramTokenSecretRef:
+            manages_telegram_reference = reference_delivery_enabled(config)
+            credentials["token"] = ""
+            if manages_telegram_reference:
+                if current_version(store, config) != config.telegramSecretVersion:
+                    return {"superseded": True}
+                try:
+                    credentials["token"] = reveal_token(store, config)
+                except DomainError:
+                    telegram_error = "TELEGRAM_CREDENTIAL_UNAVAILABLE"
+            telegram_enabled = manages_telegram_reference and telegram_error is None
+        files = render_monitoring(node["mesh_ip"], gateway, key, config, credentials, catalog,
+            site=central['site'] if central else 'primary', host_id=node['id'], telegram_enabled=telegram_enabled)
         directories = DIRECTORIES
         instance = "obs-mon-" + config.zoneId
         if central and central['site'] != 'primary':
@@ -130,6 +158,23 @@ def apply_monitoring(store, job, *, host=False):
     action = "apply" if config.enabled else "stop"
     # Generation is the ordinary queue fence; this resource does not own any
     # VPN/native network state or restart unrelated containers.
-    context = SimpleNamespace(job={**job, "generation": config.generation}, check=checkpoint)
-    AgentTasks(store).call(SimpleNamespace(instanceId=instance, vpsId=node["id"]), action, {"files": files, "directories": list(directories), "groupWritableDirectories": list(directories)}, context, "apply-monitoring", feature="bundle-group-writable-directories")
-    return {"zoneId": config.zoneId, "generation": config.generation, "catalog": request["catalog"], "instanceId": instance}
+    def check():
+        checkpoint()
+        if not host and config.telegramTokenSecretRef:
+            current = repository.get(config.zoneId)
+            if ((current.generation, current.telegramRevision) != (generation, config.telegramRevision)
+                or manages_telegram_reference and current_version(store, config) != config.telegramSecretVersion):
+                raise DomainError("conflict", "Native Telegram configuration changed before dispatch")
+
+    context = SimpleNamespace(job={**job, "generation": generation}, check=check)
+    try:
+        AgentTasks(store).call(SimpleNamespace(instanceId=instance, vpsId=node["id"]), action, {"files": files, "directories": list(directories), "groupWritableDirectories": list(directories)}, context, "apply-monitoring", feature="bundle-group-writable-directories")
+    except Exception as error:
+        if manages_telegram_reference:
+            repository.telegram_result(config.zoneId, config.telegramRevision, type(error).__name__,
+                                       host=node["id"], generation=generation)
+        raise
+    if manages_telegram_reference:
+        repository.telegram_result(config.zoneId, config.telegramRevision, telegram_error,
+                                   host=node["id"], generation=generation)
+    return {"zoneId": config.zoneId, "generation": generation, "catalog": request["catalog"], "instanceId": instance}

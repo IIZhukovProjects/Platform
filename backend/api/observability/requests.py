@@ -2,7 +2,7 @@ from pydantic import SecretStr, field_validator, model_validator
 from typing import Annotated, Literal
 
 from platform_backend.common.models import Id, Model
-from platform_backend.modules.observability.models import ZonePlacement
+from platform_backend.modules.observability.models import TelegramTokenSecretRef, ZonePlacement
 from pydantic import Field, StringConstraints
 
 
@@ -80,13 +80,20 @@ class ConfigureMonitoring(Model):
     platformProjectId: str | None = None
     platformApiVpsIds: list[Id] = Field(default_factory=list, max_length=32)
     revision: int = Field(ge=0)
-    telegramToken: SecretStr
+    telegramToken: SecretStr | None = None
+    telegramTokenSecretRef: TelegramTokenSecretRef | None = None
     telegramChatId: str = Field(pattern=r"^-?[1-9][0-9]{0,19}$")
 
     @field_validator("telegramToken")
     @classmethod
     def valid_bot_token(cls, value):
         import re
-        if not re.fullmatch(r"[1-9][0-9]{0,19}:[A-Za-z0-9_-]{20,120}", value.get_secret_value()):
+        if value is not None and not re.fullmatch(r"[1-9][0-9]{0,19}:[A-Za-z0-9_-]{20,120}", value.get_secret_value()):
             raise ValueError("Invalid Telegram bot token")
         return value
+
+    @model_validator(mode="after")
+    def one_token_source(self):
+        if (self.telegramToken is None) == (self.telegramTokenSecretRef is None):
+            raise ValueError("Provide either telegramToken or telegramTokenSecretRef")
+        return self
