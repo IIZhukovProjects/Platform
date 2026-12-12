@@ -1,3 +1,4 @@
+import { JsonEditor } from '../../shared/ui/JsonCode'
 import { useState } from 'react'
 import {
   keyDraft,
@@ -39,6 +40,7 @@ export function KVEditor({
   const [ttl, setTTL] = useState<TTLMode>(creating ? 'persistent' : 'keep')
   const [seconds, setSeconds] = useState('')
   const [error, setError] = useState<string>()
+  const ValueEditor = type === 'string' ? ControlTextarea : JsonEditor
   return (
     <form
       className="form kv-editor"
@@ -104,7 +106,7 @@ export function KVEditor({
                   : 'Массив строк.'
           }
         >
-          <ControlTextarea
+          <ValueEditor
             aria-label="Значение ключа"
             value={draft}
             spellCheck={false}

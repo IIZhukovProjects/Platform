@@ -1,3 +1,4 @@
+import { JsonEditor } from '../../shared/ui/JsonCode'
 import { Dialog } from '@gravity-ui/uikit'
 import { ControlButton, ControlInput, ControlTextarea } from '../../shared/ui/controls'
 import { useState, type FormEvent, type ReactNode } from 'react'
@@ -65,7 +66,7 @@ function Editor({
 function Labels({ value = {} }: { value?: Record<string, string> }) {
   return (
     <Field label="Метки" hint="JSON-объект со строковыми значениями.">
-      <ControlTextarea
+      <JsonEditor
         name="labels"
         rows={3}
         defaultValue={JSON.stringify(value, null, 2)}
@@ -363,7 +364,7 @@ export function ServiceForm({
           <summary>Дополнительно</summary>
           <Labels value={record?.labels} />
           <Field label="Определение сервиса" hint="JSON-описание; сохранение ничего не запускает.">
-            <ControlTextarea
+            <JsonEditor
               name="definition"
               rows={6}
               defaultValue={JSON.stringify(record?.definition ?? {}, null, 2)}

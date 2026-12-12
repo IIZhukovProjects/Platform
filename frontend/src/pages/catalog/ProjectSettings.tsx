@@ -1,3 +1,4 @@
+import { JsonEditor, JsonTokens } from '../../shared/ui/JsonCode'
 import { useState } from 'react'
 import { Button, Icon, Tooltip } from '@gravity-ui/uikit'
 import { Pencil, Check, Xmark } from '@gravity-ui/icons'
@@ -111,7 +112,31 @@ export function ProjectSettings({
                 <label htmlFor={'project-setting-' + row.key}>{row.label}</label>
                 <div className="project-settings-value">
                   {snapshot && editable ? (
-                    row.multiline ? (
+                    key === 'labels' ? (
+                      <JsonEditor
+                        id="project-setting-labels"
+                        value={draft.labels}
+                        rows={1}
+                        disabled={cmd.busy}
+                        onChange={(event) => {
+                          const input = event.target
+                          try {
+                            const labels = JSON.parse(input.value)
+                            if (
+                              !labels ||
+                              typeof labels !== 'object' ||
+                              Array.isArray(labels) ||
+                              Object.values(labels).some((value) => typeof value !== 'string')
+                            )
+                              throw new Error()
+                            input.setCustomValidity('')
+                          } catch {
+                            input.setCustomValidity('Введите JSON-объект со строковыми значениями.')
+                          }
+                          setDraft({ ...draft, labels: input.value })
+                        }}
+                      />
+                    ) : row.multiline ? (
                       <div className="project-inline-textarea">
                         <span aria-hidden="true">{draft[key] || ' '}</span>
                         <ControlTextarea
@@ -121,27 +146,7 @@ export function ProjectSettings({
                           maxLength={row.maxLength}
                           rows={1}
                           disabled={cmd.busy}
-                          onChange={(event) => {
-                            const input = event.target
-                            if (key === 'labels') {
-                              try {
-                                const labels = JSON.parse(input.value)
-                                if (
-                                  !labels ||
-                                  typeof labels !== 'object' ||
-                                  Array.isArray(labels) ||
-                                  Object.values(labels).some((value) => typeof value !== 'string')
-                                )
-                                  throw new Error()
-                                input.setCustomValidity('')
-                              } catch {
-                                input.setCustomValidity(
-                                  'Введите JSON-объект со строковыми значениями.',
-                                )
-                              }
-                            }
-                            setDraft({ ...draft, [key]: input.value })
-                          }}
+                          onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
                         />
                       </div>
                     ) : (
@@ -159,7 +164,7 @@ export function ProjectSettings({
                     )
                   ) : (
                     <span className={'project-settings-read' + (row.key === 'id' ? ' mono' : '')}>
-                      {row.value || '—'}
+                      {row.key === 'labels' ? <JsonTokens text={row.value} /> : row.value || '—'}
                     </span>
                   )}
                 </div>

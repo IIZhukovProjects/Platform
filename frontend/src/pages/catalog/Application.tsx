@@ -121,11 +121,13 @@ function ApplicationContent({
             action={
               canUpdate && (
                 <ControlButton
-                  className="btn desktop-control"
+                  className="btn"
+                  iconOnly
                   disabled={!environments.data || !!environments.error}
                   onClick={() => setEditing(app)}
                 >
-                  Изменить
+                  <Pencil size={16} />
+                  Изменить приложение
                 </ControlButton>
               )
             }

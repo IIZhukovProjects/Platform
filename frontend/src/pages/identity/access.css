@@ -179,7 +179,7 @@
 .access-filter-action {
   order: 10;
   align-self: flex-end;
-  padding-bottom: 18px;
+  padding-bottom: 0;
   margin-left: auto;
 }
 .access-filters {
@@ -187,4 +187,19 @@
 }
 .access-filters > .field {
   flex: 1;
+}
+
+.access-filters .field-error:empty {
+  display: none;
+}
+
+.access-filter-action {
+  display: flex;
+  align-items: center;
+  height: 28px;
+}
+@media (max-width: 760px) {
+  .access-filter-action {
+    height: 40px;
+  }
 }

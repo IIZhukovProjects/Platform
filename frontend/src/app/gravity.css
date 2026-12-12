@@ -1236,3 +1236,24 @@ button.notification-item:hover {
     min-height: 40px;
   }
 }
+
+/* Icon actions share square geometry for native buttons and router links. */
+.g-button.ui-action-icon {
+  inline-size: 32px;
+  min-inline-size: 32px;
+  block-size: 32px;
+  min-block-size: 32px;
+  padding: 0;
+}
+.g-button.ui-action-icon .g-button__text {
+  height: 100%;
+  margin: 0;
+}
+@media (max-width: 760px) {
+  .g-button.ui-action-icon {
+    inline-size: 40px;
+    min-inline-size: 40px;
+    block-size: 40px;
+    min-block-size: 40px;
+  }
+}

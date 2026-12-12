@@ -1,3 +1,4 @@
+import { JsonCode, JsonEditor } from '../../shared/ui/JsonCode'
 import { confirmAction } from '../../shared/ui/Confirmations'
 import { ModalSurface, type ModalHandle } from '../../shared/ui/ModalSurface'
 import {
@@ -425,7 +426,7 @@ function TableRows({
           >
             {isNew ? (
               <Field label="Значения (JSON)">
-                <ControlTextarea name="values" defaultValue="{}" />
+                <JsonEditor name="values" defaultValue="{}" />
               </Field>
             ) : (
               <dl className="postgres-record-fields">
@@ -434,7 +435,7 @@ function TableRows({
                     <dt>{name}</dt>
                     <dd>
                       {editing ? (
-                        <ControlTextarea
+                        <JsonEditor
                           name={'column-' + index}
                           defaultValue={
                             typeof values?.[index] === 'string'
@@ -447,14 +448,10 @@ function TableRows({
                           disabled={mutate.busy}
                           onInput={(event) => event.currentTarget.setCustomValidity('')}
                         />
+                      ) : values?.[index] !== null && typeof values?.[index] === 'object' ? (
+                        <JsonCode className="" value={values[index]} />
                       ) : (
-                        <pre>
-                          {values?.[index] == null
-                            ? 'NULL'
-                            : typeof values[index] === 'object'
-                              ? JSON.stringify(values[index], null, 2)
-                              : render(values[index])}
-                        </pre>
+                        <pre>{values?.[index] == null ? 'NULL' : render(values[index])}</pre>
                       )}
                     </dd>
                   </div>

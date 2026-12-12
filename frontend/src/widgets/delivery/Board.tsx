@@ -47,9 +47,11 @@ type DeliveryRow = {
 export function DeliveryBoard({
   projects,
   projectView = false,
+  filter = '',
 }: {
   projects: Project[]
   projectView?: boolean
+  filter?: string
 }) {
   const session = useUnit($session)
   const [poll, setPoll] = useState(30000)
@@ -61,7 +63,12 @@ export function DeliveryBoard({
     d.operations.some(isDeliveryRunning),
   )
   useEffect(() => setPoll(running ? 5000 : 30000), [running])
-  const visible = projects.filter((project) => allows(session, 'application.read', [project.id]))
+  const term = filter.trim().toLocaleLowerCase('ru')
+  const visible = projects.filter(
+    (project) =>
+      allows(session, 'application.read', [project.id]) &&
+      (project.name + ' ' + project.slug).toLocaleLowerCase('ru').includes(term),
+  )
   const boards = visible.map((project) => {
     const applications = (summary.data?.applications ?? []).filter(
       (a) => a.projectId === project.id,
@@ -139,7 +146,7 @@ export function DeliveryBoard({
       )}
       {boards.length === 0 && (
         <Panel>
-          <Empty>Нет доступных проектов с деплоями.</Empty>
+          <Empty>{term ? 'Проекты не найдены.' : 'Нет доступных проектов с деплоями.'}</Empty>
         </Panel>
       )}
       {boards.map(({ project, rows, errors, loading }) => (

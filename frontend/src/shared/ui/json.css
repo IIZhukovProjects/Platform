@@ -1,0 +1,81 @@
+.json-code {
+  font:
+    13px/1.6 'IBM Plex Mono',
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.json-code code {
+  font: inherit;
+  background: none;
+  padding: 0;
+  color: inherit;
+}
+.json-token-key {
+  color: #a44c14;
+}
+.json-token-string {
+  color: #287353;
+}
+.json-token-number {
+  color: #8556a8;
+}
+.json-token-literal {
+  color: #825ba0;
+}
+.json-editor {
+  display: grid;
+  min-width: 0;
+  border-radius: 6px;
+  background: var(--surface);
+}
+.json-editor > .json-editor-layer {
+  grid-area: 1 / 1;
+  margin: 0;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 9px 11px;
+  font:
+    13px/1.6 'IBM Plex Mono',
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+  border: 1px solid transparent;
+  border-radius: inherit;
+  min-height: calc(var(--json-rows, 4) * 1.6 * 13px + 20px);
+}
+.json-editor > pre {
+  pointer-events: none;
+}
+.json-editor > textarea {
+  height: 100%;
+  resize: none;
+  overflow: hidden;
+  color: transparent;
+  background: transparent;
+  caret-color: var(--text);
+  border-color: var(--line);
+  outline: none;
+}
+.json-editor > textarea:focus {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.json-editor > textarea::selection {
+  color: transparent;
+  background: #bd520033;
+}
+.json-editor:has(textarea:disabled) {
+  opacity: 0.6;
+}
+@media (forced-colors: active) {
+  .json-editor > pre {
+    visibility: hidden;
+  }
+  .json-editor > textarea {
+    color: CanvasText;
+  }
+}

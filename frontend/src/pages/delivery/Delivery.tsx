@@ -1,4 +1,6 @@
 import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
+import { useState } from 'react'
+import { ControlInput } from '../../shared/ui/controls'
 import { ButtonLink } from '../../shared/ui/controls'
 import { ChevronRight } from 'lucide-react'
 import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom'
@@ -40,11 +42,25 @@ export function DeploymentsPage() {
 
 function AllDeployments() {
   const projects = useResource<Project[]>('/projects')
+  const [query, setQuery] = useState('')
   return (
     <>
       <Heading title="Деплои" />
+      <div className="filters">
+        <ControlInput
+          type="search"
+          aria-label="Поиск проектов"
+          placeholder="Найти проект"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+      </div>
       <ErrorNotice error={projects.error} retry={projects.reload} />
-      {projects.data ? <DeliveryBoard projects={projects.data} /> : projects.loading && <Busy />}
+      {projects.data ? (
+        <DeliveryBoard projects={projects.data} filter={query} />
+      ) : (
+        projects.loading && <Busy />
+      )}
     </>
   )
 }

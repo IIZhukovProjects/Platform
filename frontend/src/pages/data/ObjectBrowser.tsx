@@ -1,3 +1,4 @@
+import { JsonCode } from '../../shared/ui/JsonCode'
 import { confirmAction } from '../../shared/ui/Confirmations'
 import { ModalSurface, type ModalHandle } from '../../shared/ui/ModalSurface'
 import { ButtonLink, ControlButton, ControlInput } from '../../shared/ui/controls'
@@ -512,11 +513,20 @@ function ObjectDetails({
             {info.size === 0 ? (
               <Empty>Пустой файл</Empty>
             ) : text ? (
-              <pre className="s3-preview-text">
-                {new TextDecoder().decode(
-                  Uint8Array.from(atob(content), (char) => char.charCodeAt(0)),
-                )}
-              </pre>
+              contentType.includes('json') || name.toLowerCase().endsWith('.json') ? (
+                <JsonCode
+                  className="s3-preview-text"
+                  text={new TextDecoder().decode(
+                    Uint8Array.from(atob(content), (char) => char.charCodeAt(0)),
+                  )}
+                />
+              ) : (
+                <pre className="s3-preview-text">
+                  {new TextDecoder().decode(
+                    Uint8Array.from(atob(content), (char) => char.charCodeAt(0)),
+                  )}
+                </pre>
+              )
             ) : image ? (
               <img
                 className="s3-preview-image"

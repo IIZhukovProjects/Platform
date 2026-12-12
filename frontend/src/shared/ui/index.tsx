@@ -1,3 +1,4 @@
+import { JsonCode } from './JsonCode'
 import {
   Button,
   Card,
@@ -231,7 +232,7 @@ export function Field({
   )
 }
 export function JsonView({ value }: { value: unknown }) {
-  return <pre className="log">{JSON.stringify(value, null, 2)}</pre>
+  return <JsonCode value={value} />
 }
 export function ActionLink({ to, children }: { to: string; children: ReactNode }) {
   return (

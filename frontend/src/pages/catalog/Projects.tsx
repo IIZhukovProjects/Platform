@@ -6,7 +6,7 @@ import { projectMonitorRights } from '../../entities/observability/access'
 import { useState } from 'react'
 import { useUnit } from 'effector-react'
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { ChevronRight, Plus, Settings2, Rocket, Activity, BookOpen } from 'lucide-react'
+import { ChevronRight, Pencil, Plus, Settings2, Rocket, Activity, BookOpen } from 'lucide-react'
 import { $session, allows } from '../../entities/session/model'
 import type { Project, Application, Repository } from '../../entities/catalog/types'
 import { catalogPath } from '../../entities/catalog/types'
@@ -177,7 +177,8 @@ function ProjectDetails({ projectId }: { projectId: string }) {
       30000,
     )
   const [adding, setAdding] = useState(false),
-    [appSearch, setAppSearch] = useState('')
+    [appSearch, setAppSearch] = useState(''),
+    [editingProject, setEditingProject] = useState<Project | null>(null)
   const can = (action: string) => allows(session, action, [projectId])
   const reload = async () => {
     await project.reload()
@@ -220,6 +221,16 @@ function ProjectDetails({ projectId }: { projectId: string }) {
                   void repos.reload()
                 }}
               />
+              {project.data && !tab && can('project.update') && (
+                <ControlButton
+                  className="btn"
+                  iconOnly
+                  onClick={() => setEditingProject(project.data!)}
+                >
+                  <Pencil size={17} />
+                  Редактировать проект
+                </ControlButton>
+              )}
               {project.data && tab !== 'settings' && (
                 <Tooltip content="Настройки проекта" openDelay={150}>
                   <span className="project-action-anchor">
@@ -276,6 +287,20 @@ function ProjectDetails({ projectId }: { projectId: string }) {
           }
         />
       </div>
+      {editingProject && can('project.update') && (
+        <ProjectForm
+          record={editingProject}
+          onClose={() => setEditingProject(null)}
+          onSaved={() => {
+            setEditingProject(null)
+            void project.reload()
+          }}
+          onReload={() => {
+            setEditingProject(null)
+            void project.reload()
+          }}
+        />
+      )}
       <ErrorNotice error={project.error} retry={project.reload} />
       {project.loading && !project.data ? (
         <Busy />

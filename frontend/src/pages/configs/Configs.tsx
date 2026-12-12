@@ -1,11 +1,7 @@
+import { JsonCode, JsonEditor } from '../../shared/ui/JsonCode'
+import { EditorDialog } from '../../shared/ui/EditorDialog'
 import { confirmAction } from '../../shared/ui/Confirmations'
-import {
-  ButtonLink,
-  ControlButton,
-  ControlInput,
-  ControlSelect,
-  ControlTextarea,
-} from '../../shared/ui/controls'
+import { ButtonLink, ControlButton, ControlInput, ControlSelect } from '../../shared/ui/controls'
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ChevronRight, Pencil, History, SlidersHorizontal } from 'lucide-react'
@@ -235,7 +231,7 @@ function ConfigEditor({
       <div>
         <Panel title="JSON">
           <div className="form">
-            <ControlTextarea
+            <JsonEditor
               className="config-json-input"
               aria-label="Конфигурация JSON"
               aria-invalid={errors.length > 0}
@@ -297,7 +293,7 @@ function ConfigEditor({
         </Panel>
         {preview && (
           <Panel title="JSON к публикации">
-            <pre className="config-values">{JSON.stringify(preview, null, 2)}</pre>
+            <JsonCode className="config-values" value={preview} />
             <div className="config-publish">
               {command.error && !conflict && (
                 <p className="text-red" role="alert">
@@ -349,6 +345,8 @@ function ConfigHistory({
 }) {
   const history = useResource<Revision[]>(path + '/revisions')
   const rollback = useCommand()
+  const [revisionNumber, setRevisionNumber] = useState<number | null>(null)
+  const selectedRevision = history.data?.find((row) => row.revision === revisionNumber)
   return (
     <Panel>
       <ErrorNotice error={history.error} retry={history.reload} />
@@ -375,10 +373,14 @@ function ConfigHistory({
             </span>,
             date(row.createdAt),
             row.createdBy,
-            <details>
-              <summary>Посмотреть</summary>
-              <pre className="config-values">{JSON.stringify(row.values, null, 2)}</pre>
-            </details>,
+            <ControlButton
+              type="button"
+              className="btn"
+              aria-label={'Посмотреть v' + row.revision}
+              onClick={() => setRevisionNumber(row.revision)}
+            >
+              Посмотреть
+            </ControlButton>,
             canPublish && row.revision !== detail.published?.revision && (
               <ControlButton
                 type="button"
@@ -401,6 +403,14 @@ function ConfigHistory({
             ),
           ])}
         />
+      )}
+      {selectedRevision && !history.error && (
+        <EditorDialog
+          title={'Конфигурация · v' + selectedRevision.revision}
+          close={() => setRevisionNumber(null)}
+        >
+          <JsonCode className="config-values" value={selectedRevision.values} />
+        </EditorDialog>
       )}
     </Panel>
   )
@@ -483,9 +493,7 @@ export function ConfigPage() {
           <div className="section-columns">
             <Panel title="Опубликованные значения">
               {detail.published ? (
-                <pre className="config-values">
-                  {JSON.stringify(detail.published.values, null, 2)}
-                </pre>
+                <JsonCode className="config-values" value={detail.published.values} />
               ) : (
                 <Empty>Конфигурация ещё не опубликована.</Empty>
               )}

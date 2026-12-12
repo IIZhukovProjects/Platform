@@ -72,7 +72,6 @@ export function ApplicationOverview({ app }: { app: Application }) {
             <Icon data={Layers} size={24} />
           </div>
           <div>
-            <div className="ga-eyebrow">ПРИЛОЖЕНИЕ</div>
             <h1>{app.name}</h1>
             <code className="ga-title-id">{app.id}</code>
           </div>

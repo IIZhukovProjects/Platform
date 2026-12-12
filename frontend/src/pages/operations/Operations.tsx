@@ -1,3 +1,4 @@
+import { JsonTokens } from '../../shared/ui/JsonCode'
 import { ControlButton } from '../../shared/ui/controls'
 import { useEffect, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
@@ -223,9 +224,13 @@ function OperationLogs({ id, step, active }: { id: string; step: string; active:
       <ErrorNotice error={query.error} retry={query.reload} />
       {clipped && <div className="notice">Показан последний 1 МБ лога.</div>}
       <pre className="log" aria-label="Вывод операции">
-        {output ||
-          query.data?.data ||
-          (query.loading ? 'Загрузка…' : query.error ? 'Логи недоступны' : 'Вывод отсутствует')}
+        <JsonTokens
+          text={
+            output ||
+            query.data?.data ||
+            (query.loading ? 'Загрузка…' : query.error ? 'Логи недоступны' : 'Вывод отсутствует')
+          }
+        />
       </pre>
       {query.data && (
         <div className="panel-footer">

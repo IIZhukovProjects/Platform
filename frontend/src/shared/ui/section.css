@@ -97,3 +97,7 @@
 .section-crumbs [data-current='true'] {
   font-weight: 600;
 }
+
+.g-breadcrumbs.section-crumbs {
+  margin-block-end: 20px;
+}

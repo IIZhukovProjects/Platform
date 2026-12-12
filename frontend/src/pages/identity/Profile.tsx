@@ -1,6 +1,6 @@
 import './access.css'
 import { Avatar, Label } from '@gravity-ui/uikit'
-import { ControlButton, ControlInput } from '../../shared/ui/controls'
+import { ControlButton, ControlInput, ControlSelect } from '../../shared/ui/controls'
 import { ChevronRight, LogOut, KeyRound, Laptop, Send } from 'lucide-react'
 import { Link, useParams } from 'react-router-dom'
 import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
@@ -36,6 +36,7 @@ export function ProfilePage() {
     password = useCommand(),
     telegram = useCommand()
   const sessions = useResource<Session[]>(view === 'sessions' ? '/me/sessions' : null)
+  const [sessionFilter, setSessionFilter] = useState('active')
   const [proof, setProof] = useState<Record<string, unknown> | null>(null)
   const widget = useRef<HTMLDivElement>(null)
   const [widgetError, setWidgetError] = useState<Error | null>(null)
@@ -235,34 +236,60 @@ export function ProfilePage() {
       )}
       {view === 'sessions' && (
         <Panel>
+          <div className="section-filters">
+            <Field label="Статус">
+              <ControlSelect
+                aria-label="Статус сессии"
+                value={sessionFilter}
+                onChange={(event) => setSessionFilter(event.target.value)}
+              >
+                <option value="active">Активные</option>
+                <option value="inactive">Завершённые</option>
+                <option value="all">Все сессии</option>
+              </ControlSelect>
+            </Field>
+          </div>
           <ErrorNotice error={sessions.error} retry={sessions.reload} />
           {sessions.loading && !sessions.data ? (
             <Busy />
           ) : (
             <Table
               heads={['Создана', 'Последняя активность', 'Действует до', 'Статус', '']}
-              rows={(sessions.data ?? []).map((s) => [
-                <span>
-                  {date(s.createdAt)}
-                  {s.current && <span className="secondary">Текущая сессия</span>}
-                </span>,
-                date(s.lastSeenAt),
-                date(s.expiresAt),
-                <Status value={s.revoked ? 'revoked' : 'active'} />,
-                !s.revoked && (
-                  <ControlButton
-                    className="btn"
-                    disabled={cmd.busy}
-                    onClick={async () => {
-                      if (await cmd.run('/me/sessions/' + s.id, { method: 'DELETE' })) {
-                        if (s.current) signedOut()
-                      }
-                    }}
-                  >
-                    Завершить
-                  </ControlButton>
-                ),
-              ])}
+              rows={(sessions.data ?? [])
+                .filter((s) => {
+                  const active = !s.revoked && new Date(s.expiresAt).getTime() > Date.now()
+                  return sessionFilter === 'all' || (sessionFilter === 'active' ? active : !active)
+                })
+                .map((s) => [
+                  <span>
+                    {date(s.createdAt)}
+                    {s.current && <span className="secondary">Текущая сессия</span>}
+                  </span>,
+                  date(s.lastSeenAt),
+                  date(s.expiresAt),
+                  <Status
+                    value={
+                      s.revoked
+                        ? 'revoked'
+                        : new Date(s.expiresAt).getTime() <= Date.now()
+                          ? 'expired'
+                          : 'active'
+                    }
+                  />,
+                  !s.revoked && new Date(s.expiresAt).getTime() > Date.now() && (
+                    <ControlButton
+                      className="btn"
+                      disabled={cmd.busy}
+                      onClick={async () => {
+                        if (await cmd.run('/me/sessions/' + s.id, { method: 'DELETE' })) {
+                          if (s.current) signedOut()
+                        }
+                      }}
+                    >
+                      Завершить
+                    </ControlButton>
+                  ),
+                ])}
             />
           )}
           <CommandFeedback command={cmd} />
