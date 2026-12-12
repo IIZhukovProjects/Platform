@@ -8,6 +8,7 @@ from platform_backend.infrastructure.http import create_http_client
 from platform_backend.modules.identity.grafana import CLIENT_ID, FLOW
 from platform_backend.modules.identity.permissions import Principal
 from .dashboards import INFRASTRUCTURE_DASHBOARDS, project_dashboards
+from .monitoring_repository import MonitoringRepository
 
 SYSTEM = Principal("service:grafana", True)
 DATASOURCES = "/api/v1/grafana/datasources"
@@ -80,11 +81,18 @@ class Grafana:
 
     def sync_organizations(self, client, zone, oauth_base, *, dashboards=False):
         orgs = {org["name"]: org["id"] for org in self.request(client, "GET", "/api/orgs")}
+        projects = self.projects(zone)
+        control_plane_project = None
+        if projects and (dashboards or any("Platform " + project.id not in orgs for project in projects)):
+            config = MonitoringRepository(self.zones.repository.store).get(zone.id)
+            if config and config.zoneId == zone.id:
+                control_plane_project = config.platformProjectId
+
         mapping = [INFRASTRUCTURE_ADMIN + ":1:Admin", INFRASTRUCTURE + ":1:Viewer"]
         self.sync_sources(client, 1, INFRASTRUCTURE)
         if dashboards:
             self.sync_dashboards(client, 1, INFRASTRUCTURE_DASHBOARDS)
-        for project in self.projects(zone):
+        for project in projects:
             org_name = "Platform " + project.id
             org_id = orgs.get(org_name)
             new_org = org_id is None
@@ -96,7 +104,9 @@ class Grafana:
                 )
             self.sync_sources(client, org_id, project.id)
             if new_org or dashboards:
-                self.sync_dashboards(client, org_id, project_dashboards(project))
+                self.sync_dashboards(client, org_id, project_dashboards(
+                    project, include_control_plane=project.id == control_plane_project,
+                ))
             mapping.append(f"{project.id}:{org_id}:Viewer")
         settings = {
             "name": "Platform",

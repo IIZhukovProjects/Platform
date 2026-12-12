@@ -132,12 +132,26 @@ INFRASTRUCTURE_DASHBOARDS = (
 FILTER = 'platform_application_id=~"$application",platform_environment_id=~"$environment",service_name=~"$service"'
 
 
-def project_variables():
+def project_variables(*, include_control_plane=False):
+    app_series = "probe_success"
+    env_series = 'probe_success{platform_application_id=~"$application"}'
+    service_labels = '__name__=~"probe_success|container_memory_usage_total"'
+    if include_control_plane:
+        # Platform's control plane has scrape and container labels even when it
+        # has no registered delivery instance for a service-readiness probe.
+        scoped_series = (
+            '__name__=~"probe_success|container_memory_usage_total|http_server_request_duration_count",'
+            'application!="",platform_application_id!="",platform_environment!="",platform_environment_id!=""'
+        )
+        app_series = "{" + scoped_series + "}"
+        env_series = "{" + scoped_series + ',platform_application_id=~"$application"}'
+        service_labels = scoped_series + ',service_name!=""'
+
     return {"list": [
         {"name": name, "label": label, "type": "query", "datasource": PROMETHEUS,
-         "query": ('query_result(count by (application,platform_application_id) (probe_success))' if name == "application" else
-                   'query_result(label_join(count by (application,platform_environment,platform_environment_id) (probe_success{platform_application_id=~"$application"}),"environment_label"," · ","application","platform_environment"))' if name == "environment" else
-                   'label_values({__name__=~"probe_success|container_memory_usage_total",platform_application_id=~"$application",platform_environment_id=~"$environment"},service_name)'),
+         "query": ('query_result(count by (application,platform_application_id) (' + app_series + '))' if name == "application" else
+                   'query_result(label_join(count by (application,platform_environment,platform_environment_id) (' + env_series + '),"environment_label"," · ","application","platform_environment"))' if name == "environment" else
+                   'label_values({' + service_labels + ',platform_application_id=~"$application",platform_environment_id=~"$environment"},service_name)'),
          "regex": ('/application="(?<text>[^\"]+)".*platform_application_id="(?<value>[^\"]+)"/' if name == "application" else
                    '/environment_label="(?<text>[^\"]+)".*platform_environment_id="(?<value>[^\"]+)"/' if name == "environment" else ""), "refresh": 1,
          "multi": True, "includeAll": True, "allValue": ".*",
@@ -148,7 +162,7 @@ def project_variables():
     ]}
 
 
-def project_dashboards(project):
+def project_dashboards(project, *, include_control_plane=False):
     selector = "{" + FILTER + "}"
     overview = board("platform-application", project.name + " · Сервисы", (
         metric("Готовность инстансов", 'probe_success{job="service-readiness",' + FILTER + '}', legend="{{application}} · {{service_name}} · {{platform_instance_id}}"),
@@ -180,7 +194,7 @@ def project_dashboards(project):
     traces["refresh"] = ""
     traces["panels"][0]["gridPos"] = {"x": 0, "y": 0, "w": 24, "h": 12}
     for dashboard in (overview, logs):
-        dashboard["templating"] = project_variables()
+        dashboard["templating"] = project_variables(include_control_plane=include_control_plane)
     for dashboard in (overview, logs, traces):
         dashboard["tags"] += ["project", project.slug]
         dashboard["links"] = [{"type": "dashboards", "tags": [project.slug], "title": project.name, "asDropdown": True, "includeVars": True, "keepTime": True}]
