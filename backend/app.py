@@ -148,6 +148,7 @@ def create_app(
         SecretRepository(database.engine),
         ProjectRepository(database.engine),
         EncryptedSecretStorage(settings, database.cipher),
+        encrypt=database.encrypt, decrypt=database.decrypt,
     )
     app.state.secrets = secrets
     app.router.routes.extend(secrets_router(secrets).routes)

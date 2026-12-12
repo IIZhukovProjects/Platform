@@ -101,6 +101,12 @@ class AccessWorker:
                         "id": connection.id,
                         "revision": connection.revision,
                         "maxBytes": request["request"].get("maxBytes", 104857600),
+                        # Nested in an existing private field: an older API
+                        # already removes _connection before validating output.
+                        **(
+                            {'rows': request['rowsContext']}
+                            if job.action == 'rows' and 'rowsContext' in request else {}
+                        ),
                     },
                     **result,
                 }

@@ -6,6 +6,7 @@ from platform_backend.common.errors import DomainError
 from .models import ManagedSecret, SecretVersion, SecretAudit
 from .storage import SecretStorage
 from .protected_credentials import is_control_credential
+from platform_backend.common.cursors import CursorCodec, principal_scope
 
 
 def now():
@@ -13,8 +14,9 @@ def now():
 
 
 class SecretService:
-    def __init__(self, repository, catalog, storage: SecretStorage):
+    def __init__(self, repository, catalog, storage: SecretStorage, *, encrypt=None, decrypt=None):
         self.repository, self.catalog, self.storage = repository, catalog, storage
+        self.cursors = CursorCodec(encrypt, decrypt) if encrypt is not None and decrypt is not None else None
 
     def _validate(self, principal, bindings):
         signatures = set()
@@ -93,6 +95,54 @@ class SecretService:
                 for s in records.all()
                 if principal.allows("secret.read", [b.projectId for b in s.bindings])
             ]
+
+    def page(self, principal, *, limit=100, cursor=None, search='', status=None, project_id=None):
+        if type(limit) is not int or not 1 <= limit <= 200 or status not in (None, 'active', 'archived'):
+            raise DomainError('invalid_input', 'Invalid secret page filters')
+        if not isinstance(search, str) or len(search) > 128:
+            raise DomainError('invalid_input', 'Invalid search')
+        search = search.strip().lower()
+        if self.cursors is None:
+            raise DomainError('unavailable', 'Secret pagination is not configured')
+        context = {
+            'principal': principal_scope(principal),
+            'search': search,
+            'status': status,
+            'projectId': project_id,
+        }
+        after = self.cursors.decode(cursor, 'secrets', context) if cursor is not None else None
+        if after is not None and (
+            set(after) != {'at', 'id'}
+            or type(after['at']) is not int
+            or not isinstance(after['id'], str)
+        ):
+            raise DomainError('invalid_input', 'Invalid secret cursor')
+        if project_id is not None:
+            # A project filter must not disclose a hidden binding on a visible secret.
+            projects = [project_id] if principal.allows('secret.read', [project_id]) else []
+        elif principal.allows('secret.read'):
+            projects = None
+        else:
+            projects = sorted({
+                project for scope, project, _ in principal.grants
+                if scope == 'project' and project and principal.allows('secret.read', [project])
+            })
+        with self.repository.read_transaction() as records:
+            rows = records.page(
+                projects=projects, search=search, status=status, after=after, limit=limit,
+            )
+            more = len(rows) > limit
+            rows = rows[:limit]
+            # Recheck the exact existing policy and hide unrelated bindings.
+            items = [
+                self._visible(principal, secret) for secret, _ in rows
+                if principal.allows('secret.read', [b.projectId for b in secret.bindings])
+            ]
+        following = None
+        if more:
+            last, created = rows[-1]
+            following = self.cursors.encode('secrets', context, {'at': created, 'id': last.id})
+        return {'items': items, 'nextCursor': following, 'hasMore': more}
 
     def get(self, principal, ident):
         with self.repository.read_transaction() as records:

@@ -6,6 +6,8 @@ import time
 from platform_backend.common.errors import DomainError
 from .models import Cluster, Connection, Resource, AccessJob
 from .repository import ident, now
+from platform_backend.common.cursors import CursorCodec
+from . import row_pages
 
 ACTIONS = (
     "data.resource.read",
@@ -379,13 +381,22 @@ class DataService:
             principal.admin is True and principal.session_id is None
         ):
             raise DomainError("forbidden", "Reserved control actor requires trusted control authentication")
+        if action == 'rows':
+            payload = dict(payload)
+            # Keep the digest of requests from older API versions, including when
+            # a new client supplies an explicit null cursor.
+            if payload.get('cursor') is None:
+                payload.pop('cursor', None)
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        cursor = payload.pop('cursor', None) if action == 'rows' else None
+        if cursor is not None and payload.get('after') is not None:
+            raise DomainError('invalid_input', 'Use cursor or after, not both')
         # Validated inputs are encrypted; idempotency digest uses the plaintext only in memory.
         write = (
             bool(payload.get("write"))
             or action in ("mutations", "objects.mutate", "keys.mutate")
             or (action == "objects.transfer" and payload.get("method") == "upload")
         )
-        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         digest = hashlib.sha256((resource_id + action + encoded).encode()).hexdigest()
         idem = hashlib.sha256((principal.user_id + ":" + key).encode()).hexdigest()
         with self.repository.transaction() as records:
@@ -435,15 +446,20 @@ class DataService:
             old = records.idempotent(idem, digest)
             if old:
                 return old
+            connection = records.one('connections', connection_id)
+            rows_context = row_pages.context(resource, connection, payload) if action == 'rows' else None
+            if cursor is not None:
+                payload['after'] = row_pages.resume(
+                    CursorCodec(self.encrypt, self.decrypt), cursor, principal, rows_context,
+                )
             encrypted = self.encrypt(
                 {
                     "jobId": job.id,
                     "resourceRevision": resource.revision,
                     "connectionId": connection_id,
-                    "connectionRevision": records.one(
-                        "connections", connection_id
-                    ).revision,
+                    "connectionRevision": connection.revision,
                     "request": payload,
+                    **({"rowsContext": rows_context} if rows_context is not None else {}),
                 }
             )
             records.enqueue(job, encrypted, idem, digest)
@@ -466,7 +482,7 @@ class DataService:
             data = self.decrypt(row["result"])
             if data.pop("jobId", None) != id:
                 raise DomainError("unavailable", "Invalid result context")
-            data.pop("_connection", None)
+            connection_context = data.pop("_connection", None)
             if job.action == "objects.transfer" and data.get("method") in (
                 "GET",
                 "PUT",
@@ -475,6 +491,11 @@ class DataService:
                     "/api/v1/data-access-jobs/"
                     + id
                     + ("/download" if data["method"] == "GET" else "/upload")
+                )
+            if job.action == 'rows' and 'rows' in data:
+                return row_pages.present(
+                    CursorCodec(self.encrypt, self.decrypt), principal, data,
+                    connection_context, offset, limit,
                 )
             if "rows" in data:
                 rows = data["rows"]

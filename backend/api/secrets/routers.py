@@ -1,7 +1,9 @@
 """Secret HTTP operations. Plaintext only leaves the explicit reveal endpoint."""
 
-from typing import Annotated
-from fastapi import APIRouter, Request, Response, Header, Depends, HTTPException
+from typing import Annotated, Literal
+from fastapi import APIRouter, Request, Response, Header, Depends, HTTPException, Query
+from platform_backend.common.cursors import MAX_CURSOR_LENGTH
+from platform_backend.common.models import Model
 from platform_backend.modules.secrets.models import (
     ManagedSecret,
     SecretVersion,
@@ -10,6 +12,12 @@ from platform_backend.modules.secrets.models import (
 from .requests import CreateSecret, UpdateSecret, RevealSecret
 
 RUNTIME_SECRET_PATH = "/api/v1/runtime/secrets/{id}"
+
+
+class SecretPage(Model):
+    items: list[ManagedSecret]
+    nextCursor: str | None
+    hasMore: bool
 
 
 def create_runtime_router(service):
@@ -52,6 +60,22 @@ def create_router(service):
     @router.get("", response_model=list[ManagedSecret])
     def listing(request: Request):
         return service.list(request.state.principal)
+
+    @router.get('/page', response_model=SecretPage)
+    def page(
+        request: Request,
+        response: Response,
+        limit: int = Query(100, ge=1, le=200),
+        cursor: str | None = Query(None, min_length=1, max_length=MAX_CURSOR_LENGTH),
+        search: str = Query('', max_length=128),
+        status: Literal['active', 'archived'] | None = None,
+        projectId: str | None = Query(None, min_length=1, max_length=256),
+    ):
+        response.headers['Cache-Control'] = 'no-store'
+        return service.page(
+            request.state.principal, limit=limit, cursor=cursor,
+            search=search, status=status, project_id=projectId,
+        )
 
     @router.post("", response_model=ManagedSecret, status_code=201)
     def create(body: CreateSecret, request: Request):

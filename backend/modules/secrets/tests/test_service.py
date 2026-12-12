@@ -1,5 +1,7 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import select
 from cryptography.fernet import Fernet
@@ -8,6 +10,7 @@ from platform_backend.modules.identity.service import Principal
 from platform_backend.modules.projects.repository import ProjectRepository
 from platform_backend.modules.projects.service import ProjectService
 from platform_backend.infrastructure.github import normalize_url
+from platform_backend.infrastructure.encryption import encrypt_json, decrypt_json
 from platform_backend.infrastructure.secret_storage import EncryptedSecretStorage
 from platform_backend.modules.secrets.repository import SecretRepository, versions
 from platform_backend.modules.secrets.service import SecretService
@@ -36,7 +39,11 @@ def build_setup(store):
     env = projects.environments(ADMIN, app.id)[0]
     svc = projects.create_service(ADMIN, app.id, {"name": "API", "key": "api"})
     storage = EncryptedSecretStorage(Settings(), store.cipher)
-    service = SecretService(SecretRepository(store.engine), catalog, storage)
+    service = SecretService(
+        SecretRepository(store.engine), catalog, storage,
+        encrypt=lambda value: encrypt_json(store.cipher, value),
+        decrypt=lambda token: decrypt_json(store.cipher, token),
+    )
     bindings = [
         Availability(
             projectId=a.id, applicationId=app.id, environmentId=env.id, serviceId=svc.id
@@ -108,6 +115,62 @@ def test_secret_directory_uses_shared_metadata_reads(setup):
         event.remove(store.engine, 'before_execute', check)
     assert reads and [item.id for item in result] == [secret.id]
     assert TOKEN not in str(result)
+
+
+def assert_secret_pages(service, secret, a, b):
+    reader = replace(user(a, 'secret.read'), session_id='one')
+    bindings = [Availability(projectId=a.id)]
+    instant = datetime(2030, 1, 1, 1, 0, 0, 789002, tzinfo=timezone.utc)
+
+    def example(name, stamp=instant, available=bindings, status='active'):
+        return secret.model_copy(update={
+            'id': name, 'name': 'ПРИВЕТ%_', 'bindings': available,
+            'createdAt': stamp, 'status': status,
+        })
+
+    with service.repository.transaction() as records:
+        records.save(example('sec_a'), new=True)
+        records.save(example('sec_b', instant.astimezone(timezone(timedelta(hours=3))), secret.bindings), new=True)
+        records.save(example('sec_c', instant - timedelta(microseconds=1)), new=True)
+        records.save(example('sec_archived', instant + timedelta(minutes=1), status='archived'), new=True)
+        for i in range(5):
+            records.save(example(f'sec_hidden{i}', instant + timedelta(minutes=1), [Availability(projectId=b.id)]), new=True)
+        records.save(example('sec_wildcard').model_copy(update={'name': 'ПРИВЕТxx'}), new=True)
+
+    def page(actor=reader, **options):
+        return service.page(actor, **{'limit': 1, 'search': '  ПРИвеТ%_ ', 'status': 'active', **options})
+
+    first = page()
+    assert [value.id for value in first['items']] == ['sec_b']
+    assert first['items'][0].bindings == [secret.bindings[0]] and first['hasMore']
+    assert page(project_id=b.id) == {'items': [], 'nextCursor': None, 'hasMore': False}
+    assert [value.id for value in page(status='archived')['items']] == ['sec_archived']
+    cursor = first['nextCursor']
+    for actor, options in [
+        (reader, {'search': 'привет'}),
+        (reader, {'status': 'archived'}),
+        (reader, {'project_id': a.id}),
+        (replace(reader, session_id='two'), {}),
+        (replace(reader, user_id='other'), {}),
+        (replace(reader, grants=()), {}),
+    ]:
+        with pytest.raises(DomainError, match='Invalid or expired cursor'):
+            page(actor, cursor=cursor, **options)
+    with pytest.raises(DomainError, match='Invalid or expired cursor'):
+        page(cursor='!' + cursor[1:])
+
+    first_secret = service.get(ADMIN, 'sec_b')
+    service.archive(ADMIN, first_secret.id, first_secret.revision)
+    with service.repository.transaction() as records:
+        records.save(example('sec_added', instant + timedelta(hours=1)), new=True)
+    second = page(cursor=cursor, limit=2)
+    assert [value.id for value in second['items']] == ['sec_a', 'sec_c']
+    assert not second['hasMore'] and second['nextCursor'] is None
+
+
+def test_secret_pages_apply_acl_filters_order_before_limit(setup):
+    service, secret, a, b, *_ = setup
+    assert_secret_pages(service, secret, a, b)
 
 
 def test_versions_conflicts_archive(setup):
@@ -196,6 +259,7 @@ def test_postgres_migration_and_shared_secret(tmp_path):
         service, secret, a, b, *_ = build_setup(backing)
         assert service.reveal(user(b, "secret.reveal"), secret.id)["value"] == TOKEN
         assert len(service.get(ADMIN, secret.id).bindings) == 2
+        assert_secret_pages(service, secret, a, b)
 
         def change(value):
             try:

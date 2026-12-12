@@ -103,7 +103,14 @@ class Rows(Model):
     table: Name
     filters: dict[str, JsonValue] = Field(default_factory=dict, max_length=50)
     after: dict[str, JsonValue] | None = Field(default=None, max_length=20)
+    cursor: str | None = Field(default=None, min_length=1, max_length=8192)
     limit: int = Field(default=200, ge=1, le=1000)
+
+    @model_validator(mode='after')
+    def one_continuation(self):
+        if self.cursor is not None and self.after is not None:
+            raise ValueError('Use cursor or after, not both')
+        return self
 
 
 class Change(Model):

@@ -7,6 +7,7 @@ from platform_backend.infrastructure.trace_jobs import remember
 from platform_backend.common.errors import DomainError
 from .repository import hosts, jobs, settings, identifier
 from platform_backend.infrastructure.pagination import keyset_page
+from platform_backend.common.cursors import principal_scope
 from . import state_repository as state
 
 
@@ -414,7 +415,7 @@ def enqueue_configuration(store, id, payload, if_match, idempotency_key):
     return job
 
 
-def operation_page(store, filters, cursor, limit, *, summary=False):
+def operation_page(store, filters, cursor, limit, *, summary=False, principal=None):
     # List cards never need command input. Summaries also avoid transferring
     # potentially large execution results from PostgreSQL merely to discard them.
     omitted = {'input'} | ({'result'} if summary else set())
@@ -438,7 +439,8 @@ def operation_page(store, filters, cursor, limit, *, summary=False):
     if filters.get("targetType") not in (None, "vps"):
         query = query.where(False)
     return keyset_page(
-        store, query, jobs.c.created_at, jobs.c.id, filters, cursor, limit
+        store, query, jobs.c.created_at, jobs.c.id, filters, cursor, limit,
+        purpose="vps.operations", scope=principal_scope(principal)
     )
 
 
@@ -465,6 +467,7 @@ def audit_page(store, filters, cursor, limit):
         filters,
         cursor,
         limit,
+        purpose="vps.audit",
     )
 
 

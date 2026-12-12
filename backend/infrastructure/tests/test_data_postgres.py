@@ -1,5 +1,6 @@
 """Real PostgreSQL: restricted accounts, streaming reads, atomic edits and schema upgrade."""
 
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
@@ -12,7 +13,11 @@ from psycopg import sql
 from sqlalchemy import create_engine, select, delete
 from platform_backend.infrastructure.data.postgresql import PostgreSQLBrowser
 from platform_backend.modules.data.models import Connection, Resource
+from platform_backend.modules.data.row_pages import context, present, resume
+from platform_backend.modules.identity.permissions import Principal
+from platform_backend.common.cursors import CursorCodec
 from platform_backend.common.errors import DomainError
+from platform_backend.modules.vps.tests.support import store
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("PLATFORM_TEST_POSTGRES_URL"),
@@ -146,6 +151,60 @@ def test_streaming_read_sql_and_lossless_values(database):
                 {"sql": statement, "params": [], "write": False, "limit": 10},
                 Event(),
             )
+
+
+def test_composite_binary_keyset_follows_last_visible_row_with_native_rls(database, store):
+    browser, resource, reader, _, read_secret, _, target = database
+    target.execute(
+        "CREATE TABLE private_items (bucket bigint, token bytea, visible bool, payload text, "
+        "PRIMARY KEY (bucket, token) INCLUDE (payload))"
+    )
+    target.execute(
+        "INSERT INTO private_items SELECT n / 100, int4send(n), n % 2 = 0, 'row' "
+        "FROM generate_series(1,901) AS n"
+    )
+    target.execute("ALTER TABLE private_items ENABLE ROW LEVEL SECURITY")
+    target.execute("CREATE POLICY visible_only ON private_items FOR SELECT USING (visible)")
+    target.execute(sql.SQL("GRANT SELECT ON private_items TO {}").format(
+        sql.Identifier(json.loads(read_secret)['user']),
+    ))
+
+    principal = Principal('fixture-reader', False, session_id='session')
+    codec = CursorCodec(store.encrypt, store.decrypt)
+    request = {'schema': 'public', 'table': 'private_items', 'filters': {}, 'limit': 1000}
+    binding = context(resource, reader, request)
+    counters = []
+    after = None
+    for expected_size in (200, 200, 50):
+        native = browser.execute(reader, resource, read_secret, 'rows', {**request, 'after': after}, Event())
+        page = present(codec, principal, native, {'rows': binding}, 0, 200)
+        assert page['rowCount'] == expected_size
+        assert page['primaryKey'] == ['bucket', 'token']
+        assert page['paginationMode'] == 'keyset'
+        counters.extend(int.from_bytes(base64.b64decode(row[1]['base64']), 'big') for row in page['rows'])
+        if page['nextCursor']:
+            after = resume(codec, page['nextCursor'], principal, binding)
+            assert page['nextKey'] == after
+    assert counters == list(range(2, 901, 2))
+    assert page['nextCursor'] is None
+
+
+def test_rows_without_primary_key_can_only_continue_within_same_result(database, store):
+    browser, resource, reader, _, read_secret, _, target = database
+    target.execute("CREATE TABLE keyless (payload text)")
+    target.execute("INSERT INTO keyless VALUES ('one'), ('two'), ('three')")
+    target.execute(sql.SQL("GRANT SELECT ON keyless TO {}").format(
+        sql.Identifier(json.loads(read_secret)['user']),
+    ))
+    request = {'schema': 'public', 'table': 'keyless', 'filters': {}, 'limit': 2}
+    native = browser.execute(reader, resource, read_secret, 'rows', request, Event())
+    codec = CursorCodec(store.encrypt, store.decrypt)
+    principal = Principal('fixture-reader', False)
+    result = present(codec, principal, native, {'rows': context(resource, reader, request)}, 0, 1)
+    assert result['nextOffset'] == 1
+    assert result['paginationMode'] == 'unavailable'
+    assert result['paginationReason'] == 'no_primary_key'
+    assert result['nextKey'] is None and result['nextCursor'] is None and not result['editable']
 
 
 def test_atomic_grid_changes_sql_write_and_no_ddl(database):

@@ -231,4 +231,9 @@ class DataResult(Model):
     nextOffset: int | None = None
     primaryKey: list[str] = Field(default_factory=list)
     nextKey: dict[str, JsonValue] | None = None
+    nextCursor: str | None = None
+    paginationMode: Literal['keyset', 'unavailable'] | None = None
+    paginationReason: Literal[
+        'no_primary_key', 'missing_page_boundary', 'unsupported_key_type', 'cursor_too_large',
+    ] | None = None
     editable: bool = False

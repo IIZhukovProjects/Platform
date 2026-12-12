@@ -256,7 +256,11 @@ class PostgreSQLBrowser:
         return [
             r[0]
             for r in conn.execute(
-                "SELECT a.attname FROM pg_index i JOIN pg_class c ON c.oid=i.indrelid JOIN pg_namespace n ON n.oid=c.relnamespace JOIN unnest(i.indkey) WITH ORDINALITY AS k(attnum,ord) ON true JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=k.attnum WHERE n.nspname=%s AND c.relname=%s AND i.indisprimary ORDER BY k.ord",
+                "SELECT a.attname FROM pg_index i JOIN pg_class c ON c.oid=i.indrelid "
+                "JOIN pg_namespace n ON n.oid=c.relnamespace "
+                "JOIN unnest(i.indkey) WITH ORDINALITY AS k(attnum,ord) ON k.ord<=i.indnkeyatts "
+                "JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=k.attnum "
+                "WHERE n.nspname=%s AND c.relname=%s AND i.indisprimary ORDER BY k.ord",
                 (schema, table),
             ).fetchall()
         ]
@@ -281,7 +285,16 @@ class PostgreSQLBrowser:
                     sql.SQL(",").join(sql.Placeholder() for _ in keys),
                 )
             )
-            params.extend(after[k] for k in keys)
+            for name in keys:
+                item = after[name]
+                if isinstance(item, dict):
+                    if set(item) != {'type', 'base64'} or item['type'] != 'bytes':
+                        raise DomainError('invalid_input', 'Unsupported primary-key cursor value')
+                    try:
+                        item = base64.b64decode(item['base64'], validate=True)
+                    except (ValueError, TypeError):
+                        raise DomainError('invalid_input', 'Invalid binary primary-key cursor') from None
+                params.append(item)
         query = sql.SQL("SELECT * FROM {}.{}").format(
             sql.Identifier(request["schema"]), sql.Identifier(request["table"])
         )

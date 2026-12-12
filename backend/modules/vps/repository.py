@@ -824,10 +824,10 @@ def enqueue_configuration(store, id, payload, if_match, idempotency_key):
     return implementation(store, id, payload, if_match, idempotency_key)
 
 
-def operation_page(store, filters, cursor, limit, *, summary=False):
+def operation_page(store, filters, cursor, limit, *, summary=False, principal=None):
     from .queries import operation_page as implementation
 
-    return implementation(store, filters, cursor, limit, summary=summary)
+    return implementation(store, filters, cursor, limit, summary=summary, principal=principal)
 
 
 def audit_page(store, filters, cursor, limit):

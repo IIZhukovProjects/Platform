@@ -15,6 +15,7 @@ from platform_backend.modules.vps.repository import (
     identifier,
 )
 from platform_backend.infrastructure.vps.client import AgentHTTPError
+from platform_backend.modules.identity.permissions import Principal
 from .requests import (
     AddHost,
     Command,
@@ -43,12 +44,13 @@ def install(app, store=None, token=None, auth_dependency=None, host_key_inspecto
         raise RuntimeError("PLATFORM_CONTROL_TOKEN is required")
     app.state.control = database
 
-    def auth(authorization: Annotated[str | None, Header()] = None):
+    def auth(request: Request, authorization: Annotated[str | None, Header()] = None):
         supplied = (authorization or "").removeprefix("Bearer ")
         if not (authorization or "").startswith("Bearer ") or not hmac.compare_digest(
             supplied, control_token
         ):
             raise HTTPException(401, "Invalid control token")
+        request.state.principal = Principal("service:control", True)
 
     auth = auth_dependency or auth
     deps = [Depends(auth)]
@@ -257,6 +259,7 @@ def install(app, store=None, token=None, auth_dependency=None, host_key_inspecto
 
     @app.get("/api/v1/operations", dependencies=deps, tags=["real-vps"])
     def operations(
+        request: Request,
         vpsId: str | None = None,
         kind: str | None = None,
         status: OperationStatus | None = None,
@@ -282,6 +285,7 @@ def install(app, store=None, token=None, auth_dependency=None, host_key_inspecto
             cursor,
             limit,
             summary=summary,
+            principal=request.state.principal,
         )
         result = envelope("operations", presenter.operations(rows, summary=summary))
         result["page"] = page

@@ -12,6 +12,17 @@ from sqlalchemy import (
     insert,
     update,
     event,
+    BigInteger,
+    Float,
+    JSON,
+    DateTime,
+    cast,
+    func,
+    literal,
+    case,
+    and_,
+    or_,
+    exists,
 )
 from platform_backend.infrastructure.database import metadata, authority_read_scope, authority_advisory_lock, authority_transaction
 from sqlalchemy.sql import visitors
@@ -54,6 +65,68 @@ class SecretRecords:
                 select(secrets.c.payload).order_by(secrets.c.id)
             ).scalars()
         ]
+
+    def page(self, *, projects, search, status, after, limit):
+        """SQL filters and keyset run before LIMIT; no encrypted versions are read."""
+        sqlite = self.connection.dialect.name == "sqlite"
+        payload = secrets.c.payload if sqlite else cast(secrets.c.payload, JSON)
+
+        def field(name):
+            if sqlite:
+                return func.json_extract(payload, '$.' + name)
+            return payload[name].as_string()
+
+        timestamp = field('createdAt')
+        if sqlite:
+            # SQLite's date functions keep only milliseconds. Convert whole
+            # seconds with their original UTC offset and add the stored fraction.
+            suffix = case((func.substr(timestamp, -1) == 'Z', 'Z'), else_=func.substr(timestamp, -6))
+            whole = func.substr(timestamp, 1, 19).op('||')(suffix)
+            seconds = cast(func.strftime('%s', whole), BigInteger)
+            fraction = cast(literal('0').op('||')(func.substr(timestamp, 20)), Float)
+            micros = case(
+                (func.substr(timestamp, 20, 1) == '.', cast(func.round(fraction * 1000000), BigInteger)),
+                else_=0,
+            )
+            created = seconds * 1000000 + micros
+        else:
+            created = cast(func.extract('epoch', cast(timestamp, DateTime(timezone=True))) * 1000000, BigInteger)
+        query = select(secrets.c.id, secrets.c.payload, created.label('created_at'))
+        if projects is not None:
+            if not projects:
+                return []
+            if sqlite:
+                bindings = func.json_each(payload, '$.bindings').table_valued('value')
+                project = func.json_extract(bindings.c.value, '$.projectId')
+            else:
+                bindings = func.json_array_elements(payload['bindings']).table_valued('value')
+                project = cast(bindings.c.value, JSON)['projectId'].as_string()
+            binding_exists = select(literal(1)).select_from(bindings).where(project.in_(projects))
+            query = query.where(exists(binding_exists.correlate(secrets)))
+        if status:
+            query = query.where(func.coalesce(field('status'), 'active') == status)
+        if search:
+            searchable = field('name').op('||')(literal(' ')).op('||')(
+                func.coalesce(field('description'), ''),
+            )
+            # SQLite's builtin lower() is ASCII-only; match production Unicode
+            # lower-case semantics without copying every metadata row to Python.
+            if sqlite:
+                self.connection.connection.driver_connection.create_function(
+                    'platform_lower', 1, str.lower, deterministic=True,
+                )
+                lowered = func.platform_lower(searchable)
+            else:
+                lowered = func.lower(searchable)
+            query = query.where(lowered.contains(search, autoescape=True))
+        if after:
+            query = query.where(or_(
+                created < after['at'],
+                and_(created == after['at'], secrets.c.id < after['id']),
+            ))
+        query = query.order_by(created.desc(), secrets.c.id.desc()).limit(limit + 1)
+        rows = self.connection.execute(query).mappings()
+        return [(ManagedSecret.model_validate_json(row['payload']), row['created_at']) for row in rows]
 
     def one(self, ident):
         from platform_backend.infrastructure.metadata_reads import metadata_read
