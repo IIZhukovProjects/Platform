@@ -18,6 +18,7 @@ from platform_backend.modules.observability.repository import (
 )
 from platform_backend.modules.vps.service import active_host
 from platform_backend.modules.observability.service import scoped_job
+from platform_backend.modules.observability import recovery_staging
 
 from .observability_collector import VOLUME, fanout, render_collector
 
@@ -32,6 +33,10 @@ def configure_host_collector(store, job):
         or record["generation"] != request["generation"]
     ):
         return {"superseded": True}
+    with store.engine.begin() as connection:
+        recovery_staging.lock_placement(connection)
+        if recovery_staging.collector_paused(connection, record['zone_id'], job['host_id']):
+            return recovery_staging.staged_operation(record['zone_id'])
     actor_id = request["requestedBy"]
     if actor_id != "service:control":
         IdentityRepository(store.engine).principal(actor_id).require(

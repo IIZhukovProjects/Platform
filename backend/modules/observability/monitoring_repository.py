@@ -8,6 +8,7 @@ from platform_backend.modules.vps.repository import audit
 from .models import MonitoringConfiguration
 from .monitoring_tokens import validate_reference
 from .reconcile import allows_host
+from . import recovery_staging
 
 monitoring = Table(
     "observability_monitoring", metadata,
@@ -23,7 +24,8 @@ def telegram_sites(connection, config):
     raw = connection.scalar(select(zones.c.payload).where(zones.c.id == config.zoneId))
     zone = ObservabilityZone.model_validate_json(raw) if raw else None
     result = {config.vpsId: 'primary'}
-    if zone and zone.ingestionMode == 'available-site' and zone.recovery:
+    if (zone and zone.ingestionMode == 'available-site' and zone.recovery
+            and not recovery_staging.storage_recovery_only(connection, config.zoneId)):
         result[zone.recovery.vpsId] = 'recovery'
     return result
 
@@ -70,8 +72,7 @@ class MonitoringRepository:
         if token_reference is not None and actor is None:
             raise DomainError("forbidden", "Telegram token references require an authorized actor")
         with self.store.engine.begin() as c:
-            if c.dialect.name == "sqlite":
-                c.exec_driver_sql("BEGIN IMMEDIATE")
+            recovery_staging.require_native_monitoring_writable(c, zone)
             query = select(monitoring).where(monitoring.c.zone_id == zone)
             if c.dialect.name == "postgresql":
                 if token_reference is not None:
@@ -137,8 +138,7 @@ class MonitoringRepository:
 
     def disable(self, zone, revision):
         with self.store.engine.begin() as c:
-            if c.dialect.name == "sqlite":
-                c.exec_driver_sql("BEGIN IMMEDIATE")
+            recovery_staging.require_native_monitoring_writable(c, zone)
             query = select(monitoring.c.payload).where(monitoring.c.zone_id == zone)
             if c.dialect.name == "postgresql":
                 query = query.with_for_update()
@@ -157,8 +157,7 @@ class MonitoringRepository:
     def set_telegram(self, zone, enabled, revision, actor):
         """Change delivery independently of collection and enqueue atomically."""
         with self.store.engine.begin() as c:
-            if c.dialect.name == 'sqlite':
-                c.exec_driver_sql('BEGIN IMMEDIATE')
+            recovery_staging.require_native_monitoring_writable(c, zone)
             query = select(monitoring.c.payload).where(monitoring.c.zone_id == zone)
             if c.dialect.name == 'postgresql':
                 query = query.with_for_update()
@@ -187,10 +186,11 @@ class MonitoringRepository:
     def authorize_telegram_enable(self, zone, revision):
         """Only the live-authorized delivery job may release a reference enable."""
         with self.store.engine.begin() as c:
+            recovery_staging.lock_placement(c)
+            if recovery_staging.storage_recovery_only(c, zone):
+                return False
             query = select(monitoring.c.payload).where(monitoring.c.zone_id == zone)
-            if c.dialect.name == "sqlite":
-                c.exec_driver_sql("BEGIN IMMEDIATE")
-            elif c.dialect.name == "postgresql":
+            if c.dialect.name == "postgresql":
                 query = query.with_for_update()
             raw = c.scalar(query)
             if raw is None:
@@ -207,8 +207,9 @@ class MonitoringRepository:
 
     def telegram_result(self, zone, revision, error=None, *, host=None, generation=None):
         with self.store.engine.begin() as c:
-            if c.dialect.name == 'sqlite':
-                c.exec_driver_sql('BEGIN IMMEDIATE')
+            recovery_staging.lock_placement(c)
+            if recovery_staging.storage_recovery_only(c, zone):
+                return False
             query = select(monitoring.c.payload).where(monitoring.c.zone_id == zone)
             if c.dialect.name == 'postgresql':
                 query = query.with_for_update()
@@ -237,10 +238,11 @@ class MonitoringRepository:
     def desired_telegram_version(self, config, version):
         """Fence a rotation or loss of authority on the central bundles only."""
         with self.store.engine.begin() as c:
+            recovery_staging.lock_placement(c)
+            if recovery_staging.storage_recovery_only(c, config.zoneId):
+                return None
             query = select(monitoring.c.payload).where(monitoring.c.zone_id == config.zoneId)
-            if c.dialect.name == "sqlite":
-                c.exec_driver_sql("BEGIN IMMEDIATE")
-            elif c.dialect.name == "postgresql":
+            if c.dialect.name == "postgresql":
                 query = query.with_for_update()
             current = MonitoringConfiguration.model_validate_json(c.scalar(query))
             if (current.generation, current.telegramRevision) != (config.generation, config.telegramRevision):
@@ -255,8 +257,7 @@ class MonitoringRepository:
 
     def reconcile(self, zone, revision):
         with self.store.engine.begin() as c:
-            if c.dialect.name == "sqlite":
-                c.exec_driver_sql("BEGIN IMMEDIATE")
+            recovery_staging.require_native_monitoring_writable(c, zone)
             query = select(monitoring.c.payload).where(monitoring.c.zone_id == zone)
             if c.dialect.name == "postgresql":
                 query = query.with_for_update()
@@ -274,8 +275,9 @@ class MonitoringRepository:
     def desired_catalog(self, zone, digest):
         """Monotonic desired revision fences older inventory across replicas."""
         with self.store.engine.begin() as c:
-            if c.dialect.name == "sqlite":
-                c.exec_driver_sql("BEGIN IMMEDIATE")
+            recovery_staging.lock_placement(c)
+            if recovery_staging.storage_recovery_only(c, zone):
+                return None
             query = select(monitoring.c.payload).where(monitoring.c.zone_id == zone)
             if c.dialect.name == "postgresql":
                 query = query.with_for_update()
@@ -350,7 +352,8 @@ class MonitoringRepository:
         sites = sorted(zones.deployment_records(zone), key=lambda row: row['site'] != 'primary')
         site = next((row for row in sites if row["site"] == "primary"), None)
         gateway = {"address": site["mesh_ip"], "port": ingestion_port(site["id"])} if site else None
-        fanout = zones.fanout_endpoints(zone)
+        # A storage-only replica is not a native monitoring or Alertmanager site.
+        fanout = [] if recovery_staging.is_staged(self.store, zone) else zones.fanout_endpoints(zone)
         centrals = []
         if config and site:
             host = self.store.host(config.vpsId)

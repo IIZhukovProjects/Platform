@@ -19,6 +19,7 @@ class ConfigureZone(Model):
     expectedRevision: int = Field(ge=1)
     recovery: ZonePlacement
     ingestionMode: Literal['two-receipt', 'available-site']
+    storageRecoveryOnly: bool = Field(default=False, strict=True)
 
 
 class RetryZoneDeployment(Model):

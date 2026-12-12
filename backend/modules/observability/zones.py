@@ -49,14 +49,21 @@ class ZoneService:
             self._placements(primary, recovery),
         )
 
-    def configure(self, actor, zone_id, recovery, ingestion_mode, expected):
+    def configure(self, actor, zone_id, recovery, ingestion_mode, expected, *, storage_recovery_only=False):
         actor.require('observability.zone.manage')
+        if storage_recovery_only:
+            actor.require('vps.command')
+            if not (actor.session_id or (actor.admin and actor.user_id == 'service:control')):
+                raise DomainError('forbidden', 'Storage recovery staging requires a human session or trusted control service')
         zone = self.repository.one(zone_id)
         if (zone.primary.vpsId == recovery.vpsId
                 or zone.primary.failureDomain == recovery.failureDomain):
             raise DomainError('invalid_input', 'Recovery requires a different VPS and failure domain')
         placements = self._placements(zone.primary, recovery)
-        return self.repository.configure(zone_id, recovery, ingestion_mode, expected, placements)
+        return self.repository.configure(
+            zone_id, recovery, ingestion_mode, expected, placements,
+            storage_recovery_only=storage_recovery_only,
+        )
 
     def _placements(self, primary, recovery):
         hosts = {}

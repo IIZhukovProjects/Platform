@@ -156,7 +156,8 @@ def create_router(service, *, query_client_factory=None):
     @router.put('/observability/zones/{id}', response_model=ObservabilityZone)
     def configure_zone(id: str, body: ConfigureZone, request: Request):
         return service.configure(request.state.principal, id, body.recovery,
-                                 body.ingestionMode, body.expectedRevision)
+                                 body.ingestionMode, body.expectedRevision,
+                                 storage_recovery_only=body.storageRecoveryOnly)
 
     @router.get("/observability/zones", response_model=list[ObservabilityZone])
     def list_zones(request: Request):

@@ -35,6 +35,7 @@ def test_actual_host_worker_without_registry_fails_before_agent_rpc(monkeypatch)
     from platform_vps_worker import monitoring as worker
     catalog = {'hosts': [], 'projects': [], 'workloads': []}
     config = SimpleNamespace(zoneId='qa-zone', generation=1, platformProjectId=None, platformApiVpsIds=[])
+    monkeypatch.setattr(worker, 'is_staged', lambda *args, **kwargs: False)
     monkeypatch.setattr(worker, 'MonitoringRepository', lambda _: SimpleNamespace(
         get=lambda _: config, catalog=lambda _: catalog, credentials=lambda _: {'webPasswordHash': 'qa-hash'}))
     monkeypatch.setattr(worker, 'ZoneRepository', lambda _: SimpleNamespace(

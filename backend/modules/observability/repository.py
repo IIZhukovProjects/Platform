@@ -22,6 +22,7 @@ from sqlalchemy import (
 
 from .models import MetricWidget, ObservabilityZone
 from .reconcile import allows_host
+from . import recovery_staging
 
 
 def delivery_safety_configurations(connection):
@@ -306,14 +307,11 @@ class ZoneRepository:
             raise DomainError("conflict", "Observability zone already exists") from exc
         return zone
 
-    def configure(self, zone_id, recovery, mode, expected, placements):
+    def configure(self, zone_id, recovery, mode, expected, placements, *, storage_recovery_only=False):
         """Add a recovery site without replacing primary data or collector IDs."""
         from platform_backend.modules.vps.repository import jobs as control_jobs
         with self.engine.begin() as connection:
-            if self.engine.dialect.name == 'sqlite':
-                connection.exec_driver_sql('BEGIN IMMEDIATE')
-            else:
-                connection.exec_driver_sql('SELECT pg_advisory_xact_lock(721422)')
+            recovery_staging.lock_placement(connection)
             query = select(zones.c.payload).where(zones.c.id == zone_id)
             if self.engine.dialect.name == 'postgresql':
                 query = query.with_for_update()
@@ -327,18 +325,29 @@ class ZoneRepository:
                 raise DomainError('conflict', 'Existing recovery placement cannot be replaced')
             if zone.ingestionMode == 'available-site' and mode != zone.ingestionMode:
                 raise DomainError('conflict', 'Drain producer fanout queues before changing durability mode')
+            stage = storage_recovery_only and not recovery_staging.storage_recovery_only(connection, zone_id)
+            if stage and (mode != 'available-site' or zone.recovery is not None):
+                raise DomainError('conflict', 'Stage storage-only before adding available-site recovery')
             if mode == 'available-site':
                 from .monitoring_repository import monitoring
                 native = connection.scalar(select(monitoring.c.payload).where(monitoring.c.zone_id == zone_id))
                 if native and json.loads(native)['vpsId'] == recovery.vpsId:
                     raise DomainError('conflict', 'Monitoring primary and recovery must use different VPS')
-            rows = list(connection.execute(select(deployments).where(
-                deployments.c.zone_id == zone_id)).mappings())
+            deployments_query = select(deployments).where(
+                deployments.c.zone_id == zone_id,
+            ).order_by(deployments.c.id)
+            if self.engine.dialect.name == 'postgresql':
+                deployments_query = deployments_query.with_for_update()
+            rows = list(connection.execute(deployments_query).mappings())
             for row in rows:
                 status = connection.scalar(select(control_jobs.c.status).where(
                     control_jobs.c.id == row['job_id']))
                 if status in ('queued', 'running'):
                     raise DomainError('conflict', 'Observability deployment is in progress')
+            if stage:
+                self._require_staged_primary_ready(connection, zone_id)
+                self._validate_staged_collectors(connection, zone, recovery)
+                recovery_staging.stage_storage_recovery(connection, zone_id)
             value = zone.model_copy(update=dict(recovery=recovery,
                 ingestionMode=mode, revision=zone.revision+1))
             connection.execute(update(zones).where(zones.c.id == zone_id).values(payload=value.model_dump_json()))
@@ -349,6 +358,37 @@ class ZoneRepository:
                 self._enqueue(connection, row['id'], row['host_id'], zone_id,
                     row['site'], row['generation']+1)
         return value
+
+    def _require_staged_primary_ready(self, connection, zone_id):
+        from platform_backend.modules.vps.repository import jobs
+
+        primary = connection.execute(
+            select(jobs.c.status, jobs.c.result).select_from(deployments)
+            .join(jobs, jobs.c.id == deployments.c.job_id)
+            .where(deployments.c.zone_id == zone_id, deployments.c.site == 'primary'),
+        ).mappings().one_or_none()
+        if (primary is None or primary['status'] != 'succeeded'
+                or json.loads(primary['result'] or '{}').get('bundleVersion', 0) < JOURNAL_INDEX_PREPARATION_VERSION):
+            raise DomainError('conflict', 'Storage recovery requires a committed ready primary journal bundle')
+
+    def _validate_staged_collectors(self, connection, zone, recovery):
+        from platform_backend.modules.vps.repository import jobs
+
+        query = select(
+            collectors.c.host_id, collectors.c.zone_id, collectors.c.enabled, jobs.c.status, jobs.c.result,
+        ).select_from(collectors).outerjoin(jobs, jobs.c.id == collectors.c.job_id).where(
+            collectors.c.host_id.in_((zone.primary.vpsId, recovery.vpsId)),
+        )
+        for collector in connection.execute(query).mappings():
+            if collector['host_id'] == zone.primary.vpsId and collector['enabled']:
+                raise DomainError('conflict', 'An enabled standalone primary collector requires a handoff plan')
+            result = json.loads(collector['result'] or '{}')
+            if collector['status'] != 'succeeded' or result.get('enabled') is not bool(collector['enabled']):
+                raise DomainError('conflict', 'The existing standalone collector has no committed readiness or stop proof')
+            if collector['enabled'] and (
+                collector['zone_id'] != zone.id or result.get('bundleVersion', 0) < HOST_BUNDLE_VERSION
+            ):
+                raise DomainError('conflict', 'Recovery requires a ready standalone collector for this zone')
 
     def ensure_deployments(self, zone_id, placements):
         # Serialize site ownership with standalone collector changes before row locks.
@@ -433,8 +473,7 @@ class CollectorRepository:
         if not allows_host(self.store, record['host_id']):
             return
         with self.store.engine.begin() as connection:
-            if connection.dialect.name == 'sqlite':
-                connection.exec_driver_sql('BEGIN IMMEDIATE')
+            recovery_staging.lock_placement(connection)
             row = connection.execute(select(collectors).where(
                 collectors.c.host_id == record['host_id']).with_for_update()).mappings().first()
             if not row or not row['enabled'] or row['job_id'] != record['job_id']:
@@ -450,9 +489,12 @@ class CollectorRepository:
         """One generation change after the first durable ICMP sample."""
         if not allows_host(self.store, host_id):
             return
+        recovery_staging.lock_placement(connection, in_sqlite_write=True)
         row = connection.execute(select(collectors).where(collectors.c.host_id == host_id)
                                  .with_for_update()).mappings().first()
         if row is None or not row['enabled']:
+            return
+        if recovery_staging.collector_paused(connection, row['zone_id'], host_id):
             return
         generation = row['generation'] + 1
         request = {'zoneId': row['zone_id'], 'vpsId': host_id, 'generation': generation,
@@ -464,15 +506,17 @@ class CollectorRepository:
 
     def configure(self, zone_id, host_id, enabled, revision, actor_id):
         with self.store.engine.begin() as connection:
-            if self.store.engine.dialect.name == "postgresql":
-                connection.exec_driver_sql("SELECT pg_advisory_xact_lock(721422)")
-            else:
-                connection.exec_driver_sql("BEGIN IMMEDIATE")
+            recovery_staging.lock_placement(connection)
+            automatic = revision is None
             row = connection.execute(
                 select(collectors).where(collectors.c.host_id == host_id)
             ).mappings().one_or_none()
+            zones_to_check = {zone_id, row['zone_id']} if row else {zone_id}
+            if any(recovery_staging.collector_paused(connection, zone, host_id) for zone in zones_to_check):
+                if automatic:
+                    return None
+                raise DomainError('conflict', 'Collector changes outside the storage recovery sites are held')
             current = row["generation"] if row else 0
-            automatic = revision is None
             if automatic and row:
                 return None
             if not automatic and revision != current:
@@ -483,13 +527,16 @@ class CollectorRepository:
                     raise DomainError("conflict", "Stop the existing VPS collector before changing zone")
             # A built-in site collector owns host log cursors for that machine.
             built_in = connection.execute(
-                select(deployments.c.zone_id).where(deployments.c.host_id == host_id).limit(1)
+                select(deployments.c.zone_id, deployments.c.site).where(deployments.c.host_id == host_id).limit(1)
             ).first()
             external = row and row['zone_id'] == zone_id and built_in and built_in[0] == zone_id
             if built_in and not external:
                 if automatic:
                     return None
                 raise DomainError("conflict", "VPS already has a zone site collector")
+            if (enabled and external and built_in.site == 'primary'
+                    and recovery_staging.storage_recovery_only(connection, zone_id)):
+                raise DomainError('conflict', 'The existing primary collector retains its queue during storage recovery')
             generation = current + 1
             request = {
                 "zoneId": zone_id, "vpsId": host_id, "generation": generation,

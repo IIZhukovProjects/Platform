@@ -70,6 +70,7 @@ def test_monitoring_scheduler_filters_host_central_and_handoff_jobs(monkeypatch)
         prepare_fanout=lambda row: handoffs.append(row['host_id'])))
     monkeypatch.setattr(worker, 'MonitoringRepository', lambda _: SimpleNamespace(
         list=lambda: [config], catalog=lambda _: catalog))
+    monkeypatch.setattr(worker, 'is_staged', lambda *args: False)
     value = SimpleNamespace(config=SimpleNamespace(observability_reconcile_vps_ids=frozenset({'allowed'})),
         has_pending_job=lambda *args: False, enqueue=lambda *args: jobs.append(args))
     worker.schedule_monitoring(value)
@@ -102,11 +103,12 @@ def test_backup_secondary_endpoint_scope_is_checked_before_even_capability_rpc(s
     assert result['superseded'] and result['hostId'] == 'vps_two'
 
 
-def test_foreign_dns_hub_is_not_scheduled_or_contacted():
-    from platform_vps_worker.observability_dns import schedule_dns
+def test_foreign_dns_hub_is_not_scheduled_or_contacted(monkeypatch):
+    from platform_vps_worker import observability_dns
+    monkeypatch.setattr(observability_dns, 'is_staged', lambda _: False)
     value = SimpleNamespace(config=SimpleNamespace(observability_reconcile_vps_ids=frozenset({'allowed'})),
         network=lambda: {'hub_host': {'id': 'foreign'}, 'host_specs': {'foreign': {}}})
-    schedule_dns(value)  # No host lookup or enqueue is available after scope rejection.
+    observability_dns.schedule_dns(value)  # No host lookup or enqueue is available after scope rejection.
 
 
 @pytest.mark.parametrize('host_id,renews', [('foreign', False), ('allowed', True)])

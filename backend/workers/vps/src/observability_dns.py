@@ -7,6 +7,7 @@ from platform_backend.modules.observability.dns import RECORDS_KEY, site_dns_nam
 from platform_backend.modules.observability.repository import ZoneRepository
 from platform_backend.modules.vps.repository import get_agent
 from platform_backend.modules.observability.service import allows_host, reconcile_disabled, scoped_job
+from platform_backend.modules.observability.recovery_staging import is_staged, staged_operation
 
 from .bootstrap import publish_project_dns
 
@@ -42,7 +43,7 @@ def needs_update(config, desired):
 
 
 def schedule_dns(store, *, now=None):
-    if reconcile_disabled(store):
+    if reconcile_disabled(store) or is_staged(store):
         return
     config = store.network()
     hub_id = (config.get("hub_host") or {}).get("id")
@@ -61,6 +62,8 @@ def schedule_dns(store, *, now=None):
 
 @scoped_job
 def publish_observability_dns(store, job):
+    if is_staged(store, before_execution=True):
+        return staged_operation()
     config = store.network()
     if (config.get("hub_host") or {}).get("id") != job["host_id"]:
         raise DomainError("conflict", "Mesh DNS hub changed")

@@ -6,6 +6,7 @@ from platform_backend.infrastructure.execution import checkpoint
 from platform_backend.modules.observability.repository import MonitoringRepository
 from platform_backend.modules.observability.monitoring_repository import telegram_sites
 from platform_backend.modules.observability.service import scoped_job
+from platform_backend.modules.observability.recovery_staging import is_staged, staged_operation
 from platform_backend.modules.vps.service import authorize_queued_command
 from .jobs import CommandJob
 from .monitoring_bundle import telegram_config
@@ -81,6 +82,8 @@ print(json.dumps({'telegramEnabled':enabled=='true','otherIntegrationsUnchanged'
 @scoped_job
 def set_telegram_delivery(store, job, *, client_factory):
     request = json.loads(job['input'])
+    if is_staged(store, request['zoneId'], before_execution=True):
+        return staged_operation(request['zoneId'])
     repository = MonitoringRepository(store)
     config = repository.get(request['zoneId'])
     if config is None or config.telegramRevision != request['revision']:

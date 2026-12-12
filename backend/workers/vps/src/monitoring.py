@@ -12,6 +12,7 @@ from platform_backend.modules.observability.monitoring_tokens import (
 from platform_backend.modules.observability.repository import CollectorRepository, MonitoringRepository, ZoneRepository, ingestion_port
 from platform_backend.modules.vps.service import active_host
 from platform_backend.modules.observability.service import allows_host, reconcile_disabled, scoped_job
+from platform_backend.modules.observability.recovery_staging import is_staged, staged_operation
 from .monitoring_bundle import DIRECTORIES, VERSION, render_monitoring
 from .monitoring_logs import VOLUME, configured_image, render_logs
 from .observability_collector import fanout, render_collector
@@ -33,19 +34,28 @@ def schedule_monitoring(store):
     collectors = CollectorRepository(store)
     for zone in zones.list():
         if zones.fanout_endpoints(zone.id):
+            staged_sites = ({row['host_id'] for row in zones.deployment_records(zone.id)}
+                            if is_staged(store, zone.id) else None)
             for record in collectors.list(zone.id):
-                if allows_host(store, record['host_id']):
+                host_id = record['host_id']
+                if allows_host(store, host_id) and (staged_sites is None or host_id in staged_sites):
                     collectors.prepare_fanout(record)
     repository = MonitoringRepository(store)
     for config in repository.list():
+        if is_staged(store, config.zoneId):
+            continue
         if reference_delivery_enabled(config):
             version = current_version(store, config)
             if version != config.telegramSecretVersion:
                 config = repository.desired_telegram_version(config, version)
+                if config is None:
+                    continue
         catalog = repository.catalog(config.zoneId)
         digest = catalog_digest(catalog)
         if config.catalogDigest != digest:
             config = repository.desired_catalog(config.zoneId, digest)
+            if config is None:
+                continue
         host_generation = getattr(config, "hostCollectorGeneration", None) or config.generation
         host_key = f"{config.zoneId}:{host_generation}:{VERSION}:{digest}"
         key = f"{config.zoneId}:{config.generation}:{VERSION}:{digest}"
@@ -109,6 +119,8 @@ def render_host(node, catalog, key, gateway, platform_project, otlp_port, passwo
 @scoped_job
 def apply_monitoring(store, job, *, host=False):
     request = json.loads(job["input"])
+    if is_staged(store, request['zoneId'], before_execution=True):
+        return staged_operation(request['zoneId'])
     repository = MonitoringRepository(store)
     config = repository.get(request["zoneId"])
     if config is None:
