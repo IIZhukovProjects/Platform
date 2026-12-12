@@ -58,6 +58,7 @@ class Journal:
         self.max_pages = size_limit // 4096
         self.wakeup = Event()
         self.writes = Queue(maxsize=48)
+        self._writer_started = Event()
         self.writer_ready = Event()
         self.prepare_requested = Event()
         self._keeper = None
@@ -278,6 +279,8 @@ class Journal:
     def write(self, statement, params, *, new_receipt=False):
         item = Write(statement, params, new_receipt=new_receipt)
         if not self.writer_ready.is_set():
+            if self._writer_started.is_set():
+                raise sqlite3.OperationalError("Receipt writer unavailable")
             with self.connection() as db:
                 self._execute_write(db, item)
             return
@@ -290,7 +293,32 @@ class Journal:
         if item.error is not None:
             raise item.error
 
+    def _write_replay(self, statement, params, stop):
+        """Finish one known upstream result through the existing writer."""
+        item = Write(statement, params)
+        if not self._writer_started.is_set():
+            with self.connection() as db:
+                self._execute_write(db, item)
+            return True
+        while self.writer_ready.is_set() and not stop.is_set():
+            try:
+                self.writes.put(item, timeout=0.1)
+                break
+            except Full:
+                continue
+        else:
+            return False
+        # A queued write can still commit after a producer's four-second
+        # response deadline. Keep this item, and its route, until definitive.
+        while not item.done.wait(0.2):
+            if stop.is_set() or not self.writer_ready.is_set():
+                return False
+        if item.error is not None:
+            raise item.error
+        return True
+
     def run_writer(self, stop):
+        self._writer_started.set()
         with self.connection() as db:
             db.execute("PRAGMA wal_autocheckpoint=0")
             self.writer_ready.set()
@@ -329,9 +357,10 @@ class Journal:
                     except sqlite3.Error as exc:
                         for item in batch:
                             item.error = exc
-                    finally:
-                        for item in batch:
-                            item.done.set()
+                    # Unexpected writer termination must not signal a
+                    # successful transaction to callers.
+                    for item in batch:
+                        item.done.set()
             finally:
                 self.writer_ready.clear()
 
@@ -469,6 +498,8 @@ class Journal:
                     self.wakeup.wait(0.5)
                     self.wakeup.clear()
                     continue
+                if stop.is_set() or (self._writer_started.is_set() and not self.writer_ready.is_set()):
+                    return
                 ident, tenant, body, attempts = entry
                 stage = "forward"
                 if diagnostics:
@@ -479,19 +510,33 @@ class Journal:
                 # Tempo may encode an empty partial_success submessage.
                 stage = "commit"
                 success = 200 <= status < 300
+                stamp = time.time()
                 if success and payload in (b"", b"\x0a\x00"):
-                    self.write("UPDATE receipts SET delivered_at=? WHERE id=?", (time.time(), ident))
+                    transition, params = "delivered_at=?", (stamp, ident)
                     outcome = "delivered"
                 elif success or status in PERMANENT_FAILURES:
                     # Do not resend samples accepted by a partial success.
-                    self.write("UPDATE receipts SET rejected_at=? WHERE id=?", (time.time(), ident))
+                    transition, params = "rejected_at=?", (stamp, ident)
                     outcome = "rejected"
                 else:
-                    self.write(
-                        "UPDATE receipts SET attempts=?, due_at=? WHERE id=?",
-                        (attempts + 1, time.time() + min(60, 2 ** min(attempts, 6)), ident),
-                    )
+                    transition = "attempts=?, due_at=?"
+                    params = (attempts + 1, stamp + min(60, 2 ** min(attempts, 6)), ident)
                     outcome = "retry"
+                del entry, body, payload
+                statement = ("UPDATE receipts SET " + transition
+                             + " WHERE id=? AND delivered_at IS NULL AND rejected_at IS NULL")
+                while True:
+                    try:
+                        if not self._write_replay(statement, params, stop):
+                            return
+                        break
+                    except sqlite3.Error as error:
+                        # The upstream response is known. Retry the same local
+                        # state transition, including its original timestamps.
+                        report(stage, "sqlite_error", started=started, attempts=attempts, upstream=upstream,
+                               status=status, sql_code=getattr(error, "sqlite_errorcode", None))
+                        if stop.wait(1):
+                            return
                 report(stage, outcome, started=started, attempts=attempts, upstream=upstream, status=status)
             except sqlite3.Error as error:
                 report(stage, "sqlite_error", started=started, attempts=attempts, upstream=upstream,
