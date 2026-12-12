@@ -1,6 +1,7 @@
 """Durable local receipt and replay queue for the OTLP gateway."""
 
 import hashlib
+import logging
 import math
 import sqlite3
 import time
@@ -13,6 +14,8 @@ RETENTION = 24 * 60 * 60
 PRESSURE_RETENTION = 5 * 60
 RECENT_SECONDS = 60
 RECENT_BURST = 4
+REPLAY_REPORT_SECONDS = 60
+REPLAY_LOG = logging.getLogger('platform.otlp.replay')
 PERMANENT_FAILURES = {400, 413, 415, 422}
 METADATA_HEADROOM = 8 * 1024**2
 INDEX_ROW_LIMIT = 50_000
@@ -26,6 +29,12 @@ INDEXES = {
     'receipts_rejected': 'ON receipts(rejected_at) WHERE rejected_at IS NOT NULL',
     'receipts_freshness': 'ON receipts(tenant,route,accepted_at) WHERE delivered_at IS NULL AND rejected_at IS NULL',
 }
+
+
+@dataclass(slots=True)
+class ReplayHTTP:
+    raw_status: int | None = None
+    normalization: str | None = None
 
 
 @dataclass
@@ -399,16 +408,47 @@ class Journal:
                 pass
             stop.wait(1)
 
-    def run(self, route, forward, stop):
+    def run(self, route, forward, stop, *, diagnostics=False):
         burst = 0
+        next_report = {False: 0.0, True: 0.0}
+
+        def report(stage, outcome, *, started=None, attempts=None, upstream=None, status=None, sql_code=None):
+            if not diagnostics:
+                return
+            # Keep successful or idle progress from hiding replay failures, and
+            # bound each stream independently to one event per route per minute.
+            issue = outcome in ("retry", "rejected", "sqlite_error")
+            now = time.monotonic()
+            if now < next_report[issue]:
+                return
+            next_report[issue] = now + REPLAY_REPORT_SECONDS
+            if attempts is None:
+                attempt_bucket = None
+            elif attempts == 0:
+                attempt_bucket = "first"
+            elif attempts < 6:
+                attempt_bucket = "retry"
+            else:
+                attempt_bucket = "backoff_capped"
+            log = REPLAY_LOG.warning if issue else REPLAY_LOG.info
+            log(
+                "OTLP replay route=%s stage=%s outcome=%s elapsed_ms=%s attempt_bucket=%s "
+                "raw_http=%s normalized_http=%s normalization=%s sqlite_error_code=%s",
+                route, stage, outcome, round((now - started) * 1000) if started is not None else None,
+                attempt_bucket, upstream.raw_status if upstream else None, status,
+                upstream.normalization if upstream else None, sql_code,
+            )
         pending = """SELECT id, tenant, body, attempts FROM receipts
                      WHERE route=? AND delivered_at IS NULL AND rejected_at IS NULL
                        AND due_at <= ?"""
         oldest = " ORDER BY due_at LIMIT 1"
         while not stop.is_set():
             if 'receipts_due' not in self.indexes:
+                report("select", "waiting_for_index")
                 stop.wait(1)
                 continue
+            started = time.monotonic() if diagnostics else None
+            stage, attempts, upstream, status = "select", None, None, None
             try:
                 now = time.time()
                 with self.connection() as db:
@@ -425,23 +465,36 @@ class Journal:
                     else:
                         burst += 1
                 if entry is None:
+                    report(stage, "idle", started=started)
                     self.wakeup.wait(0.5)
                     self.wakeup.clear()
                     continue
                 ident, tenant, body, attempts = entry
-                status, payload = forward(route, tenant, body)
+                stage = "forward"
+                if diagnostics:
+                    upstream = ReplayHTTP()
+                    status, payload = forward(route, tenant, body, diagnostic=upstream)
+                else:
+                    status, payload = forward(route, tenant, body)
                 # Tempo may encode an empty partial_success submessage.
+                stage = "commit"
                 success = 200 <= status < 300
                 if success and payload in (b"", b"\x0a\x00"):
                     self.write("UPDATE receipts SET delivered_at=? WHERE id=?", (time.time(), ident))
+                    outcome = "delivered"
                 elif success or status in PERMANENT_FAILURES:
                     # Do not resend samples accepted by a partial success.
                     self.write("UPDATE receipts SET rejected_at=? WHERE id=?", (time.time(), ident))
+                    outcome = "rejected"
                 else:
                     self.write(
                         "UPDATE receipts SET attempts=?, due_at=? WHERE id=?",
                         (attempts + 1, time.time() + min(60, 2 ** min(attempts, 6)), ident),
                     )
-            except sqlite3.Error:
+                    outcome = "retry"
+                report(stage, outcome, started=started, attempts=attempts, upstream=upstream, status=status)
+            except sqlite3.Error as error:
+                report(stage, "sqlite_error", started=started, attempts=attempts, upstream=upstream,
+                       status=status, sql_code=getattr(error, "sqlite_errorcode", None))
                 # Retain existing receipts and retry after a transient disk error.
                 stop.wait(1)

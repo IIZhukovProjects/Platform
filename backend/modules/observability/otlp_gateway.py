@@ -18,9 +18,9 @@ from threading import BoundedSemaphore, Event, Lock, Thread
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 if __package__:
-    from .otlp_journal import PERMANENT_FAILURES, Journal, receipt_id
+    from .otlp_journal import PERMANENT_FAILURES, REPLAY_LOG, Journal, receipt_id
 else:
-    from otlp_journal import PERMANENT_FAILURES, Journal, receipt_id
+    from otlp_journal import PERMANENT_FAILURES, REPLAY_LOG, Journal, receipt_id
 
 ROUTES = {
     "/v1/metrics": ("mimir", 9009, "/otlp/v1/metrics"),
@@ -579,8 +579,9 @@ def replicate_to(peer, key, tenant, route, data):
     return status == 200 and hmac.compare_digest(proof, receipt_confirmation(key, signature))
 
 
-def post(host, port, path, data, headers, *, response_headers=None):
+def post(host, port, path, data, headers, *, response_headers=None, diagnostic=None):
     connection = HTTPConnection(host, port, timeout=8)
+    reading_body = False
     try:
         connection.request(
             "POST",
@@ -595,21 +596,38 @@ def post(host, port, path, data, headers, *, response_headers=None):
             },
         )
         response = connection.getresponse()
-        limit = MAX_QUERY_RESPONSE if path == "/prometheus/api/v1/read" else MAX_RESPONSE
-        payload = response.read(limit + 1)
         status = response.status
+        if diagnostic is not None:
+            diagnostic.raw_status = status
+        limit = MAX_QUERY_RESPONSE if path == "/prometheus/api/v1/read" else MAX_RESPONSE
+        reading_body = True
+        payload = response.read(limit + 1)
+        reading_body = False
         content_type = response.getheader("Content-Type", "").split(";", 1)[0]
         if response_headers is not None:
             for name in ("Content-Type", "Content-Encoding"):
                 value = response.getheader(name)
                 if value:
                     response_headers[name] = value
-        if len(payload) > limit or 300 <= status < 400:
+        if len(payload) > limit:
+            if diagnostic is not None:
+                diagnostic.normalization = "body_limit"
+            return 502, b""
+        if 300 <= status < 400:
+            if diagnostic is not None:
+                diagnostic.normalization = "redirect"
             return 502, b""
         if status >= 400 and content_type != "application/x-protobuf":
             payload = b""
         return status, payload
     except (TimeoutError, OSError, HTTPException):
+        if diagnostic is not None:
+            if reading_body:
+                diagnostic.normalization = "body_read_error"
+            elif diagnostic.raw_status is None:
+                diagnostic.normalization = "transport_error"
+            else:
+                diagnostic.normalization = "response_error"
         return 503, b""
     finally:
         connection.close()
@@ -642,12 +660,14 @@ def read_upstream(host, port, path, tenant, media_type=JSON):
         connection.close()
 
 
-def forward(route, tenant, data):
+def forward(route, tenant, data, *, diagnostic=None):
     host, port, path = ROUTES[route]
-    return post(host, port, path, data, {"X-Scope-OrgID": tenant})
+    return post(host, port, path, data, {"X-Scope-OrgID": tenant}, diagnostic=diagnostic)
 
 
 if __name__ == "__main__":
+    logging.basicConfig()
+    REPLAY_LOG.setLevel(logging.INFO)
     signing_key = bytes.fromhex(
         Path(os.environ["SIGNING_KEY_FILE"]).read_text().strip()
     )
@@ -669,7 +689,8 @@ if __name__ == "__main__":
         Thread(target=journal.checkpoint, args=(stop,), daemon=True).start()
         Thread(target=journal.maintenance, args=(stop,), daemon=True).start()
         for route in ROUTES:
-            Thread(target=journal.run, args=(route, forward, stop), daemon=True).start()
+            Thread(target=journal.run, args=(route, forward, stop),
+                   kwargs={"diagnostics": True}, daemon=True).start()
         if peer:
             for route in ROUTES:
                 Thread(target=journal.run_replication, args=(server.replicate, stop),
