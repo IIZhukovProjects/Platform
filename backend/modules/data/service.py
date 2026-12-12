@@ -331,7 +331,7 @@ class DataService:
             )
             records.event(principal.user_id, id, kind + ".archive")
 
-    def authorize_job(self, principal, job, records):
+    def authorize_job(self, principal, job, records, *, job_row=None):
         resource = records.one("resources", job.resourceId)
         cluster = records.one("clusters", resource.clusterId)
         if resource.status == "archived" or cluster.phase == "archived":
@@ -357,7 +357,7 @@ class DataService:
                 # Preserve write authorization; uncertain completed jobs also
                 # require delete rather than weakening a legacy delete check.
                 self._require(principal, 'data.content.write', resource)
-                row = records.job_row(job.id)
+                row = job_row if job_row is not None else records.job_row(job.id)
                 request = self.decrypt(row['input']) if row['input'] else None
                 if request is not None and request.get('jobId') != job.id:
                     raise DomainError('unavailable', 'Invalid request context')
@@ -451,14 +451,16 @@ class DataService:
             return job
 
     def job(self, principal, id, result=False, offset=0, limit=200):
-        with self.repository.transaction() as records:
-            job = records.job(id)
+        with self.repository.read_transaction() as records:
+            # Use one version of the row for legacy request authorization and
+            # the result, since the worker replaces input with result on commit.
+            row = records.job_row(id)
+            job = AccessJob.model_validate_json(row["payload"])
             if principal.user_id != job.actorId and not principal.admin:
                 raise DomainError("forbidden", "Job belongs to another user")
-            self.authorize_job(principal, job, records)
+            self.authorize_job(principal, job, records, job_row=row)
             if not result:
                 return job
-            row = records.job_row(id)
             if not row["result"] or (row["expires"] or 0) < time.time():
                 raise DomainError("not_found", "Result unavailable or expired")
             data = self.decrypt(row["result"])
