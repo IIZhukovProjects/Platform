@@ -21,7 +21,7 @@ from platform_backend.modules.observability.service import allows_host, scoped_j
 
 logger = logging.getLogger(__name__)
 MAX_ARCHIVE = {
-    "journal": 2 * 1024**3 + 4 * 1024**2,
+    "journal": 2 * 1024**3 + 12 * 1024**2,
     "history": 16 * 1024**3 + 64 * 1024**2,
 }
 
@@ -87,6 +87,11 @@ def run_journal_job(store, job):
             raise DomainError('conflict', 'Historical restore was not authorized')
         active_host(store, archived['targetVpsId'])
     agents = AgentTasks(store)
+    scope = request.get('scope', 'journal') if job['kind'] == 'observability.journal-backup' else archived.get('scope', 'journal')
+    # A worker cannot infer a live SQLite format from a historical deployment
+    # result. Every receipt snapshot/merge uses the new age-preserving agent;
+    # history archives do not include receipt databases.
+    needs_v3 = scope == 'journal'
     # Older agents restore a fixed column list and silently lose peer outbox
     # obligations. Reject before snapshot/upload/publish or any data mutation.
     client = agents.client(node.vpsId)
@@ -95,11 +100,13 @@ def run_journal_job(store, job):
         if (capability.get('version') != 1 or
                 'observability-journal-ha-outbox-v2' not in capability.get('features', ())):
             raise DomainError('unavailable', 'Upgrade the VPS agent to preserve observability peer outbox')
+        if needs_v3 and 'observability-journal-virtual-age-v3' not in capability.get('features', ()):
+            raise DomainError('unavailable', 'Upgrade the VPS agent to preserve virtual journal acceptance ages')
     finally:
         client.close()
     ident = f"oj_{job['id']}_{job['fence']}"
     if job["kind"] == "observability.journal-backup":
-        return backup(
+        result = backup(
             agents,
             node,
             context,
@@ -109,6 +116,9 @@ def run_journal_job(store, job):
             zone_id,
             request.get("scope", "journal"),
         )
+        if needs_v3:
+            result['journalFormat'] = 3
+        return result
     return restore(agents, node, context, ident, repository, zone_id, archived)
 
 
@@ -120,7 +130,8 @@ def backup(agents, node, context, target, ident, repository, zone, scope):
         {"snapshotId": ident},
         context,
         "snapshot-" + ident,
-        feature=f"observability-{scope}-backup",
+        feature=(f"observability-{scope}-backup", 'observability-journal-virtual-age-v3')
+            if scope == 'journal' else f"observability-{scope}-backup",
     )
     if not 0 < snapshot["size"] <= MAX_ARCHIVE[scope]:
         raise DomainError("unavailable", "Journal archive exceeds size limit")
@@ -186,7 +197,8 @@ def restore(agents, node, context, ident, repository, zone, archived):
         payload,
         context,
         "restore-" + ident,
-        feature=f"observability-{scope}-backup",
+        feature=(f"observability-{scope}-backup", 'observability-journal-virtual-age-v3')
+            if scope == 'journal' else f"observability-{scope}-backup",
     )
     discard_export(agents, node, context, ident)
     return result

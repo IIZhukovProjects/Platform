@@ -609,7 +609,11 @@ def test_grafana_secondary_sync_uses_same_public_sso_callback_when_primary_is_do
                      ('recovery', 'https://platform.example' + FLOW, True)]
 
 
-def test_backup_worker_rejects_old_agent_before_any_snapshot_or_upload(store, monkeypatch):
+@pytest.mark.parametrize('features,message', [
+    (['observability-journal-backup'], 'preserve observability peer outbox'),
+    (['observability-journal-backup', 'observability-journal-ha-outbox-v2'], 'virtual journal acceptance'),
+])
+def test_backup_worker_rejects_old_agent_before_any_snapshot_or_upload(store, monkeypatch, features, message):
     from platform_backend.common.errors import DomainError
     from platform_vps_worker import observability_backups as worker
     repo, zone, _ = ha_zone(store)
@@ -619,7 +623,7 @@ def test_backup_worker_rejects_old_agent_before_any_snapshot_or_upload(store, mo
         closed = False
         def request(self, method, path):
             requests.append((method, path))
-            return {'version': 1, 'features': ['observability-journal-backup']}
+            return {'version': 1, 'features': features}
         def close(self):
             self.closed = True
     client = Client()
@@ -634,7 +638,7 @@ def test_backup_worker_rejects_old_agent_before_any_snapshot_or_upload(store, mo
     monkeypatch.setattr(worker, 'AgentTasks', Agents)
     job = {'id': 'qa-job', 'host_id': 'vps_one', 'kind': 'observability.journal-backup', 'fence': 1,
            'input': json.dumps({'zoneId': zone.id, 'site': 'primary', 'target': {'vpsId': 'vps_two'}})}
-    with pytest.raises(DomainError, match='preserve observability peer outbox'):
+    with pytest.raises(DomainError, match=message):
         worker.run_journal_job(store, job)
     assert client.closed and requests == [('GET', '/v1/data/capabilities')]
 
