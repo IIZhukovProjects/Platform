@@ -6,7 +6,7 @@ import re
 from sqlalchemy import Column, ForeignKey, Table, Text, select, insert, update
 from platform_backend.infrastructure.database import metadata
 from platform_backend.common.errors import DomainError
-from platform_backend.modules.vps.repository import audit
+from platform_backend.modules.vps.repository import audit, jobs
 from .models import MonitoringConfiguration
 from .monitoring_tokens import validate_reference
 from .reconcile import allows_host
@@ -30,6 +30,37 @@ def telegram_sites(connection, config):
             and not recovery_staging.storage_recovery_only(connection, config.zoneId)):
         result[zone.recovery.vpsId] = 'recovery'
     return result
+
+
+def telegram_pause_confirmed(connection, config):
+    targets = telegram_sites(connection, config)
+    revision = config.telegramRevision
+    if all(config.telegramSiteRevisions.get(target) == revision for target in targets):
+        return True
+    if len(targets) != 1 or config.telegramSiteRevisions:
+        return False
+
+    # Older single-site releases recorded an applied revision and the successful
+    # native command receipt before they stored per-site acknowledgement fields.
+    host, site = next(iter(targets.items()))
+    rows = connection.execute(select(jobs.c.id, jobs.c.input, jobs.c.result).where(
+        jobs.c.host_id == host,
+        jobs.c.kind == "observability.telegram-delivery",
+        jobs.c.status == "succeeded",
+        jobs.c.idempotency.endswith(f":{config.zoneId}:{revision}", autoescape=True),
+    )).mappings()
+    for row in rows:
+        try:
+            request, result = json.loads(row["input"]), json.loads(row["result"])
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(request, dict) or not isinstance(result, dict):
+            continue
+        if (request.get("zoneId") == config.zoneId and request.get("revision") == revision
+                and request.get("site", "primary") == site and result.get("revision") == revision
+                and result.get("telegramEnabled") is False and result.get("commandId") == row["id"]):
+            return True
+    return False
 
 
 def monitoring_payload(config):
@@ -99,9 +130,7 @@ class MonitoringRepository:
                 or old.platformProjectId != project or old.platformApiVpsIds != list(api_hosts)
             ):
                 raise DomainError("conflict", "Keeping the existing chat requires confirmed pause and unchanged monitoring settings")
-            if preserve_chat and any(
-                old.telegramSiteRevisions.get(target) != old.telegramRevision for target in telegram_sites(c, old)
-            ):
+            if preserve_chat and not telegram_pause_confirmed(c, old):
                 raise DomainError("conflict", "Every monitoring site must confirm the Telegram pause")
             delivery = {k: v for k, v in old.model_dump().items()
                         if k.startswith("telegram") and k not in {

@@ -162,6 +162,34 @@ def test_paused_reference_requires_receipt_from_each_current_site(setup, api):
     assert repository.credentials(zone_id)["token"] == LEGACY_TOKEN
 
 
+def test_paused_reference_accepts_exact_legacy_single_site_command_receipt(setup, api):
+    store, zone_id, platform, _, _, secret = setup
+    repository = MonitoringRepository(store)
+    repository.save(zone_id, HOST, platform, 0, LEGACY_TOKEN, "-321")
+    repository.set_telegram(zone_id, False, 0, ADMIN)
+    assert repository.telegram_result(zone_id, 1)
+    old = repository.get(zone_id).model_copy(update={"telegramSiteRevisions": {}})
+    with store.engine.begin() as connection:
+        connection.execute(update(monitoring).where(monitoring.c.zone_id == zone_id)
+                           .values(payload=old.model_dump_json()))
+        job_id = connection.scalar(select(jobs.c.id).where(jobs.c.kind == "observability.telegram-delivery"))
+        result = {"telegramEnabled": False, "revision": 1, "commandId": "foreign"}
+        connection.execute(update(jobs).where(jobs.c.id == job_id)
+                           .values(status="succeeded", result=json.dumps(result)))
+    body = {"vpsId": HOST, "revision": 1, "platformProjectId": platform, "telegramTokenSecretRef": secret.id}
+    path = f"/api/v1/observability/zones/{zone_id}/monitoring"
+    assert api.put(path, json=body).status_code == 409
+    with store.engine.begin() as connection:
+        connection.execute(update(jobs).where(jobs.c.id == job_id).values(result="null"))
+    assert api.put(path, json=body).status_code == 409
+    with store.engine.begin() as connection:
+        connection.execute(update(jobs).where(jobs.c.id == job_id)
+                           .values(result=json.dumps({**result, "commandId": job_id})))
+    assert api.put(path, json=body).status_code == 200
+    assert repository.credentials(zone_id)["chatId"] == "-321"
+    assert "token" not in repository.credentials(zone_id)
+
+
 def test_reference_requires_active_platform_project_scope_and_reveal_grant(setup):
     store, zone_id, platform, another, vault, secret = setup
     base_grants = ("platform", None, ("observability.zone.manage", "observability.alerts.channels.manage"))
