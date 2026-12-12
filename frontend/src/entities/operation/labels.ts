@@ -8,6 +8,8 @@ const kinds: Record<string, string> = {
   'traffic.apply': 'Обновление публичного прокси',
   'traffic.certificates': 'Выпуск сертификатов',
   'traffic.observe': 'Проверка публичного прокси',
+  'internet.node.apply': 'Применение настроек интернет-узла',
+  'internet.transport.dispatch': 'Операция транспортного канала',
   'observability.deploy': 'Установка зоны',
   'observability.collector': 'Настройка сборщика',
   'observability.journal-backup': 'Бэкап журнала',
