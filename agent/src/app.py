@@ -15,6 +15,7 @@ from .api.telemetry import TraceDestinations
 from .infrastructure.tracing import Tracing, TraceMiddleware
 from .infrastructure.process import LocalProcessRunner
 from .infrastructure.storage import Receipts
+from .infrastructure.software_gate import SoftwareWriterGate
 from .modules.applications import ApplicationManager
 from .modules.configuration import HostConfigurator
 from .modules.identity import VERSION, TokenState
@@ -66,6 +67,7 @@ def create_app(
     app.state.receipts = receipts
     app.state.token_state = identity
 
+    app.add_middleware(SoftwareWriterGate, root=receipts.root)
     app.add_middleware(NetworkBoundary, settings=settings)
     configurator = HostConfigurator(receipts.root, settings=settings)
     install_error_handler(app)

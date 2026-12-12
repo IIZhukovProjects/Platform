@@ -25,11 +25,16 @@ def main():
     settings = Settings.load(args.state_dir, require_token=args.command == "serve")
     if args.command == "configure":
         from agent.src.modules.configuration import HostConfigurator
+        from agent.src.infrastructure.software_gate import shared_software_gate
 
         try:
-            result = HostConfigurator(settings.state_dir, settings=settings).apply(
-                json.loads(args.file.read_text())
-            )
+            settings.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with shared_software_gate(settings.state_dir) as admitted:
+                if not admitted:
+                    raise RuntimeError("Agent software update in progress")
+                result = HostConfigurator(settings.state_dir, settings=settings).apply(
+                    json.loads(args.file.read_text())
+                )
             print(json.dumps(result))
             return 0
         except Exception:

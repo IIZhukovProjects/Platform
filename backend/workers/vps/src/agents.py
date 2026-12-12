@@ -35,7 +35,14 @@ def _run_agent_job(store, job):
         finally:
             connection.close()
 
-    if action in ("upgrade", "re-enroll"):
+    software = None
+    if action == "upgrade" and "mode" in payload:
+        if payload["mode"] != "software-only":
+            raise ValueError("Unsupported software upgrade mode")
+        from .software_upgrade import install_software
+
+        result, software = install_software(store, job, host, public, credentials, current_agent, request)
+    elif action in ("upgrade", "re-enroll"):
         from .bootstrap import bootstrap_host
 
         if payload.get("version") != state.AGENT_VERSION:
@@ -164,9 +171,9 @@ def _run_agent_job(store, job):
         job["kind"] + ".completed",
         actor="worker",
         operation_id=job["id"],
-        details={"version": result.get("version")},
+        details={"version": result.get("version"), **(software or {})},
     )
-    return state.public_agent(state.ensure_agent(store, host["id"]))
+    return {**state.public_agent(state.ensure_agent(store, host["id"])), **(software or {})}
 
 
 def run_agent_job(store, job):

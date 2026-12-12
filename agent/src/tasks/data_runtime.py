@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from opentelemetry.trace import SpanKind
 from ..infrastructure.tracing import span, trace_call
+from ..infrastructure.software_gate import CAPABILITY as SOFTWARE_UPGRADE_GATE
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, SecretStr
@@ -713,6 +714,7 @@ def install_data_routes(app, auth, settings):
                 "bundle-volume-directories",
                 "bundle-group-writable-directories",
                 "bundle-registry-pull-v1",
+                SOFTWARE_UPGRADE_GATE,
                 "observability-journal-backup",
                 "observability-journal-ha-outbox-v2",
                 "observability-journal-virtual-age-v3",

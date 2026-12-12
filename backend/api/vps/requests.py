@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 from typing import Annotated, Literal
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from platform_backend.common.models import Count, Id, Model
 from agent.src.modules.configuration import Packages, Ingress
 from platform_backend.modules.vps.models import AGENT_VERSION, VpsRegion
@@ -60,6 +60,20 @@ class AgentAction(BaseModel):
     version: Literal["0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.2.7"] = Field(
         default=AGENT_VERSION, validate_default=True
     )
+
+
+class AgentUpgrade(AgentAction):
+    mode: Literal["software-only"] | None = None
+    sourceSha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+    @model_validator(mode="after")
+    def software_source_is_pinned(self):
+        if self.mode == "software-only":
+            if self.version != AGENT_VERSION or self.sourceSha256 is None:
+                raise ValueError("Software-only upgrade requires the pinned version and archive SHA-256")
+        elif self.sourceSha256 is not None:
+            raise ValueError("Source SHA-256 requires software-only mode")
+        return self
 
 
 class HostSettings(BaseModel):

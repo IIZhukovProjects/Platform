@@ -22,8 +22,11 @@ def list_agents(store):
     return repository.agent_records(store)
 
 
-def request_agent_action(store, identity, action, version, revision, key):
+def request_agent_action(store, identity, action, version, revision, key, *, software_source=None, actor=None):
     agent_for_host(store, identity)
+    if software_source is not None and actor is not None:
+        actor.require("vps.agent.manage")
     return repository.enqueue_agent_action(
-        store, identity, action, version, revision, key
+        store, identity, action, version, revision, key,
+        software_source=software_source, actor=actor,
     )

@@ -1,5 +1,7 @@
 """Public VPS services. Internal helpers are not cross-module entry points."""
 
+import json
+
 from .models import AGENT_VERSION
 from .projections import sanitize, public_spec, public_agent, configuration_projection
 from .repository import (
@@ -70,9 +72,11 @@ def authorize_queued_command(store, job):
         actor.require('observability.alerts.channels.manage')
         return
     if job.get('kind') == 'observability.deploy':
-        import json
         if 'operatorFenceFloor' in json.loads(job['input']):
             actor.require('observability.zone.manage')
+    if job["kind"] == "agent.upgrade" and json.loads(job["input"]).get("mode") == "software-only":
+        actor.require("vps.agent.manage")
+        return
     from .repository import host_project_ids
     actor.require("vps.read", host_project_ids(store, job["host_id"]))
     actor.require("vps.command")

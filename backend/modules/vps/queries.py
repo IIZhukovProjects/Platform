@@ -257,9 +257,13 @@ def consume_host_key_challenge(
             )
 
 
-def enqueue_agent_action(store, host_id, action, version, revision, key):
+def enqueue_agent_action(store, host_id, action, version, revision, key, *, software_source=None, actor=None):
     kind = "agent." + action
     payload = {"version": version}
+    if software_source is not None:
+        if action != "upgrade" or version != state.AGENT_VERSION:
+            raise DomainError("invalid_input", "Software-only upgrade requires a pinned release")
+        payload.update(mode="software-only", sourceSha256=software_source)
     scope = host_id + ":" + kind + ":" + key
     with store.engine.begin() as c:
         if store.engine.dialect.name == "sqlite":
@@ -297,6 +301,8 @@ def enqueue_agent_action(store, host_id, action, version, revision, key):
                 kind=kind,
                 status="queued",
                 input=json.dumps(payload),
+                actor_user_id=actor.user_id if actor and actor.session_id else None,
+                actor_session_id=actor.session_id if actor else None,
                 result="{}",
                 error=None,
                 created_at=now,
@@ -333,7 +339,7 @@ def enqueue_agent_action(store, host_id, action, version, revision, key):
                 actor="administrator",
                 operation_id=identity,
                 created_at=now,
-                details=json.dumps({"version": version}),
+                details=json.dumps({**payload, **({"actorUserId": actor.user_id} if actor else {})}),
             )
         )
     return job

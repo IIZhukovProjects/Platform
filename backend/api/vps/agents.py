@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 from platform_backend.modules.vps import service, repository
-from platform_backend.api.vps.requests import AgentAction as Action
+from platform_backend.api.vps.requests import AgentAction as Action, AgentUpgrade
+from platform_backend.api.common.security import authenticated
 import json
 from datetime import datetime, timezone
 from typing import Annotated
-from fastapi import Depends, Header, Query
+from fastapi import Depends, Header, Query, Request
 from fastapi.responses import JSONResponse
 from platform_backend.modules.vps import service as state
 from platform_backend.modules.vps.models import AgentView
@@ -130,10 +131,31 @@ def install_agent_routes(app, store, auth):
             )
         )
 
+    @app.post(
+        "/api/v1/vps/{id}/agent/upgrade",
+        dependencies=deps,
+        tags=["agents"],
+        status_code=202,
+    )
+    def upgrade(
+        id: str,
+        body: AgentUpgrade,
+        request: Request,
+        if_match: Annotated[str, Header()],
+        idempotency_key: Annotated[str, Header(min_length=1)],
+    ):
+        if body.mode == "software-only":
+            return operation_response(
+                service.request_agent_action(
+                    store, id, "upgrade", body.version, if_match, idempotency_key,
+                    software_source=body.sourceSha256, actor=authenticated(request),
+                )
+            )
+        return enqueue(id, "upgrade", body, if_match, idempotency_key)
+
     for action in (
         "check",
         "restart",
-        "upgrade",
         "rotate-credential",
         "revoke",
         "re-enroll",

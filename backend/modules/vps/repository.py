@@ -812,10 +812,11 @@ def consume_host_key_challenge(
     )
 
 
-def enqueue_agent_action(store, host_id, action, version, revision, key):
+def enqueue_agent_action(store, host_id, action, version, revision, key, *, software_source=None, actor=None):
     from .queries import enqueue_agent_action as implementation
 
-    return implementation(store, host_id, action, version, revision, key)
+    return implementation(store, host_id, action, version, revision, key,
+                          software_source=software_source, actor=actor)
 
 
 def enqueue_configuration(store, id, payload, if_match, idempotency_key):
