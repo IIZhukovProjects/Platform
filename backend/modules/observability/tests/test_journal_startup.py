@@ -194,10 +194,15 @@ class JournalStartupTests(unittest.TestCase):
             def wait(self, _):
                 self.ticks += 1
         with Journal(self.root / 'retry.sqlite', keep_open=True, prepare=False) as journal:
-            with patch.object(journal, 'prepare_indexes', return_value=False) as prepare:
+            with patch.object(journal, 'prepare_indexes', return_value=False) as prepare, \
+                    patch.object(journal.prepare_requested, 'set', wraps=journal.prepare_requested.set) as request, \
+                    patch.object(journal, 'prune') as prune:
                 with patch.object(module.time, 'monotonic', return_value=1000):
                     journal.maintenance(Stop())
-            self.assertEqual(prepare.call_count, 1)
+            self.assertEqual(request.call_count, 1)
+            self.assertTrue(journal.prepare_requested.is_set())
+            self.assertEqual(prepare.call_count, 0)  # Only the writer may prepare.
+            self.assertEqual(prune.call_count, 0)  # No competing maintenance DML.
 
     def test_legacy_delivery_index_can_drain_before_missing_indexes_are_prepared(self):
         path = self.root / 'legacy-drain.sqlite'
@@ -388,6 +393,212 @@ class JournalStartupTests(unittest.TestCase):
             self.assertIsNone(journal._prune_after)
             with journal.connection() as live:
                 self.assertEqual(live.execute('SELECT COUNT(*) FROM receipts').fetchone()[0], 0)
+
+    def test_42680_metadata_rows_complete_with_bounded_slow_storage_budget(self):
+        class Clock:
+            value = 0
+            def monotonic(self):
+                self.value += .005
+                return self.value
+        path = self.root / 'metadata-42680.sqlite'
+        db = self.legacy(path, nullable=True)
+        with db:
+            db.executemany("""INSERT INTO receipts(id,tenant,route,body,due_at,accepted_at,
+                delivered_at,rejected_at,replica_due_at,replicated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?)""", [
+                    (f'{i:064x}', 't' * 39 + str(i % 4), '/v1/logs' if i % 2 else '/v1/traces',
+                     b'synthetic-metadata', 1, None if i % 3 else 3,
+                     1 if i % 4 == 0 else None, 2 if i % 4 == 1 else None,
+                     1 if i % 4 == 2 else None, None)
+                    for i in range(42680)])
+        db.close()
+        with Journal(path, keep_open=True, prepare=False) as journal:
+            with patch.object(module, 'INDEX_SECONDS', 1.0), patch.object(module.time, 'monotonic', Clock().monotonic):
+                self.assertFalse(journal.prepare_indexes())
+            self.assertFalse(journal.indexes_ready)
+            with journal.connection() as live:
+                self.assertEqual(live.execute('SELECT COUNT(*) FROM receipts').fetchone()[0], 42680)
+            clock = Clock()
+            with journal.connection() as preparation:
+                with patch.object(module.time, 'monotonic', clock.monotonic):
+                    self.assertTrue(journal.prepare_indexes(preparation))
+                # This setting belongs to the preparation connection, not the
+                # independent keeper or every future receipt connection.
+                self.assertEqual(preparation.execute('PRAGMA temp_store').fetchone()[0], 2)
+            self.assertLess(clock.value, module.INDEX_SECONDS)
+            self.assertTrue(journal.indexes_ready)
+            with journal.connection() as live:
+                self.assertEqual(live.execute('SELECT COUNT(*) FROM receipts').fetchone()[0], 42680)
+                self.assertEqual(live.execute('PRAGMA synchronous').fetchone()[0], 2)
+                self.assertEqual(live.execute('PRAGMA journal_mode').fetchone()[0], 'wal')
+
+    def test_preparation_time_budget_is_shared_across_missing_indexes(self):
+        class Clock:
+            value = 0
+            def monotonic(self):
+                return self.value
+            def trace(self, statement):
+                if statement.startswith('CREATE INDEX IF NOT EXISTS '):
+                    self.value += .6
+        with Journal(self.root / 'shared-budget.sqlite', keep_open=True, prepare=False) as journal:
+            journal.append('tenant', '/v1/logs', b'pending')
+            clock = Clock()
+            with journal.connection() as live:
+                live.set_trace_callback(clock.trace)
+                with patch.object(module, 'INDEX_SECONDS', 1.0), patch.object(module.time, 'monotonic', clock.monotonic):
+                    self.assertFalse(journal.prepare_indexes(live))
+                committed = set(module.INDEXES) & journal.indexes
+                self.assertGreater(len(committed), 0)
+                self.assertLess(len(committed), len(module.INDEXES))
+                # The interrupted preparation clears its progress callback,
+                # leaving the durable queue available to the writer/replay.
+                self.assertEqual(live.execute('SELECT COUNT(*) FROM receipts').fetchone()[0], 1)
+            self.assertFalse(journal.indexes_ready)
+            self.assertTrue(journal.prepare_indexes())
+
+    def test_preparation_refreshes_index_catalog_after_another_preparer(self):
+        with Journal(self.root / 'catalog-refresh.sqlite', keep_open=True, prepare=False) as journal:
+            journal.append('tenant', '/v1/logs', b'pending')
+            self.assertFalse(journal.indexes_ready)
+            with journal.connection() as live:
+                for name, definition in module.INDEXES.items():
+                    live.execute('CREATE INDEX IF NOT EXISTS ' + name + ' ' + definition)
+            self.assertFalse(journal.indexes_ready)
+            # With all indexes already committed, row-budget deferral should
+            # not hide readiness because of stale process-local metadata.
+            with patch.object(module, 'INDEX_ROW_LIMIT', 0):
+                self.assertTrue(journal.prepare_indexes())
+            self.assertTrue(journal.indexes_ready)
+            with journal.connection() as live:
+                live.execute('DROP INDEX receipts_freshness')
+            self.assertTrue(journal.indexes_ready)
+            self.assertTrue(journal.prepare_indexes())
+            with journal.connection() as live:
+                names = {row[0] for row in live.execute("SELECT name FROM sqlite_schema WHERE type='index'")}
+            self.assertIn('receipts_freshness', names)
+            self.assertTrue(journal.indexes_ready)
+
+    def test_writer_prepares_fairly_under_continuous_queue_and_then_resumes(self):
+        from platform_backend.modules.observability.otlp_journal import Write
+        path = self.root / 'live-writer-prepare.sqlite'
+        with Journal(path, keep_open=True, prepare=False) as journal:
+            stop, release, preparing, producer_done = Event(), Event(), Event(), Event()
+            items, producer_errors, preparation_observations = [], [], []
+            def item(number):
+                body = f'continuous-{number}'.encode()
+                return Write("INSERT INTO receipts(id,tenant,route,body,due_at,accepted_at) VALUES(?,?,?,?,?,?)",
+                             (receipt_id('tenant', '/v1/logs', body), 'tenant', '/v1/logs', body, 1, 1), new_receipt=True)
+            for number in range(48):
+                pending = item(number)
+                items.append(pending)
+                journal.writes.put_nowait(pending)
+            self.assertTrue(journal.writes.full())
+            def produce():
+                try:
+                    for number in range(48, 448):
+                        pending = item(number)
+                        journal.writes.put(pending, timeout=8)
+                        items.append(pending)
+                except Exception as error:
+                    producer_errors.append(error)
+                finally:
+                    producer_done.set()
+            original_prepare = journal.prepare_indexes
+            def prepare(live):
+                self.assertFalse(live.in_transaction)
+                self.assertTrue(journal.prepare_requested.is_set())
+                self.assertGreater(journal.writes.qsize(), 0)
+                acknowledged = [pending for pending in items if pending.done.is_set()]
+                self.assertGreater(len(acknowledged), 0)
+                with sqlite3.connect(path) as reader:
+                    committed = {row[0] for row in reader.execute('SELECT id FROM receipts')}
+                self.assertTrue({pending.params[0] for pending in acknowledged} <= committed)
+                preparation_observations.append(len(acknowledged))
+                preparing.set()
+                self.assertTrue(release.wait(5))
+                result = original_prepare(live)
+                self.assertTrue(journal.prepare_requested.is_set())
+                return result
+            producer = Thread(target=produce)
+            writer = Thread(target=journal.run_writer, args=(stop,))
+            maintenance = Thread(target=journal.maintenance, args=(stop,))
+            with patch.object(journal, 'prepare_indexes', side_effect=prepare):
+                producer.start()
+                writer.start()
+                self.assertTrue(journal.writer_ready.wait(3))
+                try:
+                    self.assertTrue(items[0].done.wait(3))
+                    # A separate event is admitted even while the bounded write
+                    # queue is continuously occupied; it cannot starve at tail.
+                    journal.prepare_requested.set()
+                    self.assertTrue(preparing.wait(3))
+                    self.assertTrue(journal.prepare_requested.is_set())
+                    with patch.object(journal, 'prune', wraps=journal.prune) as prune:
+                        maintenance.start()
+                        with GatewayServer(('127.0.0.1', 0), bytes(range(32)), journal=journal) as server:
+                            http_thread = Thread(target=server.serve_forever)
+                            http_thread.start()
+                            try:
+                                for route, status in (('/healthz', 204), ('/readyz', 503)):
+                                    client = http.client.HTTPConnection(*server.server_address, timeout=3)
+                                    client.request('GET', route)
+                                    self.assertEqual(client.getresponse().status, status)
+                                    client.close()
+                                self.assertEqual(prune.call_count, 0)
+                            finally:
+                                server.shutdown()
+                                http_thread.join(3)
+                        release.set()
+                        self.assertTrue(producer_done.wait(10))
+                        producer.join(3)
+                        self.assertFalse(producer.is_alive())
+                        self.assertEqual(producer_errors, [])
+                        self.assertEqual(len(items), 448)
+                        for pending in items:
+                            self.assertTrue(pending.done.wait(5))
+                            self.assertIsNone(pending.error)
+                        self.assertTrue(journal.indexes_ready)
+                        self.assertFalse(journal.prepare_requested.is_set())
+                        self.assertGreater(len(items), preparation_observations[0])
+                finally:
+                    release.set()
+                    stop.set()
+                    producer.join(10)
+                    writer.join(5)
+                    if maintenance.ident is not None:
+                        maintenance.join(5)
+            self.assertFalse(writer.is_alive())
+            self.assertFalse(maintenance.is_alive())
+            with journal.connection() as live:
+                rows = dict(live.execute('SELECT id,body FROM receipts'))
+            self.assertEqual(rows, {pending.params[0]: pending.params[3] for pending in items})
+
+    def test_stopped_writer_does_not_start_pending_preparation(self):
+        with Journal(self.root / 'stopped-prepare.sqlite', keep_open=True, prepare=False) as journal:
+            journal.prepare_requested.set()
+            stop = Event()
+            stop.set()
+            with patch.object(journal, 'prepare_indexes') as prepare:
+                writer = Thread(target=journal.run_writer, args=(stop,))
+                writer.start()
+                writer.join(3)
+            self.assertFalse(writer.is_alive())
+            self.assertEqual(prepare.call_count, 0)
+            self.assertFalse(journal.writer_ready.is_set())
+
+    def test_direct_preparation_never_commits_an_open_receipt_transaction(self):
+        path = self.root / 'open-transaction.sqlite'
+        with Journal(path, keep_open=True, prepare=False) as journal:
+            with journal.connection() as live:
+                live.execute("INSERT INTO receipts(id,tenant,route,body,due_at) VALUES('uncommitted','tenant','/v1/logs',X'00',1)")
+                self.assertTrue(live.in_transaction)
+                self.assertFalse(journal.prepare_indexes(live))
+                self.assertTrue(live.in_transaction)
+                live.rollback()
+            with journal.connection() as live:
+                self.assertEqual(live.execute('SELECT COUNT(*) FROM receipts').fetchone()[0], 0)
+                names = {row[0] for row in live.execute("SELECT name FROM sqlite_schema WHERE type='index'")}
+            self.assertFalse(set(module.INDEXES) <= names)
 
     def test_backup_restore_preserves_virtual_age_and_rejects_old_target_before_dml(self):
         source, target = self.root / 'source', self.root / 'target'

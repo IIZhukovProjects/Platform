@@ -16,8 +16,8 @@ RECENT_BURST = 4
 PERMANENT_FAILURES = {400, 413, 415, 422}
 METADATA_HEADROOM = 8 * 1024**2
 INDEX_ROW_LIMIT = 50_000
-INDEX_WORK_LIMIT = 1_000_000
-INDEX_SECONDS = 1.0
+INDEX_WORK_LIMIT = 8_000_000
+INDEX_SECONDS = 30.0
 INDEX_RETRY_SECONDS = 60
 INDEXES = {
     'receipts_due': 'ON receipts(due_at) WHERE delivered_at IS NULL',
@@ -50,6 +50,7 @@ class Journal:
         self.wakeup = Event()
         self.writes = Queue(maxsize=48)
         self.writer_ready = Event()
+        self.prepare_requested = Event()
         self._keeper = None
         self.indexes = set()
         self._prune_after = None
@@ -116,31 +117,49 @@ class Journal:
         if db is None:
             with self.connection() as connection:
                 return self.prepare_indexes(connection)
-        if self.indexes_ready:
-            return True
-        # Count through the primary-key covering index, never load receipt bodies.
-        count = db.execute('SELECT COUNT(*) FROM (SELECT id FROM receipts LIMIT ?)',
-                           (INDEX_ROW_LIMIT + 1,)).fetchone()[0]
-        if count > INDEX_ROW_LIMIT:
-            return False
-        for name, definition in INDEXES.items():
-            if name in self.indexes:
-                continue
-            started, work = time.monotonic(), 0
-            def budget():
-                nonlocal work
-                work += 1000
-                return work > INDEX_WORK_LIMIT or time.monotonic() - started > INDEX_SECONDS
-            try:
-                db.set_progress_handler(budget, 1000)
+        if db.in_transaction:
+            return False  # Never commit or index inside another receipt batch.
+        # One budget covers the whole attempt, including metadata/count reads
+        # and every missing index. Slow storage must not restart a fresh budget
+        # for each index, nor must the original one-second limit prevent a
+        # modest retained queue from ever becoming query-ready.
+        started, work = time.monotonic(), 0
+        def exhausted():
+            return work > INDEX_WORK_LIMIT or time.monotonic() - started > INDEX_SECONDS
+        def budget():
+            nonlocal work
+            work += 1000
+            return exhausted()
+        try:
+            db.set_progress_handler(budget, 1000)
+            # Another bounded preparation (or a restored journal) may already
+            # have committed indexes. Do not retain a stale process-local view.
+            self.indexes = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='index'")}
+            if self.indexes_ready:
+                return True
+            # Count through the primary-key covering index, never load bodies.
+            count = db.execute('SELECT COUNT(*) FROM (SELECT id FROM receipts LIMIT ?)',
+                               (INDEX_ROW_LIMIT + 1,)).fetchone()[0]
+            if count > INDEX_ROW_LIMIT:
+                return False
+            # The gateway root filesystem is read-only. Only bounded metadata
+            # is sorted here (known fixed-size receipt identities/tenant/routes),
+            # so SQLite must not spill its index sorter into /tmp. No bodies
+            # participate in these indexes or the primary-key count above.
+            db.execute("PRAGMA temp_store=MEMORY")
+            for name, definition in INDEXES.items():
+                if name in self.indexes:
+                    continue
+                if exhausted():
+                    return False
                 with db:
                     db.execute('CREATE INDEX IF NOT EXISTS ' + name + ' ' + definition)
-            except sqlite3.Error:
-                return False  # Durable queue survives; reads/readiness fail closed until retried.
-            finally:
-                db.set_progress_handler(None, 0)
-            self.indexes.add(name)
-        return True
+                self.indexes.add(name)
+            return True
+        except sqlite3.Error:
+            return False  # Retain receipts; readiness stays closed until retry.
+        finally:
+            db.set_progress_handler(None, 0)
 
     def _connect(self):
         db = sqlite3.connect(self.path, timeout=3)
@@ -268,6 +287,16 @@ class Journal:
             self.writer_ready.set()
             try:
                 while not stop.is_set():
+                    if self.prepare_requested.is_set():
+                        # Reuse the sole writer between committed batches. A
+                        # separate maintenance connection can otherwise starve
+                        # forever on SQLITE_BUSY under continuous ingestion.
+                        try:
+                            self.prepare_indexes(db)
+                        finally:
+                            self.prepare_requested.clear()
+                        if stop.is_set():
+                            break
                     try:
                         batch = [self.writes.get(timeout=0.2)]
                     except Empty:
@@ -355,7 +384,12 @@ class Journal:
             try:
                 if not self.indexes_ready and time.monotonic() >= next_index_attempt:
                     next_index_attempt = time.monotonic() + INDEX_RETRY_SECONDS
-                    self.prepare_indexes()
+                    self.prepare_requested.set()
+                if self.prepare_requested.is_set():
+                    # Keep this flag set through DDL/commit. Do not contend with
+                    # the writer's preparation using another cleanup connection.
+                    stop.wait(1)
+                    continue
                 with self.connection() as db:
                     pages = db.execute("PRAGMA page_count").fetchone()[0]
                     free = db.execute("PRAGMA freelist_count").fetchone()[0]
