@@ -21,9 +21,10 @@ class MonitoringService:
         actor.require("observability.zone.manage")
         actor.require("observability.alerts.channels.manage")
         self.zones.one(zone)
-        active_host(self.store, host)
-        for ident in api_hosts:
-            active_host(self.store, ident)
+        if chat is not None or token_reference is None:
+            active_host(self.store, host)
+            for ident in api_hosts:
+                active_host(self.store, ident)
         if project:
             ProjectRepository(self.store.engine).one("projects", project)
         return self.repository.save(

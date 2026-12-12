@@ -83,7 +83,7 @@ class ConfigureMonitoring(Model):
     revision: int = Field(ge=0)
     telegramToken: SecretStr | None = None
     telegramTokenSecretRef: TelegramTokenSecretRef | None = None
-    telegramChatId: str = Field(pattern=r"^-?[1-9][0-9]{0,19}$")
+    telegramChatId: str | None = Field(default=None, pattern=r"^-?[1-9][0-9]{0,19}$")
 
     @field_validator("telegramToken")
     @classmethod
@@ -97,4 +97,6 @@ class ConfigureMonitoring(Model):
     def one_token_source(self):
         if (self.telegramToken is None) == (self.telegramTokenSecretRef is None):
             raise ValueError("Provide either telegramToken or telegramTokenSecretRef")
+        if self.telegramToken is not None and self.telegramChatId is None:
+            raise ValueError("Provide telegramChatId with telegramToken")
         return self

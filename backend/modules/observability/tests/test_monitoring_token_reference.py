@@ -109,6 +109,59 @@ def test_reference_migration_keeps_native_pause_and_removes_legacy_snapshot(setu
     assert all(value not in str(row) + str(entries) for value in (FIRST_TOKEN, LEGACY_TOKEN))
 
 
+def test_paused_reference_can_keep_existing_chat_and_collector_generation(setup, api, monkeypatch):
+    store, zone_id, platform, _, _, secret = setup
+    repository = MonitoringRepository(store)
+    path = f"/api/v1/observability/zones/{zone_id}/monitoring"
+    adoption = {"vpsId": HOST, "revision": 0, "platformProjectId": platform,
+                "telegramTokenSecretRef": secret.id}
+    assert api.put(path, json={**adoption, "telegramTokenSecretRef": None,
+                              "telegramToken": LEGACY_TOKEN}).status_code == 422
+    assert api.put(path, json=adoption).status_code == 409
+    repository.save(zone_id, HOST, platform, 0, LEGACY_TOKEN, "-321", [HOST])
+    adoption.update(revision=1, platformApiVpsIds=[HOST])
+    assert api.put(path, json=adoption).status_code == 409
+    repository.desired_catalog(zone_id, "fixture-catalog")
+    repository.set_telegram(zone_id, False, 0, ADMIN)
+    assert api.put(path, json=adoption).status_code == 409
+    assert repository.telegram_result(zone_id, 1)
+    monkeypatch.setattr("platform_backend.modules.observability.monitoring.active_host",
+                        lambda *_: pytest.fail("Credential adoption must not bootstrap a host"))
+    assert api.put(path, json={**adoption, "platformApiVpsIds": []}).status_code == 409
+    response = api.put(path, json=adoption)
+    assert response.status_code == 200 and response.json()["telegramTokenSecretRef"] == secret.id
+    assert "-321" not in response.text and not response.json()["telegramEnabled"]
+    config = repository.get(zone_id)
+    assert config.generation == 2 and config.hostCollectorGeneration == 1
+    assert config.catalogDigest == "fixture-catalog" and config.telegramAppliedRevision == 1
+    assert repository.credentials(zone_id)["chatId"] == "-321"
+    assert "token" not in repository.credentials(zone_id)
+
+
+def test_paused_reference_requires_receipt_from_each_current_site(setup, api):
+    from platform_backend.modules.observability.models import ZonePlacement
+    from platform_backend.modules.observability.repository import zones
+
+    store, zone_id, platform, _, _, secret = setup
+    repository = MonitoringRepository(store)
+    repository.save(zone_id, HOST, platform, 0, LEGACY_TOKEN, "-321")
+    repository.set_telegram(zone_id, False, 0, ADMIN)
+    assert repository.telegram_result(zone_id, 1)
+    zone = ZoneRepository(store).one(zone_id).model_copy(update={
+        "ingestionMode": "available-site",
+        "recovery": ZonePlacement(vpsId="vps_two", failureDomain="recovery"),
+    })
+    with store.engine.begin() as connection:
+        connection.execute(update(zones).where(zones.c.id == zone_id).values(payload=zone.model_dump_json()))
+    response = api.put(f"/api/v1/observability/zones/{zone_id}/monitoring", json={
+        "vpsId": HOST, "revision": 1, "platformProjectId": platform,
+        "telegramTokenSecretRef": secret.id,
+    })
+    assert response.status_code == 409
+    assert repository.get(zone_id).telegramAppliedRevision == 1
+    assert repository.credentials(zone_id)["token"] == LEGACY_TOKEN
+
+
 def test_reference_requires_active_platform_project_scope_and_reveal_grant(setup):
     store, zone_id, platform, another, vault, secret = setup
     base_grants = ("platform", None, ("observability.zone.manage", "observability.alerts.channels.manage"))

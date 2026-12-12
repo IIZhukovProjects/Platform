@@ -1,6 +1,8 @@
 """Encrypted monitoring installation state; no transport or evaluation logic."""
 
 import json
+import re
+
 from sqlalchemy import Column, ForeignKey, Table, Text, select, insert, update
 from platform_backend.infrastructure.database import metadata
 from platform_backend.common.errors import DomainError
@@ -90,6 +92,17 @@ class MonitoringRepository:
             generation = old.generation if old else 0
             if generation != revision:
                 raise DomainError("conflict", "Monitoring configuration changed")
+            preserve_chat = chat is None
+            if preserve_chat and (
+                not token_reference or not old or old.telegramEnabled or old.telegramError
+                or not old.telegramRevision or old.telegramAppliedRevision != old.telegramRevision
+                or old.platformProjectId != project or old.platformApiVpsIds != list(api_hosts)
+            ):
+                raise DomainError("conflict", "Keeping the existing chat requires confirmed pause and unchanged monitoring settings")
+            if preserve_chat and any(
+                old.telegramSiteRevisions.get(target) != old.telegramRevision for target in telegram_sites(c, old)
+            ):
+                raise DomainError("conflict", "Every monitoring site must confirm the Telegram pause")
             delivery = {k: v for k, v in old.model_dump().items()
                         if k.startswith("telegram") and k not in {
                             "telegramConfigured", "telegramTokenSecretRef", "telegramSecretVersion",
@@ -107,6 +120,9 @@ class MonitoringRepository:
                 telegramSecretVersion=version, enabled=old.enabled if old and token_reference else True,
                 **delivery,
             )
+            if preserve_chat:
+                config.hostCollectorGeneration = old.hostCollectorGeneration or old.generation
+                config.catalogDigest = old.catalogDigest
             if old and config.telegramEnabled and not old.telegramEnablePendingRevision and (
                 old.telegramTokenSecretRef != token_reference or old.telegramSecretVersion != version
             ):
@@ -117,7 +133,12 @@ class MonitoringRepository:
             import bcrypt
             credential.setdefault("webPasswordHash", bcrypt.hashpw(credential["webPassword"].encode(), bcrypt.gensalt(rounds=10)).decode())
             credential.setdefault("metricsToken", token_urlsafe(32))
-            credential["chatId"] = chat
+            if preserve_chat:
+                existing_chat = credential.get("chatId")
+                if not isinstance(existing_chat, str) or not re.fullmatch(r"-?[1-9][0-9]{0,19}", existing_chat):
+                    raise DomainError("conflict", "The existing Telegram chat is unavailable")
+            else:
+                credential["chatId"] = chat
             if token_reference is not None:
                 credential.pop("token", None)
             else:
