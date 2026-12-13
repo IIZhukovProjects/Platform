@@ -3,7 +3,8 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Thread
 
 import pytest
-from platform_backend.modules.observability.otlp_journal import Journal
+from platform_backend.modules.observability import otlp_journal
+from platform_backend.modules.observability.otlp_journal import Journal, Write
 
 
 @pytest.mark.parametrize("acknowledgment", [b"", b"\x0a\x00"])
@@ -90,6 +91,112 @@ def test_pruning_removes_only_expired_completed_receipts(tmp_path):
             ("pending",),
             ("recent",),
         ]
+
+
+def test_indexed_prune_resumes_past_equal_timestamp_peer_receipts(tmp_path, monkeypatch):
+    monkeypatch.setattr(otlp_journal, 'PRUNE_SCAN_ROWS', 2)
+    journal = Journal(tmp_path / 'journal.sqlite')
+    with journal.connection() as db:
+        db.executemany(
+            "INSERT INTO receipts(id,tenant,route,body,due_at,delivered_at,replica_due_at) "
+            "VALUES (?, 'tenant', '/v1/metrics', X'00', 0, ?, ?)",
+            [('peer-a', 1, 1), ('peer-b', 1, 1), ('same-stamp', 1, None), ('later', 2, None)],
+        )
+        plan = db.execute(
+            'EXPLAIN QUERY PLAN SELECT id FROM receipts INDEXED BY receipts_delivered '
+            'WHERE delivered_at < ? AND delivered_at = ? AND rowid > ? ORDER BY rowid LIMIT ?',
+            (10, 1, 1, 2),
+        ).fetchall()
+        assert any('delivered_at=? AND rowid>?' in step[3] for step in plan)
+    journal.prune(10)
+    journal.prune(10)
+    with journal.connection() as db:
+        assert db.execute('SELECT id FROM receipts ORDER BY id').fetchall() == [('peer-a',), ('peer-b',)]
+
+
+def test_prune_shares_writer_without_starving_ack_or_prune(tmp_path, monkeypatch):
+    monkeypatch.setattr(otlp_journal, 'WRITE_BATCHES_BEFORE_PRUNE', 2)
+    journal = Journal(tmp_path / 'journal.sqlite')
+    with journal.connection() as db:
+        db.executemany(
+            "INSERT INTO receipts(id,tenant,route,body,due_at,delivered_at) "
+            "VALUES (?, 'tenant', '/v1/metrics', zeroblob(?), 0, ?)",
+            [('first', otlp_journal.PRUNE_WRITE_BYTES, 1),
+             ('second', otlp_journal.PRUNE_WRITE_BYTES, 1), ('fresh', 1, None)],
+        )
+    writes = [Write('UPDATE receipts SET due_at=? WHERE id=?', (i, 'fresh')) for i in range(48)]
+    writes[0] = Write('UPDATE receipts SET replica_due_at=1 WHERE id=?', ('first',))
+    writes[1] = Write('UPDATE receipts SET delivered_at=100 WHERE id=?', ('fresh',))
+    for item in writes:
+        journal.writes.put_nowait(item)
+
+    first_batch, cleanup_queued, release = Event(), Event(), Event()
+    scheduled, completed = [], []
+    stop = Event()
+    original_commit = journal._commit_batch
+    original_put = journal._prunes.put
+
+    def put(item, timeout):
+        original_put(item, timeout=timeout)
+        cleanup_queued.set()
+
+    def observe(db, batch):
+        if not scheduled:
+            first_batch.set()
+            assert release.wait(4)
+        scheduled.append(batch)
+        assert db.execute('PRAGMA synchronous').fetchone()[0] == 2
+        assert db.execute('PRAGMA journal_mode').fetchone()[0] == 'wal'
+        original_commit(db, batch)
+        completed.append(batch)
+
+    monkeypatch.setattr(journal, '_commit_batch', observe)
+    monkeypatch.setattr(journal._prunes, 'put', put)
+    worker = Thread(target=journal.run_writer, args=(stop,))
+    worker.start()
+    try:
+        assert first_batch.wait(3)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            cleanup = pool.submit(journal.prune, 10, stop=stop)
+            try:
+                assert cleanup_queued.wait(3)
+            finally:
+                release.set()
+            cleanup.result(timeout=5)
+        assert all(item.done.wait(3) and item.error is None for item in writes)
+    finally:
+        release.set()
+        stop.set()
+        worker.join(4)
+
+    assert not worker.is_alive()
+    assert writes[1] in completed[0]
+    prunes = [batch for batch in completed if batch[0].statement.startswith('DELETE')]
+    assert completed[2] == prunes[0]
+    assert [batch[0].params[:-2] for batch in prunes] == [('first',), ('second',)]
+    assert all(len(batch) == 1 for batch in prunes)
+    with journal.connection() as db:
+        assert db.execute('SELECT id,delivered_at,replica_due_at FROM receipts ORDER BY id').fetchall() == [
+            ('first', 1.0, 1.0), ('fresh', 100.0, None),
+        ]
+
+
+def test_prune_after_writer_shutdown_keeps_rows_and_cursor(tmp_path, monkeypatch):
+    monkeypatch.setattr(otlp_journal, 'PRUNE_SCAN_ROWS', 1)
+    journal = Journal(tmp_path / 'journal.sqlite')
+    with journal.connection() as db:
+        db.execute("INSERT INTO receipts(id,tenant,route,body,due_at,delivered_at) "
+                   "VALUES ('old','tenant','/v1/metrics',X'00',0,1)")
+    stop = Event()
+    stop.set()
+    worker = Thread(target=journal.run_writer, args=(stop,))
+    worker.start()
+    worker.join(3)
+    assert not worker.is_alive()
+    journal.prune(10)
+    assert journal._prune_after_completion == {}
+    with journal.connection() as db:
+        assert db.execute('SELECT id FROM receipts').fetchall() == [('old',)]
 
 
 def test_concurrent_acknowledgments_are_committed_by_the_writer(tmp_path):

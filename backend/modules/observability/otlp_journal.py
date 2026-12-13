@@ -8,7 +8,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from queue import Empty, Full, Queue
-from threading import Event
+from threading import Event, Lock
 
 RETENTION = 24 * 60 * 60
 PRESSURE_RETENTION = 5 * 60
@@ -22,6 +22,12 @@ INDEX_ROW_LIMIT = 50_000
 INDEX_WORK_LIMIT = 8_000_000
 INDEX_SECONDS = 30.0
 INDEX_RETRY_SECONDS = 60
+PRUNE_SCAN_ROWS = 256
+PRUNE_WRITE_ROWS = 32
+PRUNE_WRITE_BYTES = 4 * 1024**2
+WRITE_BATCHES_BEFORE_PRUNE = 8
+PRUNE_ELIGIBLE = ('(delivered_at < ? OR rejected_at < ?) '
+                  'AND (replica_due_at IS NULL OR replicated_at IS NOT NULL)')
 INDEXES = {
     'receipts_due': 'ON receipts(due_at) WHERE delivered_at IS NULL',
     'receipts_delivered': 'ON receipts(delivered_at) WHERE delivered_at IS NOT NULL',
@@ -58,12 +64,15 @@ class Journal:
         self.max_pages = size_limit // 4096
         self.wakeup = Event()
         self.writes = Queue(maxsize=48)
+        self._prunes = Queue(maxsize=1)
         self._writer_started = Event()
+        self._writer_start_lock = Lock()
         self.writer_ready = Event()
         self.prepare_requested = Event()
         self._keeper = None
         self.indexes = set()
         self._prune_after = None
+        self._prune_after_completion = {}
         db = self._connect()
         try:
             db.execute("PRAGMA page_size=4096")
@@ -300,28 +309,51 @@ class Journal:
             with self.connection() as db:
                 self._execute_write(db, item)
             return True
-        while self.writer_ready.is_set() and not stop.is_set():
+        return self._submit_background(self.writes, item, stop)
+
+    def _submit_background(self, queue, item, stop):
+        while self.writer_ready.is_set() and (stop is None or not stop.is_set()):
             try:
-                self.writes.put(item, timeout=0.1)
+                queue.put(item, timeout=0.1)
                 break
             except Full:
                 continue
         else:
             return False
-        # A queued write can still commit after a producer's four-second
-        # response deadline. Keep this item, and its route, until definitive.
+        # A queued item may still commit. Never enqueue it again while its
+        # outcome is unknown or use a second writer to complete it.
         while not item.done.wait(0.2):
-            if stop.is_set() or not self.writer_ready.is_set():
+            if not self.writer_ready.is_set() or (stop is not None and stop.is_set()):
                 return False
         if item.error is not None:
             raise item.error
         return True
 
+    def _commit_batch(self, db, batch):
+        try:
+            with db:
+                for item in batch:
+                    try:
+                        self._execute_write(db, item)
+                    except sqlite3.OperationalError as exc:
+                        if item.new_receipt and str(exc) == 'Receipt journal full':
+                            item.error = exc
+                        else:
+                            raise
+        except sqlite3.Error as exc:
+            for item in batch:
+                item.error = exc
+        # Unexpected writer termination must not signal a successful commit.
+        for item in batch:
+            item.done.set()
+
     def run_writer(self, stop):
-        self._writer_started.set()
+        with self._writer_start_lock:
+            self._writer_started.set()
         with self.connection() as db:
             db.execute("PRAGMA wal_autocheckpoint=0")
             self.writer_ready.set()
+            foreground = 0
             try:
                 while not stop.is_set():
                     if self.prepare_requested.is_set():
@@ -334,33 +366,39 @@ class Journal:
                             self.prepare_requested.clear()
                         if stop.is_set():
                             break
-                    try:
-                        batch = [self.writes.get(timeout=0.2)]
-                    except Empty:
-                        continue
+                    first = None
+                    if foreground < WRITE_BATCHES_BEFORE_PRUNE:
+                        try:
+                            first = self.writes.get_nowait()
+                        except Empty:
+                            pass
+                    if first is None:
+                        try:
+                            cleanup = self._prunes.get_nowait()
+                        except Empty:
+                            try:
+                                first = self.writes.get(timeout=0.2)
+                            except Empty:
+                                continue
+                        else:
+                            if stop.is_set():
+                                break
+                            # Separate commits keep a cleanup error from
+                            # rolling back receipt appends or delivery ACKs.
+                            self._commit_batch(db, [cleanup])
+                            foreground = 0
+                            continue
+                    batch = [first]
                     deadline = time.monotonic() + 0.02
                     while len(batch) < 12:
                         try:
                             batch.append(self.writes.get(timeout=max(0, deadline - time.monotonic())))
                         except Empty:
                             break
-                    try:
-                        with db:
-                            for item in batch:
-                                try:
-                                    self._execute_write(db, item)
-                                except sqlite3.OperationalError as exc:
-                                    if item.new_receipt and str(exc) == 'Receipt journal full':
-                                        item.error = exc
-                                    else:
-                                        raise
-                    except sqlite3.Error as exc:
-                        for item in batch:
-                            item.error = exc
-                    # Unexpected writer termination must not signal a
-                    # successful transaction to callers.
-                    for item in batch:
-                        item.done.set()
+                    self._commit_batch(db, batch)
+                    # Admit one small prune even when foreground traffic is
+                    # continuous. Keep ACKs and appends ahead of new cleanup.
+                    foreground = foreground + 1 if not self._prunes.empty() else 0
             finally:
                 self.writer_ready.clear()
 
@@ -372,43 +410,98 @@ class Journal:
                 except sqlite3.Error:
                     continue
 
-    def prune(self, cutoff):
-        # Never batch cleanup with incoming writes. At the hard size limit an
-        # INSERT can fail and roll back the entire writer batch, including DELETE.
+    def _prune_candidates(self, cutoff):
         cleanup_indexes = {'receipts_delivered', 'receipts_rejected'}
-        if not cleanup_indexes <= self.indexes:
-            # A large legacy queue can be above the index preparation budget.
-            # Walk bounded primary-key pages so completed receipts can drain
-            # without a cleanup index or an unbounded table scan. Read no bodies;
-            # recheck retention and peer obligations inside the DELETE itself.
-            with self.connection() as db:
+        with self.connection() as db:
+            db.execute('PRAGMA query_only=ON')
+            if not cleanup_indexes <= self.indexes:
+                # Large legacy queues can exceed the index preparation budget.
+                # Advance through a covering primary-key page even when all of
+                # its receipts must be kept.
                 query = 'SELECT id FROM receipts'
                 params = ()
                 if self._prune_after is not None:
                     query += ' WHERE id > ?'
                     params = (self._prune_after,)
-                rows = db.execute(query + ' ORDER BY id LIMIT 512', params).fetchall()
-                if rows:
-                    ids = [row[0] for row in rows]
-                    db.execute('DELETE FROM receipts WHERE id IN (' + ','.join('?' for _ in ids) +
-                        ') AND (delivered_at < ? OR rejected_at < ?) '
-                        'AND (replica_due_at IS NULL OR replicated_at IS NOT NULL)',
-                        (*ids, cutoff, cutoff))
-                after = rows[-1][0] if len(rows) == 512 else None
-            # A failed transaction must not skip the page on the next attempt.
-            self._prune_after = after
-            return
-        with self.connection() as db:
-            branches, params = [], []
+                limit = PRUNE_SCAN_ROWS * 2
+                rows = db.execute(query + ' ORDER BY id LIMIT ?', (*params, limit)).fetchall()
+                candidates = [row[0] for row in rows]
+                selected = []
+                if candidates:
+                    marks = ','.join('?' for _ in candidates)
+                    selected = [row[0] for row in db.execute(
+                        f'SELECT id FROM receipts WHERE id IN ({marks}) AND {PRUNE_ELIGIBLE}',
+                        (*candidates, cutoff, cutoff),
+                    )]
+                return selected, rows[-1][0] if len(rows) == limit else None, {}
+
+            selected, after_completion = [], {}
             for name, column in (('receipts_delivered', 'delivered_at'), ('receipts_rejected', 'rejected_at')):
-                branches.append(f'''SELECT id FROM (
-                    SELECT id FROM receipts INDEXED BY {name} WHERE {column} < ?
-                    AND (replica_due_at IS NULL OR replicated_at IS NOT NULL)
-                    ORDER BY {column} LIMIT 256)''')
-                params.append(cutoff)
-            db.execute(
-                'DELETE FROM receipts WHERE id IN (' + ' UNION ALL '.join(branches) + ')', params,
-            )
+                query = (f'SELECT id,{column},rowid,replica_due_at,replicated_at '
+                         f'FROM receipts INDEXED BY {name} WHERE {column} < ?')
+                params = (cutoff,)
+                rows = []
+                if (after := self._prune_after_completion.get(column)) is not None:
+                    # Resume equal timestamps via the index rowid tie-breaker
+                    # without rescanning earlier equal-timestamp entries.
+                    rows = db.execute(query + f' AND {column} = ? AND rowid > ? ORDER BY rowid LIMIT ?',
+                                      (*params, *after, PRUNE_SCAN_ROWS)).fetchall()
+                    query += f' AND {column} > ?'
+                    params += after[:1]
+                remaining = PRUNE_SCAN_ROWS - len(rows)
+                if remaining:
+                    rows.extend(db.execute(query + f' ORDER BY {column},rowid LIMIT ?', (*params, remaining)))
+                selected.extend(ident for ident, _, _, due, replicated in rows if due is None or replicated is not None)
+                if len(rows) == PRUNE_SCAN_ROWS:
+                    after_completion[column] = rows[-1][1:3]
+        return list(dict.fromkeys(selected)), None, after_completion
+
+    @staticmethod
+    def _prune_write(ids, cutoff):
+        marks = ','.join('?' for _ in ids)
+        return Write(f'DELETE FROM receipts WHERE id IN ({marks}) AND {PRUNE_ELIGIBLE}', (*ids, cutoff, cutoff))
+
+    def _prune_batches(self, ids):
+        marks = ','.join('?' for _ in ids)
+        with self.connection() as db:
+            db.execute('PRAGMA query_only=ON')
+            # SQLite gets length(BLOB) from the record header without
+            # materializing the payload. Close this read before enqueueing.
+            sizes = dict(db.execute(f'SELECT id,length(body) FROM receipts WHERE id IN ({marks})', ids))
+        batch, size = [], 0
+        for ident in ids:
+            if ident not in sizes:
+                continue
+            length = sizes[ident]
+            if batch and (len(batch) == PRUNE_WRITE_ROWS or size + length > PRUNE_WRITE_BYTES):
+                yield batch
+                batch, size = [], 0
+            batch.append(ident)
+            size += length
+        if batch:
+            yield batch
+
+    def _prune_selected(self, ids, cutoff, stop):
+        with self._writer_start_lock:
+            if not self._writer_started.is_set():
+                if stop is not None and stop.is_set():
+                    return False
+                with self.connection() as db:
+                    self._execute_write(db, self._prune_write(ids, cutoff))
+                return True
+        for batch in self._prune_batches(ids):
+            item = self._prune_write(batch, cutoff)
+            if not self._submit_background(self._prunes, item, stop):
+                return False
+        return True
+
+    def prune(self, cutoff, *, stop=None):
+        ids, after, after_completion = self._prune_candidates(cutoff)
+        if not ids or self._prune_selected(ids, cutoff, stop):
+            # Keep the page on cancellation or failure. Already-deleted rows
+            # are harmless on retry, and rows owing a peer are rechecked.
+            self._prune_after = after
+            self._prune_after_completion = after_completion
 
     def maintenance(self, stop):
         """Reclaim acknowledged receipts fast enough to keep up with ingestion.
@@ -432,7 +525,7 @@ class Journal:
                     pages = db.execute("PRAGMA page_count").fetchone()[0]
                     free = db.execute("PRAGMA freelist_count").fetchone()[0]
                 retention = PRESSURE_RETENTION if pages - free > self.max_pages * 0.75 else RETENTION
-                self.prune(time.time() - retention)
+                self.prune(time.time() - retention, stop=stop)
             except sqlite3.Error:
                 pass
             stop.wait(1)
