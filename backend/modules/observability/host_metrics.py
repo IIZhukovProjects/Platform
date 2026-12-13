@@ -22,10 +22,11 @@ def matched_expressions(match):
     def selected(transport):
         label = 'platform_collection_transport' + ('="icmp"' if transport else '!="icmp"')
         cpu = f'system_cpu_time{{{match},{label},state="idle"}}'
-        ram = f'system_memory_usage{{{match},{label},state!="free"}}'
+        # The collector reports used separately. Summing states counts reclaimable cache and overlapping slab.
+        ram = f'system_memory_usage{{{match},{label},state="used"}}'
         disk = f'system_filesystem_usage{{{match},{label},mountpoint="/",state="used"}}'
         return {'cpu_usage_ratio': (f'clamp(1 - avg by (platform_vps_id) (rate({cpu}[2m])), 0, 1)', 'ratio'),
-                'memory_used_bytes': (f'sum by (platform_vps_id) ({ram})', 'bytes'),
+                'memory_used_bytes': (f'max by (platform_vps_id) ({ram})', 'bytes'),
                 'disk_used_bytes': (f'max by (platform_vps_id) ({disk})', 'bytes')}
     primary, legacy = selected(True), selected(False)
     return {key: (f'({value}) or on (platform_vps_id) ({legacy[key][0]})', unit)
