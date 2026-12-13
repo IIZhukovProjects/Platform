@@ -338,6 +338,12 @@
     padding: 16px;
   }
 }
+.form.vps-agent-controls {
+  max-width: none;
+}
+.vps-agent-controls .row-actions > .ui-button {
+  flex: 1 1 160px;
+}
 .vps-configuration-facts {
   margin: 0;
   padding: 20px;

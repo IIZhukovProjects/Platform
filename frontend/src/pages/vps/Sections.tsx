@@ -6,7 +6,7 @@ import {
   ControlSelect,
   ControlTextarea,
 } from '../../shared/ui/controls'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { EditorDialog } from '../../shared/ui/EditorDialog'
 import { MetricChart } from '../../shared/ui/Metrics'
 import { useState } from 'react'
@@ -209,7 +209,8 @@ export function SshPage({ host }: { host: Vps }) {
     </>
   )
 }
-export function ConfigurationPage({ host, versions = false }: { host: Vps; versions?: boolean }) {
+function AgentConfiguration({ host, versions }: { host: Vps; versions: boolean }) {
+  const agentRoute = '/vps/' + encodeURIComponent(host.id) + '/agent'
   const query = useResource<Configuration>(versions ? null : '/vps/' + host.id + '/configuration'),
     history = useResource<{
       items: {
@@ -227,13 +228,10 @@ export function ConfigurationPage({ host, versions = false }: { host: Vps; versi
   if (versions)
     return (
       <>
-        <Link
-          className="text-link vps-return"
-          to={'/vps/' + encodeURIComponent(host.id) + '/configuration'}
-        >
+        <Link className="text-link vps-return" to={agentRoute}>
           К конфигурации агента
         </Link>
-        <Panel>
+        <Panel title="История конфигурации">
           {history.loading && !history.data && <Busy />}
           <ErrorNotice error={history.error} retry={history.reload} />
           {history.data && (
@@ -260,7 +258,7 @@ export function ConfigurationPage({ host, versions = false }: { host: Vps; versi
       ) : (
         <>
           <Panel
-            title="Состояние"
+            title="Конфигурация агента"
             action={
               editable &&
               config.desired && (
@@ -333,10 +331,7 @@ export function ConfigurationPage({ host, versions = false }: { host: Vps; versi
             {!config.desired && <Empty>Конфигурация появится после подготовки VPS.</Empty>}
           </Panel>
           <Panel>
-            <Link
-              className="vps-history-link"
-              to={'/vps/' + encodeURIComponent(host.id) + '/configuration-history'}
-            >
+            <Link className="vps-history-link" to={agentRoute + '?configuration=history'}>
               История версий →
             </Link>
           </Panel>
@@ -445,6 +440,8 @@ export function ConfigurationPage({ host, versions = false }: { host: Vps; versi
 }
 export function AgentPage({ host }: { host: Vps }) {
   const session = useUnit($session)
+  const [params] = useSearchParams()
+  const canManage = allows(session, 'vps.agent.manage', [])
   const query = useResource<Agent>('/vps/' + host.id + '/agent', 10000),
     cmd = useCommand(),
     agent = query.data
@@ -477,9 +474,9 @@ export function AgentPage({ host }: { host: Vps }) {
       ) : (
         query.loading && <Busy />
       )}
-      {agent && allows(session, 'vps.agent.manage', []) && (
+      {agent && canManage && (
         <Panel title="Управление агентом" className="desktop-control">
-          <div className="form desktop-control">
+          <div className="form vps-agent-controls">
             <div className="row-actions">
               {actions.map(([action, label]) => (
                 <ControlButton
@@ -512,6 +509,9 @@ export function AgentPage({ host }: { host: Vps }) {
         </Panel>
       )}
       <OperationReceipt response={cmd.result} />
+      {canManage && (
+        <AgentConfiguration host={host} versions={params.get('configuration') === 'history'} />
+      )}
     </>
   )
 }

@@ -726,19 +726,6 @@
 .docs-group-heading > a > svg {
   color: var(--muted);
 }
-.docs-group-count {
-  flex: none;
-  display: grid;
-  place-items: center;
-  min-width: 23px;
-  height: 22px;
-  padding: 0 6px;
-  border-radius: 5px;
-  background: #f0f1f3;
-  color: var(--muted);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
 .docs-group-description {
   padding: 0 18px 14px;
   margin: 0;

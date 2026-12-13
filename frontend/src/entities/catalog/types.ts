@@ -37,6 +37,7 @@ export interface Service extends CatalogRecord {
   description: string
   source: 'manifest' | 'manual'
   discoveryStatus: 'present' | 'missing'
+  canDelete?: boolean
   definition: Record<string, unknown>
   sourcePath: string | null
   manifestPath: string | null

@@ -4,7 +4,8 @@ import { confirmAction } from '../../shared/ui/Confirmations'
 import { ButtonLink, ControlButton, ControlInput, ControlSelect } from '../../shared/ui/controls'
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ChevronRight, Pencil, History, SlidersHorizontal } from 'lucide-react'
+import { ChevronRight, Pencil, History, SlidersHorizontal, Trash2 } from 'lucide-react'
+import { Label } from '@gravity-ui/uikit'
 import { useUnit } from 'effector-react'
 import { $session, allows } from '../../entities/session/model'
 import { isRevisionError, useResource } from '../../shared/api/model'
@@ -36,7 +37,11 @@ import {
   type Values,
 } from './schema'
 
-type Summary = {
+type ConfigUsage = {
+  status?: 'active' | 'unused'
+  canDelete?: boolean
+}
+type Summary = ConfigUsage & {
   id: string
   projectId: string
   applicationName: string
@@ -52,7 +57,7 @@ type Revision = {
   createdBy: string
   restoredFrom?: number
 }
-type Detail = {
+type Detail = ConfigUsage & {
   id: string
   projectId: string
   schemaVersion: string
@@ -66,7 +71,9 @@ export function ConfigListPage() {
   const configs = useResource<Summary[]>(permitted ? '/configurations' : null)
   const [query, setQuery] = useState('')
   const [environment, setEnvironment] = useState('')
-  const all = configs.data ?? []
+  const all = (configs.data ?? []).filter((item) =>
+    allows(session, 'config.read', [item.projectId]),
+  )
   const environments = [...new Set(all.map((item) => item.environmentName))].sort()
   const search = query.trim().toLocaleLowerCase('ru')
   const filtered = all.filter(
@@ -115,7 +122,8 @@ export function ConfigListPage() {
             configs.data &&
             (filtered.length ? (
               <Table
-                heads={['Сервис', 'Окружение', 'Ревизия']}
+                heads={['Сервис', 'Окружение', 'Ревизия', 'Статус', '']}
+                rowKeys={filtered.map((item) => item.id)}
                 rows={filtered.map((item) => [
                   <div className="config-list-name">
                     <SlidersHorizontal size={16} aria-hidden="true" />
@@ -128,6 +136,18 @@ export function ConfigListPage() {
                   </div>,
                   item.environmentName,
                   item.revision ? `v${item.revision}` : 'Не опубликована',
+                  <ConfigStatus status={item.status} />,
+                  !configs.error &&
+                    item.status === 'unused' &&
+                    item.canDelete &&
+                    allows(session, 'config.schema.manage', [item.projectId]) && (
+                      <DeleteConfig
+                        name={item.serviceName}
+                        path={configUrl(item.id)}
+                        revision={item.revision}
+                        refresh={configs.reload}
+                      />
+                    ),
                 ])}
               />
             ) : (
@@ -141,6 +161,54 @@ export function ConfigListPage() {
 }
 
 const configUrl = (id: string) => '/configurations/' + encodeURIComponent(id)
+
+function ConfigStatus({ status }: { status?: ConfigUsage['status'] }) {
+  return (
+    <Label size="s" theme={status === 'active' ? 'success' : 'normal'}>
+      {status === 'active' ? 'Активная' : status === 'unused' ? 'Неактивная' : 'Не определён'}
+    </Label>
+  )
+}
+
+function DeleteConfig({
+  name,
+  path,
+  revision,
+  refresh,
+  onDeleted,
+}: {
+  name: string
+  path: string
+  revision: number
+  refresh: () => void
+  onDeleted?: () => void
+}) {
+  const remove = useCommand()
+  return (
+    <div>
+      <ControlButton
+        className="btn danger"
+        iconOnly
+        disabled={remove.busy}
+        onClick={async () => {
+          if (!(await confirmAction(`Удалить конфигурацию «${name}»?`))) return
+          if (await remove.run(path, { method: 'DELETE', revision })) onDeleted?.()
+          else refresh()
+        }}
+      >
+        <Trash2 size={16} aria-hidden="true" />
+        Удалить конфигурацию
+      </ControlButton>
+      <ErrorNotice
+        error={remove.error}
+        retry={() => {
+          remove.reset()
+          refresh()
+        }}
+      />
+    </div>
+  )
+}
 
 function SchemaFields({ schema, prefix = '' }: { schema: Schema; prefix?: string }) {
   return (
@@ -418,13 +486,19 @@ function ConfigHistory({
 
 export function ConfigPage() {
   const { id = '', view } = useParams()
+  const navigate = useNavigate()
   const session = useUnit($session)
   const permitted = allows(session, 'config.read')
   const path = configUrl(id)
   const resource = useResource<Detail>(permitted ? path : null)
   const summaries = useResource<Summary[]>(permitted ? '/configurations' : null)
-  const summary = summaries.data?.find((item) => item.id === id)
-  const detail = resource.data
+  const summary = summaries.data?.find(
+    (item) => item.id === id && allows(session, 'config.read', [item.projectId]),
+  )
+  const detail =
+    resource.data && allows(session, 'config.read', [resource.data.projectId])
+      ? resource.data
+      : undefined
   const canPublish = !!detail && allows(session, 'config.publish', [detail.projectId])
   const title = summary?.serviceName ?? 'Конфигурация'
   return (
@@ -449,12 +523,28 @@ export function ConfigPage() {
           summary && !view ? summary.applicationName + ' · ' + summary.environmentName : undefined
         }
         actions={
-          !view &&
-          canPublish && (
-            <ButtonLink iconOnly className="btn primary" to={path + '/edit'}>
-              <Pencil />
-              Редактировать
-            </ButtonLink>
+          !view && (
+            <div className="row-actions">
+              {canPublish && (
+                <ButtonLink iconOnly className="btn primary" to={path + '/edit'}>
+                  <Pencil />
+                  Редактировать
+                </ButtonLink>
+              )}
+              {!resource.error &&
+                detail?.status === 'unused' &&
+                detail.canDelete &&
+                allows(session, 'config.schema.manage', [detail.projectId]) && (
+                  <DeleteConfig
+                    key={detail.id}
+                    name={title}
+                    path={path}
+                    revision={detail.published?.revision ?? 0}
+                    refresh={resource.reload}
+                    onDeleted={() => navigate('/configurations', { replace: true })}
+                  />
+                )}
+            </div>
           )
         }
       />
@@ -500,6 +590,9 @@ export function ConfigPage() {
             </Panel>
             <div>
               <Panel title="Ревизия">
+                <KV label="Статус">
+                  <ConfigStatus status={detail.status} />
+                </KV>
                 <KV label="Версия">{detail.published ? `v${detail.published.revision}` : '—'}</KV>
                 <KV label="Опубликована">{date(detail.published?.createdAt)}</KV>
                 <KV label="Схема">

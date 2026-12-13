@@ -303,7 +303,6 @@ export function DocumentationListPage() {
                     <article className="docs-group-card" key={applicationId}>
                       <header className="docs-group-heading">
                         <h2>{app?.name || entries[0].repositoryName.split('/').at(-1)}</h2>
-                        <span className="docs-group-count">{entries.length}</span>
                       </header>
                       {app?.description && (
                         <p className="docs-group-description">{app.description}</p>
@@ -319,7 +318,6 @@ export function DocumentationListPage() {
                         <h2>{names.get(id) ?? entries[0].repositoryName.split('/').at(-1)}</h2>
                         <ChevronRight size={17} />
                       </Link>
-                      <span className="docs-group-count">{entries.length}</span>
                     </header>
                     <DocumentationLinks entries={entries} />
                   </article>

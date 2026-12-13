@@ -3,13 +3,7 @@ import { confirmAction } from '../../shared/ui/Confirmations'
 import { ModalSurface, type ModalHandle } from '../../shared/ui/ModalSurface'
 import { LoadMore } from '../../shared/ui/LoadMore'
 import { isPageAccessError, usePaginationSession } from '../../shared/api/useCursorPages'
-import {
-  ButtonLink,
-  ControlButton,
-  ControlInput,
-  ControlSelect,
-  ControlTextarea,
-} from '../../shared/ui/controls'
+import { ButtonLink, ControlButton, ControlInput, ControlSelect } from '../../shared/ui/controls'
 import { ArrowLeft, List, Pencil, Plus, RefreshCw, Table2, Terminal, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, Navigate, useSearchParams } from 'react-router-dom'
@@ -17,6 +11,7 @@ import type { DataCluster, DataResource } from '../../entities/data/types'
 import { Busy, Empty, ErrorNotice, Field, Panel, Submit, formData } from '../../shared/ui'
 import { Grid, JobState, json, pending, render, useJob, type Result } from './BrowserShared'
 import { clusterUrl, DataBreadcrumb, resourceUrl } from './Navigation'
+import { PostgresSqlEditor } from './PostgresSqlEditor'
 import { usePostgresRows } from './usePostgresRows'
 
 type TableName = { schema: string; name: string }
@@ -571,6 +566,9 @@ function SQLConsole({
 }) {
   const sql = useJob(resource)
   const [query, setQuery] = useState(() => tableQuery(table))
+  const columnWidths = sql.data?.columns.map(({ name, typeOid }) =>
+    typeOid === 2950 || /(?:^id$|_id$|uuid$)/i.test(name) || name.endsWith('Id') ? 336 : 176,
+  )
   return (
     <Panel
       title="Редактор запроса"
@@ -586,31 +584,15 @@ function SQLConsole({
       <form
         className="form"
         onSubmit={async (event) => {
-          const form = event.currentTarget
           const data = formData(event)
-          const params = json(form.elements.namedItem('parameters') as HTMLTextAreaElement, 'array')
-          if (params === undefined) return
+          if (sql.busy) return
           const write = canExecute && (!canQuery || data.mode === 'write')
           if (write && !(await confirmAction('Разрешить SQL-запросу изменить данные?'))) return
-          void sql.run('queries', { sql: query, params, limit: Number(data.limit), write })
+          void sql.run('queries', { sql: query, write })
         }}
       >
         <Field label="Запрос" hint="Ctrl / ⌘ + Enter для выполнения">
-          <ControlTextarea
-            name="query"
-            className="sql-editor"
-            value={query}
-            required
-            maxLength={65536}
-            spellCheck={false}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !sql.busy) {
-                event.preventDefault()
-                event.currentTarget.form?.requestSubmit()
-              }
-            }}
-          />
+          <PostgresSqlEditor value={query} onChange={setQuery} busy={sql.busy} />
         </Field>
         {canQuery && canExecute && (
           <Field label="Режим">
@@ -620,30 +602,21 @@ function SQLConsole({
             </ControlSelect>
           </Field>
         )}
-        <details className="sql-options">
-          <summary>Параметры запроса</summary>
-          <Field label="Параметры (JSON)">
-            <ControlTextarea
-              name="parameters"
-              defaultValue="[]"
-              onInput={(event) => event.currentTarget.setCustomValidity('')}
-            />
-          </Field>
-          <Field label="Предел строк">
-            <ControlInput
-              name="limit"
-              type="number"
-              min={1}
-              max={1000}
-              required
-              defaultValue={200}
-            />
-          </Field>
-        </details>
-        <Submit busy={sql.busy}>Выполнить</Submit>
+        <Submit busy={sql.busy} disabled={sql.busy}>
+          Выполнить
+        </Submit>
         <JobState job={sql} />
       </form>
-      {sql.data && <Grid data={sql.data} />}
+      {sql.data && (
+        <div
+          className="postgres-sql-result"
+          role="region"
+          aria-label="Результат запроса"
+          tabIndex={sql.data.rows.length ? 0 : undefined}
+        >
+          <Grid data={sql.data} columnWidths={columnWidths} />
+        </div>
+      )}
       {sql.data?.truncated && <p className="padded secondary">Достигнут предел результата.</p>}
       {sql.data?.nextOffset != null && (
         <div className="padded">

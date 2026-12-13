@@ -8,6 +8,7 @@ import {
   hasEvaluationIssue,
   isFiring,
   projectObservabilityPath,
+  recentActiveAlerts,
   type AlertSummary,
   type ProjectMonitoringSummary,
 } from '../../entities/observability/types'
@@ -25,7 +26,12 @@ export function AlertHighlights({
   loading,
   unavailable,
 }: {
-  alerts: { rule: AlertSummary; project: ProjectLabel; href: string }[]
+  alerts: {
+    rule: Pick<AlertSummary, 'id' | 'name' | 'severity'> & { value?: number | null }
+    project: ProjectLabel
+    href?: string
+    external?: boolean
+  }[]
   issues: { project: ProjectLabel; count: number; href: string }[]
   loading: boolean
   unavailable: boolean
@@ -34,20 +40,36 @@ export function AlertHighlights({
     <Panel title="Сработавшие алерты" className="obs-alert-highlights">
       {alerts.length > 0 ? (
         <ul className="obs-attention-list">
-          {alerts.map(({ project, rule, href }) => (
-            <li key={project.id + ':' + rule.id}>
-              <Link to={href}>
+          {alerts.map(({ project, rule, href, external }) => {
+            const warning = rule.severity === 'warning'
+            const contents = (
+              <>
                 <Bell size={16} aria-hidden="true" />
                 <span>
                   <strong>{rule.name}</strong>
                   <small>{project.name}</small>
                 </span>
                 {rule.value != null && <code>{rule.value}</code>}
-                <span className="obs-firing">Сработал</span>
-                <ChevronRight size={14} aria-hidden="true" />
-              </Link>
-            </li>
-          ))}
+                <span className={warning ? 'obs-alert-unavailable' : 'obs-firing'}>
+                  {warning ? 'Предупреждение' : rule.severity ? 'Тревога' : 'Сработал'}
+                </span>
+                {href && <ChevronRight size={14} aria-hidden="true" />}
+              </>
+            )
+            return (
+              <li key={project.id + ':' + rule.id}>
+                {!href ? (
+                  <div className="obs-attention-row">{contents}</div>
+                ) : external ? (
+                  <a href={href} target="_blank" rel="noreferrer">
+                    {contents}
+                  </a>
+                ) : (
+                  <Link to={href}>{contents}</Link>
+                )}
+              </li>
+            )
+          })}
         </ul>
       ) : loading ? (
         <Busy />
@@ -90,11 +112,20 @@ export function ObservabilityOverview() {
     ruleError: query.error,
     zoneError: item.assignment && query.error,
   }))
-  const alerts = rows.flatMap(({ project, root, rules }) =>
-    (rules ?? [])
-      .filter(isFiring)
-      .map((rule) => ({ project, rule, href: root + '/alerts#alert-' + rule.id })),
-  )
+  const alerts = recentActiveAlerts(
+    rows.flatMap(({ project, rules }) => rules.map((rule) => ({ ...rule, projectId: project.id }))),
+  ).flatMap((rule) => {
+    const row = rows.find(({ project }) => project.id === rule.projectId)
+    return row
+      ? [
+          {
+            project: row.project,
+            rule,
+            href: row.root + '/alerts#alert-' + encodeURIComponent(rule.id),
+          },
+        ]
+      : []
+  })
   const issues = rows.flatMap(({ project, root, rules }) => {
     const count = (rules ?? []).filter(hasEvaluationIssue).length
     return count ? [{ project, count, href: root + '/alerts' }] : []

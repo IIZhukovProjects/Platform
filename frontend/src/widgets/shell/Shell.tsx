@@ -84,6 +84,12 @@ export function Shell({ notificationCenter }: { notificationCenter: ReactNode })
     setMenuOpen(false)
     window.scrollTo({ top: 0, behavior: 'instant' })
   }, [location.pathname])
+  const path = location.pathname
+  const sectionPath = /^\/projects\/[^/]+\/observability(?:\/|$)/.test(path)
+    ? '/observability'
+    : /^\/(?:projects\/[^/]+\/deployments|applications\/[^/]+\/delivery)(?:\/|$)/.test(path)
+      ? '/deployments'
+      : path
   const access = (
     [
       ['/users', 'identity.users.read'],
@@ -123,9 +129,10 @@ export function Shell({ notificationCenter }: { notificationCenter: ReactNode })
       href: to,
       current:
         to === '/'
-          ? location.pathname === '/'
-          : location.pathname.startsWith(to) ||
-            (to === '/projects' && location.pathname.startsWith('/applications/')) ||
+          ? sectionPath === '/'
+          : sectionPath === to ||
+            sectionPath.startsWith(to + '/') ||
+            (to === '/projects' && sectionPath.startsWith('/applications/')) ||
             (access &&
               to === access[0] &&
               ['/users', '/invitations', '/roles', '/memberships', '/oidc-clients'].some((path) =>

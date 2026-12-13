@@ -2,15 +2,16 @@ import { ButtonLink, ControlInput, ControlSelect } from '../../shared/ui/control
 import { projectMonitorRights } from '../../entities/observability/access'
 import { useState } from 'react'
 import { Activity, ArrowRight, Bell, ChevronRight, FileText, Layers, Route } from 'lucide-react'
-import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useParams } from 'react-router-dom'
 import { useUnit } from 'effector-react'
 import { catalogPath, type Project } from '../../entities/catalog/types'
 import {
   hasEvaluationIssue,
-  isFiring,
+  recentActiveAlerts,
   projectObservabilityPath,
   projectZonePath,
   type AlertRule,
+  type NativeActiveAlert,
   type ProjectZoneAssignment,
   type Zone,
 } from '../../entities/observability/types'
@@ -20,15 +21,20 @@ import { Busy, Empty, ErrorNotice, Field, Panel, Submit, useCommand } from '../.
 import { ProjectAlerts } from './Alerts'
 import { AlertHighlights } from './Overview'
 import { GrafanaLink, useZoneRead, useZoneRights } from './Shared'
-import { Telemetry } from './Telemetry'
-import { MetricWidgets } from './Widgets'
+import {
+  grafanaAlerts,
+  grafanaRuleUrl,
+  missingGrafanaRoute,
+  safeGrafanaLink,
+  type GrafanaLinks,
+} from '../../entities/observability/grafana'
 import './monitor.css'
 
 const sections = [
-  { id: 'metrics', label: 'Метрики', hint: 'Графики и PromQL', Icon: Activity },
-  { id: 'logs', label: 'Логи', hint: 'Запросы LogQL', Icon: FileText },
-  { id: 'traces', label: 'Трассировки', hint: 'Поиск по Trace ID', Icon: Route },
-  { id: 'alerts', label: 'Алерты', hint: 'Правила и подписка', Icon: Bell },
+  { id: 'metrics', label: 'Метрики', hint: 'Grafana Explore', Icon: Activity },
+  { id: 'logs', label: 'Логи', hint: 'Grafana Explore', Icon: FileText },
+  { id: 'traces', label: 'Трассировки', hint: 'Grafana Explore', Icon: Route },
+  { id: 'alerts', label: 'Алерты', hint: 'Правила в Grafana', Icon: Bell },
 ] as const
 
 export function ProjectMonitorPage() {
@@ -41,28 +47,61 @@ function ProjectMonitor({ projectId, section }: { projectId: string; section?: s
   const access = projectMonitorRights(session, projectId)
   const zoneRead = useZoneRead()
   const root = projectObservabilityPath(projectId)
-  const [search] = useSearchParams()
-  const traceId = search.get('traceId')?.trim().toLowerCase()
   const project = useResource<Project>(
     allows(session, 'project.read', [projectId]) ? catalogPath('projects', projectId) : null,
   )
   const assignment = useResource<ProjectZoneAssignment>(
     access.read ? projectZonePath(projectId) : null,
   )
+  const assigned = Boolean(assignment.data?.zoneId)
+  const links = useResource<GrafanaLinks>(access.read && assigned ? root + '/grafana-links' : null)
+  const nativeAlerts = useResource<NativeActiveAlert[]>(
+    !section && access.read && assigned ? root + '/active-alerts' : null,
+    15000,
+  )
   const rules = useResource<AlertRule[]>(
-    !section && access.readAlerts ? root + '/alerts' : null,
-    10000,
+    !section && access.readAlerts && (!access.read || missingGrafanaRoute(nativeAlerts.error))
+      ? root + '/alerts'
+      : null,
+    15000,
   )
   const title = project.data?.name ?? projectId
   const selected = sections.find((entry) => entry.id === section)
-  const canWidgets = allows(session, 'observability.widgets.manage', [projectId])
   const unassigned = access.read && assignment.data?.zoneId === null
-  const hasZone = Boolean(assignment.data?.zoneId)
+  const hasZone = assigned
   const showAlerts = section === 'alerts' && access.readAlerts && !unassigned
-  const showTelemetry =
-    access.read && hasZone && (section === 'metrics' || section === 'logs' || section === 'traces')
+  const getGrafanaLink = (id: (typeof sections)[number]['id']) =>
+    id === 'alerts' ? grafanaAlerts(links.data) : safeGrafanaLink(links.data?.explore[id])
+  const telemetryLink = selected && selected.id !== 'alerts' ? getGrafanaLink(selected.id) : null
   const unavailable = section && !selected && section !== 'zone'
   const projectLabel = { id: projectId, name: title }
+  const displayedAlerts = nativeAlerts.data
+    ? nativeAlerts.data
+        .filter((rule) => rule.state === 'firing' && rule.severity !== 'info')
+        .sort(
+          (left, right) =>
+            Date.parse(right.firedAt ?? right.observedAt) -
+            Date.parse(left.firedAt ?? left.observedAt),
+        )
+        .slice(0, 5)
+        .map((rule) => ({
+          rule,
+          project: projectLabel,
+          href: grafanaRuleUrl(rule.grafanaUrl, assignment.data?.grafanaPublicUrl),
+          external: true,
+        }))
+    : recentActiveAlerts(rules.data ?? []).map((rule) => {
+        const external = grafanaRuleUrl(rule.grafanaUrl, assignment.data?.grafanaPublicUrl)
+        return {
+          rule,
+          project: projectLabel,
+          href: external ?? root + '/alerts#alert-' + encodeURIComponent(rule.id),
+          external: Boolean(external),
+        }
+      })
+  const alertsError = missingGrafanaRoute(nativeAlerts.error)
+    ? rules.error
+    : (nativeAlerts.error ?? rules.error)
 
   if (!access.readAlerts)
     return (
@@ -113,15 +152,18 @@ function ProjectMonitor({ projectId, section }: { projectId: string; section?: s
       </div>
       <ErrorNotice error={project.error} retry={project.reload} />
       <ErrorNotice error={assignment.error} retry={assignment.reload} />
+      <ErrorNotice
+        error={missingGrafanaRoute(links.error) ? undefined : links.error}
+        retry={links.reload}
+      />
       {!section && (
         <>
-          <ErrorNotice error={rules.error} retry={rules.reload} />
+          <ErrorNotice
+            error={alertsError}
+            retry={alertsError === rules.error ? rules.reload : nativeAlerts.reload}
+          />
           <AlertHighlights
-            alerts={(rules.data ?? []).filter(isFiring).map((rule) => ({
-              rule,
-              project: projectLabel,
-              href: root + '/alerts#alert-' + rule.id,
-            }))}
+            alerts={displayedAlerts}
             issues={
               (rules.data ?? []).some(hasEvaluationIssue)
                 ? [
@@ -133,24 +175,25 @@ function ProjectMonitor({ projectId, section }: { projectId: string; section?: s
                   ]
                 : []
             }
-            loading={rules.loading && !rules.data}
-            unavailable={Boolean(rules.error)}
+            loading={(nativeAlerts.loading && !nativeAlerts.data) || (rules.loading && !rules.data)}
+            unavailable={Boolean(alertsError)}
           />
           <nav className="obs-monitor-links" aria-label="Разделы наблюдаемости проекта">
-            {sections
-              .filter((entry) => (entry.id === 'alerts' ? access.readAlerts : access.read))
-              .map(({ id, label, hint, Icon }) => (
-                <Link key={id} to={root + '/' + id}>
+            {sections.map(({ id, label, hint, Icon }) => {
+              const href = getGrafanaLink(id)
+              if (!href || !(id === 'alerts' ? access.readAlerts : access.read)) return null
+              return (
+                <a key={id} href={href} target="_blank" rel="noreferrer">
                   <Icon size={19} aria-hidden="true" />
                   <span>
                     <strong>{label}</strong>
                     <small>{hint}</small>
                   </span>
                   <ArrowRight size={15} aria-hidden="true" />
-                </Link>
-              ))}
+                </a>
+              )
+            })}
           </nav>
-          {hasZone && <MetricWidgets root={root + '/widgets'} manage={false} />}
           {unassigned && (
             <Panel>
               <Empty>Назначьте зону, чтобы открыть телеметрию проекта.</Empty>
@@ -161,23 +204,26 @@ function ProjectMonitor({ projectId, section }: { projectId: string; section?: s
       {showAlerts && (
         <ProjectAlerts
           key={projectId}
+          projectId={projectId}
           root={root + '/alerts'}
           manage={access.manageAlerts}
           receive={access.receiveAlerts}
         />
       )}
-      {showTelemetry && (
-        <>
-          {section === 'metrics' && (
-            <MetricWidgets key={projectId} root={root + '/widgets'} manage={canWidgets} />
+      {selected && selected.id !== 'alerts' && access.read && hasZone && (
+        <Panel>
+          {links.loading && !links.data ? (
+            <Busy />
+          ) : telemetryLink ? (
+            <p className="padded">
+              <a className="text-link" href={telemetryLink} target="_blank" rel="noreferrer">
+                Открыть в Grafana Explore <ArrowRight size={14} aria-hidden="true" />
+              </a>
+            </p>
+          ) : (
+            <Empty>Grafana для этой зоны недоступна.</Empty>
           )}
-          <Telemetry
-            key={section + ':' + (traceId ?? '')}
-            root={root}
-            kind={section}
-            traceId={traceId}
-          />
-        </>
+        </Panel>
       )}
       {section === 'zone' && access.read && (
         <ZoneAssignment

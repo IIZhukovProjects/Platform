@@ -45,7 +45,6 @@
 
 .obs-attention-list,
 .obs-project-list,
-.obs-log-results,
 .obs-alert-issues ul {
   list-style: none;
   margin: 0;
@@ -53,6 +52,7 @@
 }
 
 .obs-attention-list a,
+.obs-attention-row,
 .obs-project-list li > a {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto auto auto;
@@ -169,60 +169,10 @@
   color: #78777d;
 }
 
-.obs-monitor .chart-grid {
-  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
-  gap: 10px;
-  padding: 10px 12px 12px;
-}
-
-.obs-monitor .chart-grid > .panel {
-  min-width: 0;
-  margin: 0;
-}
-
-.obs-log-results {
-  border-top: 1px solid var(--line);
-}
-
-.obs-log-results li {
-  padding: 9px 14px;
-}
-
-.obs-log-results li + li {
-  border-top: 1px solid var(--line);
-}
-
-.obs-log-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px 10px;
-  margin-bottom: 5px;
-  color: #65646a;
-  font-size: 11px;
-  overflow-wrap: anywhere;
-}
-
-.obs-log-results .obs-log {
-  margin: 0 0 6px;
-  padding: 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.obs-log-results summary {
-  cursor: pointer;
-  font-size: 11px;
-  color: #65646a;
-}
-
 @media (max-width: 600px) {
-  .obs-monitor .chart-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   .obs-monitor-links,
   .obs-attention-list a,
+  .obs-attention-row,
   .obs-project-list li > a {
     gap: 6px;
   }

@@ -42,7 +42,7 @@ export function ProfilePage() {
   const [widgetError, setWidgetError] = useState<Error | null>(null)
   useEffect(() => {
     if (
-      view !== 'telegram' ||
+      view !== 'telegram-login' ||
       !session.integrations?.telegramEnabled ||
       session.user.telegram ||
       !widget.current
@@ -70,6 +70,16 @@ export function ProfilePage() {
     session.integrations?.telegramBotName,
     !!session.user.telegram,
   ])
+  const viewLabel =
+    view === 'sessions'
+      ? 'Сессии'
+      : view === 'password'
+        ? 'Смена пароля'
+        : view === 'telegram-login'
+          ? 'Вход через Telegram'
+          : view === 'telegram'
+            ? 'Уведомления в Telegram'
+            : 'Профиль'
   return (
     <>
       {view && (
@@ -77,8 +87,7 @@ export function ProfilePage() {
           items={[
             { label: 'Профиль', to: '/profile' },
             {
-              label:
-                view === 'sessions' ? 'Сессии' : view === 'password' ? 'Смена пароля' : 'Telegram',
+              label: viewLabel,
               to: '/profile/' + view,
             },
           ]}
@@ -102,15 +111,7 @@ export function ProfilePage() {
             </ControlButton>
           )
         }
-        title={
-          view === 'sessions'
-            ? 'Сессии'
-            : view === 'password'
-              ? 'Смена пароля'
-              : view === 'telegram'
-                ? 'Telegram'
-                : 'Профиль'
-        }
+        title={viewLabel}
       />
       <ErrorNotice error={logoutError} />
       {!view && (
@@ -165,11 +166,20 @@ export function ProfilePage() {
             <Link to="/profile/telegram">
               <Send size={18} />
               <div>
-                <strong>Telegram</strong>
-                <span>Подключение и уведомления</span>
+                <strong>Уведомления в Telegram</strong>
+                <span>Подключение бота и настройки по проектам</span>
               </div>
               <ChevronRight size={15} />
             </Link>
+            {(session.integrations?.telegramEnabled || session.user.telegram) && (
+              <Link to="/profile/telegram-login">
+                <Send size={18} />
+                <div>
+                  <strong>Вход через Telegram</strong>
+                </div>
+                <ChevronRight size={15} />
+              </Link>
+            )}
           </Panel>
         </div>
       )}
@@ -295,77 +305,75 @@ export function ProfilePage() {
           <CommandFeedback command={cmd} />
         </Panel>
       )}
-      {view === 'telegram' && (
-        <>
-          <AlertTelegramProfile />
-          <Panel title="Привязка Telegram">
-            <KV label="Профиль">{session.user.telegram?.username ?? 'Не привязан'}</KV>
-            {!session.integrations?.telegramEnabled ? (
-              <div className="empty">Привязка Telegram не настроена на сервере.</div>
-            ) : (
-              <form
-                className="form"
-                onSubmit={async (e) => {
-                  const form = e.currentTarget
-                  const d = formData(e)
-                  if (session.user.telegram) {
-                    if (
-                      await telegram.run('/me/telegram', {
-                        method: 'DELETE',
-                        body: { currentPassword: d.currentPassword },
-                      })
-                    ) {
-                      form.reset()
-                      setProof(null)
-                      void bootstrapFx().catch(() => {})
-                    }
-                  } else {
-                    if (!proof) return
-                    if (
-                      await telegram.run('/me/telegram', {
-                        method: 'POST',
-                        body: { currentPassword: d.currentPassword, telegram: proof },
-                      })
-                    ) {
-                      form.reset()
-                      setProof(null)
-                      void bootstrapFx().catch(() => {})
-                    }
+      {view === 'telegram' && <AlertTelegramProfile />}
+      {view === 'telegram-login' && (
+        <Panel title="Привязка аккаунта для входа">
+          <KV label="Профиль">{session.user.telegram?.username ?? 'Не привязан'}</KV>
+          {!session.integrations?.telegramEnabled ? (
+            <div className="empty">Привязка Telegram не настроена на сервере.</div>
+          ) : (
+            <form
+              className="form"
+              onSubmit={async (e) => {
+                const form = e.currentTarget
+                const d = formData(e)
+                if (session.user.telegram) {
+                  if (
+                    await telegram.run('/me/telegram', {
+                      method: 'DELETE',
+                      body: { currentPassword: d.currentPassword },
+                    })
+                  ) {
+                    form.reset()
+                    setProof(null)
+                    void bootstrapFx().catch(() => {})
                   }
-                }}
+                } else {
+                  if (!proof) return
+                  if (
+                    await telegram.run('/me/telegram', {
+                      method: 'POST',
+                      body: { currentPassword: d.currentPassword, telegram: proof },
+                    })
+                  ) {
+                    form.reset()
+                    setProof(null)
+                    void bootstrapFx().catch(() => {})
+                  }
+                }
+              }}
+            >
+              <Field label="Текущий пароль">
+                <ControlInput
+                  name="currentPassword"
+                  type="password"
+                  autoComplete="current-password"
+                  required
+                />
+              </Field>
+              {!session.user.telegram && (
+                <div>
+                  <div ref={widget} />
+                  {proof && (
+                    <p className="subtitle">
+                      Telegram: {String(proof.username ?? proof.first_name ?? proof.id)}
+                    </p>
+                  )}
+                  <ErrorNotice error={widgetError} />
+                </div>
+              )}
+              <CommandFeedback command={telegram} />
+              <ControlButton
+                className="btn primary"
+                disabled={telegram.busy || (!session.user.telegram && !proof)}
               >
-                <Field label="Текущий пароль">
-                  <ControlInput
-                    name="currentPassword"
-                    type="password"
-                    autoComplete="current-password"
-                    required
-                  />
-                </Field>
-                {!session.user.telegram && (
-                  <div>
-                    <div ref={widget} />
-                    {proof && (
-                      <p className="subtitle">
-                        Telegram: {String(proof.username ?? proof.first_name ?? proof.id)}
-                      </p>
-                    )}
-                    <ErrorNotice error={widgetError} />
-                  </div>
-                )}
-                <CommandFeedback command={telegram} />
-                <ControlButton
-                  className="btn primary"
-                  disabled={telegram.busy || (!session.user.telegram && !proof)}
-                >
-                  {session.user.telegram ? 'Отвязать Telegram' : 'Привязать Telegram'}
-                </ControlButton>
-              </form>
-            )}
-          </Panel>
-        </>
+                {session.user.telegram ? 'Отвязать Telegram' : 'Привязать Telegram'}
+              </ControlButton>
+            </form>
+          )}
+        </Panel>
       )}
-      {view && !['sessions', 'password', 'telegram'].includes(view) && (
+      {view && !['sessions', 'password', 'telegram', 'telegram-login'].includes(view) && (
         <Empty>Раздел не найден.</Empty>
       )}
     </>

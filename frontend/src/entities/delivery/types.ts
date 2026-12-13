@@ -100,7 +100,7 @@ export interface DeliveryOperation {
   id: string
   applicationId: string
   environmentId: string | null
-  kind: 'build' | 'deploy' | 'rollback' | 'recover'
+  kind: 'build' | 'deploy' | 'rollback' | 'recover' | 'relocate' | 'reconcile'
   status: string
   createdAt: number
   startedAt?: number | null
@@ -151,6 +151,9 @@ export interface PlacementPlan {
   }[]
   reservations: Record<string, { cpu: number; memory: number; disk: number }>
   errors: string[]
+  warnings?: string[]
+  migrationSteps?: string[]
+  requiresSchemaConfirmation?: boolean
   expiresAt: number
   rollback: boolean
   schemaCompatible: boolean
@@ -161,6 +164,14 @@ export const deploymentOperationLink = (applicationId: string, operationId: stri
   encodeURIComponent(applicationId) +
   '/operations/' +
   encodeURIComponent(operationId)
+export const buildOperationLink = (
+  applicationId: string,
+  operationId: string,
+  environmentId: string,
+) =>
+  deploymentOperationLink(applicationId, operationId) +
+  '?environment=' +
+  encodeURIComponent(environmentId)
 export const isDeliveryRunning = (operation: DeliveryOperation) =>
   operation.status === 'queued' || operation.status === 'running'
 export const deliveryKinds = {
@@ -168,8 +179,12 @@ export const deliveryKinds = {
   deploy: 'Выкладка',
   rollback: 'Откат',
   recover: 'Восстановление',
+  relocate: 'Перенос реплик',
+  reconcile: 'Сверка портов',
 }
 export const imageDigest = (image: Image) => image.reference.split('@').at(-1) ?? image.reference
+export const migrationStepLabel = (name: string) =>
+  name.startsWith('migrate/') ? name.split('/').slice(1).join(' · ') || name : name
 export const hasMigrations = (release?: Release) =>
   Object.values(release?.manifest.components ?? {}).some((component) =>
     Object.values(component.resources).some((resource) => resource?.migrations),

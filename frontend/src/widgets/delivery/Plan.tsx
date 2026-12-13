@@ -8,6 +8,7 @@ import {
   deploymentOperationLink,
   hasMigrations,
   imageDigest,
+  migrationStepLabel,
   type DeliveryEnvironment,
   type DeliveryOperation,
   type PlacementPlan,
@@ -48,7 +49,8 @@ export function DeploymentPlanner({
   const operation = confirm.result as DeliveryOperation | undefined
   const activeRelease = releases.find((item) => item.id === state.active?.releaseId)
   const requiresSchema =
-    !!state.active && (!activeRelease || hasMigrations(release) || hasMigrations(activeRelease))
+    plan?.requiresSchemaConfirmation ??
+    (!!state.active && (!activeRelease || hasMigrations(release) || hasMigrations(activeRelease)))
   const retry = retryable(confirm.error)
   const busy = preview.busy || confirm.busy
   const blocked = state.needsAttention || !!state.operationId
@@ -72,6 +74,13 @@ export function DeploymentPlanner({
     if (operation?.id) navigate(deploymentOperationLink(applicationId, operation.id))
   }, [applicationId, navigate, operation])
 
+  const migrations =
+    plan?.migrationSteps?.map(migrationStepLabel) ??
+    Object.entries(release.manifest.components).flatMap(([component, spec]) =>
+      Object.entries(spec.resources).flatMap(([resource, binding]) =>
+        binding?.migrations ? [component + ' · ' + resource] : [],
+      ),
+    )
   const before = plan?.previous
   const baseline = releases.find((item) => item.id === before?.releaseId)
   const components = new Set([
@@ -124,6 +133,17 @@ export function DeploymentPlanner({
           <code>{release.commitSha}</code>
         </KV>
         <KV label="Окружение">{environment.kind}</KV>
+        <KV label="Миграции">
+          {rollback ? (
+            'Схема базы сохраняется'
+          ) : migrations.length ? (
+            <span>{migrations.join(', ')} · перед запуском реплик</span>
+          ) : plan?.migrationSteps ? (
+            'Нет запланированных миграций'
+          ) : (
+            'В релизе не заданы'
+          )}
+        </KV>
         <div className="form">
           {requiresSchema && (
             <fieldset className="delivery-fields">
@@ -160,6 +180,13 @@ export function DeploymentPlanner({
               ))}
             </ul>
           ) : null}
+          {!!plan?.warnings?.length && (
+            <ul className="delivery-warnings">
+              {plan.warnings.map((warning, index) => (
+                <li key={index}>{warning}</li>
+              ))}
+            </ul>
+          )}
           {expired && (
             <p className="delivery-message" role="status">
               Срок действия плана истёк. Рассчитайте новый план.

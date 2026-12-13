@@ -121,7 +121,13 @@ export function HostComposeProjects({
   )
 }
 
-export function HostReleaseReplicas({ hostId }: { hostId: string }) {
+export function HostReleaseReplicas({
+  hostId,
+  showTitle = true,
+}: {
+  hostId: string
+  showTitle?: boolean
+}) {
   const session = useUnit($session)
   const canList = allows(session, 'project.read') && allows(session, 'application.read')
   const summary = useResource<DeliveryOverview>(
@@ -149,7 +155,7 @@ export function HostReleaseReplicas({ hostId }: { hostId: string }) {
   })
   const loading = summary.loading && !summary.data
   return (
-    <Panel title="Приложения на сервере">
+    <Panel title={showTitle ? 'Приложения на сервере' : undefined}>
       <ErrorNotice error={summary.error} retry={summary.reload} stale={!!summary.data} />
       {groups.map(({ name, project, kind, instances, href }) => (
         <section className="vps-workload" key={href}>

@@ -23,6 +23,8 @@ import { useResource } from '../../shared/api/model'
 import { ErrorNotice, Busy, Empty, date, useCommand } from '../../shared/ui'
 import { RepositoryStatus, githubCommitLink } from './RepositoryStatus'
 
+const historyLimit = 20
+
 function Commit({ repository, commit }: { repository: Repository; commit?: string | null }) {
   const href = githubCommitLink(repository.url, commit)
   return href ? (
@@ -226,7 +228,7 @@ export function RepositoryPanel({ application }: { application: Application }) {
           <section className="repository-history" aria-labelledby="repository-history-title">
             <div className="repository-history-heading">
               <h2 id="repository-history-title">Синхронизации</h2>
-              <span className="secondary">Последние 50</span>
+              <span className="secondary">Последние {historyLimit}</span>
             </div>
             <ErrorNotice error={tracked.error} retry={tracked.reload} />
             <ErrorNotice error={history.error} retry={history.reload} stale={!!history.data} />
@@ -234,7 +236,7 @@ export function RepositoryPanel({ application }: { application: Application }) {
               <Busy />
             ) : jobs.length ? (
               <div>
-                {jobs.map((item) => (
+                {jobs.slice(0, historyLimit).map((item) => (
                   <details className="repository-history-item" key={item.id}>
                     <summary>
                       <RepositoryStatus status={item.status} detail={item.error} />

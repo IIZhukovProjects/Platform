@@ -1,0 +1,132 @@
+.postgres-sql {
+  max-width: 100%;
+}
+
+.postgres-sql-input {
+  position: relative;
+  min-width: 0;
+  height: clamp(200px, 30vh, 360px);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+  background: #fdfaf7;
+  --sql-font-size: 13px;
+}
+
+.postgres-sql-input:focus-within {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.postgres-sql-input > .postgres-sql-layer {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 10px 12px;
+  border: 0;
+  font:
+    var(--sql-font-size)/1.6 'IBM Plex Mono',
+    monospace;
+  font-variant-ligatures: none;
+  tab-size: 4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  scrollbar-gutter: stable;
+}
+
+.postgres-sql-input > pre {
+  pointer-events: none;
+  overflow: hidden;
+  color: var(--text);
+}
+
+.postgres-sql-input > textarea {
+  appearance: none;
+  resize: none;
+  overflow: auto;
+  outline: none;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--text);
+}
+
+.postgres-sql-input > textarea::selection {
+  color: transparent;
+  background: #bd520033;
+}
+
+.postgres-sql-keyword {
+  color: #854c9f;
+}
+
+.postgres-sql-comment {
+  color: #64696f;
+}
+
+.postgres-sql-string {
+  color: #287353;
+}
+
+.postgres-sql-identifier {
+  color: #235d86;
+}
+
+.postgres-sql-number,
+.postgres-sql-parameter {
+  color: #a44c14;
+}
+
+.postgres-sql-result {
+  min-width: 0;
+  max-width: 100%;
+  max-height: 60vh;
+  overflow: auto;
+  overscroll-behavior-x: contain;
+}
+
+.postgres-sql-result:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.postgres-sql-result .data-result-grid {
+  max-height: none;
+  overflow: visible;
+}
+
+.postgres-sql-result table {
+  width: max-content;
+  min-width: 100%;
+}
+
+.postgres-sql-result th,
+.postgres-sql-result td {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 760px) {
+  .postgres-sql-input {
+    --sql-font-size: 16px;
+  }
+}
+
+@media (forced-colors: active) {
+  .postgres-sql-input > pre {
+    visibility: hidden;
+  }
+
+  .postgres-sql-input > textarea {
+    color: CanvasText;
+    caret-color: CanvasText;
+  }
+
+  .postgres-sql-input > textarea::selection {
+    color: HighlightText;
+    background: Highlight;
+  }
+}

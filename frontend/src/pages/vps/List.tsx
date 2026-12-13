@@ -14,6 +14,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { useUnit } from 'effector-react'
 import { Server, Plus } from 'lucide-react'
 import { $session, allows } from '../../entities/session/model'
+import { ApiError } from '../../shared/api/client'
 import { useResource } from '../../shared/api/model'
 import {
   single,
@@ -158,7 +159,7 @@ export function VpsListPage() {
     }, 300)
     return () => clearTimeout(timer)
   }, [search])
-  const params = new URLSearchParams({ limit: '25' })
+  const params = new URLSearchParams({ limit: '25', sort: 'name' })
   if (q) params.set('q', q)
   if (status) params.set('preparationState', status)
   if (cursor) params.set('cursor', cursor)
@@ -166,6 +167,12 @@ export function VpsListPage() {
     allows(session, 'vps.read') ? '/vps?' + params.toString() : null,
     15000,
   )
+  const cursorRejected = !!cursor && query.error instanceof ApiError && query.error.status === 422
+  useEffect(() => {
+    if (!cursorRejected) return
+    setCursor('')
+    setHistory([])
+  }, [cursorRejected])
   const hosts = values(query.data, 'vps')
   return (
     <>

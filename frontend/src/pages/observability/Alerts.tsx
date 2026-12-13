@@ -4,9 +4,16 @@ import {
   ControlSelect,
   ControlTextarea,
 } from '../../shared/ui/controls'
-import type { AlertRule } from '../../entities/observability/types'
+import {
+  projectObservabilityPath,
+  type AlertRule,
+  type ProjectMonitoringSummary,
+} from '../../entities/observability/types'
+import { useUnit } from 'effector-react'
+import { $session, allows } from '../../entities/session/model'
+import { confirmAction } from '../../shared/ui/Confirmations'
 import { useEffect, useState } from 'react'
-import { Link, useLocation } from 'react-router-dom'
+import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import { request } from '../../shared/api/client'
 import { useResource } from '../../shared/api/model'
 import {
@@ -22,8 +29,16 @@ import {
   useCommand,
 } from '../../shared/ui'
 
-type TelegramChat = { available: boolean; connected: boolean; botUsername: string | null }
-type AlertSubscription = TelegramChat & { subscribed: boolean }
+type TelegramChat = {
+  available: boolean
+  connected: boolean
+  botUsername: string | null
+  mode?: 'legacy' | 'alertmanager'
+  configured?: boolean
+  paused?: boolean
+  enabled?: boolean
+}
+type AlertSubscription = TelegramChat & { subscribed: boolean; releasesEnabled?: boolean }
 const symbols: Record<string, string> = { gt: '>', gte: '≥', lt: '<', lte: '≤' }
 const alertStates = { normal: 'Норма', pending: 'Ожидает', firing: 'Сработал' }
 const evaluation = {
@@ -35,16 +50,16 @@ const evaluation = {
 
 export function ProjectAlerts({
   root,
+  projectId,
   manage,
   receive,
 }: {
   root: string
+  projectId: string
   manage: boolean
   receive: boolean
 }) {
   const rules = useResource<AlertRule[]>(root, 15000)
-  const subscription = useResource<AlertSubscription>(receive ? root + '/subscription' : null)
-  const subscribe = useCommand()
   const [editing, setEditing] = useState<AlertRule | 'new' | null>(null)
   const [removing, setRemoving] = useState<AlertRule | null>(null)
   const remove = useCommand()
@@ -69,41 +84,14 @@ export function ProjectAlerts({
       }
     >
       {receive && (
-        <div className="padded">
-          <ErrorNotice error={subscription.error} retry={subscription.reload} />
-          {subscription.data && (
-            <>
-              <p>
-                {subscription.data.subscribed
-                  ? 'Подписка на алерты проекта включена.'
-                  : 'Подпишитесь, чтобы получать алерты этого проекта.'}
-              </p>
-              {!subscription.data.connected && (
-                <p>
-                  <Link className="text-link" to="/profile">
-                    Подключить Telegram в профиле
-                  </Link>
-                </p>
-              )}
-              <ControlButton
-                className="btn"
-                type="button"
-                disabled={
-                  subscribe.busy || (!subscription.data.connected && !subscription.data.subscribed)
-                }
-                onClick={() =>
-                  subscribe.run(root + '/subscription', {
-                    method: 'PUT',
-                    body: { enabled: !subscription.data?.subscribed },
-                  })
-                }
-              >
-                {subscription.data.subscribed ? 'Отписаться' : 'Подписаться'}
-              </ControlButton>
-            </>
-          )}
-          <CommandFeedback command={subscribe} />
-        </div>
+        <p className="padded">
+          <Link
+            className="text-link"
+            to={'/profile/telegram?projectId=' + encodeURIComponent(projectId)}
+          >
+            Настроить уведомления в Telegram
+          </Link>
+        </p>
       )}
       <ErrorNotice error={rules.error} retry={rules.reload} />
       {rules.loading && !rules.data ? (
@@ -437,67 +425,223 @@ export function AlertTelegramChannel() {
 }
 
 export function AlertTelegramProfile() {
-  const [link, setLink] = useState<string | null>(null)
-  const chat = useResource<TelegramChat>('/me/alert-telegram', link ? 2500 : 0)
-  const unlink = useCommand()
+  const [link, setLink] = useState<{ url: string; expiresAt: number } | null>(null)
+  const chat = useResource<TelegramChat>(
+    '/me/alert-telegram',
+    link && link.expiresAt * 1000 > Date.now() ? 2500 : 0,
+  )
+  const delivery = useCommand()
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<unknown>(null)
+  useEffect(() => {
+    if (!link || chat.data?.connected) return
+    const timeout = window.setTimeout(
+      () => setLink(null),
+      Math.max(0, link.expiresAt * 1000 - Date.now()),
+    )
+    return () => window.clearTimeout(timeout)
+  }, [link, chat.data?.connected])
+  useEffect(() => {
+    if (chat.data?.connected) setLink(null)
+  }, [chat.data?.connected])
+
+  async function connect() {
+    setLoading(true)
+    setError(null)
+    try {
+      const result = await request<{ url: string; expiresAt: number }>('/me/alert-telegram/link', {
+        method: 'POST',
+      })
+      const url = new URL(result.url)
+      if (url.origin !== 'https://t.me' || url.username || url.password)
+        throw new Error('Сервер вернул недействительную ссылку на бота.')
+      setLink(result)
+    } catch (failure) {
+      setError(failure)
+    } finally {
+      setLoading(false)
+    }
+  }
+
   return (
-    <Panel title="Уведомления в Telegram">
-      <div className="form">
-        <ErrorNotice error={chat.error} retry={chat.reload} />
-        <ErrorNotice error={error} />
-        {chat.data &&
-          (chat.data.connected ? (
+    <>
+      <Panel title="Бот платформы">
+        <div className="form">
+          <ErrorNotice error={chat.error} retry={chat.reload} />
+          <ErrorNotice error={error} />
+          {chat.loading && !chat.data && <Busy />}
+          {chat.data?.paused && <p className="notice">Доставка уведомлений приостановлена.</p>}
+          {chat.data?.connected ? (
             <>
-              <p>Подключён @{chat.data.botUsername}. Подписки настраиваются в проектах.</p>
+              <p>
+                Уведомления {chat.data.enabled === false ? 'выключены' : 'включены'}
+                {chat.data.botUsername ? ` · @${chat.data.botUsername}` : ''}.
+              </p>
               <ControlButton
                 className="btn"
                 type="button"
-                disabled={unlink.busy}
-                onClick={() => {
-                  setLink(null)
-                  return unlink.run('/me/alert-telegram', { method: 'DELETE' })
-                }}
-              >
-                Отключить уведомления
-              </ControlButton>
-              <CommandFeedback command={unlink} />
-            </>
-          ) : chat.data.available ? (
-            <>
-              <p>Откройте чат с ботом и нажмите Start. Ссылка действует 10 минут.</p>
-              {link && (
-                <a className="text-link" href={link} target="_blank" rel="noreferrer">
-                  Открыть бота @{chat.data.botUsername}
-                </a>
-              )}
-              <ControlButton
-                className="btn"
-                type="button"
-                disabled={loading}
+                disabled={delivery.busy || chat.loading || Boolean(chat.error)}
                 onClick={async () => {
-                  setLoading(true)
-                  setError(null)
-                  try {
-                    const result = await request<{ url: string }>('/me/alert-telegram/link', {
-                      method: 'POST',
+                  if (chat.data?.mode === 'alertmanager') {
+                    await delivery.run('/me/alert-telegram', {
+                      method: 'PUT',
+                      body: { enabled: chat.data.enabled === false },
                     })
-                    setLink(result.url)
-                  } catch (failure) {
-                    setError(failure)
-                  } finally {
-                    setLoading(false)
+                  } else {
+                    if (!(await confirmAction('Отключить уведомления в Telegram?'))) return
+                    if (await delivery.run('/me/alert-telegram', { method: 'DELETE' }))
+                      setLink(null)
                   }
                 }}
               >
-                {link ? 'Обновить ссылку' : 'Подключить Telegram'}
+                {chat.data.enabled === false ? 'Включить уведомления' : 'Отключить уведомления'}
+              </ControlButton>
+              <CommandFeedback command={delivery} />
+            </>
+          ) : chat.data?.available ? (
+            <>
+              {link && link.expiresAt * 1000 > Date.now() && (
+                <p>
+                  <a className="text-link" href={link.url} target="_blank" rel="noreferrer">
+                    Открыть бота{chat.data.botUsername ? ` @${chat.data.botUsername}` : ''}
+                  </a>
+                  {' и нажать Start. Ссылка действует 10 минут.'}
+                </p>
+              )}
+              <ControlButton
+                className="btn primary"
+                type="button"
+                disabled={loading}
+                onClick={connect}
+              >
+                {link ? 'Обновить ссылку' : 'Включить уведомления'}
               </ControlButton>
             </>
           ) : (
-            <p>Администратор ещё не подключил бота для алертов.</p>
-          ))}
+            chat.data && !chat.data.paused && <p>Подключение бота пока недоступно.</p>
+          )}
+        </div>
+      </Panel>
+      <TelegramProjectSettings connected={Boolean(chat.data?.connected)} />
+    </>
+  )
+}
+
+function TelegramProjectSettings({ connected }: { connected: boolean }) {
+  const session = useUnit($session)
+  const projects = useResource<ProjectMonitoringSummary[]>(
+    allows(session, 'observability.alerts.receive') ? '/observability/projects' : null,
+  )
+  const [params, setParams] = useSearchParams()
+  const projectId = params.get('projectId')
+  const options = (projects.data ?? []).filter((project) =>
+    allows(session, 'observability.alerts.receive', [project.projectId]),
+  )
+  const selected = projectId
+    ? options.find((project) => project.projectId === projectId)
+    : options[0]
+  if (!projects.error && !projects.loading && !options.length) return null
+  return (
+    <Panel title="Настройки по проектам">
+      <div className="form">
+        <ErrorNotice error={projects.error} retry={projects.reload} />
+        {projects.loading && !projects.data && <Busy />}
+        {options.length > 0 && (
+          <>
+            <Field label="Проект">
+              <ControlSelect
+                value={selected?.projectId ?? ''}
+                onChange={(event) =>
+                  setParams({ projectId: event.target.value }, { replace: true })
+                }
+              >
+                {!selected && (
+                  <option value="" disabled>
+                    Выберите проект
+                  </option>
+                )}
+                {options.map((project) => (
+                  <option key={project.projectId} value={project.projectId}>
+                    {project.projectName}
+                  </option>
+                ))}
+              </ControlSelect>
+            </Field>
+            {selected && (
+              <TelegramProjectSubscription
+                key={selected.projectId}
+                projectId={selected.projectId}
+                connected={connected}
+              />
+            )}
+          </>
+        )}
       </div>
     </Panel>
+  )
+}
+
+function TelegramProjectSubscription({
+  projectId,
+  connected,
+}: {
+  projectId: string
+  connected: boolean
+}) {
+  const path = projectObservabilityPath(projectId) + '/alerts/subscription'
+  const session = useUnit($session)
+  const subscription = useResource<AlertSubscription>(path)
+  const save = useCommand()
+  return (
+    <>
+      <ErrorNotice error={subscription.error} retry={subscription.reload} />
+      {subscription.loading && !subscription.data && <Busy />}
+      {subscription.data && (
+        <>
+          <label className="check-field">
+            <ControlInput
+              type="checkbox"
+              checked={subscription.data.subscribed}
+              disabled={
+                save.busy ||
+                subscription.loading ||
+                Boolean(subscription.error) ||
+                (!connected && !subscription.data.subscribed)
+              }
+              onChange={(event) =>
+                void save.run(path, { method: 'PUT', body: { enabled: event.target.checked } })
+              }
+            />
+            Алерты
+          </label>
+          {typeof subscription.data.releasesEnabled === 'boolean' &&
+            allows(session, 'application.read', [projectId]) && (
+              <label className="check-field">
+                <ControlInput
+                  type="checkbox"
+                  checked={subscription.data.releasesEnabled}
+                  disabled={
+                    save.busy ||
+                    subscription.loading ||
+                    Boolean(subscription.error) ||
+                    (!connected && !subscription.data.releasesEnabled)
+                  }
+                  onChange={(event) =>
+                    void save.run(path, {
+                      method: 'PUT',
+                      body: {
+                        enabled: subscription.data?.subscribed,
+                        releasesEnabled: event.target.checked,
+                      },
+                    })
+                  }
+                />
+                Завершение релизов
+              </label>
+            )}
+        </>
+      )}
+      <CommandFeedback command={save} />
+    </>
   )
 }

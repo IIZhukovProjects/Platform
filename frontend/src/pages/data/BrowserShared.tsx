@@ -7,7 +7,7 @@ import { isPageAccessError } from '../../shared/api/useCursorPages'
 import { Busy, Empty, ErrorNotice, useCommand } from '../../shared/ui'
 
 export type Result = {
-  columns: { name: string }[]
+  columns: { name: string; typeOid?: number | null }[]
   rows: unknown[][]
   cursor: string | null
   nextKey: Record<string, unknown> | null
@@ -123,12 +123,14 @@ export function Grid({
   compact = false,
   onRowClick,
   footer,
+  columnWidths,
 }: {
   data: Result
   action?: (row: unknown[], index: number) => ReactNode
   compact?: boolean
   onRowClick?: (row: unknown[], index: number) => void
   footer?: ReactNode
+  columnWidths?: number[]
 }) {
   if (!data.columns.length)
     return (
@@ -140,6 +142,7 @@ export function Grid({
   const columns: ColumnDef<unknown[]>[] = data.columns.map(({ name }, index) => ({
     id: String(index),
     header: name,
+    ...(columnWidths && { size: columnWidths[index], minSize: columnWidths[index] }),
     cell: ({ row }) =>
       row.original[index] == null ? (
         <span className="secondary">NULL</span>

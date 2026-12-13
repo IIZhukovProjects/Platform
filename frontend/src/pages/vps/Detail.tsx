@@ -4,7 +4,7 @@ import { VpsStatus } from './status'
 import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
 import { ControlButton, ButtonLink } from '../../shared/ui/controls'
 import { lazy, Suspense } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, Navigate, useParams } from 'react-router-dom'
 import {
   Activity,
   Cpu,
@@ -13,7 +13,7 @@ import {
   RotateCw,
   Database,
   ListChecks,
-  Settings2,
+  Boxes,
   Terminal,
   type LucideIcon,
 } from 'lucide-react'
@@ -21,6 +21,7 @@ import { useUnit } from 'effector-react'
 import { $session, allows } from '../../entities/session/model'
 import { useResource } from '../../shared/api/model'
 import { useHostMetrics } from '../../entities/observability/host'
+import { safeGrafanaLink } from '../../entities/observability/grafana'
 import { single, type Envelope, type Vps } from '../../shared/api/types'
 import {
   Heading,
@@ -36,14 +37,7 @@ import {
   percent,
 } from '../../shared/ui'
 import { OperationReceipt } from '../../entities/operation/ui'
-import {
-  SshPage,
-  ConfigurationPage,
-  AgentPage,
-  ProjectsPage,
-  DetachPage,
-  MetricsPage,
-} from './Sections'
+import { SshPage, AgentPage, ProjectsPage, DetachPage, MetricsPage } from './Sections'
 import { HostComposeProjects, HostReleaseReplicas } from './Workloads'
 import { HostDatabases } from './Databases'
 import './vps.css'
@@ -64,6 +58,7 @@ export function VpsDetailPage() {
   const metrics = allows(session, 'vps.metrics.read')
   const operations = can('vps.operations.read')
   const databases = allows(session, 'data.cluster.read')
+  const workloads = allows(session, 'project.read') && allows(session, 'application.read')
   const terminal = can('terminal.create') && !!host?.allowedActions.includes('terminal.create')
   const settings =
     can('vps.connection.update') ||
@@ -79,6 +74,7 @@ export function VpsDetailPage() {
     operations: 'Операции',
     projects: 'Доступ проектов',
     compose: 'Compose-проекты',
+    workloads: 'Приложения на сервере',
     databases: 'Базы данных и хранилища',
     terminal: 'Терминал',
     settings: 'Настройки сервера',
@@ -141,9 +137,7 @@ export function VpsDetailPage() {
                   Агент
                 </SectionLink>
                 {metrics && (
-                  <SectionLink to={root + '/metrics'} icon={Activity}>
-                    Метрики
-                  </SectionLink>
+                  <MetricsLink root={root} grafanaAllowed={can('observability.zone.read')} />
                 )}
                 {operations && (
                   <SectionLink to={root + '/operations'} icon={ListChecks}>
@@ -153,6 +147,11 @@ export function VpsDetailPage() {
                 {databases && (
                   <SectionLink to={root + '/databases'} icon={Database}>
                     Базы данных
+                  </SectionLink>
+                )}
+                {workloads && (
+                  <SectionLink to={root + '/workloads'} icon={Boxes}>
+                    Приложения на сервере
                   </SectionLink>
                 )}
                 {terminal && (
@@ -170,7 +169,12 @@ export function VpsDetailPage() {
             <SshPage host={host} />
           ) : ['configuration', 'configuration-history'].includes(tab ?? '') &&
             can('vps.agent.manage') ? (
-            <ConfigurationPage host={host} versions={tab === 'configuration-history'} />
+            <Navigate
+              replace
+              to={
+                root + '/agent' + (tab === 'configuration-history' ? '?configuration=history' : '')
+              }
+            />
           ) : tab === 'agent' ? (
             <AgentPage host={host} />
           ) : tab === 'metrics' && metrics ? (
@@ -184,6 +188,8 @@ export function VpsDetailPage() {
             <ProjectsPage host={host} />
           ) : tab === 'compose' && operations ? (
             <HostComposeProjects host={host} root={root} manage />
+          ) : tab === 'workloads' && workloads ? (
+            <HostReleaseReplicas hostId={host.id} showTitle={false} />
           ) : tab === 'databases' && databases ? (
             <HostDatabases hostId={host.id} />
           ) : tab === 'settings' && settings ? (
@@ -209,20 +215,48 @@ function SectionLink({
   icon: Icon,
   children,
   desktop = false,
+  external = false,
 }: {
   to: string
   icon: LucideIcon
   children: string
   desktop?: boolean
+  external?: boolean
 }) {
   return (
     <Tooltip content={children} openDelay={150}>
       <span className={'ui-action-anchor' + (desktop ? ' desktop-control' : '')}>
-        <ButtonLink className="btn vps-toolbar-link" aria-label={children} to={to}>
+        <ButtonLink
+          className="btn vps-toolbar-link"
+          aria-label={children}
+          to={to}
+          target={external ? '_blank' : undefined}
+          rel={external ? 'noopener noreferrer' : undefined}
+        >
           <Icon size={16} aria-hidden="true" />
         </ButtonLink>
       </span>
     </Tooltip>
+  )
+}
+
+function MetricsLink({ root, grafanaAllowed }: { root: string; grafanaAllowed: boolean }) {
+  const link = useResource<{ href: string }>(
+    grafanaAllowed ? root + '/observability/grafana-link' : null,
+  )
+  const href = link.error ? undefined : safeGrafanaLink(link.data?.href)
+  if (link.loading && !link.data) {
+    return (
+      <ControlButton type="button" className="btn vps-toolbar-link" iconOnly disabled>
+        <Activity aria-hidden="true" />
+        Метрики
+      </ControlButton>
+    )
+  }
+  return (
+    <SectionLink to={href ?? root + '/metrics'} icon={Activity} external={!!href}>
+      Метрики
+    </SectionLink>
   )
 }
 
@@ -342,13 +376,6 @@ function ServerSettings({ host, root, reload }: { host: Vps; root: string; reloa
           <SectionLink to={root + '/agent'} icon={Cpu}>
             Агент
           </SectionLink>
-        )}
-        {allows(session, 'vps.agent.manage', []) && (
-          <>
-            <SectionLink to={root + '/configuration'} icon={Settings2}>
-              Конфигурация агента
-            </SectionLink>
-          </>
         )}
         {allows(session, 'vps.detach', []) && (
           <SectionLink to={root + '/detach'} icon={Unplug}>

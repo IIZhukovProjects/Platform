@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { date } from '../../shared/ui'
 import {
+  deliveryKinds,
   deliveryStepComponent,
   isDeliveryRunning,
   type DeliveryOperation,
@@ -284,12 +285,7 @@ export function Pipeline({
     phases.at(-1)!
   const selected = phases.find((phase) => phase.id === selectedId) ?? focus
   const percent = Math.round((complete / steps.length) * 100)
-  const operationName = {
-    build: 'Сборка',
-    deploy: 'Выкладка',
-    rollback: 'Откат',
-    recover: 'Восстановление',
-  }[operation.kind]
+  const operationName = deliveryKinds[operation.kind]
   return (
     <div className="pipeline-view">
       <div className="pipeline-summary">

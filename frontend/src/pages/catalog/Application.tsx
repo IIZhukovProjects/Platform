@@ -73,13 +73,11 @@ function ApplicationContent({
     )
   const [editing, setEditing] = useState<Application | null>(null)
   const canUpdate = allows(session, 'project.update', [app.projectId])
-  const overview = !tab
   const section = (
     {
       services: 'Сервисы',
       repository: 'Репозиторий',
       environments: 'Окружения',
-      delivery: 'Деплой',
       settings: 'Настройки приложения',
       observability: 'Сервисные аккаунты',
     } as Record<string, string>
@@ -91,13 +89,22 @@ function ApplicationContent({
     ...(section ? [{ label: section, to: root + '/' + tab }] : []),
   ]
   if (!tab) return <ApplicationOverview app={app} />
+  if (tab === 'delivery')
+    return (
+      <>
+        <ErrorNotice error={project.error} retry={project.reload} />
+        <DeliveryWorkspace
+          application={app}
+          showEnvironmentHeading
+          projectName={project.data?.name}
+          projectLoading={project.loading && !project.data}
+        />
+      </>
+    )
   return (
     <>
       <PageBreadcrumb items={breadcrumbs} />
-      <Heading
-        title={overview ? app.name : (section ?? 'Приложение')}
-        subtitle={overview ? app.description || undefined : undefined}
-      />
+      <Heading title={section ?? 'Приложение'} />
       <ErrorNotice error={project.error} retry={project.reload} />
       <ErrorNotice error={environments.error} retry={environments.reload} />
       {tab === 'services' ? (
@@ -110,8 +117,6 @@ function ApplicationContent({
           environments={environments.data}
           loading={environments.loading}
         />
-      ) : tab === 'delivery' ? (
-        <DeliveryWorkspace application={app} />
       ) : tab === 'observability' ? (
         <ObservabilityIdentities key={app.id} application={app} />
       ) : tab === 'settings' ? (

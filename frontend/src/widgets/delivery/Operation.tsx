@@ -2,7 +2,7 @@ import { confirmAction } from '../../shared/ui/Confirmations'
 import { ButtonLink, ControlButton } from '../../shared/ui/controls'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { ChevronRight, RotateCcw } from 'lucide-react'
+import { ChevronRight, Play, RotateCcw } from 'lucide-react'
 import type { Application, Environment } from '../../entities/catalog/types'
 import {
   deliveryKinds,
@@ -143,28 +143,60 @@ export function DeliveryOperationDetail({
   )
   const running = !!query.data && isDeliveryRunning(query.data)
   useEffect(() => setPoll(running ? 5000 : 0), [running])
+  const [search] = useSearchParams()
+  const component = search.get('service') ?? undefined
+  const operation = query.data
+  const buildEnvironmentId = operation?.kind === 'build' ? search.get('environment') : null
+  const builtReleaseId =
+    operation?.kind === 'build' && operation.status === 'succeeded'
+      ? operation.result?.releaseId
+      : undefined
+  const environmentId = operation?.environmentId ?? buildEnvironmentId
+  const needsDeploymentContext = !!(environmentId || builtReleaseId)
   const app = useResource<Application>(root)
   const delivery = useResource<Delivery>(
-    query.data?.environmentId ? root + '/delivery' : null,
+    needsDeploymentContext ? root + '/delivery' : null,
     running ? 5000 : 0,
   )
-  const envs = useResource<Environment[]>(query.data?.environmentId ? root + '/environments' : null)
-  const operation = query.data
+  const envs = useResource<Environment[]>(needsDeploymentContext ? root + '/environments' : null)
   const observedRunning = useRef(new Set<string>())
   useEffect(() => {
     if (!operation) return
     if (isDeliveryRunning(operation)) observedRunning.current.add(operation.id)
     else if (observedRunning.current.delete(operation.id)) invalidate()
   }, [operation?.id, operation?.status])
-  const env = envs.data?.find((e) => e.id === operation?.environmentId)
-  const state = delivery.data?.environments.find((e) => e.id === operation?.environmentId)
-  const [search] = useSearchParams()
-  const component = search.get('service') ?? undefined
+  const env = envs.data?.find((e) => e.id === environmentId)
+  const state = delivery.data?.environments.find((e) => e.id === environmentId)
   const application = app.data
+  const knownEnvironmentId = operation?.environmentId ?? env?.id
   const environmentUrl =
-    application && operation?.environmentId
-      ? environmentDeploymentLink(application.projectId, applicationId, operation.environmentId)
+    application && knownEnvironmentId
+      ? environmentDeploymentLink(
+          application.projectId,
+          applicationId,
+          knownEnvironmentId,
+          operation?.kind === 'build' ? 'builds' : undefined,
+        )
       : undefined
+  const release = delivery.data?.releases.find((item) => item.id === builtReleaseId)
+  const candidates =
+    release && delivery.data?.canDeploy
+      ? (envs.data ?? []).filter(
+          (target) =>
+            release.manifest.environments[target.kind]?.enabled &&
+            delivery.data?.environments.some(
+              (item) => item.id === target.id && !item.needsAttention && !item.operationId,
+            ),
+        )
+      : []
+  const releaseTargetUrl =
+    application && builtReleaseId
+      ? (target: Environment) =>
+          environmentDeploymentLink(application.projectId, applicationId, target.id) +
+          '?release=' +
+          encodeURIComponent(builtReleaseId)
+      : undefined
+  const scopedTarget = candidates.find((candidate) => candidate.id === buildEnvironmentId)
   return (
     <>
       <nav className="delivery-breadcrumb" aria-label="Путь к операции">
@@ -189,12 +221,47 @@ export function DeliveryOperationDetail({
       <Heading
         title={operation ? deliveryKinds[operation.kind] : 'Операция деплоя'}
         subtitle={[app.data?.name, env?.kind].filter(Boolean).join(' · ')}
+        actions={
+          releaseTargetUrl &&
+          scopedTarget && (
+            <ButtonLink className="btn primary" to={releaseTargetUrl(scopedTarget)}>
+              <Play size={16} />
+              Подготовить выкладку
+            </ButtonLink>
+          )
+        }
       />
       <ErrorNotice error={query.error} retry={query.reload} />
       {operation ? (
         <>
-          <OperationJournal operation={operation} component={component} />
           <ErrorNotice error={delivery.error} retry={delivery.reload} />
+          <ErrorNotice error={envs.error} retry={envs.reload} />
+          {builtReleaseId && !scopedTarget && (
+            <Panel title="Куда выложить релиз">
+              {releaseTargetUrl && delivery.data && envs.data ? (
+                candidates.length ? (
+                  <div className="delivery-target-links">
+                    {candidates.map((target) => (
+                      <ButtonLink className="btn" key={target.id} to={releaseTargetUrl(target)}>
+                        Подготовить выкладку в {target.kind}
+                      </ButtonLink>
+                    ))}
+                  </div>
+                ) : (
+                  <Empty>
+                    {!delivery.data.canDeploy
+                      ? 'У вас нет прав на выкладку'
+                      : release
+                        ? 'Нет окружений, доступных для выкладки этого релиза'
+                        : 'Сборка завершена. Релиз недоступен'}
+                  </Empty>
+                )
+              ) : (
+                (app.loading || delivery.loading || envs.loading) && <Busy />
+              )}
+            </Panel>
+          )}
+          <OperationJournal operation={operation} component={component} />
           {delivery.data?.canDeploy && (
             <Recovery
               key={operation.id}

@@ -1,8 +1,7 @@
-import { Tooltip } from '@gravity-ui/uikit'
 import { ButtonLink, ControlButton } from '../../shared/ui/controls'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { ArrowRight, GitCommitHorizontal, Hammer, History, Settings2 } from 'lucide-react'
+import { GitCommitHorizontal, Hammer, Play } from 'lucide-react'
 import { useUnit } from 'effector-react'
 import {
   catalogPath,
@@ -11,10 +10,14 @@ import {
   type Repository,
 } from '../../entities/catalog/types'
 import {
+  buildOperationLink,
   deliveryRoot,
   deploymentOperationLink,
-  deliveryKinds,
   environmentDeploymentLink,
+  hasMigrations,
+  latestDeliveryOperation,
+  migrationStepLabel,
+  projectDeploymentLink,
   operationForEnvironment,
   imageDigest,
   isDeliveryRunning,
@@ -28,7 +31,18 @@ import type { ProxyPool } from '../../entities/traffic/types'
 import { $session, allows } from '../../entities/session/model'
 import type { Vps } from '../../shared/api/types'
 import { useResource } from '../../shared/api/model'
-import { Busy, Empty, ErrorNotice, KV, Panel, Table, date, useCommand } from '../../shared/ui'
+import {
+  Busy,
+  Empty,
+  ErrorNotice,
+  Heading,
+  KV,
+  Panel,
+  Table,
+  date,
+  useCommand,
+} from '../../shared/ui'
+import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
 import { ConfigurationEditor, ConfigurationSummary } from './Configuration'
 import { DeploymentPlanner } from './Plan'
 import { OperationJournal, Recovery } from './Operation'
@@ -47,10 +61,16 @@ export function DeliveryWorkspace({
   application,
   environmentId,
   section,
+  showEnvironmentHeading = environmentId !== undefined,
+  projectName,
+  projectLoading = false,
 }: {
   application: Application
   environmentId?: string
   section?: string
+  showEnvironmentHeading?: boolean
+  projectName?: string
+  projectLoading?: boolean
 }) {
   const root = deliveryRoot(application.id)
   const [poll, setPoll] = useState(30000)
@@ -58,7 +78,8 @@ export function DeliveryWorkspace({
   const running = query.data?.operations.some(isDeliveryRunning) ?? false
   useEffect(() => setPoll(running ? 5000 : 30000), [running])
   const environments = useResource<Environment[]>(root + '/environments')
-  const [search] = useSearchParams()
+  const [search, setSearch] = useSearchParams()
+  const requestedRelease = search.get('release') ?? undefined
   const requested = environmentId ?? search.get('environment')
   const environment = requested
     ? environments.data?.find((row) => row.id === requested || row.kind === requested)
@@ -70,31 +91,37 @@ export function DeliveryWorkspace({
       <ErrorNotice error={query.error} retry={query.reload} />
       <ErrorNotice error={environments.error} retry={environments.reload} />
       {query.data && environment && state ? (
-        <>
-          <nav className="delivery-environment-switch" aria-label="Окружения приложения">
-            {(environments.data ?? []).map((item) => (
-              <ButtonLink
-                className="btn"
-                key={item.id}
-                aria-current={item.id === environment.id ? 'page' : undefined}
-                to={environmentDeploymentLink(application.projectId, application.id, item.id)}
-              >
-                {item.kind}
-              </ButtonLink>
-            ))}
-            {!query.data.canDeploy && <span className="secondary">Только чтение</span>}
-          </nav>
-          <EnvironmentContent
-            key={environment.id + ':' + (section ?? search.get('view') ?? '')}
-            application={application}
-            environment={environment}
-            state={state}
-            delivery={query.data}
-            reload={query.reload}
-            section={section ?? search.get('view') ?? undefined}
-            component={search.get('service') ?? undefined}
-          />
-        </>
+        <EnvironmentContent
+          key={
+            environment.id +
+            ':' +
+            (section ?? search.get('view') ?? '') +
+            ':' +
+            (requestedRelease ?? '')
+          }
+          application={application}
+          environment={environment}
+          environments={environments.data ?? []}
+          state={state}
+          delivery={query.data}
+          reload={query.reload}
+          section={section ?? search.get('view') ?? undefined}
+          component={search.get('service') ?? undefined}
+          showEnvironmentHeading={showEnvironmentHeading}
+          projectName={projectName}
+          projectLoading={projectLoading}
+          requestedRelease={requestedRelease}
+          clearRequestedRelease={() => {
+            setSearch(
+              (previous) => {
+                const updated = new URLSearchParams(previous)
+                updated.delete('release')
+                return updated
+              },
+              { replace: true, preventScrollReset: true },
+            )
+          }}
+        />
       ) : query.loading || environments.loading ? (
         <Busy />
       ) : (
@@ -109,31 +136,65 @@ export function DeliveryWorkspace({
   )
 }
 
+const deploymentSections = [
+  { key: 'overview', label: 'Обзор' },
+  { key: 'builds', label: 'Сборки и релизы' },
+  { key: 'history', label: 'История выкладок' },
+  { key: 'settings', label: 'Настройки окружения' },
+] as const
+
 function EnvironmentContent({
   application,
   environment,
+  environments,
   state,
   delivery,
   reload,
   section,
   component,
+  showEnvironmentHeading,
+  projectName,
+  projectLoading,
+  requestedRelease,
+  clearRequestedRelease,
 }: {
   application: Application
   environment: Environment
+  environments: Environment[]
   state: DeliveryEnvironment
   delivery: Delivery
   reload: ReturnType<typeof useResource<Delivery>>['reload']
   section?: string
   component?: string
+  showEnvironmentHeading: boolean
+  projectName?: string
+  projectLoading: boolean
+  requestedRelease?: string
+  clearRequestedRelease: () => void
 }) {
   const page = section ?? 'overview'
-  const url = (view?: 'builds' | 'settings' | 'history') =>
-    environmentDeploymentLink(application.projectId, application.id, environment.id, view)
-  const [candidate, setCandidate] = useState<{ id: string; rollback: boolean }>()
+  const currentSection = deploymentSections.find((item) => item.key === page)
+  const url = (view?: (typeof deploymentSections)[number]['key'], target = environment.id) =>
+    environmentDeploymentLink(
+      application.projectId,
+      application.id,
+      target,
+      view === 'overview' ? undefined : view,
+    )
+  const [candidate, setCandidate] = useState<{ id: string; rollback: boolean } | undefined>(
+    page === 'overview' && requestedRelease ? { id: requestedRelease, rollback: false } : undefined,
+  )
   const hosts = useDeliveryHosts()
   const releases = [...delivery.releases].sort((a, b) => b.createdAt - a.createdAt)
   const active = releases.find((r) => r.id === state.active?.releaseId)
-  const selected = releases.find((r) => r.id === candidate?.id)
+  const selected = releases.find(
+    (release) =>
+      release.id === candidate?.id && release.manifest.environments[environment.kind]?.enabled,
+  )
+  const newestRelease = releases.find(
+    (release) => release.manifest.environments[environment.kind]?.enabled,
+  )
+  const blocked = state.needsAttention || !!state.operationId
   const operation = delivery.operations.find((row) => row.id === state.operationId)
   const root = deliveryRoot(application.id)
   const current = useResource<DeliveryOperation>(
@@ -149,43 +210,109 @@ function EnvironmentContent({
     .filter((item) => item.environmentId === environment.id)
     .sort((a, b) => b.createdAt - a.createdAt)
 
+  const sameProjectName =
+    application.name.trim().toLocaleLowerCase('ru') === projectName?.trim().toLocaleLowerCase('ru')
+  const releaseAction =
+    !delivery.canDeploy || page !== 'overview' ? null : newestRelease ? (
+      <ControlButton
+        type="button"
+        className="btn primary"
+        disabled={blocked || !!selected}
+        onClick={() => setCandidate({ id: newestRelease.id, rollback: false })}
+      >
+        <Play size={16} />
+        Запустить релиз
+      </ControlButton>
+    ) : (
+      <ButtonLink className="btn primary" to={url('builds')}>
+        <Hammer size={16} />К сборке релиза
+      </ButtonLink>
+    )
+
   return (
     <>
-      <nav className="delivery-section-links" aria-label="Разделы окружения">
-        {page === 'overview' ? (
-          <>
-            <Tooltip content="Сборки и релизы" openDelay={150}>
-              <span className="project-action-anchor">
-                <ButtonLink className="btn" aria-label="Сборки и релизы" to={url('builds')}>
-                  <Hammer size={15} />
-                </ButtonLink>
-              </span>
-            </Tooltip>
-            <Tooltip content="История выкладок" openDelay={150}>
-              <span className="project-action-anchor">
-                <ButtonLink className="btn" aria-label="История выкладок" to={url('history')}>
-                  <History size={15} />
-                </ButtonLink>
-              </span>
-            </Tooltip>
-            <Tooltip content="Настройки окружения" openDelay={150}>
-              <span className="project-action-anchor">
-                <ButtonLink className="btn" aria-label="Настройки окружения" to={url('settings')}>
-                  <Settings2 size={15} />
-                </ButtonLink>
-              </span>
-            </Tooltip>
-          </>
-        ) : (
-          <ButtonLink className="btn" to={url()}>
-            К окружению <ArrowRight size={15} />
-          </ButtonLink>
-        )}
-      </nav>
-      {state.needsAttention && (
+      {showEnvironmentHeading && (
+        <>
+          {projectLoading ? (
+            <div className="delivery-breadcrumb-placeholder" aria-hidden="true" />
+          ) : (
+            <PageBreadcrumb
+              items={[
+                { label: 'Деплои', to: '/deployments' },
+                ...(projectName
+                  ? [{ label: projectName, to: projectDeploymentLink(application.projectId) }]
+                  : []),
+                ...(!sameProjectName
+                  ? [{ label: application.name, to: deliveryRoot(application.id) }]
+                  : []),
+                { label: environment.kind, to: url() },
+                ...(currentSection && page !== 'overview'
+                  ? [{ label: currentSection.label, to: url(currentSection.key) }]
+                  : []),
+              ]}
+            />
+          )}
+          <Heading title={application.name + ' · ' + environment.kind} actions={releaseAction} />
+        </>
+      )}
+      {(environments.length > 1 || !showEnvironmentHeading) && (
+        <nav className="delivery-environment-switch" aria-label="Окружения приложения">
+          {environments.map((item) => (
+            <ButtonLink
+              className="btn"
+              key={item.id}
+              aria-current={item.id === environment.id ? 'page' : undefined}
+              to={url(currentSection?.key, item.id)}
+            >
+              {item.kind}
+            </ButtonLink>
+          ))}
+        </nav>
+      )}
+      <div className="delivery-environment-toolbar">
+        <nav className="delivery-section-links" aria-label="Разделы окружения">
+          {deploymentSections.map(({ key, label }) => (
+            <ButtonLink
+              className="btn"
+              key={key}
+              aria-current={page === key ? 'page' : undefined}
+              to={url(key)}
+            >
+              {label}
+            </ButtonLink>
+          ))}
+        </nav>
+        {!showEnvironmentHeading && releaseAction}
+        {!delivery.canDeploy && <span className="secondary">Только чтение</span>}
+      </div>
+      {state.needsAttention ? (
         <p className="delivery-message" role="alert">
           Окружение требует восстановления. Новые выкладки заблокированы.
         </p>
+      ) : (
+        blocked &&
+        page === 'overview' &&
+        delivery.canDeploy && (
+          <p className="delivery-message" role="status">
+            Дождитесь завершения текущей операции перед запуском релиза.
+          </p>
+        )
+      )}
+      {delivery.canDeploy && candidate && selected && (
+        <DeploymentPlanner
+          key={selected.id + ':' + candidate.rollback}
+          applicationId={application.id}
+          environment={environment}
+          state={state}
+          release={selected}
+          releases={releases}
+          rollback={candidate.rollback}
+          hosts={hosts.hosts}
+          onClose={() => {
+            setCandidate(undefined)
+            if (requestedRelease) clearRequestedRelease()
+          }}
+        />
       )}
       {page === 'overview' && (
         <>
@@ -222,7 +349,7 @@ function EnvironmentContent({
               {lastOperation ? (
                 <>
                   <div className="delivery-summary-status">
-                    <span>{deliveryKinds[lastOperation.kind]}</span>
+                    <OperationLink operation={lastOperation} />
                     <DeliveryStatus value={lastOperation.status} />
                   </div>
                   <dl>
@@ -248,6 +375,17 @@ function EnvironmentContent({
               )}
             </section>
           </div>
+          <ReleaseProgress
+            operation={lastOperation}
+            release={
+              releases.find((release) => release.id === lastOperation?.result?.releaseId) ??
+              (lastOperation && state.active?.deploymentId === lastOperation.id
+                ? active
+                : undefined)
+            }
+            delivery={delivery}
+            environmentId={environment.id}
+          />
           <ErrorNotice error={current.error} retry={current.reload} />
           {lastOperation && (
             <OperationJournal operation={lastOperation} compact component={component} />
@@ -319,7 +457,7 @@ function EnvironmentContent({
       )}
       {page === 'builds' && (
         <>
-          <Builds application={application} delivery={delivery} />
+          <Builds application={application} delivery={delivery} environmentId={environment.id} />
           <Releases
             delivery={delivery}
             releases={releases}
@@ -327,22 +465,86 @@ function EnvironmentContent({
             state={state}
             showPlan={(id, rollback) => setCandidate({ id, rollback })}
           />
-          {delivery.canDeploy && candidate && selected && (
-            <DeploymentPlanner
-              key={selected.id + ':' + candidate.rollback}
-              applicationId={application.id}
-              environment={environment}
-              state={state}
-              release={selected}
-              releases={releases}
-              rollback={candidate.rollback}
-              hosts={hosts.hosts}
-              onClose={() => setCandidate(undefined)}
-            />
-          )}
         </>
       )}
     </>
+  )
+}
+
+function ReleaseProgress({
+  operation,
+  release,
+  delivery,
+  environmentId,
+}: {
+  operation?: DeliveryOperation
+  release?: Release
+  delivery: Delivery
+  environmentId: string
+}) {
+  const build = release
+    ? delivery.operations.find((item) => item.kind === 'build' && item.id === release.buildId)
+    : latestDeliveryOperation(delivery.operations.filter((item) => item.kind === 'build'))
+  const migrations = operation?.steps.filter((step) => step.name.startsWith('migrate/')) ?? []
+  if (!operation && !build) return null
+
+  let migrationText = 'Шаги миграций отсутствуют в журнале.'
+  if (operation?.kind === 'rollback') migrationText = 'При откате схема базы сохраняется.'
+  else if (operation?.kind === 'relocate' || operation?.kind === 'reconcile') {
+    migrationText = 'Миграции не входят в эту операцию.'
+  } else if (release && !hasMigrations(release)) migrationText = 'В релизе нет миграций.'
+  else if (operation && isDeliveryRunning(operation)) {
+    migrationText = 'Шаги миграций пока не записаны.'
+  }
+
+  return (
+    <div className="delivery-release-progress">
+      {build ? (
+        <Panel
+          title={release ? 'Сборка релиза' : 'Последняя сборка'}
+          action={<DeliveryStatus value={build.status} />}
+        >
+          <KV label="Запущена">
+            <Link
+              className="text-link"
+              to={buildOperationLink(build.applicationId, build.id, environmentId)}
+            >
+              {date(build.startedAt ?? build.createdAt)}
+            </Link>
+          </KV>
+        </Panel>
+      ) : (
+        release &&
+        operation && (
+          <Panel title="Сборка релиза">
+            <KV label="Операция">
+              <Link
+                className="text-link"
+                to={buildOperationLink(operation.applicationId, release.buildId, environmentId)}
+              >
+                Открыть сборку
+              </Link>
+            </KV>
+          </Panel>
+        )
+      )}
+      {operation && (
+        <Panel title="Миграции">
+          {migrations.length ? (
+            <ul className="delivery-migrations">
+              {migrations.map((step, index) => (
+                <li key={step.name + ':' + index}>
+                  <code>{migrationStepLabel(step.name)}</code>
+                  <DeliveryStatus value={step.status} />
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <Empty>{migrationText}</Empty>
+          )}
+        </Panel>
+      )}
+    </div>
   )
 }
 
@@ -505,7 +707,15 @@ function EnvironmentOverview({
   )
 }
 
-function Builds({ application, delivery }: { application: Application; delivery: Delivery }) {
+function Builds({
+  application,
+  delivery,
+  environmentId,
+}: {
+  application: Application
+  delivery: Delivery
+  environmentId: string
+}) {
   const root = deliveryRoot(application.id)
   const repo = useResource<Repository>(catalogPath('repositories', application.repositoryId))
   const command = useCommand()
@@ -514,8 +724,8 @@ function Builds({ application, delivery }: { application: Application; delivery:
   const operations = delivery.operations.filter((row) => row.kind === 'build')
   const retry = retryable(command.error)
   useEffect(() => {
-    if (build?.id) navigate(deploymentOperationLink(application.id, build.id))
-  }, [application.id, build, navigate])
+    if (build?.id) navigate(buildOperationLink(application.id, build.id, environmentId))
+  }, [application.id, build, environmentId, navigate])
   return (
     <Panel
       title="Сборки"
@@ -532,7 +742,6 @@ function Builds({ application, delivery }: { application: Application; delivery:
                 'delivery:build:' + application.id,
               )
             }
-            iconOnly
           >
             <Hammer />
             {retry ? 'Повторить запрос сборки' : 'Запустить сборку'}
@@ -552,7 +761,10 @@ function Builds({ application, delivery }: { application: Application; delivery:
         rows={operations.map((op) => {
           const release = delivery.releases.find((item) => item.id === op.result?.releaseId)
           return [
-            <Link className="text-link" to={deploymentOperationLink(application.id, op.id)}>
+            <Link
+              className="text-link"
+              to={buildOperationLink(application.id, op.id, environmentId)}
+            >
               {date(op.createdAt)}
             </Link>,
             <span>

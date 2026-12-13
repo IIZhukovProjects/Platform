@@ -43,18 +43,21 @@ export function ApplicationOverview({ app }: { app: Application }) {
   const environments = useResource<Environment[]>(root + '/environments')
   const services = useResource<Service[]>(root + '/services', 30000)
   const repo = useResource<Repository>(catalogPath('repositories', app.repositoryId), 30000)
+  const cmd = useCommand()
+  const requestedSync = cmd.result as SyncJob | undefined
+  const repositorySyncing =
+    repo.data?.syncStatus === 'queued' || repo.data?.syncStatus === 'running'
   const history = useResource<SyncJob[]>(
-    catalogPath('repositories', app.repositoryId) + '/syncs',
+    repositorySyncing ? catalogPath('repositories', app.repositoryId) + '/syncs' : null,
     30000,
   )
-  const cmd = useCommand(),
-    tracked = useSyncJob(latestSync(history.data ?? [], cmd.result as SyncJob | undefined))
+  const tracked = useSyncJob(latestSync(history.data ?? [], requestedSync))
   const [search, setSearch] = useState('')
   const visible =
     services.data?.filter((s) =>
       `${s.name} ${s.key}`.toLowerCase().includes(search.toLowerCase()),
     ) ?? []
-  const syncing = cmd.busy || (!!tracked.job && syncActive(tracked.job))
+  const syncing = cmd.busy || repositorySyncing || (!!tracked.job && syncActive(tracked.job))
   const canUpdate = allows(session, 'project.update', [app.projectId]),
     canSync = allows(session, 'project.sync', [app.projectId])
   return (

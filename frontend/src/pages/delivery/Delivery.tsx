@@ -1,16 +1,10 @@
-import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
 import { useState } from 'react'
-import { ControlInput } from '../../shared/ui/controls'
-import { ButtonLink } from '../../shared/ui/controls'
+import { ButtonLink, ControlInput } from '../../shared/ui/controls'
 import { ChevronRight } from 'lucide-react'
 import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom'
-import {
-  catalogPath,
-  type Application,
-  type Project,
-  type Environment,
-} from '../../entities/catalog/types'
+import { catalogPath, type Application, type Project } from '../../entities/catalog/types'
 import { environmentDeploymentLink, projectDeploymentLink } from '../../entities/delivery/types'
+import { ApiError } from '../../shared/api/client'
 import { useResource } from '../../shared/api/model'
 import { Busy, Empty, ErrorNotice, Heading, Panel } from '../../shared/ui'
 import { DeliveryBoard } from '../../widgets/delivery/Board'
@@ -98,60 +92,24 @@ export function EnvironmentDeploymentPage() {
   const { projectId = '', applicationId = '', environmentId = '', section } = useParams()
   const project = useResource<Project>(catalogPath('projects', projectId))
   const application = useResource<Application>(catalogPath('applications', applicationId))
-  const environments = useResource<Environment[]>(
-    application.data ? catalogPath('applications', applicationId) + '/environments' : null,
-  )
-  const environment = environments.data?.find((item) => item.id === environmentId)
-  const title =
-    section === 'builds'
-      ? 'Сборки и релизы'
-      : section === 'history'
-        ? 'История выкладок'
-        : section === 'settings'
-          ? 'Настройки окружения'
-          : (environment?.kind ?? 'Окружение')
+  const projectForbidden = project.error instanceof ApiError && project.error.status === 403
   return (
     <>
-      <PageBreadcrumb
-        items={[
-          { label: 'Проекты', to: '/projects' },
-          { label: project.data?.name ?? 'Проект', to: catalogPath('projects', projectId) },
-          {
-            label: application.data?.name ?? 'Приложение',
-            to: catalogPath('applications', applicationId),
-          },
-          {
-            label: environment?.kind ?? 'Окружение',
-            to: environmentDeploymentLink(projectId, applicationId, environmentId),
-          },
-          ...(section
-            ? [
-                {
-                  label: title,
-                  to: environmentDeploymentLink(
-                    projectId,
-                    applicationId,
-                    environmentId,
-                    section as 'builds' | 'history' | 'settings',
-                  ),
-                },
-              ]
-            : []),
-        ]}
-      />
       <ErrorNotice error={application.error} retry={application.reload} />
       {application.data?.projectId === projectId ? (
         <>
-          {section && <Heading title={title} />}
+          {!projectForbidden && <ErrorNotice error={project.error} retry={project.reload} />}
           <DeliveryWorkspace
             key={applicationId}
             application={application.data}
             environmentId={environmentId}
             section={section}
+            projectName={project.data?.name}
+            projectLoading={project.loading && !project.data}
           />
         </>
       ) : application.loading ? (
-        <Busy />
+        <Busy page />
       ) : (
         !application.error && (
           <Panel>

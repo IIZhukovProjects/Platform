@@ -1,8 +1,13 @@
-import { ArrowRight, ChevronRight, Layers, Rocket } from 'lucide-react'
+import { ChevronRight, Rocket } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useUnit } from 'effector-react'
 import { Link } from 'react-router-dom'
-import { type Application, type Environment, type Project } from '../../entities/catalog/types'
+import {
+  catalogPath,
+  type Application,
+  type Environment,
+  type Project,
+} from '../../entities/catalog/types'
 import {
   deliveryKinds,
   deliveryServiceLink,
@@ -13,33 +18,20 @@ import {
   latestDeliveryOperation,
   operationForEnvironment,
   projectDeploymentLink,
-  type DeliveryEnvironment,
+  type DeliveryOverview,
+  type DeliveryStateSummary,
   type DeliveryOperation,
 } from '../../entities/delivery/types'
 import { $session, allows } from '../../entities/session/model'
 import { useResource } from '../../shared/api/model'
-import { Busy, Empty, ErrorNotice, Panel, date } from '../../shared/ui'
+import { Busy, Empty, ErrorNotice, Panel } from '../../shared/ui'
 import { DeliveryStatus } from './Shared'
 import './delivery.css'
-
-type BoardEnvironment = Pick<DeliveryEnvironment, 'id' | 'operationId' | 'needsAttention'> & {
-  active: { releaseId: string; instances: { component: string }[] } | null
-}
-type BoardDelivery = {
-  environments: BoardEnvironment[]
-  operations: DeliveryOperation[]
-  releases: { id: string; commitSha: string }[]
-}
-type Overview = {
-  applications: Application[]
-  environments: Environment[]
-  deliveries: Record<string, BoardDelivery>
-}
 
 type DeliveryRow = {
   application: Application
   environment: Environment
-  state?: BoardEnvironment
+  state?: DeliveryStateSummary
   operation?: DeliveryOperation
   activeSha?: string
 }
@@ -58,33 +50,31 @@ export function DeliveryBoard({
   const path =
     '/deployments' +
     (projectView && projects[0] ? '?projectId=' + encodeURIComponent(projects[0].id) : '')
-  const summary = useResource<Overview>(path, poll)
+  const summary = useResource<DeliveryOverview>(path, poll)
   const running = Object.values(summary.data?.deliveries ?? {}).some((d) =>
     d.operations.some(isDeliveryRunning),
   )
   useEffect(() => setPoll(running ? 5000 : 30000), [running])
   const term = filter.trim().toLocaleLowerCase('ru')
-  const visible = projects.filter(
-    (project) =>
-      allows(session, 'application.read', [project.id]) &&
-      (project.name + ' ' + project.slug).toLocaleLowerCase('ru').includes(term),
-  )
-  const boards = visible.map((project) => {
-    const applications = (summary.data?.applications ?? []).filter(
-      (a) => a.projectId === project.id,
+  const visible = projects
+    .filter(
+      (project) =>
+        allows(session, 'application.read', [project.id]) &&
+        (project.name + ' ' + project.slug).toLocaleLowerCase('ru').includes(term),
     )
+    .sort((a, b) => a.name.localeCompare(b.name, 'ru'))
+  const boards = visible.map((project) => {
+    const applications = (summary.data?.applications ?? [])
+      .filter((application) => application.projectId === project.id)
+      .sort((a, b) => a.name.localeCompare(b.name, 'ru'))
     const rows: DeliveryRow[] = []
     const builds: { application: Application; operation: DeliveryOperation }[] = []
-    const errors: { path: string; error: unknown; label: string }[] = []
-    if (summary.error) errors.push({ path, error: summary.error, label: project.name })
-    const loading = summary.loading
     for (const application of applications) {
-      if (!allows(session, 'application.read', [application.projectId])) continue
       const delivery = summary.data?.deliveries[application.id]
-      const environments = summary.data?.environments.filter(
-        (e) => e.applicationId === application.id,
-      )
-      for (const environment of environments ?? []) {
+      const environments = (summary.data?.environments ?? [])
+        .filter((environment) => environment.applicationId === application.id)
+        .sort((a, b) => a.kind.localeCompare(b.kind))
+      for (const environment of environments) {
         const state = delivery?.environments.find((item) => item.id === environment.id)
         const operation = delivery && state && operationForEnvironment(delivery, state)
         const activeSha = delivery?.releases.find(
@@ -98,7 +88,7 @@ export function DeliveryBoard({
       for (const operation of pendingBuilds.length ? pendingBuilds : lastBuild ? [lastBuild] : [])
         builds.push({ application, operation })
     }
-    return { project, rows, builds, errors, loading }
+    return { project, applications, rows, builds }
   })
   const attention = boards
     .flatMap(({ project, rows, builds }) => [
@@ -121,6 +111,7 @@ export function DeliveryBoard({
     })
   return (
     <>
+      <ErrorNotice error={summary.error} retry={summary.reload} />
       {attention.length > 0 && (
         <Panel title="Текущие операции и ошибки" className="delivery-board-attention">
           <ul>
@@ -144,57 +135,75 @@ export function DeliveryBoard({
           </ul>
         </Panel>
       )}
-      {boards.length === 0 && (
+      {boards.length === 0 ? (
         <Panel>
           <Empty>{term ? 'Проекты не найдены.' : 'Нет доступных проектов с деплоями.'}</Empty>
         </Panel>
+      ) : !summary.data ? (
+        summary.loading && <Busy />
+      ) : (
+        <div className="delivery-board-grid">
+          {boards.flatMap(({ project, applications, rows }) =>
+            projectView ? (
+              applications.length ? (
+                applications.map((application) => (
+                  <BoardCard
+                    key={application.id}
+                    title={application.name}
+                    to={catalogPath('applications', application.id)}
+                    rows={rows.filter((row) => row.application.id === application.id)}
+                    projectView
+                  />
+                ))
+              ) : (
+                <Panel key={project.id}>
+                  <Empty>В проекте пока нет приложений.</Empty>
+                </Panel>
+              )
+            ) : (
+              <BoardCard
+                key={project.id}
+                title={project.name}
+                to={projectDeploymentLink(project.id)}
+                rows={rows}
+              />
+            ),
+          )}
+        </div>
       )}
-      {boards.map(({ project, rows, errors, loading }) => (
-        <section className="delivery-board-project" key={project.id} aria-label={project.name}>
-          {!projectView && (
-            <Link className="delivery-board-project-title" to={projectDeploymentLink(project.id)}>
-              <Layers size={17} aria-hidden="true" />
-              <h2>{project.name}</h2>
-              <ArrowRight size={15} aria-hidden="true" />
-            </Link>
-          )}
-          {errors.map((entry) => (
-            <div key={entry.path} className="delivery-board-error">
-              <span>{entry.label}</span>
-              <ErrorNotice error={entry.error} retry={summary.reload} />
-            </div>
-          ))}
-          {loading && !rows.length ? (
-            <Busy />
-          ) : rows.length > 0 ? (
-            <div className="delivery-board-environments">
-              {(['prod', 'test'] as const).map((kind) => {
-                const matching = rows.filter((row) => row.environment.kind === kind)
-                if (!matching.length) return null
-                return (
-                  <Panel
-                    key={kind}
-                    title={kind}
-                    className={'delivery-board-kind delivery-board-' + kind}
-                  >
-                    {matching.map((row) => (
-                      <ApplicationDelivery
-                        key={row.environment.id}
-                        row={row}
-                        projectView={projectView}
-                      />
-                    ))}
-                  </Panel>
-                )
-              })}
-            </div>
-          ) : (
-            !errors.length && <Empty>В проекте пока нет окружений приложений.</Empty>
-          )}
-          {loading && rows.length > 0 && <Busy />}
-        </section>
-      ))}
     </>
+  )
+}
+
+function BoardCard({
+  title,
+  to,
+  rows,
+  projectView = false,
+}: {
+  title: string
+  to: string
+  rows: DeliveryRow[]
+  projectView?: boolean
+}) {
+  return (
+    <section className="delivery-board-project" aria-label={title}>
+      <h2 className="delivery-board-project-heading">
+        <Link to={to}>
+          {title}
+          <ChevronRight size={17} aria-hidden="true" />
+        </Link>
+      </h2>
+      {rows.length ? (
+        <ul className="delivery-board-rows">
+          {rows.map((row) => (
+            <ApplicationDelivery key={row.environment.id} row={row} projectView={projectView} />
+          ))}
+        </ul>
+      ) : (
+        <p className="delivery-board-empty">Пока нет окружений</p>
+      )}
+    </section>
   )
 }
 
@@ -217,42 +226,36 @@ function ApplicationDelivery({ row, projectView }: { row: DeliveryRow; projectVi
     }
   }
   return (
-    <div className="delivery-board-application">
-      <div className="delivery-board-app-heading">
-        <Link to={url}>
-          {application.name}
-          <ChevronRight size={14} aria-hidden="true" />
-        </Link>
-        {state?.needsAttention ? <DeliveryStatus value="needs_attention" /> : null}
-      </div>
-      <div className="delivery-board-app-meta">
-        {state?.active ? (
-          <span>
-            Активен <code>{activeSha?.slice(0, 12) ?? state.active.releaseId}</code>
+    <li className="delivery-board-application">
+      <Link className="delivery-board-environment-link" to={url}>
+        <span className="delivery-board-environment-copy">
+          <span className="delivery-board-app-heading">
+            {!projectView && <strong>{application.name}</strong>}
+            <span className="delivery-board-env" data-environment={environment.kind}>
+              {environment.kind}
+            </span>
           </span>
-        ) : (
-          <span>{state ? 'Нет активного релиза' : 'Статус недоступен'}</span>
-        )}
-        {opUrl && operation ? (
-          <Link
-            className="delivery-board-op"
-            to={opUrl}
-            title={date(operation.startedAt ?? operation.createdAt)}
-          >
-            <span>{deliveryKinds[operation.kind]}</span>
+          <small>
+            {state?.active ? (
+              <>
+                Активен <code>{activeSha?.slice(0, 12) ?? state.active.releaseId}</code>
+              </>
+            ) : state ? (
+              'Нет активного релиза'
+            ) : (
+              'Статус недоступен'
+            )}
+          </small>
+          {state?.needsAttention ? (
+            <DeliveryStatus value="needs_attention" />
+          ) : operation ? (
             <DeliveryStatus value={operation.status} />
-          </Link>
-        ) : (
-          state?.operationId && (
-            <Link
-              className="text-link"
-              to={deploymentOperationLink(application.id, state.operationId)}
-            >
-              Текущая операция
-            </Link>
-          )
-        )}
-      </div>
+          ) : state?.operationId ? (
+            <small>Выполняется операция</small>
+          ) : null}
+        </span>
+        <ChevronRight size={17} aria-hidden="true" />
+      </Link>
       {components.size > 0 && (
         <ul className="delivery-board-services">
           {[...components].map(([component, count]) => {
@@ -280,6 +283,6 @@ function ApplicationDelivery({ row, projectView }: { row: DeliveryRow; projectVi
           })}
         </ul>
       )}
-    </div>
+    </li>
   )
 }

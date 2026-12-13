@@ -82,6 +82,9 @@ export interface AlertRule {
   intervalSeconds: number
   enabled: boolean
   state: 'normal' | 'pending' | 'firing'
+  severity?: 'alarm' | 'warning' | 'critical' | 'info'
+  firedAt?: number | null
+  grafanaUrl?: string | null
   evaluation: 'waiting' | 'ok' | 'error' | 'no-data'
   evaluatedAt: number | null
   value: number | null
@@ -89,8 +92,26 @@ export interface AlertRule {
 
 export type AlertSummary = Pick<
   AlertRule,
-  'id' | 'name' | 'enabled' | 'state' | 'evaluation' | 'evaluatedAt' | 'value'
+  | 'id'
+  | 'name'
+  | 'enabled'
+  | 'state'
+  | 'evaluation'
+  | 'evaluatedAt'
+  | 'value'
+  | 'severity'
+  | 'firedAt'
+  | 'grafanaUrl'
 > & { projectId?: string }
+export type NativeActiveAlert = {
+  id: string
+  name: string
+  severity: 'critical' | 'warning' | 'info'
+  state: 'pending' | 'firing'
+  observedAt: string
+  firedAt?: string | null
+  grafanaUrl?: string | null
+}
 export interface ProjectMonitoringSummary {
   projectId: string
   projectName: string
@@ -105,5 +126,14 @@ export const projectZonePath = (projectId: string) =>
 
 export const isFiring = (rule: Pick<AlertRule, 'enabled' | 'state'>) =>
   rule.enabled && rule.state === 'firing'
+export const recentActiveAlerts = (rules: AlertSummary[]) =>
+  rules
+    .filter((rule) => isFiring(rule) && rule.severity !== 'info')
+    .sort(
+      (left, right) =>
+        (right.firedAt ?? right.evaluatedAt ?? 0) - (left.firedAt ?? left.evaluatedAt ?? 0) ||
+        left.id.localeCompare(right.id),
+    )
+    .slice(0, 5)
 export const hasEvaluationIssue = (rule: Pick<AlertRule, 'enabled' | 'evaluation'>) =>
   rule.enabled && (rule.evaluation === 'error' || rule.evaluation === 'no-data')
