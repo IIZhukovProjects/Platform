@@ -43,6 +43,64 @@ def test_sample_rejects_direct_stale_wrong_identity_and_unbounded_payload(monkey
         with pytest.raises(ValueError):host_payload({**s,**change},host,s['identity'],time.time())
 
 
+def test_filesystem_extension_preserves_identity_and_refuses_pseudo_alias_and_excess_rows(monkeypatch):
+    from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import ExportMetricsServiceRequest
+    from agent.src.modules.host_metrics import MAX_FILESYSTEMS as AGENT_MAX, PERSISTENT_FILESYSTEM_TYPES as AGENT_TYPES
+    from platform_backend.modules.observability.host_samples import MAX_FILESYSTEMS, PERSISTENT_FILESYSTEM_TYPES
+
+    assert AGENT_MAX == MAX_FILESYSTEMS and set(AGENT_TYPES) == set(PERSISTENT_FILESYSTEM_TYPES)
+    s = sample(monkeypatch)
+    request = ExportMetricsServiceRequest.FromString(base64.b64decode(s['payload']))
+    metric = next(m for m in request.resource_metrics[0].scope_metrics[0].metrics if m.name == 'system.filesystem.usage')
+    points = metric.gauge.data_points
+    stamp = points[0].time_unix_nano
+
+    def add_mount(mount, device, filesystem='ext4'):
+        for state in ('free', 'used', 'reserved'):
+            point = points.add(time_unix_nano=stamp, as_int=100)
+            for key, value in {'state': state, 'mountpoint': mount, 'device': device, 'type': filesystem}.items():
+                point.attributes.add(key=key).value.string_value = value
+
+    def relay():
+        updated = {**s, 'payload': base64.b64encode(request.SerializeToString()).decode()}
+        return host_payload(updated, {'id': 'vps_one', 'name': 'one'}, s['identity'], time.time())
+
+    add_mount('/data', '/dev/data')
+    assert b'/dev/data' in relay()
+    for bad_mount, bad_device, fstype, message in (
+        ('/shm', 'tmpfs', 'tmpfs', 'Non-persistent'), ('/alias', '/dev/data', 'ext4', 'Duplicate'),
+    ):
+        add_mount(bad_mount, bad_device, fstype)
+        with pytest.raises(ValueError, match=message):
+            relay()
+        del points[-3:]
+    for index in range(MAX_FILESYSTEMS - 1):
+        add_mount(f'/volume{index}', f'/dev/disk{index}')
+    with pytest.raises(ValueError, match='bound exceeded'):
+        relay()
+
+
+def test_persistent_sampler_and_relay_keep_cpu_and_ram_on_overlay_only_host(monkeypatch):
+    from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import ExportMetricsServiceRequest
+
+    sampler_instance = sampler(monkeypatch, time.time())
+    sampler_instance.system.disk_partitions = lambda **_: [
+        SimpleNamespace(mountpoint='/', fstype='overlay', device='overlay'),
+        SimpleNamespace(mountpoint='/dev/shm', fstype='tmpfs', device='tmpfs'),
+    ]
+    snapshot = sampler_instance.snapshot(persistent_filesystems=True)
+    snapshot['_transport'] = {'mode': 'icmp-control'}
+    assert snapshot['persistentFilesystems'] is True
+    result = ExportMetricsServiceRequest.FromString(host_payload(
+        snapshot, {'id': 'vps_one', 'name': 'one'}, snapshot['identity'], time.time(),
+    ))
+    names = {metric.name for metric in result.resource_metrics[0].scope_metrics[0].metrics}
+    assert {'system.cpu.time', 'system.memory.usage'} <= names and 'system.filesystem.usage' not in names
+    with pytest.raises(ValueError, match='Required host counters'):
+        host_payload({**snapshot, 'persistentFilesystems': False}, {'id': 'vps_one', 'name': 'one'},
+                     snapshot['identity'], time.time())
+
+
 def test_claim_is_fenced_and_revocation_cannot_publish(store):
     ident,repo=configured(store);lease=repo.claim();assert lease and repo.claim() is None
     repo.check(lease)

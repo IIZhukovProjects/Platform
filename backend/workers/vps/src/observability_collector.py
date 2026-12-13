@@ -3,6 +3,7 @@
 import json
 from copy import deepcopy
 
+from platform_backend.modules.observability.host_samples import PERSISTENT_FILESYSTEM_TYPES
 from platform_backend.modules.observability.otlp_gateway import issue_host_token
 
 IMAGE = "otel/opentelemetry-collector-contrib:0.142.0"
@@ -45,7 +46,9 @@ def render_collector(key, host_id, address, otlp_port, health_port, *, workloads
                 "root_path": "/hostfs",
                 "collection_interval": "30s",
                 "scrapers": {
-                    name: {}
+                    name: {} if name != "filesystem" else {
+                        "include_fs_types": {"fs_types": list(PERSISTENT_FILESYSTEM_TYPES), "match_type": "strict"},
+                    }
                     for name in (
                         "cpu",
                         "memory",
@@ -115,7 +118,6 @@ def render_collector(key, host_id, address, otlp_port, health_port, *, workloads
                     "datapoint": [
                         'IsMatch(metric.name, "^system[.]network[.]") and IsMatch(attributes["device"], "^(lo|docker.*|veth.*|br-.*)$")',
                         'IsMatch(metric.name, "^system[.]disk[.]") and IsMatch(attributes["device"], "^(loop.*|ram.*|zram.*)$")',
-                        'metric.name == "system.filesystem.usage" and (attributes["mountpoint"] != "/")',
                     ],
                 },
             },

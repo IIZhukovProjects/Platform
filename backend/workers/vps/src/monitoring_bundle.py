@@ -1,12 +1,14 @@
 """Standard, private Prometheus + Blackbox + Alertmanager deployment."""
 
 import json
+from platform_backend.modules.observability.host_samples import MAX_FILESYSTEMS, PERSISTENT_FILESYSTEM_TYPES
 from platform_backend.modules.observability.otlp_gateway import INFRASTRUCTURE_SCOPE, issue_collection_token, issue_monitoring_token
 
 DIRECTORIES = ("volume-prometheus", "volume-alertmanager")
 VERSION = 7
 PORT = 19090
 ALERTMANAGER_PORT = 19093
+PERSISTENT_FILESYSTEMS = '|'.join((*PERSISTENT_FILESYSTEM_TYPES, 'ceph', 'cifs', 'glusterfs', 'nfs', 'nfs4'))
 
 
 def rule(name, expression, duration, summary, *, severity="warning"):
@@ -25,7 +27,50 @@ def host_series(name, filters='', rate=False):
     return '(' + selected(True) + ' or on(platform_vps_id,cpu,state,mountpoint) ' + selected(False) + ')'
 
 
+def vps_pressure():
+    host = 'platform_vps_id,vps_name'
+
+    def usage(transport, metric, states, matchers='', *, group=host):
+        scoped = f'{transport},platform_vps_id!=""{matchers}'
+        selected = f'{metric}{{{scoped},state=~"{states}"}}'
+        values = f'max by ({group},state) ({selected})'
+        total = f'sum by ({group}) ({values})'
+        used = f'max by ({group}) ({metric}{{{scoped},state="used"}})'
+        count = states.count('|') + 1
+        return f'(({used} / {total}) and ({total} > 0) and (count by ({group}) ({values}) == {count}))'
+
+    def by_transport(transport):
+        cpu = f'system_cpu_time{{{transport},state="idle",platform_vps_id!=""}}'
+        idle = f'max by ({host},cpu) (rate({cpu}[5m]))'
+        return (
+            f'clamp(1 - avg by ({host}) ({idle}), 0, 1)',
+            usage(transport, 'system_memory_usage', 'used|free|buffered|cached'),
+            # The root-only ICMP feed does not carry a filesystem type.
+            usage(transport, 'system_filesystem_usage', 'used|free', f',mountpoint="/",type=~"{PERSISTENT_FILESYSTEMS}|"'),
+        )
+
+    icmp, direct = 'platform_collection_transport="icmp"', 'platform_collection_transport!="icmp"'
+    cpu, memory, root = (
+        f'topk by (platform_vps_id) (1, ({preferred}) or on (platform_vps_id) ({fallback}))'
+        for preferred, fallback in zip(by_transport(icmp), by_transport(direct), strict=True)
+    )
+    persistent = f'device!="",type=~"{PERSISTENT_FILESYSTEMS}"'
+    preferred, fallback = (usage(transport, 'system_filesystem_usage', 'used|free',
+                                 f',mountpoint!="",mountpoint!="/",{persistent}', group=f'{host},device,mountpoint')
+                           for transport in (icmp, direct))
+    root_device = ('group by (platform_vps_id,device) (system_filesystem_usage'
+                   f'{{platform_vps_id!="",mountpoint="/",{persistent}}})')
+    # Bind mounts of the same device share capacity. Keep its stable device
+    # identity and account for the root device only in the root rule branch.
+    direct_device = f'({fallback} unless on (platform_vps_id,mountpoint) {preferred})'
+    by_device = f'topk by (platform_vps_id,device) (1, {preferred} or on (platform_vps_id,device) {direct_device})'
+    extra = f'topk by (platform_vps_id) ({MAX_FILESYSTEMS - 1}, {by_device} unless on (platform_vps_id,device) ({root_device}))'
+    disk = f'({root} or {extra})'
+    return tuple(f'{signal} > 0.80' for signal in (cpu, memory, disk))
+
+
 def alert_rules():
+    cpu_pressure, memory_pressure, disk_pressure = vps_pressure()
     return {"groups": [{"name": "platform-availability", "interval": "30s", "rules": [
         rule("VPSUnavailable", 'probe_success{job="vps-availability"} == 0', "2m", "VPS недоступна из сети мониторинга", severity="critical"),
         rule("CollectorNoSamples", 'up{job="host-telemetry"} == 1 unless on(platform_vps_id) count by(platform_vps_id) ' + host_series('system_memory_usage'), "5m", "Коллектор VPS не поставляет метрики"),
@@ -33,9 +78,9 @@ def alert_rules():
         rule("ServiceUnavailable", 'max by (platform_project_id,platform_application_id,platform_environment_id,platform_environment,platform_service_id,project,application,service_name) (probe_success{job="service-readiness"}) == 0', "2m", "Сервис: нет ни одного готового инстанса", severity="critical"),
         rule("ServiceReplicaUnavailable", 'probe_success{job="service-readiness"} == 0', "5m", "Инстанс сервиса не готов"),
         rule("PublicEndpointUnavailable", 'probe_success{job="public-endpoints"} == 0', "3m", "Публичный адрес недоступен", severity="critical"),
-        rule("VPSHighCPU", '1 - avg by (platform_vps_id,vps_name) ' + host_series('system_cpu_time', 'state="idle"', rate=True) + ' > 0.90', "15m", "CPU VPS выше 90% в течение 15 минут"),
-        rule("VPSHighMemory", 'sum by (platform_vps_id,vps_name) ' + host_series('system_memory_usage', 'state="used"') + ' / sum by (platform_vps_id,vps_name) ' + host_series('system_memory_usage') + ' > 0.90', "10m", "Занято более 90% памяти VPS"),
-        rule("VPSDiskAlmostFull", 'min by (platform_vps_id,vps_name) ' + host_series('system_filesystem_usage', 'mountpoint="/",state="free"') + ' / sum by (platform_vps_id,vps_name) ' + host_series('system_filesystem_usage', 'mountpoint="/"') + ' < 0.10', "10m", "На корневом разделе VPS менее 10% свободного места"),
+        rule("VPSHighCPU", cpu_pressure, "15m", "CPU VPS выше 80% в течение 15 минут", severity="critical"),
+        rule("VPSHighMemory", memory_pressure, "10m", "Занято более 80% памяти VPS", severity="critical"),
+        rule("VPSDiskAlmostFull", disk_pressure, "10m", "На файловой системе VPS занято более 80% доступного места", severity="critical"),
         rule("ServiceMemoryNearLimit", 'container_memory_usage_total{platform_project_id!=""} / container_memory_usage_limit > 0.90', "10m", "Память инстанса приближается к лимиту"),
         rule("ServiceCPUThrottled", 'rate(container_cpu_throttling_data_throttled_periods{platform_project_id!=""}[5m]) / clamp_min(rate(container_cpu_throttling_data_periods[5m]), 1) > 0.25', "10m", "Инстанс ограничивается квотой CPU"),
         rule("DatabaseUnavailable", "max by (platform_cluster_id,platform_engine) (platform_database_up) == 0", "3m", "Кластер базы данных не проходит проверку", severity="critical"),

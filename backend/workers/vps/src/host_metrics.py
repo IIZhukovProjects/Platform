@@ -30,7 +30,7 @@ class HostMetricsRelay:
             with resolver_scope(self.resolver), agent_authority_scope(check):
                 client = self.agent_factory(json.loads(host['public'])['agentUrl'], credential['agent_token'])
                 try:
-                    sample = client.request('GET', '/v1/telemetry/host')
+                    sample = client.request('GET', '/v1/telemetry/host?persistentFilesystems=true')
                 finally:
                     client.close()
             check()

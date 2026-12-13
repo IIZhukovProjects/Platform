@@ -5,7 +5,7 @@ from ipaddress import IPv4Address
 from time import time
 from typing import Annotated
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Query
 from pydantic import BaseModel, Field, SecretStr
 
 from ..infrastructure.tracing import TraceTarget
@@ -33,8 +33,8 @@ class TraceDestinations:
         sampler = HostMetrics(app.state.token_state)
 
         @app.get('/v1/telemetry/host', dependencies=[Depends(auth)])
-        def host_metrics():
-            return sampler.snapshot()
+        def host_metrics(persistent_filesystems: bool = Query(False, alias='persistentFilesystems')):
+            return sampler.snapshot(persistent_filesystems=persistent_filesystems)
 
         @app.put(
             "/v1/telemetry/traces",
