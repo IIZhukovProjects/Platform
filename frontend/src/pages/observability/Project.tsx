@@ -59,16 +59,19 @@ function ProjectMonitor({ projectId, section }: { projectId: string; section?: s
     !section && access.read && assigned ? root + '/active-alerts' : null,
     15000,
   )
+  const useLegacyRules =
+    !access.read ||
+    (!nativeAlerts.data &&
+      !links.data &&
+      missingGrafanaRoute(nativeAlerts.error) &&
+      missingGrafanaRoute(links.error))
   const rules = useResource<AlertRule[]>(
-    !section && access.readAlerts && (!access.read || missingGrafanaRoute(nativeAlerts.error))
-      ? root + '/alerts'
-      : null,
+    !section && access.readAlerts && useLegacyRules ? root + '/alerts' : null,
     15000,
   )
   const title = project.data?.name ?? projectId
   const selected = sections.find((entry) => entry.id === section)
   const unassigned = access.read && assignment.data?.zoneId === null
-  const hasZone = assigned
   const showAlerts = section === 'alerts' && access.readAlerts && !unassigned
   const getGrafanaLink = (id: (typeof sections)[number]['id']) =>
     id === 'alerts' ? grafanaAlerts(links.data) : grafanaExploreLink(root, links.data, id)
@@ -99,9 +102,8 @@ function ProjectMonitor({ projectId, section }: { projectId: string; section?: s
           external: Boolean(external),
         }
       })
-  const alertsError = missingGrafanaRoute(nativeAlerts.error)
-    ? rules.error
-    : (nativeAlerts.error ?? rules.error)
+  const alertSource = useLegacyRules ? rules : nativeAlerts
+  const awaitingZone = access.read && !assignment.data && !assignment.error
 
   if (!access.readAlerts)
     return (
@@ -137,7 +139,7 @@ function ProjectMonitor({ projectId, section }: { projectId: string; section?: s
           {!section && assignment.data && (
             <Link className="text-link obs-zone-label" to={root + '/zone'}>
               <Layers size={14} aria-hidden="true" />
-              {assignment.data.zoneName ?? (hasZone ? 'Зона назначена' : 'Зона не назначена')}
+              {assignment.data.zoneName ?? (assigned ? 'Зона назначена' : 'Зона не назначена')}
             </Link>
           )}
         </div>
@@ -158,26 +160,25 @@ function ProjectMonitor({ projectId, section }: { projectId: string; section?: s
       />
       {!section && (
         <>
-          <ErrorNotice
-            error={alertsError}
-            retry={alertsError === rules.error ? rules.reload : nativeAlerts.reload}
-          />
-          <AlertHighlights
-            alerts={displayedAlerts}
-            issues={
-              (rules.data ?? []).some(hasEvaluationIssue)
-                ? [
-                    {
-                      project: projectLabel,
-                      count: rules.data!.filter(hasEvaluationIssue).length,
-                      href: root + '/alerts',
-                    },
-                  ]
-                : []
-            }
-            loading={(nativeAlerts.loading && !nativeAlerts.data) || (rules.loading && !rules.data)}
-            unavailable={Boolean(alertsError)}
-          />
+          {(!access.read || awaitingZone || assigned) && (
+            <AlertHighlights
+              alerts={displayedAlerts}
+              issues={
+                (rules.data ?? []).some(hasEvaluationIssue)
+                  ? [
+                      {
+                        project: projectLabel,
+                        count: rules.data!.filter(hasEvaluationIssue).length,
+                        href: root + '/alerts',
+                      },
+                    ]
+                  : []
+              }
+              loading={awaitingZone || alertSource.loading}
+              error={alertSource.error}
+              retry={alertSource.reload}
+            />
+          )}
           <nav className="obs-monitor-links" aria-label="Разделы наблюдаемости проекта">
             {sections.map(({ id, label, hint, Icon }) => {
               const href = getGrafanaLink(id)
@@ -210,7 +211,7 @@ function ProjectMonitor({ projectId, section }: { projectId: string; section?: s
           receive={access.receiveAlerts}
         />
       )}
-      {selected && selected.id !== 'alerts' && access.read && hasZone && (
+      {selected && selected.id !== 'alerts' && access.read && assigned && (
         <Panel>
           {links.loading && !links.data ? (
             <Busy />

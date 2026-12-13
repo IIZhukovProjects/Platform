@@ -287,3 +287,67 @@ test('missing manifest service can only be removed when the catalog confirms the
   await expect(page.getByRole('button', { name: 'Репозиторий и история' })).toBeVisible()
   expect(idleHistoryRequests).toBe(0)
 })
+
+test('active alert outages preserve the last result, show retry and recover without hiding Grafana', async ({
+  page,
+}) => {
+  await login(page)
+  const root = '/projects/lectify/observability'
+  let releaseZone!: () => void
+  const delayZone = new Promise<void>((resolve) => {
+    releaseZone = resolve
+  })
+  await page.route('**/api/v1' + root + '-zone', async (route) => {
+    await delayZone
+    await route.fulfill({ json: { projectId: 'lectify', zoneId: 'test', zoneName: 'Зона QA' } })
+  })
+  await page.route('**/api/v1' + root + '/grafana-links', (route) =>
+    route.fulfill({
+      json: {
+        orgId: 31,
+        explore: { metrics: 'https://grafana.example.test/explore?orgId=31' },
+      },
+    }),
+  )
+  let attempt = 0
+  await page.route('**/api/v1' + root + '/active-alerts', (route) => {
+    attempt++
+    if (attempt === 1 || attempt === 3)
+      return route.fulfill({ status: 502, json: { error: { message: 'Unavailable' } } })
+    return route.fulfill({
+      json:
+        attempt === 2
+          ? [
+              {
+                id: 'one',
+                name: 'Высокая нагрузка',
+                severity: 'critical',
+                state: 'firing',
+                observedAt: '2026-12-14T01:00:00Z',
+              },
+            ]
+          : [],
+    })
+  })
+  await page.goto(root)
+  const panel = page.locator('.obs-alert-highlights')
+  const empty = panel.getByText('Нет сработавших алертов.')
+  const retry = panel.getByRole('button', { name: 'Повторить' })
+  await expect(panel).toBeVisible()
+  await expect(empty).toHaveCount(0)
+  releaseZone()
+  await expect(retry).toBeVisible()
+  await expect(empty).toHaveCount(0)
+  await expect(page.getByRole('link', { name: /Метрики/ })).toBeVisible()
+  await retry.click()
+  await expect(panel.getByText('Высокая нагрузка')).toBeVisible()
+  await page.getByRole('link', { name: 'Зона QA' }).click()
+  await expect(page).toHaveURL(/observability\/zone$/)
+  await page.goBack()
+  await expect(panel.getByText(/Показаны последние загруженные данные/)).toBeVisible()
+  await expect(panel.getByText('Высокая нагрузка')).toBeVisible()
+  await retry.click()
+  await expect(empty).toBeVisible()
+  await expect(retry).toHaveCount(0)
+  await expect(panel.getByText('Высокая нагрузка')).toHaveCount(0)
+})

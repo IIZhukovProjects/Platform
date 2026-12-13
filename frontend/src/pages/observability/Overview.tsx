@@ -24,7 +24,8 @@ export function AlertHighlights({
   alerts,
   issues,
   loading,
-  unavailable,
+  error,
+  retry,
 }: {
   alerts: {
     rule: Pick<AlertSummary, 'id' | 'name' | 'severity'> & { value?: number | null }
@@ -34,10 +35,25 @@ export function AlertHighlights({
   }[]
   issues: { project: ProjectLabel; count: number; href: string }[]
   loading: boolean
-  unavailable: boolean
+  error?: unknown
+  retry?: () => void
 }) {
   return (
-    <Panel title="Сработавшие алерты" className="obs-alert-highlights">
+    <Panel
+      title="Сработавшие алерты"
+      className="obs-alert-highlights"
+      action={
+        loading &&
+        alerts.length > 0 && (
+          <span className="secondary" role="status">
+            Обновляем…
+          </span>
+        )
+      }
+    >
+      {Boolean(error) && retry && (
+        <ErrorNotice error={error} retry={retry} stale={alerts.length > 0} />
+      )}
       {alerts.length > 0 ? (
         <ul className="obs-attention-list">
           {alerts.map(({ project, rule, href, external }) => {
@@ -73,11 +89,9 @@ export function AlertHighlights({
         </ul>
       ) : loading ? (
         <Busy />
-      ) : unavailable ? (
-        <Empty>Не удалось проверить состояние всех алертов.</Empty>
-      ) : (
+      ) : !error && !issues.length ? (
         <Empty>Нет сработавших алертов.</Empty>
-      )}
+      ) : null}
       {issues.length > 0 && (
         <div className="obs-alert-issues">
           <strong>Ошибки проверки или нет данных</strong>
@@ -142,12 +156,12 @@ export function ObservabilityOverview() {
         )}
       </div>
       <ErrorNotice error={query.error} retry={query.reload} stale={!!query.data} />
-      {rows.length > 0 && (
+      {(alerts.length > 0 || issues.length > 0) && (
         <AlertHighlights
           alerts={alerts}
           issues={issues}
-          loading={query.loading && !query.data}
-          unavailable={Boolean(query.error)}
+          loading={query.loading}
+          error={query.error}
         />
       )}
       <Panel title="Проекты" className="obs-projects">
