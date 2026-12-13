@@ -21,6 +21,14 @@ def metric(title, expression, unit="short", legend=None):
     }
 
 
+def age_stat(title, expression, legend=None):
+    panel = metric(title, expression, "s", legend)
+    panel["type"] = "stat"
+    panel["targets"][0].update(instant=True, range=False)
+    panel["fieldConfig"]["defaults"]["noValue"] = "Нет свежих данных"
+    return panel
+
+
 def board(uid, title, panels):
     return {
         "uid": uid,
@@ -53,7 +61,7 @@ INFRASTRUCTURE_DASHBOARDS = (
             ),
             metric(
                 "Память",
-                'sum by (platform_vps_id) (system_memory_usage{state!="free"})',
+                'max by (platform_vps_id) (system_memory_usage{state="used"})',
                 "bytes",
                 "{{platform_vps_id}}",
             ),
@@ -221,12 +229,33 @@ INFRASTRUCTURE_DASHBOARDS[0]["panels"].extend([
     {**metric("Свободное место на VPS", 'system_filesystem_usage{mountpoint="/",state="free"}', "bytes", "{{platform_vps_id}}"), "id": 4, "gridPos": {"x":12,"y":8,"w":12,"h":8}},
     {**metric("Load average · 1 минута", "system_cpu_load_average_1m", legend="{{platform_vps_id}}"), "id":5, "gridPos":{"x":0,"y":16,"w":12,"h":8}},
     {**metric("Активные алерты", 'ALERTS{alertstate="firing"}', legend="{{alertname}} · {{vps_name}}"), "id":6, "gridPos":{"x":12,"y":16,"w":12,"h":8}},
+    {
+        **age_stat("Возраст точки нагрузки CPU", "time() - max by (platform_vps_id) (timestamp(system_cpu_load_average_1m))",
+                   legend="{{platform_vps_id}}"),
+        "id": 7,
+        "gridPos": {"x": 0, "y": 24, "w": 12, "h": 8},
+        "options": {"textMode": "value_and_name"},
+    },
 ])
 
 
 def available_dashboard(dashboard):
     result = deepcopy(dashboard)
-    for panel in result["panels"]:
+    panels = result["panels"]
+    if result.get("uid") == "platform-application":
+        expression = "time() - max(timestamp(http_server_request_duration_count{" + FILTER + "}))"
+        already_present = any(
+            panel.get("type") == "stat" and any(target.get("expr") == expression for target in panel.get("targets", []))
+            for panel in panels
+        )
+        if not already_present:
+            next_row = max((panel["gridPos"]["y"] + panel["gridPos"]["h"] for panel in panels), default=0)
+            panels.append({
+                **age_stat("Возраст последней HTTP-метрики", expression),
+                "id": max((panel["id"] for panel in panels), default=0) + 1,
+                "gridPos": {"x": 0, "y": next_row, "w": 12, "h": 8},
+            })
+    for panel in panels:
         strict = any(target.get("expr", "").startswith("ALERTS") for target in panel.get("targets", []))
         if not strict and panel.get("datasource") == PROMETHEUS:
             panel["datasource"] = AVAILABLE_PROMETHEUS.copy()

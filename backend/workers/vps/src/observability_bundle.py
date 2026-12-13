@@ -49,6 +49,8 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
                 "GF_DATABASE_QUERY_RETRIES": "10",
                 "GF_ANALYTICS_REPORTING_ENABLED": "false",
                 "GF_ANALYTICS_CHECK_FOR_UPDATES": "false",
+                "GF_NEWS_NEWS_FEED_ENABLED": "false",
+                "GF_ANALYTICS_FEEDBACK_LINKS_ENABLED": "false",
             },
             "ports": [{"target": 3000, "published": str(port), "host_ip": address}],
             "volumes": [

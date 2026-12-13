@@ -4,7 +4,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import pytest
 
 from platform_backend.modules.observability.dashboards import project_dashboards, project_variables
-from platform_backend.modules.observability.grafana import Grafana
+from platform_backend.modules.observability.grafana import DATASOURCES, PROJECT_SOURCES, Grafana
 from platform_backend.modules.observability.monitoring_repository import MonitoringRepository
 from platform_backend.modules.observability.otlp_gateway import query_target
 from platform_backend.modules.vps.tests.support import store
@@ -80,18 +80,29 @@ def test_grafana_provisions_control_plane_variables_only_for_its_zones_configure
                       "https://platform.example", "https://grafana.example", zone.name)
     monkeypatch.setattr(grafana, "projects", lambda _: [core, other])
     sources, written = {}, {}
+    orgs = {2: "Platform " + core.id, 3: "Platform " + other.id}
+    sso = {}
 
-    def request(_client, method, path, body=None):
+    def request(_client, method, path, body=None, *, headers=None):
         if (method, path) == ("GET", "/api/orgs"):
-            return [{"name": "Platform " + core.id, "id": 2}, {"name": "Platform " + other.id, "id": 3}]
+            return [{"name": name, "id": org} for org, name in orgs.items()]
+        if method == "PUT" and path.startswith("/api/orgs/"):
+            orgs[int(path.rsplit("/", 1)[1])] = body["name"]
+            return
+        if (method, path) == ("GET", "/api/datasources"):
+            scope = {"2": core.id, "3": other.id}[headers["X-Grafana-Org-Id"]]
+            return [{"uid": "platform-" + signal, "type": signal,
+                     "url": f"https://platform.example{DATASOURCES}/{scope}/{signal}",
+                     "jsonData": {"oauthPassThru": True}} for signal, _ in PROJECT_SOURCES]
         assert path == "/api/v1/sso-settings/generic_oauth"
         if method == "GET":
-            return {"settings": {}}
+            return {"settings": sso.copy()}
         mapping = body["settings"]["orgMapping"].split()
         assert f"{core.id}:2:Viewer" in mapping and f"{other.id}:3:Viewer" in mapping
+        sso.update(body["settings"])
 
     monkeypatch.setattr(grafana, "request", request)
-    monkeypatch.setattr(grafana, "sync_sources", lambda _client, org, scope: sources.update({org: scope}))
+    monkeypatch.setattr(grafana, "sync_sources", lambda _client, org, scope, **_: sources.update({org: scope}))
     monkeypatch.setattr(grafana, "sync_dashboards", lambda _client, org, boards: written.update({org: boards}))
     grafana.sync_organizations(object(), zone, "https://platform.example/oauth", dashboards=True)
     assert sources == {1: "infrastructure", 2: core.id, 3: other.id}
