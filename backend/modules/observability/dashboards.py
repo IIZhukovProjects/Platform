@@ -1,6 +1,9 @@
 """Standard Grafana dashboards, using tenant-bound Platform data sources."""
 
+from copy import deepcopy
+
 PROMETHEUS = {"type": "prometheus", "uid": "platform-prometheus"}
+AVAILABLE_PROMETHEUS = {"type": "prometheus", "uid": "platform-prometheus-available"}
 LOKI = {"type": "loki", "uid": "platform-loki"}
 TEMPO = {"type": "tempo", "uid": "platform-tempo"}
 
@@ -219,3 +222,15 @@ INFRASTRUCTURE_DASHBOARDS[0]["panels"].extend([
     {**metric("Load average · 1 минута", "system_cpu_load_average_1m", legend="{{platform_vps_id}}"), "id":5, "gridPos":{"x":0,"y":16,"w":12,"h":8}},
     {**metric("Активные алерты", 'ALERTS{alertstate="firing"}', legend="{{alertname}} · {{vps_name}}"), "id":6, "gridPos":{"x":12,"y":16,"w":12,"h":8}},
 ])
+
+
+def available_dashboard(dashboard):
+    result = deepcopy(dashboard)
+    for panel in result["panels"]:
+        strict = any(target.get("expr", "").startswith("ALERTS") for target in panel.get("targets", []))
+        if not strict and panel.get("datasource") == PROMETHEUS:
+            panel["datasource"] = AVAILABLE_PROMETHEUS.copy()
+    for variable in result.get("templating", {}).get("list", []):
+        if variable.get("datasource") == PROMETHEUS:
+            variable["datasource"] = AVAILABLE_PROMETHEUS.copy()
+    return result

@@ -7,7 +7,7 @@ from platform_backend.common.errors import DomainError
 from platform_backend.infrastructure.http import create_http_client
 from platform_backend.modules.identity.grafana import CLIENT_ID, FLOW
 from platform_backend.modules.identity.permissions import Principal
-from .dashboards import INFRASTRUCTURE_DASHBOARDS, project_dashboards
+from .dashboards import INFRASTRUCTURE_DASHBOARDS, available_dashboard, project_dashboards
 from .monitoring_repository import MonitoringRepository
 
 SYSTEM = Principal("service:grafana", True)
@@ -17,12 +17,15 @@ INFRASTRUCTURE_ADMIN = "infrastructure-admin"
 
 
 class Grafana:
-    def __init__(self, zones, oauth, platform_url, grafana_url, zone_name):
+    def __init__(self, zones, oauth, platform_url, grafana_url, zone_name, *,
+                 metrics_sidecar_zones=frozenset(), available_metrics_scopes=frozenset()):
         self.zones = zones
         self.oauth = oauth
         self.platform_url = platform_url
         self.url = grafana_url
         self.zone_name = zone_name
+        self.metrics_sidecar_zones = metrics_sidecar_zones
+        self.available_metrics_scopes = available_metrics_scopes
 
     def zone(self):
         zone = next(
@@ -89,9 +92,20 @@ class Grafana:
                 control_plane_project = config.platformProjectId
 
         mapping = [INFRASTRUCTURE_ADMIN + ":1:Admin", INFRASTRUCTURE + ":1:Viewer"]
-        self.sync_sources(client, 1, INFRASTRUCTURE)
+        available = dashboards and zone.id in self.metrics_sidecar_zones
+
+        def sync_sources(org, scope):
+            if available and scope in self.available_metrics_scopes:
+                self.sync_sources(client, org, scope, available=True)
+            else:
+                self.sync_sources(client, org, scope)
+
+        def dashboard_mode(scope, boards):
+            return tuple(map(available_dashboard, boards)) if available and scope in self.available_metrics_scopes else boards
+
+        sync_sources(1, INFRASTRUCTURE)
         if dashboards:
-            self.sync_dashboards(client, 1, INFRASTRUCTURE_DASHBOARDS)
+            self.sync_dashboards(client, 1, dashboard_mode(INFRASTRUCTURE, INFRASTRUCTURE_DASHBOARDS))
         for project in projects:
             org_name = "Platform " + project.id
             org_id = orgs.get(org_name)
@@ -102,11 +116,11 @@ class Grafana:
                     created["orgId"] if created else
                     self.request(client, "GET", "/api/orgs/name/" + quote(org_name, safe=""))["id"]
                 )
-            self.sync_sources(client, org_id, project.id)
+            sync_sources(org_id, project.id)
             if new_org or dashboards:
-                self.sync_dashboards(client, org_id, project_dashboards(
+                self.sync_dashboards(client, org_id, dashboard_mode(project.id, project_dashboards(
                     project, include_control_plane=project.id == control_plane_project,
-                ))
+                )))
             mapping.append(f"{project.id}:{org_id}:Viewer")
         settings = {
             "name": "Platform",
@@ -143,16 +157,19 @@ class Grafana:
                 "dashboard": dashboard, "overwrite": True,
             }, headers=headers)
 
-    def sync_sources(self, client, org, scope):
+    def sync_sources(self, client, org, scope, *, available=False):
         headers = {"X-Grafana-Org-Id": str(org)}
         existing = {
             row["uid"]: row
             for row in self.request(client, "GET", "/api/datasources", headers=headers)
         }
-        for signal, title in (("prometheus", "Metrics"), ("loki", "Logs"), ("tempo", "Traces")):
+        sources = [("prometheus", "Metrics"), ("loki", "Logs"), ("tempo", "Traces")]
+        if available:
+            sources.append(("prometheus-available", "Available metrics"))
+        for signal, title in sources:
             uid = "platform-" + signal
             source = {
-                "uid": uid, "name": title, "type": signal, "access": "proxy",
+                "uid": uid, "name": title, "type": signal.removesuffix("-available"), "access": "proxy",
                 "url": self.platform_url + DATASOURCES + "/" + scope + "/" + signal,
                 "isDefault": signal == "prometheus",
                 "jsonData": {"oauthPassThru": True},

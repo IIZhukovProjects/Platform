@@ -579,7 +579,7 @@ def replicate_to(peer, key, tenant, route, data):
     return status == 200 and hmac.compare_digest(proof, receipt_confirmation(key, signature))
 
 
-def post(host, port, path, data, headers, *, response_headers=None, diagnostic=None):
+def post(host, port, path, data, headers, *, response_headers=None, diagnostic=None, strict_response_body=False):
     connection = HTTPConnection(host, port, timeout=8)
     reading_body = False
     try:
@@ -600,6 +600,7 @@ def post(host, port, path, data, headers, *, response_headers=None, diagnostic=N
         if diagnostic is not None:
             diagnostic.raw_status = status
         limit = MAX_QUERY_RESPONSE if path == "/prometheus/api/v1/read" else MAX_RESPONSE
+        declared_length = response.length if strict_response_body else None
         reading_body = True
         payload = response.read(limit + 1)
         reading_body = False
@@ -613,6 +614,8 @@ def post(host, port, path, data, headers, *, response_headers=None, diagnostic=N
             if diagnostic is not None:
                 diagnostic.normalization = "body_limit"
             return 502, b""
+        if strict_response_body and declared_length is not None and declared_length != len(payload):
+            return 503, b""
         if 300 <= status < 400:
             if diagnostic is not None:
                 diagnostic.normalization = "redirect"

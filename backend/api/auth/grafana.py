@@ -83,6 +83,11 @@ def create_router(grafana, identity, queries):
             params.extend(await form_data(request))
         actor = request.state.principal
         zone = await run_in_threadpool(grafana.zone)
+        available = signal == "prometheus-available"
+        if available:
+            if zone.id not in grafana.metrics_sidecar_zones or scope not in grafana.available_metrics_scopes:
+                raise DomainError("not_found", "Available metrics are not configured for this scope")
+            signal = "prometheus"
         if scope == INFRASTRUCTURE:
             actor.require("observability.zone.read" if signal == "prometheus" else "observability.zone.manage")
             tenant = INFRASTRUCTURE_SCOPE
@@ -93,7 +98,8 @@ def create_router(grafana, identity, queries):
             tenant = scope
         route = "grafana/" + signal + "/" + suffix
         accept = request.headers.get("accept", "")
-        result = await run_in_threadpool(queries.query_zone, zone.id, tenant, route, params, accept=accept)
+        options = {"accept": accept, "available": True} if available else {"accept": accept}
+        result = await run_in_threadpool(queries.query_zone, zone.id, tenant, route, params, **options)
         if isinstance(result, bytes):
             return Response(result, media_type=query_media_type("/read/" + route, accept))
         return result

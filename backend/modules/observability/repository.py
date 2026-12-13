@@ -99,6 +99,10 @@ def grafana_port(deployment_id):
     return 19000 + deployment_id
 
 
+def metrics_sidecar_port(deployment_id):
+    return 45000 + deployment_id
+
+
 class ZoneRepository:
     def __init__(self, store):
         self.store = store

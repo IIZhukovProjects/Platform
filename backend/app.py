@@ -140,9 +140,13 @@ def create_app(
         app.state.grafana = Grafana(
             observability, oauth, settings.public_url,
             settings.grafana_url, settings.grafana_zone_name,
+            metrics_sidecar_zones=frozenset(zone for zone, _, _ in settings.observability_metrics_sidecars),
+            available_metrics_scopes=settings.grafana_available_metrics_scopes,
         )
         app.router.routes.extend(grafana_router(
-            app.state.grafana, identity, ProjectQueries(observability, observability_client_factory)
+            app.state.grafana, identity, ProjectQueries(
+                observability, observability_client_factory, metrics_sidecars=settings.observability_metrics_sidecars,
+            )
         ).routes)
     secrets = SecretService(
         SecretRepository(database.engine),

@@ -9,6 +9,7 @@ import httpx
 from platform_backend.common.errors import DomainError
 from platform_backend.infrastructure.http import create_http_client
 
+from .metrics_gateway import INCOMPLETE_WARNING, READ_MODE_HEADER, metrics_read_key
 from .otlp_gateway import (
     INFRASTRUCTURE_SCOPE,
     JSON,
@@ -18,13 +19,14 @@ from .otlp_gateway import (
     query_target,
     read_key,
 )
-from .repository import READ_BUNDLE_VERSION, ingestion_port
+from .repository import AVAILABLE_SITE_HA_VERSION, READ_BUNDLE_VERSION, ingestion_port, metrics_sidecar_port
 
 
 class ProjectQueries:
-    def __init__(self, zones, client_factory=None):
+    def __init__(self, zones, client_factory=None, *, metrics_sidecars=frozenset()):
         self.zones = zones
         self.client_factory = client_factory or create_http_client
+        self.metrics_sidecars = metrics_sidecars
 
     def execute(self, actor, project_id, route, params=None):
         zone_id = self.zones.assignment(actor, project_id).zoneId
@@ -37,20 +39,24 @@ class ProjectQueries:
         self.zones.repository.one(zone_id)
         return self.query_zone(zone_id, INFRASTRUCTURE_SCOPE, route, params)
 
-    def query_zone(self, zone_id, scope, route, params, *, accept=JSON):
+    def query_zone(self, zone_id, scope, route, params, *, accept=JSON, available=False):
         path = "/read/" + route
         if params is not None:
             path += "?" + urlencode(params)
         try:
-            query_target(path)
+            host, _, _ = query_target(path)
+            if available and host != "mimir":
+                raise ValueError("Available reads are only defined for metrics")
         except ValueError:
             raise DomainError("invalid_input", "Invalid observability query") from None
         records = sorted(self.zones.repository.deployment_records(zone_id),
                          key=lambda r: (r['site'] != 'primary', r['id']))
         endpoints = []
+        sidecars = []
         for row in records:
             job = self.zones.job_lookup(row["job_id"])
-            if self.zones.repository.applied_version(row, job) >= READ_BUNDLE_VERSION:
+            version = self.zones.repository.applied_version(row, job)
+            if version >= READ_BUNDLE_VERSION:
                 address = IPv4Address(row["mesh_ip"])
                 if (
                     address.is_private
@@ -59,20 +65,36 @@ class ProjectQueries:
                     and not address.is_unspecified
                 ):
                     endpoints.append(f"http://{address}:{ingestion_port(row['id'])}")
+                    placement = (zone_id, row["id"], str(address))
+                    if available and placement in self.metrics_sidecars and version >= AVAILABLE_SITE_HA_VERSION:
+                        sidecars.append(f"http://{address}:{metrics_sidecar_port(row['id'])}")
         if not endpoints:
             raise DomainError("unavailable", "Project read gateway is not deployed")
-        key = read_key(bytes.fromhex(self.zones.repository.signing_key(zone_id)))
-        token = issue_token(key, scope, int(time.time()) + 30)
+        key = bytes.fromhex(self.zones.repository.signing_key(zone_id))
+        if sidecars:
+            token = issue_token(metrics_read_key(key), scope, int(time.time()) + 30)
+            return self.fetch(sidecars, path, token, False, JSON, available=True)
+        if available:
+            raise DomainError("unavailable", "Available metrics are not enabled for this zone")
+        token = issue_token(read_key(key), scope, int(time.time()) + 30)
         return self.fetch(
             endpoints, path, token, route.startswith("traces/") or "/traces/" in route,
             query_media_type(path, accept),
         )
 
-    def fetch(self, endpoints, path, token, trace, media_type):
+    def fetch(self, endpoints, path, token, trace, media_type, *, available=False):
         missing = 0
-        with self.client_factory(timeout=10, connect_timeout=2) as client:
-            for endpoint in endpoints:
+        deadline = time.monotonic() + 8 if available else None
+        with self.client_factory(timeout=8 if available else 10, connect_timeout=1 if available else 2) as client:
+            for index, endpoint in enumerate(endpoints):
                 try:
+                    options = {}
+                    if deadline is not None:
+                        remaining = deadline - time.monotonic()
+                        if remaining < .25:
+                            break
+                        per_site = remaining / (len(endpoints) - index)
+                        options["timeout"] = httpx.Timeout(per_site, connect=min(1, per_site))
                     with client.stream(
                         "GET",
                         endpoint + path,
@@ -80,6 +102,7 @@ class ProjectQueries:
                             "Authorization": "Bearer " + token,
                             "Accept": media_type,
                         },
+                        **options,
                     ) as response:
                         if response.status_code in (400, 413, 422):
                             raise DomainError(
@@ -90,13 +113,20 @@ class ProjectQueries:
                             continue
                         if response.status_code != 200:
                             continue
+                        if available and (response.headers.get(READ_MODE_HEADER) != "available"
+                                          or response.headers.get("content-type", "").split(";", 1)[0] != JSON):
+                            continue
                         data = bytearray()
                         for chunk in response.iter_bytes():
+                            if deadline is not None and time.monotonic() >= deadline:
+                                break
                             data.extend(chunk)
                             if len(data) > MAX_QUERY_RESPONSE:
                                 raise DomainError(
                                     "invalid_input", "Query response too large"
                                 )
+                        if deadline is not None and time.monotonic() >= deadline:
+                            continue
                         if media_type != JSON:
                             if response.headers.get("content-type", "").split(";", 1)[0] == media_type:
                                 return bytes(data)
@@ -106,6 +136,13 @@ class ProjectQueries:
                         except (ValueError, UnicodeError):
                             continue
                         if isinstance(parsed, dict):
+                            if available:
+                                warnings = parsed.get("warnings", [])
+                                if (parsed.get("status") != "success" or not isinstance(parsed.get("data"), (dict, list))
+                                        or ("/api/v1/status/buildinfo" not in path
+                                            and (not isinstance(warnings, list)
+                                                 or INCOMPLETE_WARNING not in warnings))):
+                                    continue
                             return parsed
                 except httpx.HTTPError:
                     continue

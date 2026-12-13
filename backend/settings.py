@@ -1,8 +1,23 @@
 """Process configuration, captured once during application/worker startup."""
 
 from dataclasses import dataclass, field
+from ipaddress import IPv4Address
 import os
 from pathlib import Path
+import re
+
+
+def metrics_sidecar_placements(raw):
+    placements = set()
+    for spec in filter(None, map(str.strip, raw.split(","))):
+        zone, deployment, mesh_ip = spec.split("/")
+        address = IPv4Address(mesh_ip)
+        if (not re.fullmatch(r"obs_[0-9a-f]{32}", zone) or not re.fullmatch(r"[1-9][0-9]{0,4}", deployment)
+                or int(deployment) >= 11000 or not address.is_private or address.is_loopback
+                or address.is_link_local or address.is_unspecified):
+            raise ValueError("Invalid PLATFORM_METRICS_SIDECARS placement")
+        placements.add((zone, int(deployment), str(address)))
+    return frozenset(placements)
 
 
 @dataclass(frozen=True)
@@ -24,6 +39,8 @@ class Settings:
     grafana_url: str | None = None
     public_s3_host: str | None = None
     grafana_zone_name: str = "Platform observability"
+    observability_metrics_sidecars: frozenset[tuple[str, int, str]] = frozenset()
+    grafana_available_metrics_scopes: frozenset[str] = frozenset()
     observability_reconcile_vps_ids: frozenset[str] | None = None
     secure_cookies: bool = True
     session_seconds: int = 604800
@@ -146,6 +163,9 @@ class Settings:
             grafana_url=grafana_url or None,
             public_s3_host=public_s3_host,
             grafana_zone_name=e.get("PLATFORM_GRAFANA_ZONE_NAME", "Platform observability"),
+            observability_metrics_sidecars=metrics_sidecar_placements(e.get("PLATFORM_METRICS_SIDECARS", "")),
+            grafana_available_metrics_scopes=frozenset(filter(None, map(str.strip,
+                e.get("PLATFORM_GRAFANA_AVAILABLE_METRICS_SCOPES", "").split(",")))),
             observability_reconcile_vps_ids=reconcile_ids,
             secure_cookies=boolean("PLATFORM_SECURE_COOKIES", True),
             session_seconds=int(e.get("PLATFORM_SESSION_SECONDS", 604800)),
