@@ -22,7 +22,7 @@ const rowKey = ([tenant, id]: Row) => ({ tenant, id })
 const columns = [{ name: 'tenant' }, { name: 'id' }, { name: 'name' }]
 const chunkSize = 32
 
-async function fixture(page: Page, keyless = false) {
+async function fixture(page: Page, keyless = false, legacy?: 'unsafe' | 'repeat') {
   expect((await page.request.get('/api/v1/bootstrap')).headers()['x-platform-mock']).toBe('true')
   if (cookies) {
     await page.context().addCookies(cookies.cookies)
@@ -110,19 +110,30 @@ async function fixture(page: Page, keyless = false) {
       return
     }
 
-    const pageIndex = job.cursor === 'cursor-two' ? 2 : job.cursor === 'cursor-one' ? 1 : 0
+    const pageIndex =
+      job.cursor === 'cursor-two' ? 2 : job.cursor === 'cursor-one' || job.after ? 1 : 0
     const slice = pages[pageIndex]
-    const nextCursor = ['cursor-one', 'cursor-two', null][pageIndex]
+    const nextCursor = legacy ? null : ['cursor-one', 'cursor-two', null][pageIndex]
+    const legacyKey = rowKey(pages[0].at(-1)!)
     await route.fulfill({
       json: {
         columns,
         rows: slice,
         primaryKey: ['tenant', 'id'],
         editable: true,
-        truncated: nextCursor !== null,
+        truncated: !!legacy || nextCursor !== null,
         nextOffset: null,
         nextCursor,
-        nextKey: nextCursor ? rowKey(slice.at(-1)!) : null,
+        nextKey:
+          legacy === 'unsafe'
+            ? { ...legacyKey, id: Number(legacyKey.id) }
+            : legacy === 'repeat'
+              ? pageIndex === 0
+                ? legacyKey
+                : { id: legacyKey.id, tenant: legacyKey.tenant }
+              : nextCursor
+                ? rowKey(slice.at(-1)!)
+                : null,
         paginationMode: 'keyset',
         paginationReason: null,
       },
@@ -244,6 +255,31 @@ test('PostgreSQL continues a keyless result in the same job', async ({ page }) =
   expect(view.reads).toHaveLength(1)
   expect(view.results).toEqual([first, { ...first, offset: first.limit }])
   await expect(view.more).toHaveCount(0)
+})
+
+test('PostgreSQL stops at an unsafe numeric legacy key but keeps the loaded rows', async ({
+  page,
+}) => {
+  const view = await fixture(page, false, 'unsafe')
+  await expect(view.names).toHaveText(view.pages[0].map((row) => row[2]))
+  await expect(page.getByText('Показана часть строк.', { exact: false })).toBeVisible()
+  await expect(view.more).toHaveCount(0)
+  expect(view.reads).toHaveLength(1)
+})
+
+test('PostgreSQL does not request the same legacy key again when its fields are reordered', async ({
+  page,
+}) => {
+  const view = await fixture(page, false, 'repeat')
+  view.releaseSecondPage()
+  await expect(view.names).toHaveText(view.pages[0].map((row) => row[2]))
+  await view.more.click()
+  await expect(view.names).toHaveText(
+    view.pages.slice(0, 2).flatMap((chunk) => chunk.map((row) => row[2])),
+  )
+  await expect(page.getByText('Показана часть строк.', { exact: false })).toBeVisible()
+  await expect(view.more).toHaveCount(0)
+  expect(view.reads).toHaveLength(2)
 })
 
 test('PostgreSQL retries the accepted mutation status outside a closable row viewer', async ({

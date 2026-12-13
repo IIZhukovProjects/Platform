@@ -11,10 +11,33 @@ type Target = {
   jobId?: string
 }
 
+function containsUnsafeInteger(value: unknown): boolean {
+  if (typeof value === 'number') return Number.isInteger(value) && !Number.isSafeInteger(value)
+  return (
+    value !== null && typeof value === 'object' && Object.values(value).some(containsUnsafeInteger)
+  )
+}
+
+function position(target: Target | undefined): string | undefined {
+  if (target?.cursor) return 'cursor:' + target.cursor
+  if (target?.after) {
+    return (
+      'key:' +
+      JSON.stringify(target.after, (_key, value: unknown) =>
+        value !== null && typeof value === 'object' && !Array.isArray(value)
+          ? Object.fromEntries(
+              Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+            )
+          : value,
+      )
+    )
+  }
+}
+
 function continuation(page: Result, jobId: string, offset: number): Target | undefined {
   if (page.nextOffset != null && page.nextOffset > offset) return { offset: page.nextOffset, jobId }
   if (page.nextCursor) return { cursor: page.nextCursor, jobId }
-  if (page.nextKey) return { after: page.nextKey, jobId }
+  if (page.nextKey && !containsUnsafeInteger(page.nextKey)) return { after: page.nextKey, jobId }
 }
 
 export function usePostgresRows({
@@ -34,6 +57,7 @@ export function usePostgresRows({
   const { run, setOffset, reset } = job
   const pending = useRef<Target | null>(null)
   const seenKeys = useRef(new Set<string>())
+  const consumedPositions = useRef(new Set<string>())
   const [loading, setLoading] = useState(true)
   const [data, setData] = useState<Result>()
   const [following, setFollowing] = useState<Target>()
@@ -122,23 +146,20 @@ export function usePostgresRows({
       const key = positions.map((position) => row[position])
       // The signed cursor preserves exact large integers. Avoid conflating two
       // distinct keys when their JSON numbers round to the same value in the UI.
-      if (
-        key.some(
-          (value) =>
-            typeof value === 'number' && Number.isInteger(value) && !Number.isSafeInteger(value),
-        )
-      )
-        return true
+      if (key.some(containsUnsafeInteger)) return true
       const identity = JSON.stringify(key)
       if (seenKeys.current.has(identity)) return false
       seenKeys.current.add(identity)
       return true
     })
     const next = rows.length ? continuation(page, job.id, job.offset) : undefined
-    const repeatsCursor = target.cursor && target.cursor === next?.cursor
+    const currentPosition = position(target)
+    if (currentPosition) consumedPositions.current.add(currentPosition)
+    const nextPosition = position(next)
+    const repeatsPosition = nextPosition && consumedPositions.current.has(nextPosition)
     pending.current = null
     setData({ ...page, rows: [...(data?.rows ?? []), ...rows] })
-    setFollowing(repeatsCursor ? undefined : next)
+    setFollowing(repeatsPosition ? undefined : next)
     setLoading(false)
   }, [
     data,
