@@ -9,6 +9,6 @@ sys.path.insert(0, str(Path(__file__).parent))
 from manifest import export_manifest
 
 root = Path(sys.argv[1])
-result = json.loads((root / ".local/build-result.json").read_text())
+result = json.loads(Path(sys.argv[3]).read_text())
 images = json.loads(Path(sys.argv[2]).read_text())
 print(json.dumps(export_manifest(root, result, images), allow_nan=False))

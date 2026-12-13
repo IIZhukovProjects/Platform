@@ -393,3 +393,36 @@ def test_compensation_republishes_restarted_replica_port():
         ("route", [32200]),
     ]
     assert active[0].instances[0].port == 32200
+
+
+def test_cache_promotion_happens_after_commit_and_failure_preserves_generation(api, monkeypatch):
+    client, delivery, worker, runner, app, env = api
+    events = []
+    original = runner.build
+
+    class Cache:
+        def restore(self, generation, previous):
+            events.append(("restore", generation, bool(previous)))
+
+        def close(self, generation):
+            with delivery.repository.transaction() as records:
+                committed, previous = records.latest_cache_release(app.split("/")[-1])
+            events.append(("close", generation, committed))
+
+    monkeypatch.setattr(runner, "build_cache", lambda project, job: Cache(), raising=False)
+
+    def build(operation, snapshot, step, *, cache):
+        if len(events) == 3:
+            raise DomainError("unavailable", "Failed test build")
+        return original(operation, snapshot, step)
+
+    monkeypatch.setattr(runner, "build", build)
+    for index in range(3):
+        queued = client.post(app + "/builds", headers={"Idempotency-Key": f"cache-build-{index}"})
+        assert queued.status_code == 202
+        assert worker.tick()
+    assert events == [
+        ("restore", 0, False), ("close", 1, 1),
+        ("restore", 1, True), ("close", None, 1),
+        ("restore", 1, True), ("close", 2, 2),
+    ]

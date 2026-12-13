@@ -19,6 +19,7 @@ from platform_backend.common.errors import DomainError
 from platform_backend.infrastructure.execution import checkpoint
 from platform_backend.infrastructure.github import normalize_url
 from platform_backend.modules.delivery.contracts import Manifest
+from .build_cache import BuildCache
 
 VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)+(?:[a-z]+[0-9]+|\.dev[0-9]+)?")
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -179,12 +180,12 @@ class DockerRunner:
             if key in os.environ:
                 self.env[key] = os.environ[key]
 
-    def build(self, operation, snapshot, step):
+    def build_cache(self, project_id, operation):
         if (
             not all(
                 REGISTRY.fullmatch(host) for host in (self.registry, self.push_registry)
             )
-            or not self.env["DOCKER_HOST"]
+            or not self.env["DOCKER_HOST"].strip()
         ):
             raise DomainError(
                 "unavailable",
@@ -192,6 +193,10 @@ class DockerRunner:
             )
         if self.architecture not in {"amd64", "arm64"}:
             raise DomainError("invalid_input", "Unsupported build architecture")
+        return BuildCache(self.env, self.registry, project_id, operation, self.architecture,
+                          push_registry=self.push_registry)
+
+    def build(self, operation, snapshot, step, *, cache):
         with TemporaryDirectory(prefix="delivery-build-") as directory:
             root = Path(directory).resolve()
             source = root / "source"
@@ -259,30 +264,27 @@ class DockerRunner:
             with step("tests"):
                 self.test(source, wheel, env, operation["id"])
             with step("build"):
-                run(
-                    [*cli, "build", "--project", str(source)],
-                    root,
-                    env,
-                    "build images",
-                    timeout=3600,
-                )
-                artifact = source / ".local/build-result.json"
+                artifact = root / "build-result.json"
+                prepare = Path(__file__).with_name("prepare.py")
+                run([str(python), "-I", str(prepare), str(source), str(artifact)],
+                    root, env, "prepare build contexts", timeout=600)
                 if artifact.stat().st_size > 2 * 1024 * 1024:
-                    raise DomainError(
-                        "invalid_input", "Codegen build result exceeds limit"
-                    )
+                    raise DomainError("invalid_input", "Codegen build result exceeds limit")
                 build_result = json.loads(artifact.read_text())
+                for item in build_result["services"]:
+                    key = item["service"]
+                    args = cache.plan(key)
+                    context = source / ".local" / "build" / key
+                    if (not IMAGE_TAG.fullmatch(item["image"]) or not context.is_dir()
+                            or context.resolve() != context or Path(item["context"]) != context):
+                        raise DomainError("invalid_input", "Invalid build context")
+                    run([*args, str(context)], root, env, "build image " + key, timeout=1800)
             images = {}
             with step("publish"):
                 for item in build_result["services"]:
-                    key, image = item["service"], item["image"]
-                    if not re.fullmatch(
-                        r"[a-z][a-z0-9_-]{0,62}", key
-                    ) or not IMAGE_TAG.fullmatch(image):
-                        raise DomainError("invalid_input", "Invalid component image")
+                    key = item["service"]
                     repository = f"{self.registry}/{operation['applicationId']}/{key}"
-                    tag = f"{self.push_registry}/{operation['applicationId']}/{key}:{operation['id']}"
-                    run(["docker", "tag", image, tag], root, env, "tag image")
+                    tag = cache.staged[key]
                     pushed = run(
                         ["docker", "push", tag], root, env, "push image", timeout=900
                     )
@@ -292,24 +294,25 @@ class DockerRunner:
                             "upstream_unavailable",
                             "Registry did not return a manifest digest",
                         )
-                    architecture = run(
+                    image_id, architecture = run(
                         [
                             "docker",
                             "image",
                             "inspect",
                             "--format",
-                            "{{.Architecture}}",
+                            "{{.Id}} {{.Architecture}}",
                             tag,
                         ],
                         root,
                         env,
                         "inspect architecture",
-                    )
+                    ).split()
                     if architecture != self.architecture:
                         raise DomainError(
                             "conflict",
                             "Image architecture does not match the build runner",
                         )
+                    cache.published_image(key, image_id, digest.group(1))
                     images[key] = {
                         "reference": repository + "@" + digest.group(1),
                         "architecture": architecture,
@@ -320,7 +323,7 @@ class DockerRunner:
                 inputs = root / "images.json"
                 inputs.write_text(json.dumps(images))
                 result = run(
-                    [str(python), "-I", str(exporter), str(source), str(inputs)],
+                    [str(python), "-I", str(exporter), str(source), str(inputs), str(artifact)],
                     root,
                     env,
                     "export deployment requirements",
@@ -330,7 +333,8 @@ class DockerRunner:
                 "codegenVersion": version,
                 "lockDigest": codegen["contentSha256"],
                 "wheelSha256": checksum,
-                "runnerVersion": "1",
+                "runnerVersion": "2",
+                "cacheAttempt": cache.attempt,
             }
 
     @staticmethod
@@ -350,6 +354,8 @@ class DockerRunner:
     def test(self, source, wheel, env, identity):
         if not (source / "scripts/test.py").is_file():
             return
+        from uuid import uuid4
+
         # Docker sends the context to the dedicated engine. No host bind, Docker socket,
         # API credentials, registry credentials or runtime secrets enter the test container.
         with TemporaryDirectory(prefix="delivery-tests-") as directory:
@@ -361,28 +367,77 @@ class DockerRunner:
             )
             shutil.copy2(wheel, context)
             requirements = sorted(
-                str(p.relative_to(context))
+                p.relative_to(context)
                 for p in (context / "source").glob("services/*/requirements.txt")
             )
-            command = "".join(
-                " -r " + path
-                for path in requirements
-                if re.fullmatch(r"[a-zA-Z0-9/_.-]+", path)
+            requirements = [path for path in requirements if re.fullmatch(r"[a-zA-Z0-9/_.-]+", path.as_posix())]
+            command = "".join(" -r " + path.as_posix() for path in requirements)
+
+            # Only ordinary package names, extras, and version constraints are
+            # independent of the checkout. Preserve pip's previous working
+            # directory and the whole source tree for anything more complex.
+            package = r"[A-Za-z0-9][A-Za-z0-9_.-]*"
+            version = r"(?:===|==|~=|!=|<=|>=|<|>)\s*[A-Za-z0-9][A-Za-z0-9_.+!*-]*"
+            named_requirement = re.compile(
+                rf"{package}(?:\s*\[\s*{package}(?:\s*,\s*{package})*\s*\])?"
+                rf"(?:\s*{version}(?:\s*,\s*{version})*)?",
+                re.ASCII,
             )
+            archives = (".whl", ".zip", ".tar", ".gz", ".bz2", ".xz", ".lz", ".lzma", ".tgz", ".tbz", ".txz", ".tlz")
+
+            def independent_requirements(path):
+                original = source
+                for part in path.parts[1:]:
+                    original = original / part
+                    if original.is_symlink():
+                        return False
+                staged = context / path
+                if not staged.is_file() or staged.stat().st_size > 256 * 1024:
+                    return False
+                try:
+                    content = staged.read_text(encoding="utf-8")
+                except (OSError, UnicodeError):
+                    return False
+                for raw_line in content.splitlines():
+                    if raw_line.strip().startswith("#"):
+                        continue
+                    line = re.split(r"\s+#", raw_line, maxsplit=1)[0].strip()
+                    if raw_line.endswith("\\") or (line and (
+                        len(line) > 1024 or line.lower().endswith(archives)
+                        or not named_requirement.fullmatch(line)
+                    )):
+                        return False
+                return True
+
+            before_install, after_install = "COPY . /test\n", ""
+            if (not source.is_symlink() and not wheel.is_symlink()
+                    and re.fullmatch(r"[a-zA-Z0-9_.-]+\.whl", wheel.name)
+                    and all(independent_requirements(path) for path in requirements)):
+                dependencies = context / "dependencies"
+                dependencies.mkdir()
+                (context / wheel.name).rename(dependencies / wheel.name)
+                for path in requirements:
+                    destination = dependencies / path
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(context / path, destination)
+                before_install = "COPY dependencies/ /test/\n"
+                after_install = "COPY source /test/source\n"
             (context / "Dockerfile").write_text(
-                "FROM python:3.12-slim\nWORKDIR /test\nCOPY . /test\n"
+                "FROM python:3.12-slim\nWORKDIR /test\n"
+                f"{before_install}"
                 f"RUN python -m pip install --no-cache-dir './{wheel.name}[runtime,test,grpc]'{command}\n"
+                f"{after_install}"
                 "WORKDIR /test/source\nUSER 10001:10001\n"
             )
-            tag = "platform-tests:" + identity
-            run(
-                ["docker", "build", "--tag", tag, "."],
-                context,
-                env,
-                "build test environment",
-                timeout=900,
-            )
+            tag = f"platform-tests:{identity}-{uuid4().hex}"
             try:
+                run(
+                    ["docker", "build", "--tag", tag, "."],
+                    context,
+                    env,
+                    "build test environment",
+                    timeout=900,
+                )
                 cpu_count = run(
                     ["docker", "info", "--format", "{{.NCPU}}"],
                     context,
@@ -418,12 +473,15 @@ class DockerRunner:
                     timeout=600,
                 )
             finally:
-                subprocess.run(
-                    ["docker", "image", "rm", tag],
-                    cwd=context,
-                    env=env,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=30,
-                    check=False,
-                )
+                try:
+                    subprocess.run(
+                        ["docker", "image", "rm", tag],
+                        cwd=context,
+                        env=env,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=30,
+                        check=False,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    pass  # Cleanup cannot supersede the test outcome.

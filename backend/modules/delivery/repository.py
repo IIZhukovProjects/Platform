@@ -10,6 +10,7 @@ from platform_backend.common.errors import DomainError
 from platform_backend.infrastructure.database import metadata
 from platform_backend.infrastructure.execution import LeaseLost
 from sqlalchemy import (
+    BigInteger,
     Column,
     Float,
     Index,
@@ -17,6 +18,7 @@ from sqlalchemy import (
     Table,
     Text,
     insert,
+    literal,
     select,
     or_,
     func,
@@ -80,6 +82,37 @@ class Records:
             .order_by(ordering)
         )
         return [json.loads(v) for v in self.connection.scalars(query.limit(limit))]
+
+    def latest_cache_release(self, application) -> tuple[int, dict | None]:
+        if self.connection.dialect.name == "postgresql":
+            from sqlalchemy.dialects.postgresql import JSONB
+
+            payload = cast(jobs.c.payload, JSONB)
+            cache_generation = payload["cacheGeneration"].astext
+            finished_at = payload["finishedAt"].astext
+        else:
+            cache_generation = func.json_extract(jobs.c.payload, "$.cacheGeneration")
+            finished_at = func.json_extract(jobs.c.payload, "$.finishedAt")
+        generation = func.coalesce(cast(cache_generation, BigInteger), 0)
+        # Select one release ID before projecting its potentially large manifest.
+        latest = (
+            select(releases.c.id, generation.label("generation"))
+            .select_from(jobs.join(releases, releases.c.id == literal("release_") + jobs.c.id))
+            .where(
+                jobs.c.application == application,
+                releases.c.application == application,
+                jobs.c.status == "succeeded",
+                jobs.c.environment.is_(None),
+            )
+            .order_by(generation.desc(), cast(finished_at, Float).desc().nulls_last(), jobs.c.id.desc())
+            .limit(1)
+            .subquery()
+        )
+        row = self.connection.execute(
+            select(latest.c.generation, releases.c.payload)
+            .select_from(latest.join(releases, releases.c.id == latest.c.id))
+        ).first()
+        return (int(row.generation), json.loads(row.payload)) if row else (0, None)
 
     def add(self, table, identity, value, **columns):
         self.connection.execute(

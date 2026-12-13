@@ -86,6 +86,10 @@ class OperationContext:
     def finish(self, status, result=None, error=None):
         with self.repository.transaction(write=True) as records:
             self.repository.check(records, self.operation["id"], self.owner)
+            if self.operation["kind"] == "build" and status == "succeeded":
+                # The delivery write lock serializes successful commits across replicas.
+                previous, _ = records.latest_cache_release(self.operation["applicationId"])
+                self.operation["cacheGeneration"] = previous + 1
             self.operation.update(
                 status=status, result=result, error=error, finishedAt=time.time()
             )
@@ -153,6 +157,7 @@ class DeliveryWorker:
 
         thread = threading.Thread(target=heartbeat, daemon=True)
         thread.start()
+        cache = generation = None
         try:
             with guarded(context):
                 actor = (
@@ -160,11 +165,14 @@ class DeliveryWorker:
                     if operation["actorId"] == "service:control"
                     else self.identity.principal(operation["actorId"])
                 )
-                self.service.app(
+                app = self.service.app(
                     actor, operation["applicationId"], "application.deploy"
                 )
                 if operation["kind"] == "build":
-                    result = self.build(context)
+                    factory = getattr(self.runner, "build_cache", None)
+                    if factory is not None:
+                        cache = factory(app.projectId, operation)
+                    result = self.build(context, cache)
                 elif operation["kind"] == "recover":
                     result = self.rollout.recover(actor, context)
                 elif operation["kind"] == "reconcile":
@@ -172,6 +180,7 @@ class DeliveryWorker:
                 else:
                     result = self.rollout.execute(actor, context)
                 context.finish("succeeded", result=result)
+                generation = context.operation.get("cacheGeneration")
         except LeaseLost:
             logger.warning("Delivery lease lost for %s", operation["id"])
         except Exception as exc:  # noqa: BLE001 - worker boundary with sanitized errors
@@ -191,18 +200,32 @@ class DeliveryWorker:
         finally:
             stopped.set()
             thread.join(timeout=2)
+            if cache is not None:
+                # A failed publication, lost lease or uncommitted release never
+                # advances the cache. Local maintenance cannot alter a finished job.
+                try:
+                    cache.close(generation)
+                except Exception:
+                    logger.warning("Local build cache maintenance failed for %s", operation["id"])
         return True
 
-    def build(self, context):
+    def build(self, context, cache=None):
         operation = context.operation
         with self.service.repository.transaction() as records:
             snapshot = records.one(snapshots, operation["request"]["snapshotId"])
             existing = records.one(
                 releases, "release_" + operation["id"], required=False
             )
-            if existing:
-                return {"releaseId": existing["id"], "snapshotId": snapshot["id"]}
-        manifest, toolchain = self.runner.build(operation, snapshot, context.step)
+            if cache is not None:
+                previous = records.latest_cache_release(operation["applicationId"])
+        if existing:
+            if cache is not None:
+                cache.resume(existing)
+            return {"releaseId": existing["id"], "snapshotId": snapshot["id"]}
+        if cache is not None:
+            cache.restore(*previous)
+        options = {"cache": cache} if cache is not None else {}
+        manifest, toolchain = self.runner.build(operation, snapshot, context.step, **options)
         context.check()
         with context.step("release"):
             self.service.register_components(operation["applicationId"], manifest)
