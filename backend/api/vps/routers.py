@@ -100,23 +100,35 @@ def install(app, store=None, token=None, auth_dependency=None, host_key_inspecto
         providerIntegrationId: str | None = None,
         limit: int = Query(100, ge=1, le=100),
         cursor: str | None = None,
+        sort: Literal["name"] | None = None,
     ):
         from platform_backend.modules.vps.service import filter_hosts
+        from platform_backend.common.cursors import CursorCodec, principal_scope
 
-        rows = filter_hosts(
-            database,
-            {
-                "q": q,
-                "maintenance": maintenance,
-                "schedulingEnabled": schedulingEnabled,
-                "availability": availability,
-                "preparationState": preparationState,
-                "labels": labels,
-                "region": region,
-                "providerIntegrationId": providerIntegrationId,
-                "cursor": cursor,
-            },
-        )
+        filters = {
+            "q": q,
+            "maintenance": maintenance,
+            "schedulingEnabled": schedulingEnabled,
+            "availability": availability,
+            "preparationState": preparationState,
+            "labels": labels,
+            "region": region,
+            "providerIntegrationId": providerIntegrationId,
+        }
+        next_cursor = None
+        if sort == "name":
+            codec = CursorCodec(database.encrypt, database.decrypt)
+            scope = [filters, principal_scope(getattr(request.state, "principal", None))]
+            boundary = None
+            if cursor is not None:
+                pos = codec.decode(cursor, "vps.name", scope)
+                boundary = (pos["name"], pos["id"])
+            def position(row):
+                return row["name"].casefold(), row["id"]
+            rows = sorted((row for row in filter_hosts(database, filters)
+                           if boundary is None or position(row) > boundary), key=position)
+        else:
+            rows = filter_hosts(database, {**filters, "cursor": cursor})
         from platform_backend.modules.vps.repository import host_projects_map
         project_ids = host_projects_map(database, [r["id"] for r in rows])
         if auth_dependency is not None:
@@ -130,9 +142,14 @@ def install(app, store=None, token=None, auth_dependency=None, host_key_inspecto
             ]
         page = presenter.vps_many(rows[:limit], getattr(request.state, "principal", None), project_ids)
         result = envelope("vps", page)
+        if len(rows) > limit:
+            next_cursor = page[-1]["id"]
+            if sort == "name":
+                name, ident = position(rows[limit - 1])
+                next_cursor = codec.encode("vps.name", scope, {"name": name, "id": ident})
         result["page"] = {
             "hasMore": len(rows) > limit,
-            "nextCursor": page[-1]["id"] if len(rows) > limit else None,
+            "nextCursor": next_cursor,
             "total": None,
         }
         return result

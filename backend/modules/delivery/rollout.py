@@ -297,14 +297,18 @@ class Rollout:
             if dependency.migrations:
                 cluster, resource = selected[kind]
                 with context.step(f"migrate/{key}/{kind}"):
-                    dependencies.resources.migration(
-                        cluster,
-                        resource,
-                        context.operation,
-                        lambda values, command=dependency.migrations: self.command(
-                            context, plan, key, component, command, values, "migration"
-                        ),
-                    )
+                    completed = False
+
+                    def run_migration(values):
+                        nonlocal completed
+                        if completed:
+                            raise DomainError("conflict", "Migration callback invoked twice")
+                        self.command(context, plan, key, component, dependency.migrations, values, "migration")
+                        completed = True
+
+                    dependencies.resources.migration(cluster, resource, context.operation, run_migration)
+                    if not completed:
+                        raise DomainError("conflict", "Declared migration did not complete")
 
     def retire(self, context, endpoint, previous_manifest, *, expected=None):
         port = (

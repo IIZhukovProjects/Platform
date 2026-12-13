@@ -13,6 +13,12 @@ from .planning import ZERO, add, amount, fits, placement, subtract, workload_res
 from .repository import identifier, jobs, plans, releases, snapshots
 
 
+class DeploymentPreview(Plan):
+    """Only the public plan response carries the preview, never persisted worker input."""
+    migrationSteps: list[str]
+    requiresSchemaConfirmation: bool
+
+
 def fingerprint(value):
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
@@ -490,10 +496,18 @@ class Delivery:
                 else None
             )
             errors, assignments, reservations, services, signature = [], [], {}, {}, ""
+            migration_steps = []
+            requires_confirmation = False
             try:
                 manifest, declared, _, previous, services, capacity, signature = (
                     self.context(actor, records, app, env, release, state)
                 )
+                if not rollback:
+                    migration_steps = [
+                        f"migrate/{key}/{kind}"
+                        for key, component in manifest.components.items()
+                        for kind, dependency in component.resources.items() if dependency.migrations
+                    ]
                 if previous and not compatible:
                     active = Manifest.model_validate(
                         records.one(releases, previous.releaseId)["manifest"]
@@ -504,6 +518,7 @@ class Delivery:
                         for c in m.components.values()
                         for dep in c.resources.values()
                     ):
+                        requires_confirmation = True
                         raise DomainError(
                             "conflict",
                             "Confirm PostgreSQL schema compatibility with both releases",
@@ -535,7 +550,8 @@ class Delivery:
                 schemaCompatible=compatible,
             )
             records.add(plans, plan.id, plan.model_dump(), application=app.id)
-            return plan
+            return DeploymentPreview(**plan.model_dump(), migrationSteps=migration_steps,
+                                     requiresSchemaConfirmation=requires_confirmation)
 
     @staticmethod
     def successful_release(records, application, environment, release):
