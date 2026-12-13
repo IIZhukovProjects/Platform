@@ -19,6 +19,7 @@ from .requests import PublishConfig, RegisterConfig, RestoreConfig
 
 RUNTIME_PATH = "/api/v1/runtime/configuration"
 bearer = HTTPBearer(auto_error=False, scheme_name="ConfigWorkload")
+Revision = Annotated[str, Header(alias="If-Match", pattern=r'^(?:[0-9]{1,19}|"[0-9]{1,19}")$')]
 
 
 def create_router(service):
@@ -40,6 +41,11 @@ def create_router(service):
     @router.get("/{id}", response_model=ConfigDetail)
     def detail(id: str, request: Request):
         return service.detail(request.state.principal, id)
+
+    @router.delete("/{id}", status_code=204)
+    def delete(id: str, request: Request, revision: Revision):
+        service.delete(request.state.principal, id, int(revision.strip('"')))
+        return Response(status_code=204)
 
     @router.get("/{id}/revisions", response_model=list[ConfigRevision])
     def history(id: str, request: Request):

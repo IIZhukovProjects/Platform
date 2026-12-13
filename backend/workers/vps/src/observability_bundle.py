@@ -369,10 +369,15 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
     }
     for dashboard in INFRASTRUCTURE_DASHBOARDS:
         filename = dashboard["uid"] + ".json"
+        datasource = {"type": "prometheus", "uid": "platform-prometheus" if grafana_url else "infrastructure-mimir"}
         configs[filename] = {**dashboard, "panels": [
-            {**panel, "datasource": {"type": "prometheus", "uid": "platform-prometheus" if grafana_url else "infrastructure-mimir"}}
+            {**panel, "datasource": datasource}
             for panel in dashboard["panels"]
         ]}
+        if "templating" in dashboard:
+            configs[filename]["templating"] = {"list": [
+                {**variable, "datasource": datasource} for variable in dashboard["templating"]["list"]
+            ]}
         grafana_volumes.append(mounted(filename, "/platform-dashboards/" + filename))
     return {
         **{name: json.dumps(config) for name, config in configs.items()},

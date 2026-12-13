@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
+import json
 import time
 from uuid import uuid4
 
@@ -19,6 +20,11 @@ from sqlalchemy import (
     insert,
     update,
     delete,
+    cast,
+    exists,
+    func,
+    JSON,
+    or_,
 )
 from sqlalchemy.exc import IntegrityError
 from platform_backend.infrastructure.trace_jobs import remember
@@ -134,10 +140,12 @@ class Records:
         return model
 
     def remove(self, kind, identity):
-        from platform_backend.modules.delivery.repository import catalog_in_use
+        self.require_removable(kind, identity)
+        self.connection.execute(
+            delete(TABLES[kind][0]).where(TABLES[kind][0].c.id == identity)
+        )
 
-        if catalog_in_use(self.connection, kind, identity):
-            raise DomainError("conflict", "Catalog resource is used by an active deployment")
+    def require_removable(self, kind, identity):
         from platform_backend.modules.documentation.repository import repository_in_use
         if kind == "repositories" and repository_in_use(self.connection, identity):
             raise DomainError("conflict", "Remove documentation configuration before deleting the repository")
@@ -148,12 +156,74 @@ class Records:
                 "conflict",
                 "Remove public proxy references and apply the configuration before deleting this resource",
             )
-        from platform_backend.modules.dynamic_config.repository import remove_for_catalog_resource
+        from platform_backend.modules.dynamic_config.repository import require_no_catalog_configurations
 
-        remove_for_catalog_resource(self.connection, kind, identity)
-        self.connection.execute(
-            delete(TABLES[kind][0]).where(TABLES[kind][0].c.id == identity)
-        )
+        require_no_catalog_configurations(self.connection, kind, identity)
+        if kind in ("services", "environments"):
+            self.require_no_catalog_references(kind, identity)
+
+    def require_no_catalog_references(self, kind, identity):
+        from platform_backend.modules.data.repository import bindings
+        from platform_backend.modules.delivery.repository import environments as delivery_environments
+        from platform_backend.modules.network.egress_repository import Records as EgressRecords
+        from platform_backend.modules.observability.repository import workload_identities
+        from platform_backend.modules.secrets.repository import secrets
+
+        field = "service_id" if kind == "services" else "environment_id"
+        if kind == "services":
+            state_ids = set(self.connection.scalars(
+                select(environments.c.id)
+                .join(services, services.c.application_id == environments.c.application_id)
+                .where(services.c.id == identity)
+            ))
+        else:
+            state_ids = {identity}
+        state_query = select(delivery_environments.c.id, delivery_environments.c.payload)
+        if kind == "environments":
+            state_query = state_query.where(delivery_environments.c.id == identity)
+        else:
+            state_query = state_query.where(or_(
+                delivery_environments.c.id.in_(state_ids),
+                delivery_environments.c.id.not_in(select(environments.c.id)),
+            ))
+        for state_id, payload in self.connection.execute(state_query):
+            state = json.loads(payload)
+            active = state.get("active") or {}
+            instances = active.get("instances")
+            if active and (kind == "environments" or not isinstance(instances, list) or any(
+                not isinstance(instance, dict) or not instance.get("serviceId") or instance["serviceId"] == identity
+                for instance in instances
+            )):
+                raise DomainError("conflict", "Catalog resource is used by an active deployment")
+            if state_id in state_ids and (state.get("operationId") or state.get("needsAttention")):
+                raise DomainError("conflict", "Finish or reconcile the application deployment before deleting this resource")
+        if self.connection.scalar(select(bindings.c.id).where(bindings.c[field] == identity).limit(1)) is not None:
+            raise DomainError("conflict", "Remove data resource bindings before deleting this resource")
+        if self.connection.scalar(select(workload_identities.c.id).where(
+            workload_identities.c[field] == identity, workload_identities.c.revoked == 0
+        ).limit(1)) is not None:
+            raise DomainError("conflict", "Revoke workload identities before deleting this resource")
+
+        model_field = "serviceId" if kind == "services" else "environmentId"
+        _, policy = EgressRecords(self.connection).config()
+        if policy and any(scope and scope.get(model_field) == identity
+                          for scope in [*(policy.get("bindings") or ()), policy.get("controller")]):
+            raise DomainError("conflict", "Remove managed egress references before deleting this resource")
+
+        if self.connection.dialect.name == "postgresql":
+            payload = cast(secrets.c.payload, JSON)
+            scopes = func.json_array_elements(payload["bindings"]).table_valued("value")
+            scope_id = cast(scopes.c.value, JSON)[model_field].as_string()
+            status = payload["status"].as_string()
+        else:
+            scopes = func.json_each(secrets.c.payload, "$.bindings").table_valued("value")
+            scope_id = func.json_extract(scopes.c.value, "$." + model_field)
+            status = func.json_extract(secrets.c.payload, "$.status")
+        secret_scope = select(1).select_from(scopes).where(scope_id == identity)
+        if self.connection.scalar(select(secrets.c.id).where(
+            func.coalesce(status, "active") != "archived", exists(secret_scope)
+        ).limit(1)) is not None:
+            raise DomainError("conflict", "Remove active secret bindings before deleting this resource")
 
     def observability_zone(self, project_id):
         row = self.connection.execute(
@@ -213,10 +283,18 @@ class ProjectRepository:
         self.engine = engine
 
     @contextmanager
-    def transaction(self):
+    def read_transaction(self):
+        with self.engine.connect() as connection:
+            yield Records(connection)
+
+    @contextmanager
+    def transaction(self, *, check_delivery=False):
         try:
             with self.engine.begin() as connection:
                 if self.engine.dialect.name == "postgresql":
+                    if check_delivery:
+                        # Delivery can read catalog authority while holding its writer lock.
+                        connection.exec_driver_sql("SELECT pg_advisory_xact_lock(721413)")
                     connection.exec_driver_sql("SELECT pg_advisory_xact_lock(721411)")
                 elif self.engine.dialect.name == "sqlite":
                     connection.exec_driver_sql("BEGIN IMMEDIATE")

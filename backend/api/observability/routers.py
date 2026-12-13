@@ -1,4 +1,10 @@
+from typing import Literal
+
 from fastapi import APIRouter, Header, Query, Request, Response
+from fastapi.responses import RedirectResponse
+from platform_backend.common.errors import DomainError
+from platform_backend.modules.observability.active_alerts import ActiveAlert, ActiveAlerts
+from platform_backend.modules.observability.grafana_links import project_explore, vps_dashboard
 from platform_backend.modules.observability.host_metrics import HostMetrics
 from platform_backend.modules.observability.infrastructure_series import resource_series
 from platform_backend.modules.observability.widgets import Widgets
@@ -51,7 +57,53 @@ def create_router(service, *, query_client_factory=None):
     schedules = BackupSchedules(backups)
     queries = ProjectQueries(service, query_client_factory)
     host_metrics = HostMetrics(queries)
+    active_alerts = ActiveAlerts(queries, host_metrics)
     router = APIRouter(prefix="/api/v1", tags=["observability"])
+
+    def public_grafana(request):
+        grafana = getattr(request.app.state, "grafana", None)
+        if grafana is None:
+            raise DomainError("not_found", "Public Grafana is not configured")
+        return grafana
+
+    def traffic_repository(request):
+        traffic = getattr(request.app.state, "traffic", None)
+        return None if traffic is None else traffic.repository
+
+    def scoped_links(project_id, request, service_id):
+        return project_explore(
+            public_grafana(request), request.state.principal, project_id, service_id,
+            traffic=traffic_repository(request),
+        )
+
+    @router.get("/projects/{project_id}/observability/grafana-links")
+    def grafana_links(project_id: str, request: Request, response: Response,
+                      service_id: str | None = Query(None, alias="serviceId", min_length=1, max_length=90)):
+        response.headers["Cache-Control"] = "no-store"
+        return scoped_links(project_id, request, service_id)
+
+    @router.get("/projects/{project_id}/observability/grafana-links/{signal}")
+    def open_grafana(project_id: str, signal: Literal["metrics", "logs", "traces"], request: Request,
+                     service_id: str | None = Query(None, alias="serviceId", min_length=1, max_length=90)):
+        links = scoped_links(project_id, request, service_id)
+        return RedirectResponse(links["explore"][signal], 303, headers={"Cache-Control": "no-store"})
+
+    @router.get("/vps/{id}/observability/grafana-link")
+    def grafana_host_link(id: str, request: Request, response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        return vps_dashboard(public_grafana(request), host_metrics, request.state.principal, id,
+                             traffic=traffic_repository(request))
+
+    @router.get("/projects/{project_id}/observability/active-alerts", response_model=list[ActiveAlert])
+    def project_active_alerts(project_id: str, request: Request, response: Response,
+                              service_id: str | None = Query(None, alias="serviceId", min_length=1, max_length=90)):
+        response.headers["Cache-Control"] = "no-store"
+        return active_alerts.project(request.state.principal, project_id, service_id)
+
+    @router.get("/vps/{id}/observability/active-alerts", response_model=list[ActiveAlert])
+    def host_active_alerts(id: str, request: Request, response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        return active_alerts.host(request.state.principal, id)
 
     def public_monitoring(configuration, actor):
         if configuration is not None:

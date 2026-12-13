@@ -17,8 +17,13 @@ CHAT = "/me/alert-telegram"
 Revision = Annotated[int, Query(ge=1)]
 
 
-class Subscription(Model):
+class PersonalState(Model):
     enabled: bool
+
+
+class Subscription(Model):
+    enabled: bool | None = None
+    releasesEnabled: bool | None = None
 
 
 class TelegramConfig(Model):
@@ -74,7 +79,10 @@ def create_router(service):
 
     @router.put(PROJECT + "/subscription")
     def configure_subscription(project_id: str, body: Subscription, request: Request):
-        return service.subscription(request.state.principal, project_id, body.enabled)
+        if body.enabled is None and body.releasesEnabled is None:
+            from platform_backend.common.errors import DomainError
+            raise DomainError("invalid_input", "Select an alert or release preference")
+        return service.subscription(request.state.principal, project_id, body.enabled, body.releasesEnabled)
 
     @router.get(TELEGRAM)
     def get_channel(request: Request):
@@ -99,6 +107,10 @@ def create_router(service):
     @router.get(CHAT)
     def get_chat(request: Request):
         return service.chat(request.state.principal)
+
+    @router.put(CHAT)
+    def personal_notifications(body: PersonalState, request: Request):
+        return service.personal_enabled(request.state.principal, body.enabled)
 
     @router.post(CHAT + "/link", status_code=201)
     def link_chat(request: Request):

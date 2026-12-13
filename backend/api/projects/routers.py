@@ -8,6 +8,7 @@ from platform_backend.modules.projects.models import (
     Repository,
     Environment,
     Service,
+    ServiceDetail,
     SyncJob,
 )
 from .requests import (
@@ -137,9 +138,9 @@ def create_router(service):
     def create_service(id: str, body: CreateService, request: Request):
         return service.create_service(request.state.principal, id, body.model_dump())
 
-    @router.get("/services/{id}", response_model=Service)
+    @router.get("/services/{id}", response_model=ServiceDetail)
     def service_detail(id: str, request: Request):
-        return service.service(request.state.principal, id)
+        return service.service_detail(request.state.principal, id)
 
     @router.patch("/services/{id}", response_model=Service)
     def update_service(

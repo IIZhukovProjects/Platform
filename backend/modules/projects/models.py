@@ -71,6 +71,10 @@ class Service(CatalogEntity):
         return self
 
 
+class ServiceDetail(Service):
+    canDelete: bool
+
+
 class DiscoveredService(Model):
     key: Name
     name: Name

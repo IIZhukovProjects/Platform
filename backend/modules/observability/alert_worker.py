@@ -210,13 +210,39 @@ class AlertWorker:
             self.repository.finish(deliveries, row, attempts=attempts, status="sent")
 
     def run(self, stop):
-        next_cleanup = 0
+        next_cleanup = next_alerts = 0
         while not stop.is_set():
-            from .repository import MonitoringRepository
-            # Native Prometheus/Alertmanager owns evaluation and notifications.
-            # In particular, never poll getUpdates on the shared Telegram bot.
-            if MonitoringRepository(self.store).list():
+            from . import personal_notifications as personal
+            try:
+                config = self.service.native()
+            except Exception as exc:
+                logger.warning("Cannot read notification settings: %s", type(exc).__name__)
                 stop.wait(10)
+                continue
+            if self.clock() >= next_cleanup:
+                try:
+                    self.repository.prune(self.clock())
+                except Exception as exc:  # noqa: BLE001 - isolate alert failures from the VPS worker
+                    logger.warning("Alert cleanup failed: %s", type(exc).__name__)
+                next_cleanup = self.clock() + 3600
+            if config:
+                if not personal.live(config):
+                    stop.wait(10)
+                    continue
+                # Alertmanager still owns infrastructure alerts. Consume only
+                # pending private /start proofs for the managed bot.
+                actions = [personal.poll, personal.notify]
+                if self.clock() >= next_alerts:
+                    actions.append(personal.collect_alerts)
+                    next_alerts = self.clock() + 60
+                for action in actions:
+                    if stop.is_set():
+                        return
+                    try:
+                        action(self, config)
+                    except Exception as exc:
+                        logger.warning("Private notification %s failed: %s", action.__name__, type(exc).__name__)
+                stop.wait(5)
                 continue
             for step in (self.evaluate, self.poll_bot, self.notify):
                 if stop.is_set():
@@ -227,10 +253,4 @@ class AlertWorker:
                     logger.warning(
                         "Alert worker %s failed: %s", step.__name__, type(exc).__name__
                     )
-            if self.clock() >= next_cleanup:
-                try:
-                    self.repository.prune(self.clock())
-                except Exception as exc:  # noqa: BLE001 - isolate alert failures from the VPS worker
-                    logger.warning("Alert cleanup failed: %s", type(exc).__name__)
-                next_cleanup = self.clock() + 3600
             stop.wait(1)

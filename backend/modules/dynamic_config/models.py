@@ -1,6 +1,7 @@
 """Versioned configuration for one service, environment and schema."""
 
 from datetime import datetime
+from typing import Literal
 
 from platform_backend.common.models import Id, Model
 from pydantic import Field, JsonValue
@@ -28,18 +29,23 @@ class ConfigRevision(ConfigSnapshot):
     restoredFrom: int | None = None
 
 
-class ConfigDetail(ConfigTarget):
+class ConfigUsage(Model):
+    status: Literal["active", "unused"]
+    canDelete: bool
+    revision: int
+
+
+class ConfigDetail(ConfigTarget, ConfigUsage):
     published: ConfigRevision | None
 
 
-class ConfigSummary(Model):
+class ConfigSummary(ConfigUsage):
     id: Id
     projectId: Id
     applicationName: str
     environmentName: str
     serviceName: str
     schemaVersion: str
-    revision: int
 
 
 class ConfigCredential(Model):

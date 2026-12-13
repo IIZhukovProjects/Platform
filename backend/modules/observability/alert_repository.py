@@ -386,7 +386,16 @@ class AlertRepository:
 
     def prune(self, now):
         with self.write() as connection:
+            from .personal_notifications import events, topics
             connection.execute(delete(links).where(links.c.expires_at < now))
+            # Hold the deduplication marker for an ongoing alert while subscribed.
+            subscribed = select(topics.c.user_id).where(
+                topics.c.user_id == events.c.user_id, topics.c.project_id == events.c.project_id,
+                topics.c.alerts.is_(True)).exists()
+            connection.execute(delete(events).where(
+                events.c.created_at < now - 14 * 86400,
+                (events.c.topic == "releases") | ~subscribed,
+            ))
             connection.execute(
                 delete(deliveries).where(
                     deliveries.c.created_at < now - 14 * 86400,
@@ -501,7 +510,11 @@ class AlertRepository:
             )
 
     def unlink(self, user):
+        from .personal_notifications import cancel, profiles, topics
         with self.write() as connection:
+            cancel(connection, user)
+            connection.execute(delete(profiles).where(profiles.c.user_id == user))
+            connection.execute(delete(topics).where(topics.c.user_id == user))
             connection.execute(delete(links).where(links.c.user_id == user))
             connection.execute(delete(chats).where(chats.c.user_id == user))
             connection.execute(
@@ -513,13 +526,13 @@ class AlertRepository:
                 .values(status="skipped", lease=None, lease_until=0)
             )
 
-    def record_updates(self, row, offset, proofs, now, received):
+    def record_updates(self, row, offset, proofs, now, received, *, source=channel):
         with self.write() as connection:
             changed = connection.execute(
-                update(channel)
+                update(source)
                 .where(
-                    channel.c.id == row["id"],
-                    channel.c.lease == row["lease"],
+                    source.c.id == row["id"],
+                    source.c.lease == row["lease"],
                 )
                 .values(
                     offset=offset,

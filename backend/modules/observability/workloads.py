@@ -30,7 +30,19 @@ class WorkloadService:
 
     def create(self, actor, application_id, environment_id, service_id):
         record, runtime = self.prepare(actor, application_id, environment_id, service_id)
-        self.repository.create(record)
+        # Remote preparation is outside the catalog lock. Revalidate the exact
+        # scope under the same lock used by catalog DELETE before issuing it.
+        with self.zones.projects.transaction() as catalog:
+            application = catalog.one("applications", application_id)
+            actor.require("application.deploy", [application.projectId])
+            environment = catalog.one("environments", environment_id)
+            service = catalog.one("services", service_id)
+            if (application.projectId != record["project_id"]
+                    or environment.applicationId != application_id or service.applicationId != application_id
+                    or service.discoveryStatus != "present"
+                    or catalog.observability_zone(application.projectId) != record["zone_id"]):
+                raise DomainError("conflict", "Workload scope changed during preparation")
+            self.repository.create(record, connection=catalog.connection)
         return {"identity": self.present(self.repository.get(record["id"])), "runtime": runtime}
 
     def prepare(self, actor, application_id, environment_id, service_id):

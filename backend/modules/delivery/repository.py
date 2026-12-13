@@ -1,6 +1,7 @@
 """Delivery records and leased operations shared by API and worker replicas."""
 
 import json
+import logging
 import time
 from contextlib import contextmanager
 from uuid import uuid4
@@ -130,6 +131,16 @@ class Records:
         )
         if result.rowcount != 1:
             raise DomainError("not_found", "Delivery record not found")
+
+        if (table is jobs and columns.get("status") in ("succeeded", "failed", "needs_attention")
+                and value.get("kind") in ("deploy", "rollback")):
+            # Also covers terminal transitions recovered from an expired lease.
+            try:
+                from platform_backend.modules.observability.personal_notifications import release_finished
+                with self.connection.begin_nested():
+                    release_finished(self.connection, value)
+            except Exception as exc:
+                logging.getLogger(__name__).warning("Release notification unavailable: %s", type(exc).__name__)
 
     def environment(self, identity):
         return self.one(environments, identity, required=False) or {

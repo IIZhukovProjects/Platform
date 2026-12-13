@@ -79,10 +79,36 @@ class AlertService:
             raise DomainError("forbidden", "A signed-in user account is required")
         return actor.user_id
 
-    def subscription(self, actor, project, enabled=None):
+    def native(self):
+        from .personal_notifications import platform_bot
+        with self.store.engine.connect() as connection:
+            return platform_bot(connection)
+
+    def personal_enabled(self, actor, enabled):
+        from .personal_notifications import preference, settings
+        user = self.account(actor)
+        config = self.native()
+        if not config:
+            raise DomainError("conflict", "Personal settings require the Platform bot")
+        preference(self.repository, user, enabled)
+        return settings(self.repository, config, user)
+
+    def subscription(self, actor, project, enabled=None, releases=None):
         actor.require(RECEIVE, [project])
         user = self.account(actor)
         self.project_zone(project)
+        native = self.native()
+        if native:
+            from .personal_notifications import preference, settings
+            if enabled is not None or releases is not None:
+                if enabled:
+                    actor.require("observability.read", [project])
+                if releases:
+                    actor.require("application.read", [project])
+                preference(self.repository, user, enabled, project, releases)
+            return settings(self.repository, native, user, project)
+        if releases is not None:
+            raise DomainError("conflict", "Release messages require the Platform bot")
         connection = self.chat(actor)
         if enabled is True and not connection["connected"]:
             raise DomainError(
@@ -134,6 +160,8 @@ class AlertService:
 
     def configure_channel(self, actor, token, proxy_url=None):
         actor.require(CHANNELS)
+        if self.native():
+            raise DomainError("conflict", "Use the managed Platform bot reference")
         if not TOKEN.fullmatch(token):
             raise DomainError("invalid_input", "Invalid Telegram bot token format")
         if proxy_url:
@@ -177,6 +205,10 @@ class AlertService:
 
     def chat(self, actor):
         user = self.account(actor)
+        native = self.native()
+        if native:
+            from .personal_notifications import settings
+            return settings(self.repository, native, user)
         row = self.repository.telegram()
         active = bool(row and row["enabled"])
         return {
@@ -188,9 +220,29 @@ class AlertService:
 
     def link(self, actor):
         user = self.account(actor)
-        row = self.repository.telegram()
-        if row is None or not row["enabled"]:
-            raise DomainError("unavailable", "Telegram alerts are not configured")
+        native = self.native()
+        if native:
+            from .personal_notifications import binding, live, remember_bot
+            from .monitoring_tokens import reveal_token
+            if not live(native):
+                raise DomainError("conflict", "Platform bot is paused or unavailable")
+            token = reveal_token(self.store, native)
+            try:
+                info = self.bot.identity(token)
+            except TelegramError:
+                raise DomainError("upstream_unavailable", "Bot identity unavailable") from None
+            if (not isinstance(info, dict) or info.get("is_bot") is not True
+                    or str(info.get("id")) != token.partition(":")[0]
+                    or not isinstance(info.get("username"), str) or not BOT_NAME.fullmatch(info["username"])):
+                raise DomainError("upstream_unavailable", "Bot identity unavailable")
+            if self.native() != native:
+                raise DomainError("conflict", "Bot settings changed")
+            row = {"bot_id": binding(native), "username": info["username"]}
+            remember_bot(self.repository, row["bot_id"], row["username"])
+        else:
+            row = self.repository.telegram()
+            if row is None or not row["enabled"]:
+                raise DomainError("unavailable", "Telegram alerts are not configured")
         raw = secrets.token_urlsafe(24)
         expires = time.time() + 600
         self.repository.new_link(user, row["bot_id"], token_hash(raw), expires)

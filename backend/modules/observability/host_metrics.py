@@ -115,7 +115,7 @@ class HostMetrics:
                         observedAt=rows[-1][0] if rows else end))
         return series, errors
 
-    def read(self, actor, host_id, seconds, step, latest=False):
+    def authorized_zone(self, actor, host_id):
         host = self.store.host(host_id)
         if host is None:
             raise DomainError("not_found", "VPS not found")
@@ -141,6 +141,10 @@ class HostMetrics:
             zone_id = native.zoneId if native else None
         if not zone_id:
             raise DomainError("not_found", "VPS has no active collector")
+        return zone_id
+
+    def read(self, actor, host_id, seconds, step, latest=False):
+        zone_id = self.authorized_zone(actor, host_id)
         queries = expressions(host_id)
         query = " or ".join(
             f'label_replace(({expression}), "platform_metric", "{name}", "", ".*")'

@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sqlalchemy import insert, select
 
 from platform_backend.common.errors import DomainError
+from platform_backend.infrastructure.database import authority_advisory_lock
 from platform_backend.modules.identity.permissions import Principal
 from platform_backend.modules.vps.state_repository import audit_events
 from platform_backend.modules.vps.repository import jobs
@@ -165,7 +166,8 @@ class InternetEgressService:
                         raise DomainError("invalid_input", "Internet device network overlaps management VPN")
         if configuration.controller is None:
             raise DomainError("invalid_input", "A VPN controller assignment is required")
-        for scope in (*configuration.bindings, *([configuration.controller] if configuration.controller else [])):
+        scopes = (*configuration.bindings, configuration.controller)
+        for scope in scopes:
             self._catalog_scope(scope)
         if configuration.controller and configuration.controller.vpsId not in self._labels():
             raise DomainError("not_found", "VPN controller VPS not found")
@@ -189,6 +191,10 @@ class InternetEgressService:
                     raise DomainError("invalid_input", "Ingress secret does not match its WireGuard public key") from None
         now = self.clock()
         with self.repository.transaction() as records:
+            # The network lock is already held. Serialize the final scope check with catalog deletion.
+            authority_advisory_lock(records.connection, 721411)
+            for scope in scopes:
+                self._catalog_scope(scope, connection=records.connection)
             revision, previous = records.config()
             controller = configuration.controller
             required = self._required_nodes(configuration)

@@ -6,6 +6,7 @@ PROMETHEUS = {"type": "prometheus", "uid": "platform-prometheus"}
 AVAILABLE_PROMETHEUS = {"type": "prometheus", "uid": "platform-prometheus-available"}
 LOKI = {"type": "loki", "uid": "platform-loki"}
 TEMPO = {"type": "tempo", "uid": "platform-tempo"}
+VPS_FILTER = 'platform_vps_id=~"${vps:regex}",platform_vps_id!=""'
 
 
 def metric(title, expression, unit="short", legend=None):
@@ -55,19 +56,19 @@ INFRASTRUCTURE_DASHBOARDS = (
         (
             metric(
                 "CPU",
-                '1 - avg by (platform_vps_id) (rate(system_cpu_time{state="idle"}[5m]))',
+                '1 - avg by (platform_vps_id) (rate(system_cpu_time{state="idle",' + VPS_FILTER + '}[5m]))',
                 "percentunit",
                 "{{platform_vps_id}}",
             ),
             metric(
                 "Память",
-                'max by (platform_vps_id) (system_memory_usage{state="used"})',
+                'max by (platform_vps_id) (system_memory_usage{state="used",' + VPS_FILTER + '})',
                 "bytes",
                 "{{platform_vps_id}}",
             ),
             metric(
                 "Занято на корневом разделе",
-                'max by (platform_vps_id) (system_filesystem_usage{mountpoint="/",state="used"})',
+                'max by (platform_vps_id) (system_filesystem_usage{mountpoint="/",state="used",' + VPS_FILTER + '})',
                 "bytes",
                 "{{platform_vps_id}}",
             ),
@@ -226,17 +227,22 @@ from types import SimpleNamespace
 PROJECT_DASHBOARD = project_dashboards(SimpleNamespace(name="Проект", slug="project"))[0]
 
 INFRASTRUCTURE_DASHBOARDS[0]["panels"].extend([
-    {**metric("Свободное место на VPS", 'system_filesystem_usage{mountpoint="/",state="free"}', "bytes", "{{platform_vps_id}}"), "id": 4, "gridPos": {"x":12,"y":8,"w":12,"h":8}},
-    {**metric("Load average · 1 минута", "system_cpu_load_average_1m", legend="{{platform_vps_id}}"), "id":5, "gridPos":{"x":0,"y":16,"w":12,"h":8}},
-    {**metric("Активные алерты", 'ALERTS{alertstate="firing"}', legend="{{alertname}} · {{vps_name}}"), "id":6, "gridPos":{"x":12,"y":16,"w":12,"h":8}},
+    {**metric("Свободное место на VPS", 'system_filesystem_usage{mountpoint="/",state="free",' + VPS_FILTER + '}', "bytes", "{{platform_vps_id}}"), "id": 4, "gridPos": {"x":12,"y":8,"w":12,"h":8}},
+    {**metric("Load average · 1 минута", 'system_cpu_load_average_1m{' + VPS_FILTER + '}', legend="{{platform_vps_id}}"), "id":5, "gridPos":{"x":0,"y":16,"w":12,"h":8}},
+    {**metric("Активные алерты", 'ALERTS{alertstate="firing",' + VPS_FILTER + '}', legend="{{alertname}} · {{vps_name}}"), "id":6, "gridPos":{"x":12,"y":16,"w":12,"h":8}},
     {
-        **age_stat("Возраст точки нагрузки CPU", "time() - max by (platform_vps_id) (timestamp(system_cpu_load_average_1m))",
+        **age_stat("Возраст точки нагрузки CPU", 'time() - max by (platform_vps_id) (timestamp(system_cpu_load_average_1m{' + VPS_FILTER + '}))',
                    legend="{{platform_vps_id}}"),
         "id": 7,
         "gridPos": {"x": 0, "y": 24, "w": 12, "h": 8},
         "options": {"textMode": "value_and_name"},
     },
 ])
+INFRASTRUCTURE_DASHBOARDS[0]["templating"] = {"list": [{
+    "name": "vps", "label": "VPS", "type": "query", "datasource": PROMETHEUS,
+    "query": 'label_values(system_cpu_time{platform_vps_id!=""},platform_vps_id)',
+    "refresh": 1, "includeAll": True, "allValue": ".*", "current": {"text": "All", "value": "$__all"},
+}]}
 
 
 def available_dashboard(dashboard):

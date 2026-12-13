@@ -3,7 +3,7 @@
 import re
 
 from platform_backend.common.errors import DomainError
-from .models import Project, Application, Repository, Environment, Service
+from .models import Project, Application, Repository, Environment, Service, ServiceDetail
 from .repository import identifier, now
 
 
@@ -178,7 +178,7 @@ class ProjectService:
     def update_application(
         self, principal, ident, revision, changes, environments=None
     ):
-        with self.repository.transaction() as records:
+        with self.repository.transaction(check_delivery=environments is not None) as records:
             application = self._application(records, principal, ident, "project.update")
             check_revision(application, revision)
             if environments is not None:
@@ -194,7 +194,7 @@ class ProjectService:
             return records.save("applications", application, slug=application.slug)
 
     def delete_application(self, principal, ident, revision):
-        with self.repository.transaction() as records:
+        with self.repository.transaction(check_delivery=True) as records:
             application = self._application(records, principal, ident, "project.update")
             check_revision(application, revision)
             for kind, filters in (
@@ -268,6 +268,22 @@ class ProjectService:
         self.application(principal, service.applicationId)
         return service
 
+    def service_detail(self, principal, ident):
+        with self.repository.read_transaction() as records:
+            service = records.one("services", ident)
+            application = self._application(records, principal, service.applicationId)
+            can_delete = service.source == "manifest" and service.discoveryStatus == "missing" and principal.allows(
+                "project.update", [application.projectId]
+            )
+            if can_delete:
+                try:
+                    records.require_removable("services", ident)
+                except DomainError as exc:
+                    if exc.code != "conflict":
+                        raise
+                    can_delete = False
+            return ServiceDetail(**service.model_dump(), canDelete=can_delete)
+
     def project_service(self, principal, project_id, ident):
         self.project(principal, project_id)
         service = self.service(principal, ident)
@@ -297,13 +313,13 @@ class ProjectService:
             )
 
     def change_service(self, principal, ident, revision, changes=None):
-        with self.repository.transaction() as records:
+        with self.repository.transaction(check_delivery=changes is None) as records:
             service = records.one("services", ident)
             self._application(
                 records, principal, service.applicationId, "project.update"
             )
             check_revision(service, revision)
-            if service.source != "manual":
+            if service.source != "manual" and (changes is not None or service.discoveryStatus != "missing"):
                 raise DomainError(
                     "conflict", "Manifest services must be changed in the repository"
                 )

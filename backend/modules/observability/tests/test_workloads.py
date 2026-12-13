@@ -107,12 +107,24 @@ def test_removed_application_cannot_refresh_workload_credentials():
                     json={"revision": source["revision"]},
                 )
                 assert removed.status_code == 204, removed.text
-        deleted = admin.delete(prefix, headers={"If-Match": str(current["revision"])})
+        # The mock catalog also includes published, unused schema targets.
+        # Remove them explicitly. A catalog deletion cannot cascade into history.
+        for config in admin.get("/api/v1/configurations").json():
+            if config["applicationName"] == current["name"] and config["projectId"] == current["projectId"]:
+                assert config["canDelete"]
+                removed = admin.delete("/api/v1/configurations/" + config["id"],
+                                       headers={"If-Match": str(config["revision"])})
+                assert removed.status_code == 204, removed.text
+        headers = {"If-Match": str(current["revision"])}
+        blocked = admin.delete(prefix, headers=headers)
+        assert blocked.status_code == 409 and "workload" in blocked.json()["error"]["message"]
+        assert admin.get(prefix).status_code == 200
+        identity = created["identity"]["id"]
+        assert admin.delete(prefix + "/observability-identities/" + identity).status_code == 204
+        deleted = admin.delete(prefix, headers=headers)
         assert deleted.status_code == 204, deleted.text
-        assert (
-            workload.post("/api/v1/observability/workload-token", json={}).status_code
-            == 404
-        )
+        assert admin.get(prefix).status_code == 404
+        assert workload.post("/api/v1/observability/workload-token", json={}).status_code == 401
 
 
 def test_workload_secret_requires_runtime_binding_and_reads_latest_version():

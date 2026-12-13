@@ -1,4 +1,6 @@
 """Real lazy-router HTTP dispatch must keep authorization and audit templates."""
+from types import SimpleNamespace
+
 from fastapi import APIRouter,FastAPI,Request
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
@@ -6,7 +8,9 @@ import pytest
 from starlette.routing import Match
 from platform_backend.api.common.route_matching import match_route
 from platform_backend.api.tests.support import api,store
-from platform_backend.api.tests.test_identity import setup,PASSWORD
+from platform_backend.api.tests.test_identity import enroll, invite, login, setup, PASSWORD
+from platform_backend.modules.identity.permissions import Principal
+from platform_backend.modules.vps.repository import set_host_projects
 
 
 def test_nested_lazy_router_prefix_parameters_methods_and_custom_matching():
@@ -62,6 +66,102 @@ def test_actual_session_admin_and_nonadmin_are_authorized_before_included_handle
         login=viewer.post('/api/v1/auth/login',json={'login':'viewer-route','password':PASSWORD})
         assert login.status_code==200
         assert viewer.get('/api/v1/network/internet/configuration').status_code==403
+
+
+def project_invitation(admin, project, permissions):
+    role = admin.post("/api/v1/roles", json={
+        "key": "scoped-reader", "name": "Scoped reader",
+        "permissions": permissions, "scopeTypes": ["project"],
+    })
+    assert role.status_code == 201
+    return invite(admin, memberships=[{
+        "roleId": role.json()["id"],
+        "scope": {"type": "project", "projectId": project},
+    }])
+
+
+def test_vps_observability_requires_metrics_permission_on_the_selected_host(setup, store, monkeypatch):
+    app, admin, _, _ = setup
+    actor = Principal("admin", True)
+    project = app.state.projects.create_project(actor, "Assigned")
+    other = app.state.projects.create_project(actor, "Unassigned")
+    token = project_invitation(admin, project.id, ["vps.read", "vps.metrics.read"])
+    set_host_projects(store, "vps_one", [project.id])
+    # Neither route can make an upstream request without an active collector.
+    monkeypatch.setattr(app.state, "grafana", SimpleNamespace(), raising=False)
+    with TestClient(app) as reader:
+        paths = ["/api/v1/vps/vps_one/observability/" + name for name in ("grafana-link", "active-alerts")]
+        for path in paths:
+            assert reader.get(path).status_code == 401
+        assert enroll(reader, token).status_code == 201
+        login(reader)
+        for path in paths:
+            for client in (admin, reader):
+                result = client.get(path)
+                assert result.status_code == 404
+                assert result.json()["error"]["message"] == "VPS has no active collector"
+
+        # Both routes must deny an actor whose grant belongs to an unrelated project.
+        set_host_projects(store, "vps_one", [other.id])
+        for path in paths:
+            denied = reader.get(path)
+            assert denied.status_code == 403
+            assert denied.json()["error"]["message"] == "Permission denied: vps.read"
+
+        # An authorized inventory reader still needs permission to read metrics.
+        set_host_projects(store, "vps_one", [project.id])
+        token = invite(admin, memberships=[{
+            "roleId": "role_vps_read", "scope": {"type": "project", "projectId": project.id},
+        }])
+        with TestClient(app) as inventory:
+            assert enroll(inventory, token, "inventory", "inventory@example.org").status_code == 201
+            login(inventory, "inventory")
+            for path in paths:
+                denied = inventory.get(path)
+                assert denied.status_code == 403
+                assert denied.json()["error"]["message"] == "Permission denied: vps.metrics.read"
+
+
+def test_catalog_scoped_observability_and_personal_telegram_use_real_router_security(setup, monkeypatch):
+    app, admin, _, _ = setup
+    catalog = app.state.projects
+    actor = Principal("admin", True)
+    project = catalog.create_project(actor, "Assigned")
+    other = catalog.create_project(actor, "Unassigned")
+    application = catalog.add_application(actor, project.id, "Application", "github",
+                                          "https://github.com/example/example", None, ["prod"])
+    environment, = catalog.environments(actor, application.id)
+    service = catalog.create_service(actor, application.id, {"key": "example", "name": "Example"})
+    target = app.state.dynamic_config.register(actor, service.id, environment.id, {
+        "type": "object", "additionalProperties": False, "properties": {},
+    })
+    zones = app.state.observability_workloads.zones
+    monkeypatch.setattr(app.state, "grafana", SimpleNamespace(zones=zones), raising=False)
+    token = project_invitation(admin, project.id, ["project.read", "config.read", "observability.read"])
+    service_path = f"/api/v1/services/{service.id}"
+    config_path = f"/api/v1/configurations/{target.id}"
+    telegram_path = "/api/v1/me/alert-telegram"
+    with TestClient(app) as reader:
+        assert reader.get(service_path).status_code == 401
+        assert reader.delete(config_path, headers={"If-Match": "0"}).status_code == 401
+        assert reader.put(telegram_path, json={"enabled": False}).status_code == 401
+        assert enroll(reader, token).status_code == 201
+        login(reader)
+        assert reader.get(service_path).status_code == 200
+        assert reader.delete(config_path, headers={"If-Match": "0"}).status_code == 403
+        assert reader.put(telegram_path, json={"enabled": False}, headers={"X-CSRF-Token": "invalid"}).status_code == 403
+        telegram = reader.put(telegram_path, json={"enabled": False})
+        assert telegram.status_code == 409
+        assert telegram.json()["error"]["message"] == "Personal settings require the Platform bot"
+        for resource in ("active-alerts", "grafana-links", "grafana-links/metrics"):
+            result = reader.get(f"/api/v1/projects/{project.id}/observability/{resource}")
+            assert result.status_code == 404
+            assert result.json()["error"]["message"] == "Project has no observability zone"
+            denied = reader.get(f"/api/v1/projects/{other.id}/observability/{resource}")
+            assert denied.status_code == 403
+            assert denied.json()["error"]["message"] == "Permission denied: observability.read"
+    assert admin.delete(config_path, headers={"If-Match": "0", "X-CSRF-Token": "invalid"}).status_code == 403
+    assert admin.delete(config_path, headers={"If-Match": "0"}).status_code == 204
 
 
 def test_server_timing_measures_synced_audit_and_preserves_auth_headers(setup, store, monkeypatch):

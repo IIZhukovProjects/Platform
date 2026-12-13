@@ -1,5 +1,6 @@
 """Persistent scoped discovery with real Store/secret audit/workload authentication."""
 import hashlib
+from contextlib import contextmanager
 from datetime import datetime,timedelta,timezone
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
@@ -226,6 +227,42 @@ def test_config_idempotency_and_concurrency_share_existing_operation_queue(syste
     assert_error("revision_mismatch", lambda: system.service.configure(ADMIN, system.config, 0, "different-key"))
     with system.store.engine.connect() as connection:
         assert len(connection.execute(select(jobs)).all()) == 1
+
+
+@pytest.mark.parametrize("scope_field", ["binding", "controller"])
+def test_configure_rechecks_catalog_after_concurrent_removal(system, monkeypatch, scope_field):
+    raw = InternetConfiguration.model_validate(system.config).model_dump(mode="json")
+    scope = raw["bindings"][0] if scope_field == "binding" else raw["controller"]
+    scope["environmentId"] = "new-env"
+    catalog = system.service.catalog
+    original_one = catalog.one
+    transaction = system.service.repository.transaction
+    removed = False
+    checks = []
+
+    def one(kind, ident, *, connection=None):
+        if kind == "environments" and ident == "new-env":
+            checks.append(connection is not None)
+            if removed:
+                assert connection is not None and connection.in_transaction()
+                raise DomainError("not_found", "Catalog object not found")
+            return SimpleNamespace(id=ident, applicationId="app")
+        return original_one(kind, ident, connection=connection)
+
+    @contextmanager
+    def after_removal(**kwargs):
+        nonlocal removed
+        removed = True  # Simulate the concurrent delete committing after optimistic validation.
+        with transaction(**kwargs) as records:
+            yield records
+
+    monkeypatch.setattr(catalog, "one", one)
+    monkeypatch.setattr(system.service.repository, "transaction", after_removal)
+    assert_error("not_found", lambda: system.service.configure(ADMIN, raw, 1, "removed-scope"))
+    assert checks == [False, True]
+    with transaction() as records:
+        assert records.config()[0] == 1
+        assert len(records.connection.execute(select(jobs)).all()) == 1
 
 
 def test_binding_disabled_and_empty_pool_do_not_fall_back(system):

@@ -51,12 +51,16 @@ def initialize(engine):
         import_module("platform_backend.modules.delivery.repository")
         from platform_backend.infrastructure.trace_jobs import contexts
 
+        from platform_backend.modules.observability.personal_notifications import TABLES as notification_tables
         versions.create(connection, checkfirst=True)
         existing = set(connection.execute(select(versions.c.version)).scalars())
         if not existing:
             metadata.create_all(connection)
-        for version in range(1, 44):
+        for version in range(1, 45):
             if version not in existing:
+                if version == 44:
+                    from platform_backend.modules.dynamic_config.repository import deletion_archive
+                    metadata.create_all(connection, tables=[*notification_tables, deletion_archive])
                 if version == 43:
                     from platform_backend.modules.identity.security_cache import install_security_epoch
                     install_security_epoch(connection)

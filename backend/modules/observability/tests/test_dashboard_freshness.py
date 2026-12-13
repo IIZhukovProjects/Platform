@@ -7,6 +7,7 @@ from platform_backend.modules.observability.dashboards import (
     AVAILABLE_PROMETHEUS,
     INFRASTRUCTURE_DASHBOARDS,
     PROMETHEUS,
+    VPS_FILTER,
     available_dashboard,
     project_dashboards,
 )
@@ -57,19 +58,23 @@ def test_vps_dashboard_uses_used_memory_and_reports_last_cpu_sample_per_host(ava
     result = available_dashboard(vps) if available else vps
     panels = {panel["id"]: panel for panel in result["panels"]}
     assert list(panels) == [1, 2, 3, 4, 5, 6, 7]
-    assert panels[2]["targets"][0]["expr"] == 'max by (platform_vps_id) (system_memory_usage{state="used"})'
+    assert panels[2]["targets"][0]["expr"] == 'max by (platform_vps_id) (system_memory_usage{state="used",' + VPS_FILTER + '})'
     assert panels[6]["datasource"] == PROMETHEUS
-    assert panels[6]["targets"][0]["expr"] == 'ALERTS{alertstate="firing"}'
+    assert panels[6]["targets"][0]["expr"] == 'ALERTS{alertstate="firing",' + VPS_FILTER + '}'
     assert panels[7]["type"] == "stat"
     assert panels[7]["datasource"] == (AVAILABLE_PROMETHEUS if available else PROMETHEUS)
     assert panels[7]["fieldConfig"]["defaults"]["unit"] == "s"
     assert panels[7]["targets"] == [{
         "refId": "A",
-        "expr": "time() - max by (platform_vps_id) (timestamp(system_cpu_load_average_1m))",
+        "expr": 'time() - max by (platform_vps_id) (timestamp(system_cpu_load_average_1m{' + VPS_FILTER + '}))',
         "legendFormat": "{{platform_vps_id}}",
         "instant": True,
         "range": False,
     }]
     assert not any("process_resident_memory_bytes" in target["expr"]
                    for panel in panels.values() for target in panel["targets"])
+    assert all(VPS_FILTER in target["expr"] for panel in panels.values() for target in panel["targets"])
+    variable, = result["templating"]["list"]
+    assert variable["name"] == "vps" and variable["allValue"] == ".*" and variable["includeAll"]
+    assert variable["datasource"] == (AVAILABLE_PROMETHEUS if available else PROMETHEUS)
     assert telemetry["panels"][-1]["targets"][0]["expr"] == "sum by (job) (process_resident_memory_bytes)"

@@ -35,10 +35,10 @@ class ConfigService:
 
     def register(self, actor, service_id, environment_id, schema):
         with self.repository.transaction(write=True) as records:
-            service = self.catalog.one("services", service_id)
-            app = self.catalog.one("applications", service.applicationId)
+            service = self.catalog.one("services", service_id, connection=records.connection)
+            app = self.catalog.one("applications", service.applicationId, connection=records.connection)
             actor.require("config.schema.manage", [app.projectId])
-            environment = self.catalog.one("environments", environment_id)
+            environment = self.catalog.one("environments", environment_id, connection=records.connection)
             if environment.applicationId != app.id:
                 raise DomainError(
                     "invalid_input", "Environment belongs to another application"
@@ -58,6 +58,13 @@ class ConfigService:
                 records.add_target(target)
             return target
 
+    @staticmethod
+    def _usage(actor, target, revision, active):
+        return dict(
+            status="active" if active else "unused", revision=revision,
+            canDelete=not active and actor.allows("config.schema.manage", [target.projectId]),
+        )
+
     def list(self, actor):
         with self.repository.transaction() as records:
             targets = [t for t in records.all() if actor.allows('config.read', [t.projectId])]
@@ -65,10 +72,13 @@ class ConfigService:
             environments = self.catalog.names('environments', [t.environmentId for t in targets], connection=records.connection)
             services = self.catalog.names('services', [t.serviceId for t in targets], connection=records.connection)
             revisions = records.revisions([t.id for t in targets])
+            active = records.active_targets(targets)
             result = [ConfigSummary(id=t.id, projectId=t.projectId,
-                applicationName=applications[t.applicationId],
-                environmentName=environments[t.environmentId], serviceName=services[t.serviceId],
-                schemaVersion=t.schemaVersion, revision=revisions.get(t.id, 0)) for t in targets]
+                applicationName=applications.get(t.applicationId, t.applicationId),
+                environmentName=environments.get(t.environmentId, t.environmentId),
+                serviceName=services.get(t.serviceId, t.serviceId),
+                schemaVersion=t.schemaVersion,
+                **self._usage(actor, t, revisions.get(t.id, 0), t.id in active)) for t in targets]
             return sorted(
                 result,
                 key=lambda item: (
@@ -84,8 +94,20 @@ class ConfigService:
             target = self._target(records, actor, ident)
             latest = records.history(ident, limit=1)
             return ConfigDetail(
-                **target.model_dump(), published=latest[0] if latest else None
+                **target.model_dump(), published=latest[0] if latest else None,
+                **self._usage(actor, target, latest[0].revision if latest else 0,
+                              ident in records.active_targets([target])),
             )
+
+    def delete(self, actor, ident, expected):
+        with self.repository.transaction(write=True, check_delivery=True) as records:
+            target = self._target(records, actor, ident, "config.schema.manage")
+            revision = records.revisions([ident]).get(ident, 0)
+            if revision != expected:
+                raise DomainError("revision_mismatch", "Configuration changed; reload before deleting")
+            if ident in records.active_targets([target]):
+                raise DomainError("conflict", "Configuration is in use")
+            records.delete_target(ident, actor.user_id, datetime.now(UTC))
 
     def history(self, actor, ident):
         with self.repository.transaction() as records:
