@@ -23,9 +23,9 @@ import { AlertHighlights } from './Overview'
 import { GrafanaLink, useZoneRead, useZoneRights } from './Shared'
 import {
   grafanaAlerts,
+  grafanaExploreLink,
   grafanaRuleUrl,
   missingGrafanaRoute,
-  safeGrafanaLink,
   type GrafanaLinks,
 } from '../../entities/observability/grafana'
 import './monitor.css'
@@ -71,7 +71,7 @@ function ProjectMonitor({ projectId, section }: { projectId: string; section?: s
   const hasZone = assigned
   const showAlerts = section === 'alerts' && access.readAlerts && !unassigned
   const getGrafanaLink = (id: (typeof sections)[number]['id']) =>
-    id === 'alerts' ? grafanaAlerts(links.data) : safeGrafanaLink(links.data?.explore[id])
+    id === 'alerts' ? grafanaAlerts(links.data) : grafanaExploreLink(root, links.data, id)
   const telemetryLink = selected && selected.id !== 'alerts' ? getGrafanaLink(selected.id) : null
   const unavailable = section && !selected && section !== 'zone'
   const projectLabel = { id: projectId, name: title }

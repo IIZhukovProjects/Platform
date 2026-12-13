@@ -26,6 +26,17 @@ export function missingGrafanaRoute(error: unknown) {
   return error instanceof ApiError && error.status === 404
 }
 
+export function grafanaExploreLink(
+  root: string,
+  links: GrafanaLinks | undefined,
+  kind: TelemetryKind,
+  serviceId?: string,
+) {
+  if (!safeGrafanaLink(links?.explore[kind])) return
+  const path = '/api/v1' + root + '/grafana-links/' + kind
+  return serviceId ? path + '?' + new URLSearchParams({ serviceId }).toString() : path
+}
+
 export function grafanaAlerts(links: GrafanaLinks | undefined) {
   const metrics = safeGrafanaLink(links?.explore.metrics)
   if (!metrics || !links) return

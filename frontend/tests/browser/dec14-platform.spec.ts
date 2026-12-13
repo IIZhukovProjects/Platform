@@ -68,12 +68,10 @@ test('project observability links to Grafana and shows the five latest active al
     'https://grafana.example.test/alerting/grafana/rule-5/view',
   )
   const links = page.getByRole('navigation', { name: 'Разделы наблюдаемости проекта' })
-  const metrics = new URL(
-    (await links.getByRole('link', { name: /Метрики/ }).getAttribute('href'))!,
+  await expect(links.getByRole('link', { name: /Метрики/ })).toHaveAttribute(
+    'href',
+    '/api/v1/projects/lectify/observability/grafana-links/metrics',
   )
-  expect(metrics.pathname).toBe('/explore')
-  expect(metrics.searchParams.get('orgId')).toBe('31')
-  expect(metrics.searchParams.get('kind')).toBe('metrics')
   await expect(links.getByRole('link', { name: /Алерты/ })).toHaveAttribute(
     'href',
     'https://grafana.example.test/alerting/list?orgId=31',

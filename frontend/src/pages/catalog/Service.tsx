@@ -18,7 +18,7 @@ import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
 import { ObservabilityIdentities } from '../observability/Identities'
 import {
   missingGrafanaRoute,
-  safeGrafanaLink,
+  grafanaExploreLink,
   telemetrySections,
   type GrafanaLinks,
 } from '../../entities/observability/grafana'
@@ -49,11 +49,10 @@ export function ServicePage() {
   const readTelemetry = Boolean(
     app.data && allows(session, 'observability.read', [app.data.projectId]),
   )
+  const monitorRoot = app.data ? projectObservabilityPath(app.data.projectId) : null
   const grafana = useResource<GrafanaLinks>(
-    readTelemetry && app.data && service.data?.applicationId === app.data.id
-      ? projectObservabilityPath(app.data.projectId) +
-          '/grafana-links?serviceId=' +
-          encodeURIComponent(serviceId)
+    readTelemetry && monitorRoot && app.data && service.data?.applicationId === app.data.id
+      ? monitorRoot + '/grafana-links?serviceId=' + encodeURIComponent(serviceId)
       : null,
   )
   const clusters = useResource<DataCluster[]>(
@@ -95,6 +94,8 @@ export function ServicePage() {
     record.source === 'manifest' &&
     record.discoveryStatus === 'missing' &&
     allows(session, 'project.update', [application.projectId])
+  const grafanaLink = (kind: (typeof telemetrySections)[number]['id']) =>
+    monitorRoot ? grafanaExploreLink(monitorRoot, grafana.data, kind, serviceId) : undefined
   return (
     <>
       <PageBreadcrumb
@@ -148,7 +149,7 @@ export function ServicePage() {
         ))}
         {readTelemetry &&
           telemetrySections.map(({ id, label }) => {
-            const href = safeGrafanaLink(grafana.data?.explore[id])
+            const href = grafanaLink(id)
             return href ? (
               <a key={id} href={href} target="_blank" rel="noreferrer">
                 {label} <ArrowUpRight size={13} aria-hidden="true" />
@@ -253,7 +254,7 @@ export function ServicePage() {
           {grafana.loading && !grafana.data ? (
             <Busy />
           ) : (
-            <ServiceExploreLink href={safeGrafanaLink(grafana.data?.explore[telemetry.id])} />
+            <ServiceExploreLink href={grafanaLink(telemetry.id)} />
           )}
         </Panel>
       )}
