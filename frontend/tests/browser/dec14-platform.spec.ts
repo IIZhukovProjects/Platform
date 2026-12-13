@@ -141,6 +141,7 @@ test('Telegram notifications use the platform bot and show the selected project 
     }),
   )
   const requests: string[] = []
+  const updates: unknown[] = []
   let subscribed = false
   let releasesEnabled = false
   await page.route('**/api/v1/projects/*/observability/alerts/subscription', (route) => {
@@ -148,7 +149,8 @@ test('Telegram notifications use the platform bot and show the selected project 
     requests.push(new URL(req.url()).pathname.split('/')[4])
     if (req.method() === 'PUT') {
       const body = req.postDataJSON()
-      subscribed = body.enabled
+      updates.push(body)
+      if (typeof body.enabled === 'boolean') subscribed = body.enabled
       if (typeof body.releasesEnabled === 'boolean') releasesEnabled = body.releasesEnabled
     }
     return route.fulfill({
@@ -176,7 +178,64 @@ test('Telegram notifications use the platform bot and show the selected project 
   await releases.click()
   await expect(releases).toBeChecked()
   await expect(alerts).toBeChecked()
+  expect(updates).toEqual([{ enabled: true }, { releasesEnabled: true }])
   expect(requests.slice(1).every((project) => project === 'another-project')).toBe(true)
+})
+
+test('Telegram release subscriptions do not require permission to enable alerts', async ({
+  page,
+}) => {
+  await login(page)
+  await page.route('**/api/v1/bootstrap', async (route) => {
+    const response = await route.fetch()
+    const original = await response.json()
+    return route.fulfill({
+      response,
+      json: {
+        ...original,
+        session: { ...original.session, permissions: [] },
+        scopedPermissions: [
+          {
+            scope: 'project',
+            projectId: 'lectify',
+            permissions: ['observability.alerts.receive', 'application.read'],
+          },
+        ],
+      },
+    })
+  })
+  const chat = { mode: 'alertmanager', available: true, connected: true, enabled: true }
+  await page.route('**/api/v1/me/alert-telegram', (route) => route.fulfill({ json: chat }))
+  await page.route('**/api/v1/observability/projects', (route) =>
+    route.fulfill({
+      json: [{ projectId: 'lectify', projectName: 'Lectify', assignment: null, alerts: [] }],
+    }),
+  )
+  const updates: unknown[] = []
+  let subscribed = true
+  let releasesEnabled = false
+  await page.route('**/api/v1/projects/lectify/observability/alerts/subscription', (route) => {
+    const request = route.request()
+    if (request.method() === 'PUT') {
+      const body = request.postDataJSON()
+      updates.push(body)
+      if (typeof body.enabled === 'boolean') subscribed = body.enabled
+      if (typeof body.releasesEnabled === 'boolean') releasesEnabled = body.releasesEnabled
+    }
+    return route.fulfill({ json: { ...chat, subscribed, releasesEnabled } })
+  })
+  await page.goto('/profile/telegram')
+  const alerts = page.getByRole('checkbox', { name: 'Алерты' })
+  const releases = page.getByRole('checkbox', { name: 'Завершение релизов' })
+  await expect(alerts).toBeChecked()
+  await releases.click()
+  await expect(releases).toBeChecked()
+  await expect(alerts).toBeChecked()
+  await alerts.click()
+  await expect(alerts).not.toBeChecked()
+  await expect(alerts).toBeDisabled()
+  await expect(releases).toBeChecked()
+  expect(updates).toEqual([{ releasesEnabled: true }, { enabled: false }])
 })
 
 test('missing manifest service can only be removed when the catalog confirms the capability', async ({

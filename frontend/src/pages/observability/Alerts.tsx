@@ -592,6 +592,8 @@ function TelegramProjectSubscription({
   const session = useUnit($session)
   const subscription = useResource<AlertSubscription>(path)
   const save = useCommand()
+  const canEnableAlerts =
+    subscription.data?.mode !== 'alertmanager' || allows(session, 'observability.read', [projectId])
   return (
     <>
       <ErrorNotice error={subscription.error} retry={subscription.reload} />
@@ -606,7 +608,7 @@ function TelegramProjectSubscription({
                 save.busy ||
                 subscription.loading ||
                 Boolean(subscription.error) ||
-                (!connected && !subscription.data.subscribed)
+                ((!connected || !canEnableAlerts) && !subscription.data.subscribed)
               }
               onChange={(event) =>
                 void save.run(path, { method: 'PUT', body: { enabled: event.target.checked } })
@@ -629,10 +631,7 @@ function TelegramProjectSubscription({
                   onChange={(event) =>
                     void save.run(path, {
                       method: 'PUT',
-                      body: {
-                        enabled: subscription.data?.subscribed,
-                        releasesEnabled: event.target.checked,
-                      },
+                      body: { releasesEnabled: event.target.checked },
                     })
                   }
                 />
