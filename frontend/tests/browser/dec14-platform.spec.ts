@@ -242,10 +242,12 @@ test('missing manifest service can only be removed when the catalog confirms the
   page,
 }) => {
   await login(page)
-  const apps = await (await page.request.get('/api/v1/projects/lectify/applications')).json()
-  const app = apps[0]
-  const services = await (await page.request.get(`/api/v1/applications/${app.id}/services`)).json()
-  const service = services[0]
+  const serviceResponse = await page.request.get('/api/v1/services/svc_mock_missing')
+  await expect(serviceResponse).toBeOK()
+  const service = await serviceResponse.json()
+  const application = await page.request.get(`/api/v1/applications/${service.applicationId}`)
+  await expect(application).toBeOK()
+  const app = await application.json()
   let canDelete = false
   let deleted = false
   let idleHistoryRequests = 0
@@ -266,10 +268,8 @@ test('missing manifest service can only be removed when the catalog confirms the
     return route.fulfill({
       json: {
         ...service,
-        source: 'manifest',
-        discoveryStatus: 'missing',
         revision: 7,
-        ...(canDelete ? { canDelete } : {}),
+        canDelete: canDelete || undefined,
       },
     })
   })
