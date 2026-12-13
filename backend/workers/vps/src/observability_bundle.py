@@ -26,9 +26,9 @@ SERVICE_MEMORY = {
     "mimir": 640,
 }
 RECOVERY_MEMORY = {**SERVICE_MEMORY, 'grafana': 384, 'prometheus': 320,
-                   'tempo': 1024, 'mimir': 768}
-# Keep the prior Go limits to leave more room for the SQLite and TSDB file caches.
-RECOVERY_GO_MEMORY = {'grafana': 153, 'prometheus': 102}
+                   'tempo': 1536, 'mimir': 768}
+# Keep the prior Go limits to leave more room for the SQLite, TSDB and Tempo file caches.
+RECOVERY_GO_MEMORY = {'grafana': 153, 'prometheus': 102, 'tempo': 768}
 
 
 def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id=None, grafana_url=None, ingestion_mode='two-receipt', endpoints=(), resource_profile='primary'):
