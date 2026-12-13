@@ -419,6 +419,10 @@ def test_ha_renderer_preserves_existing_grafana_encryption_key_semantics_and_bud
     assert primary['grafana']['environment']['GOMEMLIMIT'] == '307MiB'
     assert recovery['grafana']['environment']['GOMEMLIMIT'] == '153MiB'
     assert primary['grafana']['volumes'] == recovery['grafana']['volumes']
+    assert primary['prometheus']['mem_limit'] == '192m'
+    assert recovery['prometheus']['mem_limit'] == '320m'
+    assert primary['prometheus']['environment']['GOMEMLIMIT'] == '153MiB'
+    assert recovery['prometheus']['environment']['GOMEMLIMIT'] == '102MiB'
     assert primary['tempo']['mem_limit'] == '2048m'
     assert recovery['tempo']['mem_limit'] == '1024m'
     assert primary['tempo']['environment']['GOMEMLIMIT'] == '1536MiB'
@@ -436,7 +440,7 @@ def test_ha_renderer_preserves_existing_grafana_encryption_key_semantics_and_bud
     assert tempo['querier']['max_concurrent_queries'] == 4
     assert tempo['query_frontend']['trace_by_id']['concurrent_shards'] == 4
     assert recovery['mimir']['mem_limit'] == '768m'
-    assert sum(int(service['mem_limit'][:-1]) for service in recovery.values()) == 3232
+    assert sum(int(service['mem_limit'][:-1]) for service in recovery.values()) == 3424
     embedded = render_bundle(
         '10.77.0.5', 19002, 'qa-password', 30002, KEY.hex(),
         resource_profile='recovery', host_id='vps_two',

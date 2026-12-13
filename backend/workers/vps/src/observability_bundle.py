@@ -25,8 +25,10 @@ SERVICE_MEMORY = {
     "tempo": 2048,
     "mimir": 640,
 }
-RECOVERY_MEMORY = {**SERVICE_MEMORY, 'grafana': 384, 'prometheus': 128,
+RECOVERY_MEMORY = {**SERVICE_MEMORY, 'grafana': 384, 'prometheus': 320,
                    'tempo': 1024, 'mimir': 768}
+# Keep the prior Go limits to leave more room for the SQLite and TSDB file caches.
+RECOVERY_GO_MEMORY = {'grafana': 153, 'prometheus': 102}
 
 
 def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id=None, grafana_url=None, ingestion_mode='two-receipt', endpoints=(), resource_profile='primary'):
@@ -157,9 +159,8 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
             memory = (RECOVERY_MEMORY if resource_profile == 'recovery' else SERVICE_MEMORY)[name]
             service["mem_limit"] = f"{memory}m"
             soft_limit = memory * 3 // 4 if name == 'tempo' else memory * 4 // 5
-            if name == 'grafana' and resource_profile == 'recovery':
-                # Leave the added memory available for SQLite's filesystem cache.
-                soft_limit = 153
+            if resource_profile == 'recovery':
+                soft_limit = RECOVERY_GO_MEMORY.get(name, soft_limit)
             service.setdefault("environment", {})["GOMEMLIMIT"] = f"{soft_limit}MiB"
     if resource_profile == 'recovery':
         services['readiness']['mem_limit'] = '32m'
