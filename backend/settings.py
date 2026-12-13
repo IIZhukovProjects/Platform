@@ -2,9 +2,11 @@
 
 from dataclasses import dataclass, field
 from ipaddress import IPv4Address
+import json
 import os
 from pathlib import Path
 import re
+import stat
 
 
 def metrics_sidecar_placements(raw):
@@ -18,6 +20,30 @@ def metrics_sidecar_placements(raw):
             raise ValueError("Invalid PLATFORM_METRICS_SIDECARS placement")
         placements.add((zone, int(deployment), str(address)))
     return frozenset(placements)
+
+
+def metrics_dashboard_policy(state_dir):
+    try:
+        directory = os.open(state_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fd = os.open("observability-metrics.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        finally:
+            os.close(directory)
+        with os.fdopen(fd, "rb") as stream:
+            file = os.fstat(stream.fileno())
+            if not stat.S_ISREG(file.st_mode) or file.st_uid != os.geteuid() or stat.S_IMODE(file.st_mode) not in (0o400, 0o600):
+                return {}
+            data = stream.read(16385)
+        if len(data) > 16384:
+            return {}
+        policy = json.loads(data)
+        if (not isinstance(policy, dict) or set(policy) != {"sidecars", "grafanaScopes"}
+                or not all(isinstance(value, str) for value in policy.values())):
+            return {}
+        metrics_sidecar_placements(policy["sidecars"])
+        return policy
+    except (OSError, ValueError, RecursionError):
+        return {}
 
 
 @dataclass(frozen=True)
@@ -128,6 +154,8 @@ class Settings:
         if parsed.hostname in ("localhost", "127.0.0.1"):
             default_origins += ",http://localhost:8000,http://127.0.0.1:8000"
         public_s3_host = e.get("PLATFORM_PUBLIC_S3_HOST", "").strip().lower() or None
+        state_dir = Path(e.get("PLATFORM_STATE_DIR", ".local/platform"))
+        metrics_policy = metrics_dashboard_policy(state_dir) if grafana_url else {}
         settings = cls(
             documentation_s3_endpoint=e.get("PLATFORM_DOCUMENTATION_S3_ENDPOINT") or None,
             documentation_s3_bucket=e.get("PLATFORM_DOCUMENTATION_S3_BUCKET") or None,
@@ -147,7 +175,7 @@ class Settings:
             image_registry_credentials_file=e.get("PLATFORM_DELIVERY_PULL_CREDENTIAL_FILE") or None,
             image_registry_ca_file=e.get("PLATFORM_IMAGE_REGISTRY_CA_FILE") or None,
             encryption_key=e.get("PLATFORM_ENCRYPTION_KEY"),
-            state_dir=Path(e.get("PLATFORM_STATE_DIR", ".local/platform")),
+            state_dir=state_dir,
             control_token=e.get("PLATFORM_CONTROL_TOKEN"),
             ssh_fallback=boolean("PLATFORM_AGENT_SSH_FALLBACK", False),
             origins=frozenset(
@@ -163,9 +191,10 @@ class Settings:
             grafana_url=grafana_url or None,
             public_s3_host=public_s3_host,
             grafana_zone_name=e.get("PLATFORM_GRAFANA_ZONE_NAME", "Platform observability"),
-            observability_metrics_sidecars=metrics_sidecar_placements(e.get("PLATFORM_METRICS_SIDECARS", "")),
+            observability_metrics_sidecars=metrics_sidecar_placements(
+                e.get("PLATFORM_METRICS_SIDECARS", metrics_policy.get("sidecars", ""))),
             grafana_available_metrics_scopes=frozenset(filter(None, map(str.strip,
-                e.get("PLATFORM_GRAFANA_AVAILABLE_METRICS_SCOPES", "").split(",")))),
+                e.get("PLATFORM_GRAFANA_AVAILABLE_METRICS_SCOPES", metrics_policy.get("grafanaScopes", "")).split(",")))),
             observability_reconcile_vps_ids=reconcile_ids,
             secure_cookies=boolean("PLATFORM_SECURE_COOKIES", True),
             session_seconds=int(e.get("PLATFORM_SESSION_SECONDS", 604800)),

@@ -12,6 +12,7 @@ from platform_backend.modules.observability import metrics_gateway as metrics
 from platform_backend.modules.observability import otlp_gateway as otlp
 from platform_backend.modules.observability.project_queries import ProjectQueries
 from platform_backend.common.errors import DomainError
+from platform_backend.settings import Settings
 
 
 KEY = b"\0" * 32
@@ -199,3 +200,25 @@ def test_browsing_cannot_treat_unverified_or_malformed_responses_as_available(wa
     ))
     with pytest.raises(DomainError, match="unavailable"):
         queries.query_zone("zone", PROJECT, "grafana/prometheus/api/v1/labels", [], available=True)
+
+
+def test_native_policy_file_preserves_explicit_placement_and_scope(tmp_path):
+    zone = "obs_" + "1" * 32
+    env = {"PLATFORM_STATE_DIR": str(tmp_path), "PLATFORM_PUBLIC_URL": "https://platform.example",
+           "PLATFORM_GRAFANA_URL": "https://grafana.example", "PLATFORM_ENCRYPTION_KEY": "test-key"}
+    policy = tmp_path / "observability-metrics.json"
+    policy.write_text(json.dumps({"sidecars": f"{zone}/1/10.77.0.1", "grafanaScopes": "infrastructure"}))
+    policy.chmod(0o644)
+    assert not Settings.load(env).observability_metrics_sidecars
+    policy.chmod(0o600)
+    assert Settings.load(env).observability_metrics_sidecars == frozenset({(zone, 1, "10.77.0.1")})
+    assert Settings.load(env).grafana_available_metrics_scopes == frozenset({"infrastructure"})
+    assert not Settings.load({**env, "PLATFORM_METRICS_SIDECARS": ""}).observability_metrics_sidecars
+    real = tmp_path / "old.json"
+    policy.rename(real)
+    policy.symlink_to(real)
+    assert not Settings.load(env).observability_metrics_sidecars
+    policy.unlink()
+    policy.write_bytes(b"[" * 5000 + b"]" * 5000)
+    policy.chmod(0o600)
+    assert not Settings.load(env).observability_metrics_sidecars
