@@ -104,16 +104,24 @@ class PostgreSQLBrowser:
         try:
             # Validate the session account before opening a user transaction.
             flags = conn.execute(
-                "SELECT rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls FROM pg_roles WHERE rolname=current_user"
+                """SELECT rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls,
+                          EXISTS (
+                              SELECT 1 FROM pg_roles r
+                              WHERE r.rolname <> current_user
+                                AND pg_has_role(current_user, r.oid, 'MEMBER')
+                                AND (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb
+                                     OR r.rolreplication OR r.rolbypassrls
+                                     OR r.rolname IN ('pg_read_server_files', 'pg_write_server_files',
+                                                      'pg_execute_server_program'))
+                          )
+                   FROM pg_roles WHERE rolname = current_user"""
             ).fetchone()
-            if not flags or any(flags):
+            if not flags or any(flags[:5]):
                 raise DomainError(
                     "forbidden",
                     "Use a restricted database role, not an administrative account",
                 )
-            if conn.execute(
-                "SELECT EXISTS(SELECT 1 FROM pg_roles r WHERE r.rolname<>current_user AND pg_has_role(current_user,r.oid,'MEMBER') AND (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls OR r.rolname IN ('pg_read_server_files','pg_write_server_files','pg_execute_server_program')))"
-            ).fetchone()[0]:
+            if flags[5]:
                 raise DomainError(
                     "forbidden", "Database role inherits administrative privileges"
                 )
@@ -124,12 +132,10 @@ class PostgreSQLBrowser:
                     else "SET TRANSACTION READ ONLY"
                 )
                 conn.execute(
-                    "SELECT set_config('statement_timeout', %s, true)",
+                    """SELECT set_config('statement_timeout', %s, true),
+                              set_config('lock_timeout', '3000', true),
+                              set_config('idle_in_transaction_session_timeout', '35000', true)""",
                     (str(request.get("timeoutMs", 30000)),),
-                )
-                conn.execute("SELECT set_config('lock_timeout', '3000', true)")
-                conn.execute(
-                    "SELECT set_config('idle_in_transaction_session_timeout', '35000', true)"
                 )
                 if cancelled.is_set():
                     raise DomainError("conflict", "Operation cancelled")

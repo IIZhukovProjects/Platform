@@ -16,6 +16,7 @@ from platform_backend.modules.secrets.service import SecretService
 from platform_backend.modules.projects.repository import ProjectRepository
 from platform_backend.infrastructure.secret_storage import EncryptedSecretStorage
 from platform_backend.infrastructure.data.browser import BrowserRegistry
+from platform_backend.modules.data.wakeup import access_waiter
 
 
 def main():
@@ -44,15 +45,16 @@ def main():
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stopped.set())
     try:
-        while not stopped.is_set():
-            try:
-                busy = worker.tick()
-            except Exception:
-                # No raw exception: driver errors may contain credentials or submitted values.
-                logging.error("Data access worker iteration failed")
-                busy = False
-            if not busy:
-                stopped.wait(config.worker_poll_seconds)
+        with access_waiter(store.engine, stopped, config.worker_poll_seconds) as wait_for_work:
+            while not stopped.is_set():
+                try:
+                    busy = worker.tick()
+                except Exception:
+                    # Driver errors can contain credentials or submitted values.
+                    logging.error("Data access worker iteration failed")
+                    busy = False
+                if not busy:
+                    wait_for_work()
     finally:
         stop_worker_tracing(tracing)
         store.engine.dispose()

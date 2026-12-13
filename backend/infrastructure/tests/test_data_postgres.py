@@ -267,6 +267,29 @@ def test_atomic_grid_changes_sql_write_and_no_ddl(database):
         browser.execute(writer, resource, write_secret, "mutations", request, cancelled)
 
 
+def test_browsing_session_enforces_all_limits_and_rejects_admin_membership(database):
+    browser, resource, reader, _, credential, _, _ = database
+    query = {
+        "sql": """SELECT current_setting('transaction_read_only'),
+                         current_setting('statement_timeout'), current_setting('lock_timeout'),
+                         current_setting('idle_in_transaction_session_timeout')""",
+        "write": False, "limit": 1, "timeoutMs": 700,
+    }
+    result = browser.execute(reader, resource, credential, "query", query, Event())
+    assert result["rows"] == [["on", "700ms", "3s", "35s"]]
+    admin_url = os.environ["PLATFORM_TEST_POSTGRES_URL"].replace(
+        "postgresql+psycopg://", "postgresql://",
+    )
+    role = sql.Identifier(json.loads(credential)["user"])
+    with psycopg.connect(admin_url, autocommit=True) as admin:
+        admin.execute(sql.SQL("GRANT pg_read_server_files TO {}").format(role))
+        try:
+            with pytest.raises(DomainError, match="inherits administrative privileges"):
+                browser.execute(reader, resource, credential, "query", query, Event())
+        finally:
+            admin.execute(sql.SQL("REVOKE pg_read_server_files FROM {}").format(role))
+
+
 def test_network_allowlist(database):
     _, resource, reader, _, secret, *_ = database
     with pytest.raises(DomainError, match="outside"):

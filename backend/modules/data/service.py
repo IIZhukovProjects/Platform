@@ -470,7 +470,7 @@ class DataService:
         with self.repository.read_transaction() as records:
             # Use one version of the row for legacy request authorization and
             # the result, since the worker replaces input with result on commit.
-            row = records.job_row(id)
+            row = records.job_row(id, include_result=result)
             job = AccessJob.model_validate_json(row["payload"])
             if principal.user_id != job.actorId and not principal.admin:
                 raise DomainError("forbidden", "Job belongs to another user")

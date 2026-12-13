@@ -30,6 +30,7 @@ from platform_backend.infrastructure.trace_jobs import remember
 from platform_backend.infrastructure.database import metadata
 from platform_backend.common.errors import DomainError
 from .models import Cluster, Connection, Resource, AccessJob, DataAudit
+from .wakeup import CHANNEL as ACCESS_WAKE_CHANNEL
 
 
 def table(name, *extra):
@@ -274,19 +275,21 @@ class Records:
         return None
 
     def enqueue(self, job, encrypted, key, digest):
-        self.connection.execute(
-            insert(jobs).values(
-                id=job.id,
-                resource_id=job.resourceId,
-                status="queued",
-                requested=time.time(),
-                payload=job.model_dump_json(),
-                input=encrypted,
-                idem=key,
-                digest=digest,
-                fence=0,
-            )
+        statement = insert(jobs).values(
+            id=job.id,
+            resource_id=job.resourceId,
+            status="queued",
+            requested=time.time(),
+            payload=job.model_dump_json(),
+            input=encrypted,
+            idem=key,
+            digest=digest,
+            fence=0,
         )
+        if self.connection.dialect.name == "postgresql":
+            # Signal on commit without adding a separate network round trip.
+            statement = statement.returning(func.pg_notify(ACCESS_WAKE_CHANNEL, ""))
+        self.connection.execute(statement)
         remember(self.connection, job.id)
 
     def events(self):
@@ -314,9 +317,11 @@ class Records:
         )
         return list(reversed([DataAudit.model_validate_json(p) for p in payloads]))
 
-    def job_row(self, identifier):
+    def job_row(self, identifier, *, include_result=True):
+        # Status polling still needs the legacy encrypted input, but never the result.
+        fields = select(jobs) if include_result else select(jobs.c.payload, jobs.c.input)
         row = (
-            self.connection.execute(select(jobs).where(jobs.c.id == identifier))
+            self.connection.execute(fields.where(jobs.c.id == identifier))
             .mappings()
             .first()
         )

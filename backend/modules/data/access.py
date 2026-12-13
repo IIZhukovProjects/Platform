@@ -2,6 +2,11 @@
 
 import threading
 from uuid import uuid4
+from time import time
+
+from opentelemetry.trace import get_current_span
+
+from agent.src.infrastructure.tracing import span
 from platform_backend.infrastructure.trace_jobs import consume
 from platform_backend.common.errors import DomainError
 from platform_backend.modules.identity.service import Principal
@@ -30,6 +35,10 @@ class AccessWorker:
 
     def _execute(self, claim):
         job = AccessJob.model_validate_json(claim["payload"])
+        current = get_current_span()
+        if current.is_recording():
+            current.set_attribute("platform.data.queue_ms", max(0.0, (time() - claim["requested"]) * 1000))
+            current.set_attribute("platform.data.action", job.action)
         stop, cancelled = threading.Event(), threading.Event()
 
         def heartbeat():
@@ -80,14 +89,18 @@ class AccessWorker:
             if cancelled.is_set():
                 raise DomainError("conflict", "Job cancelled before execution")
             attempted = True
-            result = self.browser.execute(
-                connection,
-                resource,
-                credential,
-                job.action,
-                request["request"],
-                cancelled,
-            )
+            with span(
+                "data provider",
+                attributes={"platform.data.action": job.action, "platform.data.kind": resource.kind},
+            ):
+                result = self.browser.execute(
+                    connection,
+                    resource,
+                    credential,
+                    job.action,
+                    request["request"],
+                    cancelled,
+                )
             import json
 
             if len(json.dumps(result).encode()) > 10 * 1024 * 1024:
