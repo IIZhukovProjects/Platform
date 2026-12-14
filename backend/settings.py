@@ -22,6 +22,19 @@ def metrics_sidecar_placements(raw):
     return frozenset(placements)
 
 
+def primary_only_read_scopes(raw):
+    """Explicit zone/scope pairs, independent of dashboard availability settings."""
+    if not raw:
+        return frozenset()
+    scopes = set()
+    for spec in raw.split(","):
+        match = re.fullmatch(r"(obs_[0-9a-f]{32})/(prj_[0-9a-f]{32}|infrastructure)", spec.strip())
+        if not match or match.groups() in scopes:
+            raise ValueError("Invalid PLATFORM_OBSERVABILITY_PRIMARY_ONLY_READS scope")
+        scopes.add(match.groups())
+    return frozenset(scopes)
+
+
 def metrics_dashboard_policy(state_dir):
     try:
         directory = os.open(state_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -67,6 +80,7 @@ class Settings:
     grafana_zone_name: str = "Platform observability"
     observability_metrics_sidecars: frozenset[tuple[str, int, str]] = frozenset()
     grafana_available_metrics_scopes: frozenset[str] = frozenset()
+    observability_primary_only_reads: frozenset[tuple[str, str]] = frozenset()
     observability_reconcile_vps_ids: frozenset[str] | None = None
     secure_cookies: bool = True
     session_seconds: int = 604800
@@ -195,6 +209,8 @@ class Settings:
                 e.get("PLATFORM_METRICS_SIDECARS", metrics_policy.get("sidecars", ""))),
             grafana_available_metrics_scopes=frozenset(filter(None, map(str.strip,
                 e.get("PLATFORM_GRAFANA_AVAILABLE_METRICS_SCOPES", metrics_policy.get("grafanaScopes", "")).split(",")))),
+            observability_primary_only_reads=primary_only_read_scopes(
+                e.get("PLATFORM_OBSERVABILITY_PRIMARY_ONLY_READS", "")),
             observability_reconcile_vps_ids=reconcile_ids,
             secure_cookies=boolean("PLATFORM_SECURE_COOKIES", True),
             session_seconds=int(e.get("PLATFORM_SESSION_SECONDS", 604800)),
