@@ -113,3 +113,175 @@ test('VPS live filters, usage fallback, compact toolbar and metadata editing', a
   await page.screenshot({ path: test.info().outputPath('vps-configuration.png'), fullPage: true })
   expect(errors).toEqual([])
 })
+
+test('VPS shows its own site, collectors and available measurements without duplicate reads', async ({
+  page,
+}) => {
+  await login(page)
+  const host = 'vps_lectify'
+  const root = '/vps/' + host
+  const api = '**/api/v1/observability/zones'
+  const zone = {
+    id: 'north',
+    name: 'Север',
+    ingestionMode: 'available-site',
+    primary: { vpsId: 'vps_hub' },
+    recovery: { vpsId: host },
+  }
+  let reads = 0
+  await page.route('**/api/v1' + root + '/prometheus-metrics?latest=true', (route) => {
+    reads++
+    return route.fulfill({
+      json: {
+        data: [{ id: 'cpu' }, { id: 'ram' }],
+        entities: {
+          metricSeries: {
+            cpu: { metric: 'cpu_usage_ratio', points: [[new Date().toISOString(), 0]] },
+            ram: { metric: 'memory_used_bytes', points: [] },
+          },
+        },
+      },
+    })
+  })
+  await page.route(api, (route) => route.fulfill({ json: [zone] }))
+  await page.route(api + '/north/deployments', (route) =>
+    route.fulfill({
+      json: [
+        { site: 'recovery', vpsId: 'other-host', status: 'failed' },
+        {
+          site: 'recovery',
+          vpsId: host,
+          status: 'succeeded',
+          grafanaUrl: 'https://example.test',
+          otlpUrl: 'https://example.test',
+        },
+      ],
+    }),
+  )
+  await page.route(api + '/north/monitoring', (route) =>
+    route.fulfill({ json: { vpsId: host, enabled: true } }),
+  )
+  await page.route(api + '/north/collectors', (route) =>
+    route.fulfill({
+      json: [
+        {
+          vpsId: 'other-host',
+          status: 'succeeded',
+          enabled: true,
+          collectionTransport: 'wireguard',
+        },
+        {
+          vpsId: host,
+          status: 'succeeded',
+          enabled: true,
+          collectionTransport: 'icmp',
+          lastSampleAt: '2026-12-14T12:00:00Z',
+        },
+      ],
+    }),
+  )
+  await page.goto(root)
+  const card = page.locator('.vps-observability')
+  await expect(card.getByText('Есть метрики · CPU', { exact: true })).toBeVisible()
+  await expect(card.getByText('Резервная площадка')).toBeVisible()
+  await expect(card.getByText('Установлена', { exact: true })).toBeVisible()
+  await expect(card.getByText(/Grafana.*Tempo.*OTLP/)).toBeVisible()
+  await expect(card.getByText(/Alertmanager/)).toBeVisible()
+  await expect(card.getByText(/ICMP.*Последняя точка/)).toBeVisible()
+  await expect(card.getByText(/Сборщик площадки|WireGuard/)).toHaveCount(0)
+  await expect(card.getByRole('link', { name: 'Сборщики зоны' })).toHaveAttribute(
+    'href',
+    '/observability/north/collectors',
+  )
+  expect(reads).toBe(1)
+  await card.screenshot({ path: test.info().outputPath('vps-zone.png') })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect.poll(() => card.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBeTruthy()
+  await card.screenshot({ path: test.info().outputPath('vps-zone-mobile.png') })
+})
+
+test('VPS distinguishes unconfirmed collectors from a successful empty response', async ({
+  page,
+}) => {
+  await login(page)
+  const api = '**/api/v1/observability/zones'
+  const zone = { id: 'south', name: 'Юг', primary: { vpsId: 'vps_hub' } }
+  await page.route(api, (route) => route.fulfill({ json: [zone] }))
+  await page.route(api + '/south/monitoring', (route) =>
+    route.fulfill({ body: 'null', contentType: 'application/json' }),
+  )
+  let attempt = 0
+  await page.route(api + '/south/collectors', (route) =>
+    ++attempt === 1
+      ? route.fulfill({ status: 502, json: { error: { message: 'unavailable' } } })
+      : route.fulfill({ json: [] }),
+  )
+  await page.goto('/vps/vps_lectify')
+  const card = page.locator('.vps-observability')
+  const retry = card.getByRole('button', { name: 'Повторить' })
+  await expect(retry).toBeVisible()
+  await expect(card.getByText(/нет назначений/)).toHaveCount(0)
+  await retry.click()
+  await expect(card.getByText(/нет назначений/)).toBeVisible()
+  await expect(retry).toHaveCount(0)
+})
+
+test('VPS shows a built-in collector without assuming that metrics or another host’s services are available', async ({
+  page,
+}) => {
+  await login(page)
+  const api = '**/api/v1/observability/zones'
+  const host = 'vps_lectify'
+  await page.route(api, (route) =>
+    route.fulfill({ json: [{ id: 'home', name: 'Основная зона', primary: { vpsId: host } }] }),
+  )
+  await page.route(api + '/home/monitoring', (route) =>
+    route.fulfill({ json: { vpsId: 'another', enabled: true } }),
+  )
+  await page.route(api + '/home/collectors', (route) => route.fulfill({ json: [] }))
+  await page.route(api + '/home/deployments', (route) =>
+    route.fulfill({
+      json: [
+        {
+          site: 'primary',
+          vpsId: host,
+          status: 'succeeded',
+          grafanaUrl: 'https://example.test',
+          otlpUrl: 'https://example.test',
+        },
+      ],
+    }),
+  )
+  await page.route('**/api/v1/vps/' + host + '/prometheus-metrics?latest=true', (route) =>
+    route.fulfill({ json: { data: [], entities: { metricSeries: {} } } }),
+  )
+  await page.goto('/vps/' + host)
+  const card = page.locator('.vps-observability')
+  await expect(card.getByText('В составе площадки')).toBeVisible()
+  await expect(card.getByText('Нет измерений')).toBeVisible()
+  await expect(card.getByText('Мониторинг платформы')).toHaveCount(0)
+  await expect(card.getByText('Сборщик площадки')).toBeVisible()
+  await expect(card.getByText('Самостоятельный сборщик VPS')).toHaveCount(0)
+})
+
+test('VPS does not request zone configuration without global zone read permission', async ({
+  page,
+}) => {
+  await login(page)
+  await page.route('**/api/v1/bootstrap', async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    body.session.permissions = ['vps.read']
+    body.user.platformRole = 'member'
+    body.scopedPermissions = []
+    await route.fulfill({ response, json: body })
+  })
+  let requests = 0
+  page.on('request', (req) => {
+    if (req.url().includes('/api/v1/observability/zones')) requests++
+  })
+  await page.goto('/vps/vps_lectify')
+  await expect(page.locator('.vps-connection')).toBeVisible()
+  await expect(page.locator('.vps-observability')).toHaveCount(0)
+  expect(requests).toBe(0)
+})

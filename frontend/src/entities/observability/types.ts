@@ -25,6 +25,9 @@ export interface Deployment {
   dnsName: string | null
 }
 export interface Collector {
+  collectionTransport?: 'wireguard' | 'icmp'
+  lastSampleAt?: string | null
+  relayError?: string | null
   vpsId: string
   zoneId: string
   generation: number

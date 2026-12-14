@@ -39,6 +39,7 @@ import {
 import { OperationReceipt } from '../../entities/operation/ui'
 import { SshPage, AgentPage, ProjectsPage, DetachPage, MetricsPage } from './Sections'
 import { HostComposeProjects, HostReleaseReplicas } from './Workloads'
+import { HostObservability } from './Observability'
 import { HostDatabases } from './Databases'
 import './vps.css'
 import { OperationsList } from '../../widgets/operations/OperationsList'
@@ -160,6 +161,9 @@ export function VpsDetailPage() {
                   </SectionLink>
                 )}
               </nav>
+              {can('observability.zone.read') && (
+                <HostObservability hostId={host.id} canReadMetrics={metrics} />
+              )}
               <HostReleaseReplicas hostId={host.id} />
               {databases && <HostDatabases hostId={host.id} compact />}
               {operations && <HostComposeProjects host={host} root={root} />}
