@@ -59,6 +59,7 @@ def test_periodic_probe_updates_snapshot_without_operations(store, monkeypatch, 
                 'agent': {'identity': 'remote', 'version': '0.2.1', 'configGeneration': 0},
                 'configuration': {'phase': 'applied', 'drift': 'in_sync', 'stages': {'detail': 'large'}},
                 'docker': {'runningCount': 1, 'containers': [{'Labels': 'details'}]},
+                **({} if legacy_agent else {'dataPortBlocks': [28000, 28032]}),
                 'memory': {'availableBytes': 100},
                 'observedAt': 123,
             }
@@ -70,6 +71,10 @@ def test_periodic_probe_updates_snapshot_without_operations(store, monkeypatch, 
     sample = json.loads(store.host('vps_one')['observation'])
     assert sample['configuration'] == {'phase': 'applied', 'drift': 'in_sync'}
     assert sample['docker'] == {'runningCount': 1}
+    if legacy_agent:
+        assert 'dataPortBlocks' not in sample
+    else:
+        assert sample['dataPortBlocks'] == [28000, 28032]
     assert len(queries.observation_records(store, 'vps_one')) == 1
     assert not queries.audit_records(store, 'vps_one')
     assert not store.list_jobs()

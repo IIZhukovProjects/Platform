@@ -8,6 +8,26 @@ import time
 import psutil
 
 
+def data_port_blocks(output):
+    """Report only occupied 32-port blocks. Never persist addresses or PIDs."""
+    blocks = set()
+    for row in output.splitlines():
+        # ss -H -ltn emits State, Recv-Q, Send-Q, Local, Peer.
+        fields = row.split()
+        if len(fields) < 5 or fields[0] != b"LISTEN":
+            raise ValueError("Invalid local listener summary")
+        local = fields[3].rsplit(b":", 1)
+        if len(local) != 2 or not local[1].isdigit():
+            raise ValueError("Invalid local endpoint")
+        port = int(local[1])
+        if not 1 <= port <= 65535:
+            raise ValueError("Invalid local port")
+        base = 28000 + (port - 28000) // 32 * 32
+        if 28000 <= base < 58000:
+            blocks.add(base)
+    return sorted(blocks)
+
+
 class Inventory:
     def __init__(self, receipts, identity, runner, configurator):
         self.configurator = configurator
@@ -152,6 +172,38 @@ class Inventory:
                 await process.wait()
         return None
 
+    async def occupied_blocks(self):
+        # One passive local snapshot per periodic observation. No network probes.
+        process = None
+        try:
+            process = await self.runner.spawn(
+                "ss", "-H", "-ltn",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+                start_new_session=True,
+                env={"PATH": self.runner.environment["PATH"]},
+            )
+
+            async def collect():
+                output = bytearray()
+                while chunk := await process.stdout.read(16384):
+                    output.extend(chunk)
+                    if len(output) > 524288:
+                        return None
+                if await process.wait() == 0:
+                    return data_port_blocks(output)
+                return None
+
+            return await asyncio.wait_for(collect(), 2)
+        except (OSError, ValueError, asyncio.TimeoutError):
+            pass
+        finally:
+            if process and process.returncode is None:
+                self.runner.kill_group(process.pid)
+                # Drain the bounded pipe after kill to unblock subprocess cleanup.
+                await process.communicate()
+        return None
+
     async def system(self, *, compact=False):
         memory = psutil.virtual_memory()
         disk = psutil.disk_usage("/")
@@ -169,7 +221,9 @@ class Inventory:
         except OSError:
             distribution = None
         if compact:
-            docker_version, compose_version, running = await self.docker_summary()
+            (docker_version, compose_version, running), blocks = await asyncio.gather(
+                self.docker_summary(), self.occupied_blocks()
+            )
             docker = {"runningCount": running}
         else:
             docker_version, compose_version = await asyncio.gather(
@@ -226,6 +280,7 @@ class Inventory:
             "docker": docker,
         }
         if compact:
+            result["dataPortBlocks"] = blocks
             if distribution:
                 distribution.pop("id")
         else:

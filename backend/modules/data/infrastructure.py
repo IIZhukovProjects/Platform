@@ -17,6 +17,16 @@ from .models import (
 )
 from .repository import ident, now
 from .infra_repository import public_job
+from .placement_ports import free_blocks
+
+
+def placement_hash(body, hosts):
+    # Reject a silent downgrade to legacy checks between planning and approval.
+    # Do not freeze unrelated ports or expose the observation in the plan API.
+    sampled = sorted(h["id"] for h in hosts if "dataPortBlocks" in json.loads(h["observation"]))
+    if sampled:
+        body = {**body, "listenerChecks": sampled}
+    return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
 
 
 def next_backup(hour, zone):
@@ -274,6 +284,7 @@ class InfrastructureService:
                 raise DomainError("conflict", "Backup target is archived")
             hosts = self.store.list_hosts(connection=records.connection)
             existing = records.all("nodes")
+            connections = records.catalog.all("connections")
             target_vps = {t.vpsId for t in targets if t.kind == "vps"}
             witness_id = request.get("witnessVpsId")
             if witness_id and (cluster.kind != "postgresql" or cluster.profile != "ha"
@@ -283,6 +294,7 @@ class InfrastructureService:
             if request["vpsIds"] and len(request["vpsIds"]) != count:
                 raise DomainError("invalid_input", "VPS count does not match profile")
             candidates = []
+            available = {}
             for host in hosts:
                 public = json.loads(host["public"])
                 zone = (public.get("labels") or {}).get("zone") or (
@@ -293,7 +305,9 @@ class InfrastructureService:
                 if request["vpsIds"] and host["id"] not in request["vpsIds"]:
                     continue
                 if self._capacity(host, existing, request):
-                    candidates.append((host, zone))
+                    available[host["id"]] = free_blocks(host, existing, connections)
+                    if available[host["id"]]:
+                        candidates.append((host, zone))
             candidates.sort(
                 key=lambda item: (
                     item[0]["id"] not in target_vps,
@@ -317,17 +331,9 @@ class InfrastructureService:
                 public = json.loads(witness["public"])
                 zone = (public.get("labels") or {}).get("zone") or (public.get("region") or {}).get("code", "unknown")
                 selected.append((witness, zone))
-            port = next(
-                (
-                    p
-                    for p in range(28000, 58000, 32)
-                    if not any(
-                        n.port == p and n.vpsId in {h[0]["id"] for h in selected}
-                        for n in existing
-                    )
-                ),
-                None,
-            )
+                available[witness_id] = free_blocks(witness, existing, connections)
+            common = set.intersection(*(available[host["id"]] for host, _ in selected))
+            port = min(common, default=None)
             if port is None:
                 raise DomainError("conflict", "No free data port block")
             timestamp = now()
@@ -352,6 +358,8 @@ class InfrastructureService:
                     )
                 )
             warnings = []
+            if any("dataPortBlocks" not in json.loads(h["observation"]) for h, _ in selected):
+                warnings.append("Legacy agent lacks TCP listener data. Verify the selected port block before approval.")
             data_assignments = [n for n in assignments if n.memberRole == "data"]
             if count > 1 and len({n.zone for n in data_assignments}) < count:
                 warnings.append(
@@ -409,9 +417,7 @@ class InfrastructureService:
                 updatedAt=timestamp,
                 **body,
                 warnings=warnings,
-                specHash=hashlib.sha256(
-                    json.dumps(body, sort_keys=True).encode()
-                ).hexdigest(),
+                specHash=placement_hash(body, [host for host, _ in selected]),
                 expiresAt=timestamp + timedelta(minutes=10),
             )
             return records.save("plans", model, new=True)
@@ -442,20 +448,27 @@ class InfrastructureService:
                     "conflict", "Plan expired or does not match confirmation"
                 )
             existing = records.all("nodes")
+            connections = records.catalog.all("connections")
+            checked = []
             for node in plan.assignments:
                 request = {"cpu": node.cpu, "memoryBytes": node.memoryBytes, "diskBytes": node.diskBytes}
                 host = self.store.host(node.vpsId, connection=records.connection)
                 if (
                     not host
                     or not self._capacity(host, existing, request)
-                    or any(
-                        n.port == node.port and n.vpsId == node.vpsId for n in existing
-                    )
+                    or host.get("mesh_ip") != node.address
+                    or node.port not in free_blocks(host, existing, connections)
                 ):
                     raise DomainError(
                         "conflict",
                         "Placement capacity or ports changed; regenerate plan",
                     )
+                checked.append(host)
+            body = plan.model_dump(mode="json", include={
+                "clusterId", "clusterRevision", "assignments", "backupTargetIds", "restoreBackupId",
+            })
+            if placement_hash(body, checked) != plan.specHash:
+                raise DomainError("conflict", "Placement or port checks changed; regenerate plan")
             for node in plan.assignments:
                 records.save("nodes", node, new=True)
             records.save(

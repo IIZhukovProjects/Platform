@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable, Protocol
 import agent
+from platform_backend.modules.data.placement_ports import valid_snapshot
 from platform_backend.infrastructure.vps.client import AgentClient, AgentHTTPError
 from platform_backend.modules.vps import repository, service as state
 from .readiness import await_identity
@@ -77,6 +78,9 @@ def read_observation(store, host, client_factory, trace_targets=None):
             summary[group] = {key: value[key] for key in keys if key in value}
         elif group == "distribution" and value is None:
             summary[group] = None
+    if "dataPortBlocks" in sample:
+        blocks = sample["dataPortBlocks"]
+        summary["dataPortBlocks"] = blocks if valid_snapshot(blocks) else None
     return summary
 
 
