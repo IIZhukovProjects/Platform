@@ -230,3 +230,53 @@
     padding: 15px 7px;
   }
 }
+/* Clip the slide at the primary sidebar edge. The veil never covers navigation. */
+.settings-drawer {
+  inset-inline-start: var(--settings-offset);
+  overflow: hidden;
+}
+.settings-drawer .g-drawer__item {
+  inset-inline-start: 0;
+}
+.shell-navigation-scroll,
+.settings-content-scroll {
+  overflow: visible;
+}
+.settings-menu-editor {
+  padding: 18px 24px;
+}
+.settings-editor-footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--line);
+  padding: 16px 24px;
+  background: var(--surface);
+}
+.settings-editor-footer .g-button__text {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.settings-editor-footer > span {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+}
+@media (max-width: 760px) {
+  .settings-drawer {
+    inset-inline-start: 0;
+  }
+  .settings-menu-editor {
+    padding: 12px;
+  }
+  .settings-editor-footer {
+    padding: 12px;
+  }
+  .settings-editor-footer > span {
+    width: 100%;
+    margin-left: 0;
+  }
+}

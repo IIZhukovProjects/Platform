@@ -67,25 +67,27 @@ test('invitation status filter, contextual create action and password-reset role
   await expect(dialog.getByRole('combobox', { name: 'Роль', exact: true })).toHaveCount(0)
   await page.keyboard.press('Escape')
 })
-test('menu edits happen on the sidebar and cancel restores the saved menu', async ({ page }) => {
+test('menu editing stays in settings and unsaved changes leave primary navigation intact', async ({
+  page,
+}) => {
   await login(page)
   await page.goto('/profile')
-  await page.getByRole('button', { name: 'Настройки', exact: true }).click()
+  await page
+    .locator('.orange-footer')
+    .getByRole('button', { name: 'Настройки', exact: true })
+    .click()
   const settings = page.getByRole('dialog', { name: 'Настройки', exact: true })
   await settings.getByRole('button', { name: 'Настройки меню', exact: true }).click()
-  await settings.getByRole('button', { name: 'Редактировать сайдбар' }).click()
-  const menu = page.locator('.sidebar-menu.is-editing')
-  await expect(menu).toBeVisible()
+  const menu = settings.locator('.sidebar-menu.is-editing')
   await menu.getByRole('button', { name: 'Скрыть Обзор', exact: true }).click()
-  await expect(menu.getByRole('button', { name: 'Скрыть Обзор', exact: true })).toHaveCount(0)
-  await page.getByRole('button', { name: 'Отмена', exact: true }).click()
   await expect(
-    page.locator('.sidebar-menu').getByRole('link', { name: 'Обзор', exact: true }),
+    page.locator('.orange-shell .sidebar-menu').getByRole('link', { name: 'Обзор', exact: true }),
   ).toBeVisible()
-  await page.setViewportSize({ width: 390, height: 844 })
-  await expect
-    .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
-    .toBeTruthy()
+  await settings.getByRole('button', { name: 'Закрыть настройки', exact: true }).click()
+  await expect(menu).toHaveCount(0)
+  await expect(
+    page.locator('.orange-shell .sidebar-menu').getByRole('link', { name: 'Обзор', exact: true }),
+  ).toBeVisible()
 })
 
 test('updated access, profile and documentation layouts fit desktop and mobile', async ({

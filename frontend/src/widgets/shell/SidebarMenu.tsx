@@ -1,9 +1,18 @@
 import { createPortal } from 'react-dom'
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { Icon, Popup, type IconProps } from '@gravity-ui/uikit'
+import { Icon, Popup, type IconProps, type PopupAnchorElement } from '@gravity-ui/uikit'
 import { DragDropContext, Draggable, Droppable, type DropResult } from '@hello-pangea/dnd'
-import { ChevronRight, Folder, GripVertical, Plus, Trash2, Pencil, EyeOff } from 'lucide-react'
+import {
+  ChevronRight,
+  Folder,
+  FolderPlus,
+  GripVertical,
+  Plus,
+  Trash2,
+  Pencil,
+  EyeOff,
+} from 'lucide-react'
 import type { MenuFolder, MenuPreference } from './preferences'
 import './sidebar-menu.css'
 
@@ -15,6 +24,7 @@ type Props = {
   editing: boolean
   compact?: boolean
   onNavigate?: () => void
+  onDraggingChange?: (dragging: boolean) => void
 }
 const rootList = 'sidebar-root'
 const folderList = (id: string) => 'sidebar-folder/' + id
@@ -144,14 +154,50 @@ export function SidebarMenu({
   editing,
   compact = false,
   onNavigate,
+  onDraggingChange,
 }: Props) {
   const folders = preference.folders ?? []
   const [newName, setNewName] = useState('')
   const [draggedFolder, setDraggedFolder] = useState(false)
   const [renaming, setRenaming] = useState<string>()
+  const renameButtons = useRef(new Map<string, HTMLButtonElement>())
+  const finishRename = () => {
+    const id = renaming
+    setRenaming(undefined)
+    if (id) renameButtons.current.get(id)?.focus()
+  }
   const [renameValue, setRenameValue] = useState('')
   const [addingFolder, setAddingFolder] = useState(false)
   const [restoreOpen, setRestoreOpen] = useState(false)
+  const [contextAnchor, setContextAnchor] = useState<PopupAnchorElement | null>(null)
+  const treeRef = useRef<HTMLDivElement>(null)
+  const newFolderInput = useRef<HTMLInputElement>(null)
+  const newFolderButton = useRef<HTMLButtonElement>(null)
+  const dragCallback = useRef(onDraggingChange)
+  dragCallback.current = onDraggingChange
+  useEffect(() => () => dragCallback.current?.(false), [editing])
+  useEffect(() => {
+    if (addingFolder) newFolderInput.current?.focus()
+  }, [addingFolder])
+  const startFolder = () => {
+    setContextAnchor(null)
+    setNewName('')
+    setAddingFolder(true)
+  }
+  const cancelNewFolder = () => {
+    setAddingFolder(false)
+    setNewName('')
+    newFolderButton.current?.focus()
+  }
+  const openContextMenu = (x: number, y: number) => {
+    setContextAnchor({
+      getBoundingClientRect: () => new DOMRect(x, y, 0, 0),
+      contextElement: treeRef.current ?? undefined,
+    })
+  }
+  const labelContext = useCallback((element: HTMLDivElement | null) => {
+    element?.setAttribute('aria-label', 'Действия с меню')
+  }, [])
   const available = new Map(entries.map((entry) => [entry.to, entry]))
   const hidden = new Set(preference.hidden)
   const inFolders = new Set(folders.flatMap((folder) => folder.items))
@@ -197,6 +243,7 @@ export function SidebarMenu({
   }
   const onDrop = ({ source, destination, draggableId }: DropResult) => {
     setDraggedFolder(false)
+    dragCallback.current?.(false)
     if (!destination) return
     const folder = folders.find((item) => item.id === draggableId)
     if (folder) {
@@ -222,6 +269,7 @@ export function SidebarMenu({
       // Children that are temporarily hidden or inaccessible return to the root too.
       order: [...new Set([...rootOrder(ids).filter((id) => id !== folder.id), ...folder.items])],
     })
+    treeRef.current?.focus({ preventScroll: true })
   }
   const createFolder = () => {
     const name = newName.trim()
@@ -234,6 +282,7 @@ export function SidebarMenu({
     })
     setNewName('')
     setAddingFolder(false)
+    newFolderButton.current?.focus()
   }
   const rename = () => {
     const name = renameValue.trim()
@@ -242,7 +291,7 @@ export function SidebarMenu({
       ...preference,
       folders: folders.map((folder) => (folder.id === renaming ? { ...folder, name } : folder)),
     })
-    setRenaming(undefined)
+    finishRename()
   }
   const pageRow = (entry: SidebarEntry, handle?: ReactNode) => (
     <>
@@ -361,14 +410,82 @@ export function SidebarMenu({
       </nav>
     )
   return (
-    <div className="sidebar-menu is-editing">
-      <p className="sidebar-edit-hint">
-        Перетаскивайте разделы. В папку можно перенести и через список справа.
-      </p>
-      <DragDropContext
-        onDragStart={({ draggableId }) =>
-          setDraggedFolder(folders.some((folder) => folder.id === draggableId))
+    <div
+      className="sidebar-menu is-editing"
+      ref={treeRef}
+      tabIndex={-1}
+      onContextMenu={(event) => {
+        if ((event.target as HTMLElement).closest('input, select, button, a')) return
+        event.preventDefault()
+        openContextMenu(event.clientX, event.clientY)
+      }}
+      onKeyDown={(event) => {
+        if ((event.target as HTMLElement).closest('input, select')) return
+        if (event.shiftKey && event.key === 'F10') {
+          event.preventDefault()
+          const box = event.currentTarget.getBoundingClientRect()
+          openContextMenu(box.left + 24, box.top + 44)
         }
+      }}
+    >
+      <div className="sidebar-editor-toolbar">
+        <h3>Пункты меню</h3>
+        <div>
+          {!!restore.length && (
+            <button
+              type="button"
+              className="sidebar-restore-toggle"
+              onClick={() => setRestoreOpen((value) => !value)}
+              aria-expanded={restoreOpen}
+            >
+              <Plus size={14} aria-hidden="true" />
+              Добавить раздел
+            </button>
+          )}
+          <button
+            type="button"
+            ref={newFolderButton}
+            className="sidebar-icon-button"
+            aria-label="Новая папка"
+            title="Новая папка"
+            onClick={startFolder}
+          >
+            <FolderPlus size={18} />
+          </button>
+        </div>
+      </div>
+      {addingFolder && (
+        <form
+          className="sidebar-folder-form sidebar-folder-create"
+          onSubmit={(event) => {
+            event.preventDefault()
+            createFolder()
+          }}
+        >
+          <Folder size={18} aria-hidden="true" />
+          <input
+            ref={newFolderInput}
+            aria-label="Название папки"
+            value={newName}
+            onChange={(event) => setNewName(event.target.value)}
+            maxLength={60}
+            placeholder="Название папки"
+            required
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                event.stopPropagation()
+                cancelNewFolder()
+              }
+            }}
+          />
+        </form>
+      )}
+      <DragDropContext
+        onBeforeCapture={({ draggableId }) => {
+          dragCallback.current?.(true)
+          setDraggedFolder(folders.some((folder) => folder.id === draggableId))
+        }}
         onDragEnd={onDrop}
         dragHandleUsageInstructions="Пробел — начать и завершить перенос, стрелки — перемещать. Escape — отменить. Для выбора папки используйте список «Переместить»."
       >
@@ -395,6 +512,10 @@ export function SidebarMenu({
                 type="button"
                 className="sidebar-small-button"
                 aria-label={'Переименовать папку ' + folder.name}
+                ref={(element) => {
+                  if (element) renameButtons.current.set(folder.id, element)
+                  else renameButtons.current.delete(folder.id)
+                }}
                 onClick={() => {
                   setRenaming(folder.id)
                   setRenameValue(folder.name)
@@ -420,8 +541,16 @@ export function SidebarMenu({
                 }}
               >
                 <input
+                  autoFocus
                   value={renameValue}
                   onChange={(event) => setRenameValue(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape') {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      finishRename()
+                    }
+                  }}
                   aria-label="Новое имя папки"
                   maxLength={60}
                   required
@@ -451,44 +580,6 @@ export function SidebarMenu({
           </section>
         ))}
       </DragDropContext>
-      <div className="sidebar-edit-tools">
-        <button
-          type="button"
-          onClick={() => setAddingFolder((value) => !value)}
-          aria-expanded={addingFolder}
-        >
-          <Plus size={15} />
-          Создать папку
-        </button>
-        {!!restore.length && (
-          <button
-            type="button"
-            onClick={() => setRestoreOpen((value) => !value)}
-            aria-expanded={restoreOpen}
-          >
-            Добавить раздел
-          </button>
-        )}
-      </div>
-      {addingFolder && (
-        <form
-          className="sidebar-folder-form"
-          onSubmit={(event) => {
-            event.preventDefault()
-            createFolder()
-          }}
-        >
-          <input
-            aria-label="Название папки"
-            value={newName}
-            onChange={(event) => setNewName(event.target.value)}
-            maxLength={60}
-            placeholder="Название папки"
-            required
-          />
-          <button type="submit">Создать</button>
-        </form>
-      )}
       {restoreOpen && (
         <div className="sidebar-restore-list">
           {restore.map((entry) => (
@@ -509,6 +600,61 @@ export function SidebarMenu({
           ))}
         </div>
       )}
+      <Popup
+        open={contextAnchor !== null}
+        anchorElement={contextAnchor}
+        onOpenChange={(open, _event, reason) => {
+          if (!open) {
+            setContextAnchor(null)
+            if (reason === 'escape-key') treeRef.current?.focus()
+          }
+        }}
+        placement={['bottom-start', 'top-start']}
+        offset={2}
+        role="menu"
+        className="sidebar-tree-context"
+        initialFocus={0}
+        returnFocus={false}
+        floatingRef={labelContext}
+        disableLayer={false}
+      >
+        <div
+          className="sidebar-tree-context-content"
+          onKeyDown={(event) => {
+            if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+            event.preventDefault()
+            const items = [
+              ...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+            ]
+            const current = items.indexOf(document.activeElement as HTMLButtonElement)
+            const next =
+              event.key === 'Home'
+                ? 0
+                : event.key === 'End'
+                  ? items.length - 1
+                  : (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
+            items[next]?.focus()
+          }}
+        >
+          <button type="button" role="menuitem" onClick={startFolder}>
+            <FolderPlus size={16} aria-hidden="true" />
+            Новая папка
+          </button>
+          {!!restore.length && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setContextAnchor(null)
+                setRestoreOpen(true)
+              }}
+            >
+              <Plus size={16} aria-hidden="true" />
+              Добавить раздел
+            </button>
+          )}
+        </div>
+      </Popup>
     </div>
   )
 }

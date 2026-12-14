@@ -1,6 +1,10 @@
+import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { Button, Drawer } from '@gravity-ui/uikit'
-import { ListTree, Palette, X, ArrowRight } from 'lucide-react'
+import { ListTree, Palette, X, RotateCcw } from 'lucide-react'
 import { ThemeSettings } from '../appearance/ThemeSettings'
+import { SidebarMenu, type SidebarEntry } from './SidebarMenu'
+import { ScrollArea } from '../../shared/ui/ScrollArea'
+import type { MenuPreference } from './preferences'
 import './settings.css'
 export type SettingsSection = 'themes' | 'menu'
 export function SettingsDrawer({
@@ -8,27 +12,71 @@ export function SettingsDrawer({
   section,
   onSection,
   onClose,
-  onEditMenu,
   compact,
+  entries,
+  draft,
+  onChange,
+  onSave,
+  onReset,
+  dirty,
 }: {
   open: boolean
   section: SettingsSection
   onSection: (section: SettingsSection) => void
   onClose: () => void
-  onEditMenu: () => void
   compact: boolean
+  entries: SidebarEntry[]
+  draft: MenuPreference
+  onChange: (value: MenuPreference) => void
+  onSave: () => void
+  onReset: () => void
+  dirty: boolean
 }) {
+  const [geometry, setGeometry] = useState({ offset: 232, mobile: false })
+  const [dragging, setDragging] = useState(false)
+  const dragEndedAt = useRef(0)
+  useLayoutEffect(() => {
+    if (!open) return
+    const sidebar = document.querySelector<HTMLElement>('.orange-shell [data-gn-aside-panel]')
+    const update = () => {
+      const mobile = window.matchMedia('(max-width:760px)').matches
+      const next = {
+        mobile,
+        offset: mobile ? 0 : (sidebar?.getBoundingClientRect().right ?? (compact ? 56 : 232)),
+      }
+      setGeometry((old) => (old.mobile === next.mobile && old.offset === next.offset ? old : next))
+    }
+    const observer = new ResizeObserver(update)
+    if (sidebar) observer.observe(sidebar)
+    window.addEventListener('resize', update)
+    update()
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', update)
+    }
+  }, [open, compact])
   return (
     <Drawer
       open={open}
-      onOpenChange={(value) => {
-        if (!value) onClose()
+      onOpenChange={(value, _event, reason) => {
+        if (!value && !(reason === 'escape-key' && performance.now() - dragEndedAt.current < 100))
+          onClose()
       }}
       placement="left"
       size={1040}
       disableLayer={false}
+      disableModal={!geometry.mobile}
+      disableEscapeKeyDown={dragging}
+      disableOutsideClick={dragging}
       aria-label="Настройки"
-      className={'settings-drawer' + (compact ? ' settings-drawer_compact' : '')}
+      style={
+        {
+          '--settings-offset': geometry.offset + 'px',
+          left: geometry.offset,
+          overflow: 'hidden',
+        } as CSSProperties
+      }
+      className="settings-drawer"
     >
       <div className="settings-layout">
         <aside className="settings-navigation">
@@ -62,27 +110,39 @@ export function SettingsDrawer({
               <X size={20} />
             </Button>
           </header>
-          <div className="settings-content-scroll">
+          <ScrollArea className="settings-content-scroll">
             {section === 'themes' ? (
               <ThemeSettings />
             ) : (
-              <div className="settings-menu-intro">
-                <ListTree size={28} aria-hidden="true" />
-                <h3>Ваше рабочее меню</h3>
-                <p>
-                  Меняйте порядок страниц прямо в сайдбаре. Собирайте их в папки, переносите между
-                  папками и скрывайте ненужные разделы.
-                </p>
-                <p className="secondary">
-                  Настройки сохраняются для вашего профиля в этом браузере.
-                </p>
-                <Button view="action" size="l" onClick={onEditMenu}>
-                  Редактировать сайдбар
-                  <ArrowRight size={17} />
-                </Button>
+              <div className="settings-menu-editor">
+                <SidebarMenu
+                  entries={entries}
+                  preference={draft}
+                  onChange={onChange}
+                  editing
+                  onDraggingChange={(value) => {
+                    setDragging(value)
+                    if (!value) dragEndedAt.current = performance.now()
+                  }}
+                />
               </div>
             )}
-          </div>
+          </ScrollArea>
+          {section === 'menu' && (
+            <footer className="settings-editor-footer">
+              <Button view="action" disabled={!dirty} onClick={onSave}>
+                Сохранить
+              </Button>
+              <Button view="flat-secondary" onClick={onClose}>
+                Закрыть
+              </Button>
+              <Button view="flat-secondary" onClick={onReset}>
+                <RotateCcw size={15} />
+                Сбросить
+              </Button>
+              <span>{dirty ? 'Есть несохранённые изменения' : 'Изменения сохранены'}</span>
+            </footer>
+          )}
         </section>
       </div>
     </Drawer>

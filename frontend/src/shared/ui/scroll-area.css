@@ -1,0 +1,46 @@
+.scroll-area {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.scroll-area-viewport {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.scroll-area-content {
+  display: flow-root;
+}
+.scroll-area::before,
+.scroll-area::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  height: 26px;
+  pointer-events: none;
+  z-index: 4;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.scroll-area::before {
+  top: 0;
+  background: linear-gradient(to bottom, var(--surface), transparent);
+}
+.scroll-area::after {
+  bottom: 0;
+  background: linear-gradient(to top, var(--surface), transparent);
+}
+.scroll-area[data-scroll-top='true']::before,
+.scroll-area[data-scroll-bottom='true']::after {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .scroll-area::before,
+  .scroll-area::after {
+    transition: none;
+  }
+}

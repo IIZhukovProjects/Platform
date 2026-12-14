@@ -25,6 +25,7 @@ import { Settings } from 'lucide-react'
 import { PlatformMark } from './PlatformMark'
 import { SettingsDrawer, type SettingsSection } from './SettingsDrawer'
 import { SidebarMenu } from './SidebarMenu'
+import { ScrollArea } from '../../shared/ui/ScrollArea'
 import { $theme } from '../../entities/appearance/model'
 import { getTheme } from '../../entities/appearance/catalog'
 import { WinterDecorations } from '../appearance/WinterDecorations'
@@ -76,13 +77,13 @@ export function Shell({ notificationCenter }: { notificationCenter: ReactNode })
   const preference = preferences[userKey] ?? defaultMenuPreference
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('themes')
-  const [editingMenu, setEditingMenu] = useState(false)
   const chosenTheme = useUnit($theme)
   const themeDefinition = getTheme(chosenTheme)
   const [draft, setDraft] = useState<MenuPreference>(preference)
   const openSettings = () => {
     setMenuOpen(false)
-    setSettingsOpen(true)
+    if (!settingsOpen) setDraft(preference)
+    setSettingsOpen((value) => !value)
   }
   const content = useRef<HTMLElement>(null)
   usePageMotion(content)
@@ -92,19 +93,22 @@ export function Shell({ notificationCenter }: { notificationCenter: ReactNode })
     [menuOpen, setMenuOpen] = useState(false)
   useEffect(() => {
     setMenuOpen(false)
+    setSettingsOpen(false)
     window.scrollTo({ top: 0, behavior: 'instant' })
   }, [location.pathname])
   useEffect(() => {
     const params = new URLSearchParams(location.search)
-    if (params.get('settings') === 'themes' || location.pathname === '/profile/appearance') {
+    if (location.pathname === '/profile/appearance') {
+      navigate('/profile?settings=themes', { replace: true, preventScrollReset: true })
+      return
+    }
+    if (params.get('settings') === 'themes') {
       setSettingsSection('themes')
+      setDraft(preference)
       setSettingsOpen(true)
       params.delete('settings')
       navigate(
-        {
-          pathname: location.pathname === '/profile/appearance' ? '/profile' : location.pathname,
-          search: params.toString(),
-        },
+        { pathname: location.pathname, search: params.toString() },
         { replace: true, preventScrollReset: true },
       )
     }
@@ -200,18 +204,13 @@ export function Shell({ notificationCenter }: { notificationCenter: ReactNode })
         open={menuOpen}
         onOpenChange={(value) => {
           setMenuOpen(value)
-          if (!value) setEditingMenu(false)
         }}
-        disableEscapeKeyDown={editingMenu}
         className="ui-navigation-dialog"
         aria-labelledby="navigation-title"
         maxWidth="s"
         fullWidth
       >
-        <Dialog.Header
-          caption={editingMenu ? 'Редактирование меню' : 'PLATFORM'}
-          id="navigation-title"
-        />
+        <Dialog.Header caption="PLATFORM" id="navigation-title" />
         <Dialog.Body>
           <SidebarMenu
             entries={items.map((item) => ({
@@ -220,45 +219,16 @@ export function Shell({ notificationCenter }: { notificationCenter: ReactNode })
               icon: item.icon!,
               current: item.current,
             }))}
-            preference={editingMenu ? draft : preference}
+            preference={preference}
             onChange={setDraft}
-            editing={editingMenu}
+            editing={false}
             onNavigate={() => setMenuOpen(false)}
           />
-          {editingMenu ? (
-            <div className="sidebar-edit-actions">
-              <Button
-                view="action"
-                onClick={() => {
-                  menuSaved({ user: userKey, preference: draft })
-                  setEditingMenu(false)
-                  setMenuOpen(false)
-                }}
-              >
-                Сохранить
-              </Button>
-              <Button
-                view="flat"
-                onClick={() => {
-                  setEditingMenu(false)
-                  setMenuOpen(false)
-                }}
-              >
-                Отмена
-              </Button>
-              <Button view="flat-secondary" onClick={() => setDraft(defaultMenuPreference)}>
-                Сбросить
-              </Button>
-            </div>
-          ) : (
-            <>
-              <button className="shell-settings-button" onClick={openSettings}>
-                <Settings size={18} />
-                Настройки
-              </button>
-              {profile(false)}
-            </>
-          )}
+          <button className="shell-settings-button" onClick={openSettings}>
+            <Settings size={18} />
+            Настройки
+          </button>
+          {profile(false)}
         </Dialog.Body>
       </Dialog>
       <SettingsDrawer
@@ -267,13 +237,17 @@ export function Shell({ notificationCenter }: { notificationCenter: ReactNode })
         onSection={setSettingsSection}
         compact={compact}
         onClose={() => setSettingsOpen(false)}
-        onEditMenu={() => {
-          setSettingsOpen(false)
-          if (!editingMenu) setDraft(preference)
-          setEditingMenu(true)
-          setCompact(false)
-          if (window.matchMedia('(max-width:760px)').matches) setMenuOpen(true)
-        }}
+        entries={items.map((item) => ({
+          to: item.id,
+          label: String(item.title),
+          icon: item.icon!,
+          current: item.current,
+        }))}
+        draft={draft}
+        onChange={setDraft}
+        dirty={JSON.stringify(draft) !== JSON.stringify(preference)}
+        onSave={() => menuSaved({ user: userKey, preference: draft })}
+        onReset={() => setDraft(defaultMenuPreference)}
       />
       {notificationCenter}
       <AsideHeader
@@ -303,18 +277,9 @@ export function Shell({ notificationCenter }: { notificationCenter: ReactNode })
         aboveMenuContent={
           <div className="orange-custom-navigation">
             <div className={'orange-nav-heading' + (compact ? ' is-compact' : '')}>
-              {!compact && (
-                <span className="orange-nav-caption">
-                  {editingMenu ? 'РЕДАКТИРОВАНИЕ МЕНЮ' : 'РАБОЧЕЕ ПРОСТРАНСТВО'}
-                </span>
-              )}
+              {!compact && <span className="orange-nav-caption">РАБОЧЕЕ ПРОСТРАНСТВО</span>}
             </div>
-            {editingMenu && (
-              <p className="sidebar-edit-caption">
-                Перетаскивайте пункты и папки. Пробел и стрелки — перемещение с клавиатуры.
-              </p>
-            )}
-            <div className="shell-navigation-scroll">
+            <ScrollArea className="shell-navigation-scroll">
               <SidebarMenu
                 entries={items.map((item) => ({
                   to: item.id,
@@ -322,35 +287,13 @@ export function Shell({ notificationCenter }: { notificationCenter: ReactNode })
                   icon: item.icon!,
                   current: item.current,
                 }))}
-                preference={editingMenu ? draft : preference}
+                preference={preference}
                 onChange={setDraft}
-                editing={editingMenu}
+                editing={false}
                 compact={compact}
+                onNavigate={() => setSettingsOpen(false)}
               />
-            </div>
-            {editingMenu && (
-              <div className="sidebar-edit-actions">
-                <Button
-                  view="action"
-                  onClick={() => {
-                    menuSaved({ user: userKey, preference: draft })
-                    setEditingMenu(false)
-                  }}
-                >
-                  Сохранить
-                </Button>
-                <Button view="flat" onClick={() => setEditingMenu(false)}>
-                  Отмена
-                </Button>
-                <Button
-                  view="flat-secondary"
-                  size="s"
-                  onClick={() => setDraft(defaultMenuPreference)}
-                >
-                  Сбросить
-                </Button>
-              </div>
-            )}
+            </ScrollArea>
           </div>
         }
         renderFooter={() => (
@@ -392,7 +335,7 @@ export function Shell({ notificationCenter }: { notificationCenter: ReactNode })
             {'decoration' in themeDefinition && themeDefinition.decoration === 'winter' && (
               <WinterDecorations />
             )}
-            <main ref={content} id="main" className="orange-content">
+            <main ref={content} id="main" className="orange-content" inert={settingsOpen}>
               <Outlet />
             </main>
           </div>
