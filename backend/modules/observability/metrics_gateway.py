@@ -1,4 +1,4 @@
-"""Private Mimir gateway for dashboard reads and one durable fanout producer."""
+"""Private Mimir gateway for dashboard reads and scoped host metric writers."""
 
 import gzip
 import hmac
@@ -58,24 +58,98 @@ def bounded_native_query(path):
     return path
 
 
+def producer(authorization, proof):
+    match = (otlp.HOST_TOKEN.fullmatch(authorization.removeprefix("Bearer "))
+             if isinstance(authorization, str) and authorization.startswith("Bearer ") else None)
+    if not match or not isinstance(proof, str) or not re.fullmatch("[0-9a-f]{64}", proof):
+        raise ValueError("Invalid metrics producer capability")
+    return authorization, proof, match[1]
+
+
+def paired_validator():
+    # The legacy reader and single writer run on a stdlib-only image. A paired
+    # listener must have a working OTLP codec before binding its socket.
+    from google.protobuf.message import DecodeError
+    from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import ExportMetricsServiceRequest
+
+    def labels(attributes, *, resource=False):
+        identity = {}
+        seen = set()
+        for item in attributes:
+            normalized = re.sub("[^a-zA-Z0-9]+", "_", item.key).strip("_")
+            if not normalized or normalized in seen:
+                raise ValueError("Duplicate or empty metric label")
+            seen.add(normalized)
+            if normalized in ("platform_vps_id", "service_instance_id", "instance"):
+                if (not resource or item.key not in ("platform.vps.id", "service.instance.id")
+                        or item.value.WhichOneof("value") != "string_value"):
+                    raise ValueError("Ambiguous metrics identity")
+                identity[item.key] = item.value.string_value
+        return identity
+
+    def validate(body, fingerprint):
+        try:
+            request = ExportMetricsServiceRequest.FromString(body)
+            request.DiscardUnknownFields()
+            # Merged singular fields and unknown wire fields must not survive
+            # a round trip. Field order can vary between OTLP implementations.
+            if not request.resource_metrics or request.ByteSize() != len(body):
+                raise ValueError("Ambiguous metrics envelope")
+            for resource in request.resource_metrics:
+                identity = labels(resource.resource.attributes, resource=True)
+                host = identity.get("platform.vps.id", "")
+                if (not re.fullmatch(r"vps_[0-9a-f]{32}", host)
+                        or identity.get("service.instance.id") != host
+                        or otlp.tenant_id(host) != fingerprint or not resource.scope_metrics):
+                    raise ValueError("Invalid metrics identity")
+                for scope in resource.scope_metrics:
+                    labels(scope.scope.attributes)
+                    if not scope.metrics:
+                        raise ValueError("Empty metrics scope")
+                    for metric in scope.metrics:
+                        labels(metric.metadata)
+                        # The hostmetrics receiver sends only numeric gauges and sums.
+                        kind = metric.WhichOneof("data")
+                        if not metric.name or kind not in ("gauge", "sum") or not getattr(metric, kind).data_points:
+                            raise ValueError("Unsupported host metric")
+                        for point in getattr(metric, kind).data_points:
+                            if point.WhichOneof("value") is None:
+                                raise ValueError("Missing host metric value")
+                            labels(point.attributes)
+                            for exemplar in point.exemplars:
+                                labels(exemplar.filtered_attributes)
+            return request.SerializeToString()
+        except (DecodeError, ValueError, RecursionError):
+            return None
+
+    return validate
+
+
 class MetricsGateway(otlp.GatewayServer):
     daemon_threads = True
     request_queue_size = 24
 
-    def __init__(self, address, read_key, *, authorization=None, proof=None):
+    def __init__(self, address, read_key, *, authorization=None, proof=None, additional_producer=None):
         if len(read_key) != 32:
             raise ValueError("Invalid metrics read key")
         if (authorization is None) != (proof is None):
             raise ValueError("Incomplete metrics producer capability")
-        if authorization is not None and (
-            not authorization.startswith("Bearer ")
-            or otlp.HOST_TOKEN.fullmatch(authorization.removeprefix("Bearer ")) is None
-            or re.fullmatch("[0-9a-f]{64}", proof) is None
-        ):
-            raise ValueError("Invalid metrics producer capability")
+        writers = [producer(authorization, proof)] if authorization is not None else []
+        self.validate_metrics = None
+        if additional_producer is not None:
+            if (not writers or not isinstance(additional_producer, dict)
+                    or set(additional_producer) != {"vpsId", "authorization", "producerProof"}):
+                raise ValueError("Invalid additional metrics producer")
+            host = additional_producer["vpsId"]
+            extra = producer(additional_producer["authorization"], additional_producer["producerProof"])
+            if (not isinstance(host, str) or not re.fullmatch(r"vps_[0-9a-f]{32}", host)
+                    or otlp.tenant_id(host) != extra[2] or extra[2] == writers[0][2]
+                    or hmac.compare_digest(extra[1], proof)):
+                raise ValueError("Invalid additional metrics producer identity")
+            writers.append(extra)
+            self.validate_metrics = paired_validator()
         self.key = read_key
-        self.authorization = authorization
-        self.proof = proof
+        self.writers = tuple(writers)
         self.slots = BoundedSemaphore(16)
         self.read_slots = BoundedSemaphore(3)
         self.write_slots = BoundedSemaphore(2)
@@ -136,20 +210,23 @@ class MetricsHandler(otlp.GatewayHandler):
         auth = self.headers.get_all("Authorization", [])
         proof = self.headers.get_all(DIRECT_HEADER, [])
         fanout = self.headers.get_all(otlp.COLLECTION_FANOUT_HEADER, [])
-        return (
-            self.server.authorization is not None
-            and len(auth) == len(proof) == 1
-            and auth[0].isascii() and proof[0].isascii()
-            and hmac.compare_digest(self.server.authorization, auth[0])
-            and hmac.compare_digest(self.server.proof, proof[0])
-            and fanout == [otlp.COLLECTION_FANOUT_VALUE]
-        )
+        if (len(auth) != 1 or len(proof) != 1 or not auth[0].isascii() or not proof[0].isascii()
+                or fanout != [otlp.COLLECTION_FANOUT_VALUE]):
+            return None
+        identity = None
+        for authorization, signature, fingerprint in self.server.writers:
+            same_auth = hmac.compare_digest(authorization, auth[0])
+            same_proof = hmac.compare_digest(signature, proof[0])
+            if same_auth and same_proof:
+                identity = fingerprint
+        return identity
 
     def do_POST(self):
         if self.path != "/v1/metrics":
             self.reply(404)
             return
-        if not self.allowed_producer():
+        fingerprint = self.allowed_producer()
+        if fingerprint is None:
             self.reply(401)
             return
         if not self.server.write_slots.acquire(blocking=False):
@@ -157,6 +234,11 @@ class MetricsHandler(otlp.GatewayHandler):
             return
         try:
             status, body = self.read_body()
+            if status == 200 and self.server.validate_metrics:
+                body = self.server.validate_metrics(body, fingerprint)
+                if body is None:
+                    self.reply(400)
+                    return
             if status == 200:
                 host, port, path = otlp.ROUTES["/v1/metrics"]
                 headers = {}
@@ -191,7 +273,10 @@ class MetricsHandler(otlp.GatewayHandler):
         if not re.fullmatch(r"[0-9]{1,10}", lengths[0]):
             return 400, b""
         length = int(lengths[0])
-        if length > otlp.MAX_BODY:
+        # Bound decoded object growth in the pure-Python codec. The host
+        # collector caps batches at 128 numeric points.
+        limit = min(otlp.MAX_BODY, 256 * 1024) if self.server.validate_metrics else otlp.MAX_BODY
+        if length > limit:
             return 413, b""
         encoding = self.headers.get("Content-Encoding", "identity")
         if self.headers.get_content_type() != "application/x-protobuf" or encoding not in ("identity", "gzip"):
@@ -205,21 +290,31 @@ class MetricsHandler(otlp.GatewayHandler):
         if encoding == "gzip":
             try:
                 with gzip.GzipFile(fileobj=BytesIO(body)) as stream:
-                    body = stream.read(otlp.MAX_BODY + 1)
+                    body = stream.read(limit + 1)
             except (EOFError, OSError, zlib.error):
                 return 400, b""
-            if len(body) > otlp.MAX_BODY:
+            if len(body) > limit:
                 return 413, b""
         return 200, body
 
 
+def unique_settings(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate metrics setting")
+    return result
+
+
 def main():
-    settings = json.loads(Path(os.environ["METRICS_GATEWAY_CONFIG"]).read_text())
+    settings = json.loads(Path(os.environ["METRICS_GATEWAY_CONFIG"]).read_text(), object_pairs_hook=unique_settings)
+    if "additionalProducer" in settings and settings["additionalProducer"] is None:
+        raise ValueError("Invalid additional metrics producer")
     with MetricsGateway(
         ("0.0.0.0", 4318),
         bytes.fromhex(settings["readKey"]),
         authorization=settings.get("authorization"),
         proof=settings.get("producerProof"),
+        additional_producer=settings.get("additionalProducer"),
     ) as server:
         server.serve_forever()
 

@@ -35,8 +35,11 @@ from platform_backend.modules.observability.service import scoped_job
 from platform_backend.modules.observability import recovery_staging
 
 from .observability_collector import (
-    HOST_METRICS_INTERVAL, VOLUME, fanout, metrics_pilot, render_collector,
+    HOST_METRICS_INTERVAL, VOLUME, collector_policy, fanout, metrics_pilot, render_collector,
 )
+
+from .observability_profile import INTERVAL, PROFILE
+
 
 def metrics_policy_name(record):
     zone, host = record["zone_id"], record["host_id"]
@@ -118,13 +121,14 @@ def managed_metrics_pilot(store, record):
         return connection.scalar(query) is not None
 
 
-def scoped_sidecars(store, zone_id, host_id, sites, accepted):
+def scoped_sidecars(store, zone_id, host_id, sites, accepted, *, embedded_primary=False):
     pair = sorted(sites, key=lambda row: row["site"] != "primary")
     if ([row["site"] for row in pair] != ["primary", "recovery"]
-            or pair[1]["host_id"] != host_id
+            or pair[0 if embedded_primary else 1]["host_id"] != host_id
             or any(row["zone_id"] != zone_id for row in pair)
             or len({row["host_id"] for row in pair}) != 2):
-        raise DomainError("conflict", "Metrics pilot requires the exact standalone recovery collector")
+        raise DomainError("conflict", "Metrics pilot requires the exact embedded primary collector"
+                          if embedded_primary else "Metrics pilot requires the exact standalone recovery collector")
     journal, direct = [], []
     for row in pair:
         try:
@@ -223,12 +227,16 @@ def configure_host_collector(store, job):
     if (policy is None and any(row["site"] == "recovery" and row["host_id"] == host["id"] for row in sites)
             and managed_metrics_pilot(store, record)):
         raise DomainError("conflict", "This worker does not have the previously adopted host metrics policy")
+    profile = collector_policy(store.state_dir, record["zone_id"], host["id"])
+    if profile and policy and policy["collectionIntervalSeconds"] != INTERVAL:
+        raise DomainError("conflict", "Collector interval differs from the direct metrics policy")
     collector, config = render_collector(
         key,
         host["id"],
         host["mesh_ip"],
         ingestion_port(endpoint["id"]),
         43190,
+        collector_profile=profile,
     )
     if any(site["site"] == "recovery" and site["host_id"] == host["id"] for site in sites):
         collector["mem_limit"] = "512m"
@@ -264,6 +272,15 @@ def configure_host_collector(store, job):
             verify_sidecar_writers(direct_endpoints, key, host["id"], verify_scope)
         context.check = verify_scope
         metrics_pilot(settings, key, host["id"], policy["collectionIntervalSeconds"], direct_endpoints)
+    if profile:
+        previous_check = context.check
+
+        def check_profile():
+            previous_check()
+            if collector_policy(store.state_dir, record["zone_id"], host["id"]) != profile:
+                raise DomainError("conflict", "Collector profile changed before dispatch")
+
+        context.check = check_profile
     bundle = {
         "services": {
             "host-collector": collector,
@@ -320,6 +337,8 @@ def configure_host_collector(store, job):
             return {"enabled": True, "bundleVersion": HOST_BUNDLE_VERSION,
                     'fanoutEnabled': bool(endpoints),
                     'transport': 'icmp' if relayed else 'wireguard',
+                    **({"collectorProfile": PROFILE, "hostMetricsIntervalSeconds": INTERVAL if not relayed else None}
+                       if profile else {}),
                     **({"directMetricsPilot": bool(direct_endpoints),
                         "hostMetricsIntervalSeconds": policy["collectionIntervalSeconds"] if not relayed else None}
                        if policy else {})}

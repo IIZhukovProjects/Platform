@@ -63,7 +63,7 @@ def journal_policy(state_dir, zone, site, host):
     return otlp_journal.validate_signal_limits(policy["limitsMiB"])
 
 
-def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id=None, grafana_url=None, ingestion_mode='two-receipt', endpoints=(), resource_profile='primary', signal_limits=None):
+def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id=None, grafana_url=None, ingestion_mode='two-receipt', endpoints=(), resource_profile='primary', signal_limits=None, collector_profile=None, direct_metrics=(), primary_pilot=False):
     if resource_profile not in ('primary', 'recovery'):
         raise ValueError('Unknown observability resource profile')
     def mounted(name, path):
@@ -205,12 +205,16 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
             service.setdefault("environment", {})["GOMEMLIMIT"] = f"{soft_limit}MiB"
     if resource_profile == 'recovery':
         services['readiness']['mem_limit'] = '32m'
+    if (direct_metrics or primary_pilot) and (resource_profile != "primary" or ingestion_mode != "available-site"
+                           or not host_id or not collector_profile or len(endpoints) != 2 or not peer
+                           or direct_metrics and (len(direct_metrics) != 2 or len(set(direct_metrics)) != 2)):
+        raise ValueError("Direct host metrics require a scoped primary and both receivers")
     collector_config = None
     if host_id is not None:
         from .observability_collector import render_collector
 
         services["host-collector"], collector_config = render_collector(
-            key, host_id, address, otlp_port, port + 22000
+            key, host_id, address, otlp_port, port + 22000, collector_profile=collector_profile
         )
         if endpoints:
             from .observability_collector import fanout
@@ -220,6 +224,10 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
             services['host-collector']['depends_on'] = {'otlp': {'condition': 'service_started'}}
             settings = json.loads(collector_config)
             fanout(settings, endpoints)
+            if direct_metrics or primary_pilot:
+                from .observability_collector import metrics_pilot
+                from .observability_profile import INTERVAL
+                metrics_pilot(settings, key, host_id, INTERVAL, direct_metrics)
             collector_config = json.dumps(settings)
         services["readiness"]["healthcheck"]["test"][1] += (
             f" && wget -q -O /dev/null http://{address}:{port + 22000}/"

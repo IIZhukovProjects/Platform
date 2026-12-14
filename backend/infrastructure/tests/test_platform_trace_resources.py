@@ -114,6 +114,16 @@ def test_api_and_worker_send_attributed_otlp_under_the_same_project_tenant(
         def close(self):
             pass
 
+    # Exercise the actual background exporter without waiting two full
+    # production intervals per test. Verify the configured delay first.
+    original_tracing = tracing.Tracing
+
+    def fast_tracing(*args, **kwargs):
+        assert kwargs['batch_delay_ms'] == 10_000
+        kwargs['batch_delay_ms'] = 100
+        return original_tracing(*args, **kwargs)
+
+    monkeypatch.setattr(tracing, 'Tracing', fast_tracing)
     monkeypatch.setattr(agent_tracing, 'HTTPConnection', Connection)
     with TestClient(create_app(store, TOKEN)) as api:
         response = api.get('/healthz')

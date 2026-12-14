@@ -15,7 +15,7 @@ from platform_backend.modules.observability.service import allows_host, reconcil
 from platform_backend.modules.observability.recovery_staging import is_staged, staged_operation
 from .monitoring_bundle import DIRECTORIES, VERSION, render_monitoring
 from .monitoring_logs import VOLUME, configured_image, render_logs
-from .observability_collector import fanout, render_collector
+from .observability_collector import collector_policy, fanout, render_collector
 
 KIND = "observability.monitoring"
 HOST_KIND = "observability.monitoring-host"
@@ -71,11 +71,11 @@ def schedule_monitoring(store):
                 store.enqueue(central['vpsId'], KIND, {"zoneId": config.zoneId, "generation": config.generation, "catalog": digest}, key)
 
 
-def render_host(node, catalog, key, gateway, platform_project, otlp_port, password_hash, *, image):
+def render_host(node, catalog, key, gateway, platform_project, otlp_port, password_hash, *, image, collector_profile=None):
     host_workloads = [w for w in catalog["workloads"] if w["vpsId"] == node["id"]]
     endpoints = catalog.get("fanoutEndpoints", [])
-    files, logs = render_logs(key, node, gateway, catalog["projects"], host_workloads, platform_project, catalog.get("coreLabels"), image=image, endpoints=endpoints)
-    metrics, body = render_collector(key, node["id"], node["mesh_ip"], otlp_port, 19465, workloads=host_workloads, platform_project=platform_project, platform_labels=catalog.get("coreLabels"), pull=True)
+    files, logs = render_logs(key, node, gateway, catalog["projects"], host_workloads, platform_project, catalog.get("coreLabels"), image=image, endpoints=endpoints, collector_profile=collector_profile)
+    metrics, body = render_collector(key, node["id"], node["mesh_ip"], otlp_port, 19465, workloads=host_workloads, platform_project=platform_project, platform_labels=catalog.get("coreLabels"), pull=True, collector_profile=collector_profile)
     settings = json.loads(body)
     if any(h['id'] == node['id'] and h.get('metricsTransport') == 'icmp' for h in catalog.get('hosts', [])):
         # Host counters now arrive through ICMP; keep container metrics/logs.
@@ -83,6 +83,7 @@ def render_host(node, catalog, key, gateway, platform_project, otlp_port, passwo
         for pipeline in settings['service']['pipelines'].values():
             pipeline['receivers'] = [name for name in pipeline['receivers'] if name != 'hostmetrics']
         settings['service']['pipelines'].pop('metrics', None)
+        settings["processors"].pop("batch/host", None)
     # Alloy owns container logs; do not replay raw Docker/journald history here.
     settings["service"]["pipelines"].pop("logs", None)
     for receiver in ("journald", "filelog/docker"):
@@ -140,7 +141,16 @@ def apply_monitoring(store, job, *, host=False):
     telegram_error = None
     if host:
         platform_project = config.platformProjectId if node["id"] in config.platformApiVpsIds or node["id"] == site["host_id"] else None
-        files, directories = render_host(node, catalog, key, gateway, platform_project, ingestion_port(site["id"]), repository.credentials(config.zoneId)["webPasswordHash"], image=configured_image(store.config))
+        image = configured_image(store.config)
+        profile = collector_policy(store.state_dir, config.zoneId, node["id"])
+        if profile and profile.project_ids:
+            # The normal catalog deliberately omits slugs. Recheck the stable
+            # identity independently of potentially renamed project titles.
+            from platform_backend.modules.projects.repository import ProjectRepository
+
+            projects = ProjectRepository(store.engine).all("projects", observability_zone_id=config.zoneId)
+            profile.require_projects([{"id": p.id, "name": p.name, "slug": p.slug} for p in projects])
+        files, directories = render_host(node, catalog, key, gateway, platform_project, ingestion_port(site["id"]), repository.credentials(config.zoneId)["webPasswordHash"], image=image, collector_profile=profile)
         instance = "obs-mon-host-" + hashlib.sha256((config.zoneId + node["id"]).encode()).hexdigest()[:24]
     else:
         central = next((item for item in catalog.get('centralSites', []) if item['vpsId'] == node['id']), None)
@@ -172,6 +182,8 @@ def apply_monitoring(store, job, *, host=False):
     # VPN/native network state or restart unrelated containers.
     def check():
         checkpoint()
+        if host and profile and collector_policy(store.state_dir, config.zoneId, node["id"]) != profile:
+            raise DomainError("conflict", "Collector profile changed before dispatch")
         if not host and config.telegramTokenSecretRef:
             current = repository.get(config.zoneId)
             if ((current.generation, current.telegramRevision) != (generation, config.telegramRevision)

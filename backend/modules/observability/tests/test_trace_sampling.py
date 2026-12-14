@@ -35,7 +35,7 @@ def test_decision_is_stable_across_resource_order_and_does_not_change_spans(valu
 
 
 def test_normal_trace_fraction():
-    assert 930 <= sum(keep_trace(trace(value)[0], complete=True) for value in range(1, 10_001)) <= 1070
+    assert 440 <= sum(keep_trace(trace(value)[0], complete=True) for value in range(1, 10_001)) <= 560
 
 
 @pytest.mark.parametrize("signal", ["status", "http", "http_legacy", "exception", "error_type", "grpc"])

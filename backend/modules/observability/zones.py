@@ -20,6 +20,25 @@ from .repository import INGEST_BUNDLE_VERSION, grafana_port, ingestion_port
 from . import recovery_staging
 
 
+def project_export_settings(project_id):
+    """Standard SDK settings for selected projects at the next workload start."""
+    import os
+    import re
+
+    selected = os.getenv("PLATFORM_OTEL_BATCH_PROJECTS", "").split(",")
+    if not re.fullmatch(r"prj_[0-9a-f]{32}", project_id) or project_id not in selected:
+        return {}
+    # Do not head-sample. At the root we cannot yet know duration, failures
+    # or the outcome of another service's child span.
+    return {
+        "OTEL_METRIC_EXPORT_INTERVAL": "60000",
+        "OTEL_BSP_SCHEDULE_DELAY": "10000",
+        "OTEL_BLRP_SCHEDULE_DELAY": "10000",
+        "OTEL_BSP_MAX_EXPORT_BATCH_SIZE": "128",
+        "OTEL_BLRP_MAX_EXPORT_BATCH_SIZE": "128",
+    }
+
+
 class ZoneService:
     def __init__(self, repository, projects, host_lookup, job_lookup, decrypt):
         self.repository = repository
@@ -304,6 +323,7 @@ class ZoneService:
                     for key, value in attributes.items()
                 ),
                 "OTEL_SERVICE_NAME": service.key,
+                **project_export_settings(application.projectId),
             },
         )
 

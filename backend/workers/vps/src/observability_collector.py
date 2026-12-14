@@ -9,6 +9,8 @@ from platform_backend.modules.observability.otlp_gateway import (
     COLLECTION_FANOUT_HEADER, COLLECTION_FANOUT_VALUE, issue_host_token,
 )
 
+from .observability_profile import apply_host_profile, collector_policy as collector_policy
+
 IMAGE = "otel/opentelemetry-collector-contrib:0.142.0"
 VOLUME = "volume-host-collector"
 HOST_METRICS_INTERVAL = 30
@@ -84,7 +86,7 @@ def metrics_pilot(config, key, host_id, interval_seconds, direct_endpoints=()):
         branch["headers"][DIRECT_HEADER] = proof
 
 
-def render_collector(key, host_id, address, otlp_port, health_port, *, workloads=(), platform_project=None, platform_labels=None, pull=False):
+def render_collector(key, host_id, address, otlp_port, health_port, *, workloads=(), platform_project=None, platform_labels=None, pull=False, collector_profile=None):
     config = {
         "extensions": {
             "health_check": {"endpoint": f"{address}:{health_port}"},
@@ -236,6 +238,8 @@ def render_collector(key, host_id, address, otlp_port, health_port, *, workloads
         config["exporters"]["prometheus"] = {"endpoint": f"{address}:19464", "translation_strategy": "UnderscoreEscapingWithoutSuffixes", "resource_to_telemetry_conversion": {"enabled": True}, "without_scope_info": True, "metric_expiration": "90s"}
         config["service"]["pipelines"]["metrics"]["exporters"].append("prometheus")
         config["service"]["pipelines"]["metrics/containers"] = {"receivers": ["docker_stats"], "processors": ["memory_limiter", "filter/container_metrics", "resource", "transform/workloads", "batch"], "exporters": ["prometheus"]}
+    if collector_profile is not None:
+        apply_host_profile(config, collector_profile, host_id)
     service = {
         "image": IMAGE,
         "command": ["--config=/etc/otelcol/platform.yaml"],

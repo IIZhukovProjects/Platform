@@ -19,6 +19,10 @@ from platform_backend.modules.observability.service import scoped_job
 
 from .observability_bundle import JOURNAL_VOLUME, SERVICES, VOLUMES, journal_policy, render_bundle
 from .observability_collector import VOLUME as COLLECTOR_VOLUME
+from .observability_profile import INTERVAL, collector_policy
+from .observability_host import (
+    read_metrics_policy, scoped_metrics_policy, scoped_sidecars, verify_sidecar_writers,
+)
 
 
 @scoped_job
@@ -60,6 +64,41 @@ def deploy_zone_site(store, job):
         limits = journal_policy(store.state_dir, zone_id, site, host["id"])
     except (OSError, ValueError, RecursionError):
         raise DomainError("invalid_input", "Unreadable scoped OTLP journal policy") from None
+    profile, direct, policy = None, (), None
+    zone_key = repository.signing_key(zone_id)
+    if not external_collector:
+        profile = collector_policy(store.state_dir, zone_id, host["id"])
+    if site == "primary":
+        identity = {"zone_id": zone_id, "host_id": host["id"]}
+
+        def host_policy():
+            return scoped_metrics_policy(identity, read_metrics_policy(store.state_dir, identity))
+
+        policy = host_policy()
+        if policy is None and "directMetricsPilot" in repository.applied_result(record, job):
+            raise DomainError("conflict", "Previously adopted primary collector policy is missing")
+        if policy is not None:
+            if (external_collector or not profile or policy["collectionIntervalSeconds"] != INTERVAL
+                    or zone.ingestionMode != "available-site"):
+                raise DomainError("conflict", "Primary pilot requires the scoped embedded collector")
+            targets = scoped_sidecars(store, zone_id, host["id"], records, endpoints, embedded_primary=True)
+
+            def verify_scope():
+                checkpoint()
+                current = repository.deployment_records(zone_id)
+                routes = repository.fanout_endpoints(zone_id, applying_site=site)
+                if (current != records or routes != endpoints
+                        or scoped_sidecars(store, zone_id, host["id"], current, routes, embedded_primary=True) != targets
+                        or CollectorRepository(store).get(host['id']) != existing_collector
+                        or collector_policy(store.state_dir, zone_id, host["id"]) != profile
+                        or host_policy() != policy or repository.signing_key(zone_id) != zone_key):
+                    raise DomainError("conflict", "Primary collector scope changed")
+
+            context.check = verify_scope
+            if policy["direct"]:
+                direct = targets
+                verify_sidecar_writers(direct, zone_key, host["id"], verify_scope)
+            verify_scope()
     agent = AgentTasks(store)
     agent.call(
         node,
@@ -70,7 +109,7 @@ def deploy_zone_site(store, job):
                 port,
                 password,
                 ingestion_port(record["id"]),
-                repository.signing_key(zone_id),
+                zone_key,
                 peer=peer,
                 host_id=None if external_collector else host["id"],
                 grafana_url=grafana_url,
@@ -78,6 +117,9 @@ def deploy_zone_site(store, job):
                 endpoints=endpoints,
                 resource_profile=site,
                 signal_limits=limits,
+                collector_profile=profile,
+                direct_metrics=direct,
+                primary_pilot=policy is not None,
             ),
             "directories": directories,
             "groupWritableDirectories": [COLLECTOR_VOLUME],
@@ -112,6 +154,7 @@ def deploy_zone_site(store, job):
                 "storage": "local",
                 **({"signalLimitsMiB": limits} if limits else {}),
                 "bundleVersion": BUNDLE_VERSION,
+                **({"directMetricsPilot": bool(direct)} if policy is not None else {}),
                 "receiptCopies": 2 if peer and zone.ingestionMode == 'two-receipt' else 1,
                 "ingestionMode": zone.ingestionMode,
                 "replication": 'producer-queues-or-peer-outbox' if endpoints else 'synchronous' if peer else 'local',

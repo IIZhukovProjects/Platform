@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import gzip
 import json
 import time
@@ -7,6 +8,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import ExportMetricsServiceRequest
 
 from platform_backend.modules.observability import metrics_gateway as metrics
 from platform_backend.modules.observability import otlp_gateway as otlp
@@ -17,6 +19,7 @@ from platform_backend.settings import Settings
 
 KEY = b"\0" * 32
 HOST = "vps_" + "1" * 32
+OTHER = "vps_" + "2" * 32
 FANOUT = otlp.COLLECTION_FANOUT_VALUE
 PROJECT = "metrics-qa"
 QUERY = "/read/grafana/prometheus/api/v1/query"
@@ -27,23 +30,29 @@ def readable(scope=PROJECT, key=None):
     return {"Authorization": "Bearer " + otlp.issue_token(key, scope, int(time.time()) + 60)}
 
 
-@pytest.fixture
-def writer():
+def headers(host):
     return {
-        "Authorization": "Bearer " + otlp.issue_host_token(KEY, HOST),
-        metrics.DIRECT_HEADER: metrics.producer_proof(KEY, HOST),
+        "Authorization": "Bearer " + otlp.issue_host_token(KEY, host),
+        metrics.DIRECT_HEADER: metrics.producer_proof(KEY, host),
         otlp.COLLECTION_FANOUT_HEADER: FANOUT,
         "Content-Type": "application/x-protobuf",
     }
 
 
 @pytest.fixture
-def client(writer):
-    with metrics.MetricsGateway(
-        ("127.0.0.1", 0), metrics.metrics_read_key(KEY),
-        authorization=writer["Authorization"], proof=writer[metrics.DIRECT_HEADER],
-    ) as server:
-        thread = Thread(target=server.serve_forever)
+def writer():
+    return headers(HOST)
+
+
+def capability(host):
+    pair = headers(host)
+    return dict(vpsId=host, authorization=pair["Authorization"], producerProof=pair[metrics.DIRECT_HEADER])
+
+
+@contextmanager
+def running(**kwargs):
+    with metrics.MetricsGateway(("127.0.0.1", 0), metrics.metrics_read_key(KEY), **kwargs) as server:
+        thread = Thread(target=server.serve_forever, args=(0.02,))
         thread.start()
         try:
             with httpx.Client(base_url=f"http://127.0.0.1:{server.server_port}", trust_env=False) as http:
@@ -51,6 +60,133 @@ def client(writer):
         finally:
             server.shutdown()
             thread.join()
+
+
+@pytest.fixture
+def client(writer):
+    with running(authorization=writer["Authorization"], proof=writer[metrics.DIRECT_HEADER]) as http:
+        yield http
+
+
+@pytest.fixture
+def paired(writer):
+    with running(authorization=writer["Authorization"], proof=writer[metrics.DIRECT_HEADER],
+                 additional_producer=capability(OTHER)) as http:
+        yield http
+
+
+def measurements(*hosts):
+    data = ExportMetricsServiceRequest()
+    for host in hosts:
+        resource = data.resource_metrics.add()
+        for key, value in (("platform.vps.id", host), ("service.instance.id", host), ("service.name", "platform-vps")):
+            resource.resource.attributes.add(key=key).value.string_value = value
+        scope = resource.scope_metrics.add()
+        for kind, name in (("gauge", "system.memory.usage"), ("sum", "system.cpu.time")):
+            metric = scope.metrics.add(name=name)
+            point = getattr(metric, kind).data_points.add(time_unix_nano=1234, as_int=42)
+            point.attributes.add(key="state").value.string_value = "used"
+    return data
+
+
+def test_paired_writers_keep_independent_identity_and_read_contract(paired, monkeypatch):
+    writes = []
+
+    def post(host, port, path, body, headers, **options):
+        assert (host, port, path) == ("mimir", 9009, "/otlp/v1/metrics")
+        assert headers["X-Scope-OrgID"] == metrics.INFRASTRUCTURE_TENANT
+        writes.append(ExportMetricsServiceRequest.FromString(body))
+        return 200, b""
+
+    monkeypatch.setattr(otlp, "post", post)
+    for host in (HOST, OTHER):
+        for encoding in ("identity", "gzip"):
+            message = measurements(host, host)
+            raw = message.SerializeToString()
+            result = paired.post("/v1/metrics", headers={**headers(host), "Content-Encoding": encoding},
+                                 content=gzip.compress(raw) if encoding == "gzip" else raw)
+            assert result.status_code == 200 and writes[-1] == message
+    assert len(writes) == 4
+    assert paired.get("/delivery", headers=readable(otlp.INFRASTRUCTURE_SCOPE)).json()["accepted"] == 4
+    assert paired.get("/delivery", headers=readable()).status_code == 403
+    assert paired.get("/healthz").status_code == 204
+    monkeypatch.setattr(otlp, "read_upstream", lambda *args: (200, b'{"status":"success","data":{}}'))
+    assert paired.get(QUERY, headers=readable()).status_code == 200
+
+
+def test_paired_header_and_payload_rejections(paired, monkeypatch):
+    monkeypatch.setattr(otlp, "post", lambda *args, **kwargs: pytest.fail("unexpected native write"))
+    path = "/v1/metrics"
+    for host, peer in ((HOST, OTHER), (OTHER, HOST)):
+        hdr = headers(host)
+        raw = measurements(host).SerializeToString()
+        mixed = {**hdr, metrics.DIRECT_HEADER: headers(peer)[metrics.DIRECT_HEADER]}
+        assert paired.post(path, headers=mixed, content=raw).status_code == 401
+        for key in ("Authorization", metrics.DIRECT_HEADER, otlp.COLLECTION_FANOUT_HEADER):
+            assert paired.post(path, headers=[*hdr.items(), (key, hdr[key])], content=raw).status_code == 401
+            assert paired.post(path, headers={k:v for k,v in hdr.items() if k != key}, content=raw).status_code == 401
+        assert paired.post(path, headers={**hdr, "Content-Type":"text/plain"}, content=b"").status_code == 415
+        assert paired.post("/v1/logs", headers=hdr, content=raw).status_code == 404
+        for invalid in (b"", b"bad", raw[:-1], measurements(peer).SerializeToString(),
+                        measurements(host, peer).SerializeToString(), raw + b"\x18\x01"):
+            assert paired.post(path, headers=hdr, content=invalid).status_code == 400
+            assert paired.post(path, headers={**hdr,"Content-Encoding":"gzip"},
+                               content=gzip.compress(invalid)).status_code == 400
+    oversized = b"x" * (256 * 1024 + 1)
+    assert paired.post(path, headers={**hdr,"Content-Encoding":"gzip"},
+                       content=gzip.compress(oversized)).status_code == 413
+    assert paired.post(path, headers=hdr, content=oversized).status_code == 413
+
+
+def test_paired_rejects_shadow_labels_and_unsupported_metrics():
+    validate = metrics.paired_validator()
+    for location in ("resource", "point", "scope", "exemplar", "metadata"):
+        for key in ("platform.vps.id", "platform_vps_id", "platform-vps-id", "instance", "service.instance.id"):
+            data = measurements(HOST)
+            resource = data.resource_metrics[0]
+            scope = resource.scope_metrics[0]
+            metric = scope.metrics[0]
+            point = metric.gauge.data_points[0]
+            attributes = {"resource":resource.resource.attributes, "point":point.attributes,
+                          "scope":scope.scope.attributes, "exemplar":point.exemplars.add().filtered_attributes,
+                          "metadata":metric.metadata}[location]
+            attributes.add(key=key).value.string_value = OTHER
+            assert validate(data.SerializeToString(), otlp.tenant_id(HOST)) is None
+    data = measurements(HOST)
+    resource = data.resource_metrics[0]
+    resource.resource.attributes[1].value.string_value = OTHER
+    assert validate(data.SerializeToString(), otlp.tenant_id(HOST)) is None
+    resource.resource.attributes[1].value.string_value = HOST
+    resource.scope_metrics[0].metrics.add(name="other").histogram.data_points.add(count=1)
+    assert validate(data.SerializeToString(), otlp.tenant_id(HOST)) is None
+    data = measurements(HOST)
+    data.resource_metrics[0].scope_metrics[0].metrics[0].gauge.data_points[0].ClearField("as_int")
+    assert validate(data.SerializeToString(), otlp.tenant_id(HOST)) is None
+    data = measurements(HOST)
+    data.resource_metrics[0].resource.attributes.add(key="service.name").value.string_value = "duplicate"
+    assert validate(data.SerializeToString(), otlp.tenant_id(HOST)) is None
+
+
+def test_pair_config_and_startup_fail_closed(writer, monkeypatch):
+    for raw in ('{"additionalProducer":{}, "additionalProducer":{}}', '{"a":{"vpsId":1,"vpsId":2}}'):
+        with pytest.raises(ValueError):
+            json.loads(raw, object_pairs_hook=metrics.unique_settings)
+    original = dict(authorization=writer["Authorization"], proof=writer[metrics.DIRECT_HEADER])
+    extra = capability(OTHER)
+    for bad in ([], {}, capability(HOST), {**extra,"vpsId":HOST}, {**extra,"producerProof":original["proof"]},
+                {**extra,"authorization":None}, {**extra,"producerProof":None}, {**extra,"extra":True}):
+        with pytest.raises(ValueError), running(**original, additional_producer=bad):
+            pytest.fail("invalid writer accepted")
+    with pytest.raises(ValueError), running(additional_producer=extra):
+        pytest.fail("additional writer without an existing writer")
+    import sys
+    monkeypatch.setitem(sys.modules, "opentelemetry.proto.collector.metrics.v1.metrics_service_pb2", None)
+    with pytest.raises(ImportError), running(**original, additional_producer=extra):
+        pytest.fail("listener started without the codec")
+    with running() as reader:
+        assert reader.post("/v1/metrics", headers=writer, content=b"data").status_code == 401
+    with running(**original) as legacy:
+        assert legacy.get("/healthz").status_code == 204
 
 
 def test_available_reads_keep_real_mimir_and_report_possible_incompleteness(client, monkeypatch):

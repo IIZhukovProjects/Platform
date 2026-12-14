@@ -76,7 +76,7 @@ class GatewayExporter(SpanExporter):
 
 
 class Tracing:
-    def __init__(self, service, targets, instance=None, *, processor=None, export_context=None):
+    def __init__(self, service, targets, instance=None, *, processor=None, export_context=None, batch_delay_ms=1000):
         attributes = {"service.name": service}
         if instance:
             attributes["service.instance.id"] = instance
@@ -91,7 +91,7 @@ class Tracing:
                 GatewayExporter(targets, export_context=export_context),
                 max_queue_size=4096,
                 max_export_batch_size=128,
-                schedule_delay_millis=1000,
+                schedule_delay_millis=batch_delay_ms,
             )
         )
         self.tracer = self.provider.get_tracer("platform")

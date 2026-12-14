@@ -8,7 +8,7 @@ from opentelemetry.proto.trace.v1.trace_pb2 import Span, Status
 
 
 SLOW_TRACE_NANOSECONDS = 2_000_000_000
-_NORMAL_TRACE_CUTOFF = (1 << 64) // 10
+_NORMAL_TRACE_CUTOFF = (1 << 64) // 20
 _HTTP_STATUS_KEYS = frozenset(("http.response.status_code", "http.status_code"))
 
 
@@ -39,7 +39,7 @@ def keep_trace(request: ExportTraceServiceRequest, *, complete: bool = False) ->
     """Decide whether to keep the entire unchanged request for both destinations.
 
     Keep errors and traces spanning at least two seconds from the earliest
-    span start to the latest span end. Keep 10% of the remaining traces by ID.
+    span start to the latest span end. Keep 5% of the remaining traces by ID.
     The caller must establish completion for one authenticated tenant and trace
     ID from its production or assembly protocol. A root span and a connected
     parent graph provide structural checks only. An ordinary OTLP batch does

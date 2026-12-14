@@ -143,7 +143,9 @@ def create_tracing(store, service):
     if enabled is not None and enabled.lower() != "true":
         return None
     targets = PlatformTraceTargets(store, enrich=True)
-    return Tracing(service, targets, gethostname(), export_context=targets.export_context)
+    # The API and workers otherwise flush separate, often tiny requests once
+    # per second. Full batches and provider shutdown still trigger a flush.
+    return Tracing(service, targets, gethostname(), export_context=targets.export_context, batch_delay_ms=10_000)
 
 
 def start_worker_tracing(store, service):
