@@ -35,7 +35,7 @@
 .vps-section-link svg,
 .vps-workload-list li > svg {
   flex: none;
-  color: #78777d;
+  color: var(--muted);
 }
 
 .vps-section-link svg:last-child {

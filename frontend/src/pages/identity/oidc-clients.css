@@ -1,7 +1,7 @@
 .oidc-credential-dialog {
   box-sizing: border-box;
   color: var(--text);
-  background: #fff;
+  background: var(--surface);
 }
 
 .oidc-credential-dialog h2 {

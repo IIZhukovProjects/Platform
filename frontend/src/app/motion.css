@@ -1,10 +1,9 @@
 /* A compact workspace. Movement communicates an action, never live data ticks. */
-.g-root.g-root_theme_light {
+.g-root {
   --motion-fast: 120ms;
   --motion-normal: 180ms;
   --motion-slow: 240ms;
   --motion-ease: cubic-bezier(0.2, 0, 0, 1);
-  --surface-border-hover: #c9c7c3;
 }
 
 .orange-content h1 {
@@ -15,11 +14,11 @@
   font-variant-numeric: tabular-nums;
 }
 .orange-content .panel {
-  border-color: #e5e5e7;
+  border-color: var(--line);
   box-shadow: 0 1px 2px #25252803;
 }
 .orange-content .panel-head {
-  background: #fdfdfd;
+  background: var(--surface);
 }
 .orange-content :is(.text-link, .page-breadcrumb a, .notification-item) {
   transition:
@@ -79,7 +78,7 @@
     transition: background-color var(--motion-fast) ease;
   }
   .orange-content .gt-table__row:hover > td {
-    background-color: #faf9f7;
+    background-color: var(--surface-secondary);
   }
 }
 .pipeline-progress-track > span {
@@ -116,7 +115,7 @@
 
 /* Limit overrides to our surfaces, preserving framework positioning transitions. */
 @media (prefers-reduced-motion: reduce) {
-  .g-root.g-root_theme_light {
+  .g-root {
     --motion-fast: 0s;
     --motion-normal: 0s;
     --motion-slow: 0s;

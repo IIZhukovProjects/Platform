@@ -8,7 +8,7 @@
 }
 
 .catalog-section-link > svg {
-  color: #78777d;
+  color: var(--muted);
 }
 
 .catalog-section-link:hover {

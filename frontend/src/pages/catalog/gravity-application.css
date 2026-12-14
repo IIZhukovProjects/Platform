@@ -22,7 +22,7 @@
   width: 48px;
   height: 48px;
   border: 1px solid #f1d8c6;
-  background: #fff4ea;
+  background: var(--surface-secondary);
   border-radius: 12px;
   display: grid;
   place-items: center;
@@ -30,7 +30,7 @@
   flex-shrink: 0;
 }
 .ga-eyebrow {
-  color: #8a8b91;
+  color: var(--muted);
   font-size: 10px;
   font-weight: 500;
   letter-spacing: 1px;
@@ -49,7 +49,7 @@
   gap: 7px;
 }
 .ga-description {
-  color: #77797f;
+  color: var(--muted);
   margin: -12px 0 24px;
 }
 .ga-layout {
@@ -81,8 +81,8 @@
   min-width: 21px;
   align-items: center;
   justify-content: center;
-  background: #ededef;
-  color: #73767d;
+  background: var(--surface-secondary);
+  color: var(--muted);
   border-radius: 5px;
   padding: 0 5px;
   font-size: 11px;
@@ -108,7 +108,7 @@
   justify-content: space-between;
   align-items: center;
   margin-bottom: 16px;
-  color: #a7a9af;
+  color: var(--muted);
 }
 .ga-env-icon {
   width: 32px;
@@ -116,12 +116,12 @@
   border-radius: 8px;
   display: grid;
   place-items: center;
-  color: #787982;
-  background: #f2f2f3;
+  color: var(--muted);
+  background: var(--surface-secondary);
 }
 .ga-env-icon.prod {
-  color: #a44c0c;
-  background: #fff0e3;
+  color: var(--amber);
+  background: var(--warning-surface);
 }
 .ga-env h3 {
   font-size: 16px;
@@ -134,7 +134,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  color: #888a90;
+  color: var(--muted);
   font-size: 11px;
 }
 .ga-inline-link {
@@ -161,7 +161,7 @@
   gap: 8px;
 }
 .ga-card-heading > .g-icon {
-  color: #92949c;
+  color: var(--muted);
 }
 .ga-table-tools {
   padding: 0 19px 15px;
@@ -179,19 +179,19 @@
   table-layout: auto;
 }
 .ga-services table th {
-  background: #fafafb;
-  color: #898b92;
+  background: var(--surface);
+  color: var(--muted);
   font-size: 11px;
   font-weight: 400;
   padding: 10px 19px;
   text-align: left;
-  border-top: 1px solid #efeff1;
-  border-bottom: 1px solid #efeff1;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
   white-space: nowrap;
 }
 .ga-services table td {
   padding: 14px 19px;
-  border-bottom: 1px solid #efeff1;
+  border-bottom: 1px solid var(--line);
   font-size: 12px;
   vertical-align: middle;
 }
@@ -204,7 +204,7 @@
   width: 36px;
 }
 .ga-services table tbody tr:hover {
-  background: #fcfcfd;
+  background: var(--surface);
 }
 .ga-service-open {
   display: flex;
@@ -214,7 +214,7 @@
   padding: 0;
   background: transparent;
   text-align: left;
-  color: #303238;
+  color: var(--text);
   white-space: nowrap;
   font-size: 13px;
 }
@@ -223,7 +223,7 @@
 }
 .ga-service-open small {
   display: block;
-  color: #93959b;
+  color: var(--muted);
   font-size: 11px;
   line-height: 16px;
   margin-top: 3px;
@@ -234,8 +234,8 @@
 .ga-service-symbol {
   width: 32px;
   height: 34px;
-  background: #f4f4f6;
-  color: #858790;
+  background: var(--surface-secondary);
+  color: var(--muted);
   border-radius: 7px;
   display: grid;
   place-items: center;
@@ -248,8 +248,8 @@
   align-items: center;
   padding: 10px 19px;
   font-size: 11px;
-  color: #96989e;
-  border-top: 1px solid #efeff1;
+  color: var(--muted);
+  border-top: 1px solid var(--line);
 }
 .ga-secondary {
   padding-top: 35px;
@@ -258,7 +258,7 @@
   overflow: hidden;
 }
 .ga-repository .ga-card-heading {
-  border-bottom: 1px solid #efeff1;
+  border-bottom: 1px solid var(--line);
   min-height: 56px;
 }
 .ga-repo-body {
@@ -288,7 +288,7 @@
   margin-bottom: 16px;
 }
 .ga-page dt {
-  color: #898b92;
+  color: var(--muted);
   font-size: 12px;
 }
 .ga-page dd {
@@ -304,22 +304,22 @@
   display: block;
   padding-top: 16px;
   margin-top: 18px;
-  border-top: 1px solid #efeff1;
+  border-top: 1px solid var(--line);
 }
 .ga-repo-timestamp dd {
   margin-top: 7px;
-  color: #5b5e66;
+  color: var(--muted);
 }
 .ga-repo-note {
   display: flex;
   gap: 6px;
   align-items: center;
   font-size: 11px;
-  color: #989aa0;
+  color: var(--muted);
   margin: 22px 0 15px;
 }
 .ga-sync-error {
-  color: #a54b24;
+  color: var(--amber);
   margin-bottom: 16px;
   font-size: 12px;
 }
@@ -336,14 +336,14 @@
 }
 .ga-links a:hover {
   color: var(--accent);
-  background: #fffbf7;
+  background: var(--surface-secondary);
 }
 .ga-links a > .g-icon:first-child {
-  color: #989aa0;
+  color: var(--muted);
 }
 .ga-links a > .g-icon:last-child {
   margin-left: auto;
-  color: #a7a9af;
+  color: var(--muted);
 }
 .ga-app-id {
   margin: 18px 4px;
@@ -351,7 +351,7 @@
   gap: 8px;
   align-items: center;
   font-size: 10px;
-  color: #a1a3a9;
+  color: var(--muted);
 }
 .ga-app-id > span {
   white-space: nowrap;
@@ -363,7 +363,7 @@
 }
 .ga-empty {
   padding: 26px;
-  color: #8a8c94;
+  color: var(--muted);
   text-align: center;
 }
 .ga-service-detail {
@@ -376,7 +376,7 @@
   margin: 12px 0;
 }
 .ga-service-detail dt {
-  color: #8a8c94;
+  color: var(--muted);
 }
 .ga-service-detail dd {
   margin: 0;
@@ -384,7 +384,7 @@
 }
 .ga-service-detail pre {
   margin: 0;
-  background: #f6f6f6;
+  background: var(--surface-secondary);
   padding: 16px;
   border-radius: 8px;
   overflow: auto;

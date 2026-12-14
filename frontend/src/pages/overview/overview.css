@@ -22,7 +22,7 @@
 }
 
 .overview-links a > svg {
-  color: #78777d;
+  color: var(--muted);
 }
 
 .overview-links a > svg:last-child {

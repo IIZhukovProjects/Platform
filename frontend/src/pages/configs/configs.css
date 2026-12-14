@@ -13,7 +13,7 @@
 .config-list-name > svg,
 .config-section-link > svg {
   flex: none;
-  color: #78777d;
+  color: var(--muted);
 }
 
 .config-section-link {

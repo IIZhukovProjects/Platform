@@ -115,7 +115,7 @@
 .delivery-breadcrumb {
   margin-bottom: 12px;
   font-size: 12px;
-  color: #636266;
+  color: var(--muted);
   overflow-wrap: anywhere;
 }
 
@@ -281,7 +281,7 @@
 }
 
 .delivery-board-services small {
-  color: #65646a;
+  color: var(--muted);
 }
 
 .delivery-board-services svg {
@@ -306,7 +306,7 @@
 
 .delivery-board-attention li small {
   display: block;
-  color: #636266;
+  color: var(--muted);
   overflow-wrap: anywhere;
 }
 
@@ -331,7 +331,7 @@
 }
 
 .delivery-pipeline-focus.failed {
-  color: #9e3a35;
+  color: var(--red);
 }
 
 .delivery-pipeline-rail,
@@ -376,7 +376,7 @@
 
 .delivery-pipeline-rail small,
 .delivery-step-row small {
-  color: #636266;
+  color: var(--muted);
   display: block;
   font-size: 11px;
   margin-top: 1px;
@@ -384,7 +384,7 @@
 }
 
 .delivery-pipeline-arrow {
-  color: #88878c;
+  color: var(--muted);
   flex: none;
 }
 
@@ -396,8 +396,8 @@
   height: 24px;
   width: 24px;
   border-radius: 50%;
-  background: #f4f4f5;
-  color: #65646a;
+  background: var(--surface-secondary);
+  color: var(--muted);
 }
 
 .delivery-pipeline-marker.running {
@@ -406,13 +406,13 @@
 }
 
 .delivery-pipeline-marker.succeeded {
-  color: #267c5a;
-  background: #e8f5ee;
+  color: var(--green);
+  background: var(--surface-secondary);
 }
 
 .delivery-pipeline-marker.failed {
-  color: #9e3a35;
-  background: #fff0ef;
+  color: var(--red);
+  background: var(--surface-secondary);
 }
 
 .delivery-pipeline-details > details {
@@ -428,7 +428,7 @@
 .delivery-pipeline-details summary {
   cursor: pointer;
   padding: 8px 10px;
-  color: #5a5a5e;
+  color: var(--muted);
   overflow-wrap: anywhere;
 }
 
@@ -455,11 +455,11 @@
 }
 
 .delivery-step-row.failed {
-  background: #fff7f6;
+  background: var(--surface-secondary);
 }
 
 .delivery-step-row time {
-  color: #65646a;
+  color: var(--muted);
   text-align: right;
   font-size: 11px;
 }

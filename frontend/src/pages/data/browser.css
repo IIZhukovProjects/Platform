@@ -36,7 +36,7 @@
 }
 
 .data-breadcrumb a {
-  color: #65646a;
+  color: var(--muted);
 }
 
 .data-breadcrumb a:hover {
@@ -97,7 +97,7 @@
 
 .data-database-list li > svg,
 .data-section-link > svg:first-child {
-  color: #757479;
+  color: var(--muted);
 }
 
 .data-database-list a {
@@ -209,7 +209,7 @@
 
 .postgres-schema h3 {
   margin: 10px 8px 4px;
-  color: #67676a;
+  color: var(--muted);
   font-size: 11px;
   font-weight: 650;
   overflow-wrap: anywhere;
@@ -227,7 +227,7 @@
 
 .postgres-schema a svg {
   flex-shrink: 0;
-  color: #77767c;
+  color: var(--muted);
 }
 
 .postgres-schema a:hover,
@@ -248,9 +248,9 @@
 .postgres-grid th {
   z-index: 1;
   padding: 0 12px;
-  color: #636266;
+  color: var(--muted);
   font-weight: 600;
-  background: #f6f6f7;
+  background: var(--surface-secondary);
 }
 
 .postgres-grid td {
@@ -295,14 +295,14 @@
   min-height: 40px;
   padding: 7px 12px;
   border-top: 1px solid var(--line);
-  color: #636266;
+  color: var(--muted);
   font-size: 11px;
 }
 
 .postgres-list-note {
   margin: 0;
   padding: 10px 12px;
-  color: #636266;
+  color: var(--muted);
   font-size: 11px;
 }
 
@@ -331,7 +331,7 @@
 }
 
 .postgres-record-header span {
-  color: #636266;
+  color: var(--muted);
   overflow-wrap: anywhere;
 }
 
@@ -349,7 +349,7 @@
   margin-bottom: 4px;
   font-size: 11px;
   font-weight: 600;
-  color: #636266;
+  color: var(--muted);
   overflow-wrap: anywhere;
 }
 
@@ -411,7 +411,7 @@
 }
 
 .bucket-public {
-  color: #92620e;
+  color: var(--amber);
 }
 
 .s3-toolbar {
@@ -475,7 +475,7 @@
 
 .s3-entry svg {
   flex: none;
-  color: #757479;
+  color: var(--muted);
 }
 
 .s3-folder {
@@ -498,7 +498,7 @@
 }
 
 .s3-panel-header small {
-  color: #636266;
+  color: var(--muted);
 }
 
 .s3-panel-body {
@@ -524,7 +524,7 @@
 }
 
 .s3-file-meta dt {
-  color: #636266;
+  color: var(--muted);
 }
 
 .s3-file-meta dd {
@@ -538,7 +538,7 @@
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: 6px;
-  background: #fdfaf7;
+  background: var(--surface-secondary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font:
@@ -582,8 +582,8 @@
   padding: 9px 12px;
   border: 1px solid #f2d5d3;
   border-radius: 6px;
-  background: #fff7f6;
-  color: #982f2a;
+  background: var(--surface-secondary);
+  color: var(--red);
 }
 
 .s3-panel-body > .row-actions .s3-error {
@@ -647,7 +647,7 @@
 
 .data-catalog-name > svg {
   flex: none;
-  color: #78777d;
+  color: var(--muted);
 }
 
 .backup-return {
@@ -776,7 +776,7 @@
   padding: 14px;
   border: 1px solid #f1c3ba;
   border-radius: 8px;
-  background: #fff7f4;
+  background: var(--surface-secondary);
   overflow-wrap: anywhere;
 }
 .kv-write-error p {

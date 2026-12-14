@@ -105,7 +105,7 @@ h3 {
 .secondary {
   display: block;
   font-size: 11px;
-  color: #98979a;
+  color: var(--muted);
   margin-top: 5px;
   font-weight: 400;
 }
@@ -186,7 +186,7 @@ h3 {
   margin-bottom: 24px;
 }
 .stat {
-  background: #fff;
+  background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 18px 19px;
@@ -195,13 +195,13 @@ h3 {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  color: #788290;
+  color: var(--muted);
   font-size: 11px;
 }
 .stat-top svg {
   width: 16px;
   height: 16px;
-  color: #a6a6a8;
+  color: var(--muted);
 }
 .stat-value {
   font-size: 29px;
@@ -215,7 +215,7 @@ h3 {
 }
 .stat-value small {
   font-size: 12px;
-  color: #a4a3a6;
+  color: var(--muted);
   font-weight: 400;
   letter-spacing: 0;
 }
@@ -230,7 +230,7 @@ h3 {
 }
 .panel {
   min-width: 0;
-  background: #fff;
+  background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 8px;
   overflow: hidden;
@@ -274,8 +274,8 @@ table {
 th {
   font-size: 11px;
   font-weight: 450;
-  color: #979799;
-  background: #fcfcfd;
+  color: var(--muted);
+  background: var(--surface);
   height: 36px;
   padding: 0 20px;
   border-bottom: 1px solid var(--line);
@@ -284,14 +284,14 @@ td {
   height: 64px;
   padding: 9px 20px;
   font-size: 12px;
-  color: #6e6d71;
-  border-bottom: 1px solid #f1f1f2;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
 }
 tr:last-child td {
   border-bottom: 0;
 }
 tbody tr:hover {
-  background: #fffdfb;
+  background: var(--surface);
 }
 .cell-title {
   display: flex;
@@ -301,10 +301,10 @@ tbody tr:hover {
 .app-icon {
   width: 32px;
   height: 32px;
-  border: 1px solid #ececed;
+  border: 1px solid var(--line);
   border-radius: 7px;
-  background: #fcf9f6;
-  color: #757479;
+  background: var(--surface-secondary);
+  color: var(--muted);
   display: grid;
   place-items: center;
   font-weight: 600;
@@ -315,18 +315,18 @@ tbody tr:hover {
   display: inline-flex;
   align-items: center;
   align-self: flex-start;
-  border: 1px solid #ebebec;
-  background: #fbfbfb;
-  color: #77777a;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
   border-radius: 4px;
   padding: 3px 6px;
   font-size: 10px;
   font-family: 'IBM Plex Mono', monospace;
 }
 .env.prod {
-  color: #b17347;
+  color: var(--amber);
   border-color: #faeadf;
-  background: #fef8f3;
+  background: var(--surface-secondary);
 }
 .panel-footer {
   padding: 12px 20px;
@@ -348,7 +348,7 @@ tbody tr:hover {
 }
 .tab {
   padding: 14px 0;
-  color: #959497;
+  color: var(--muted);
   font-size: 12px;
   white-space: nowrap;
   border-bottom: 2px solid transparent;
@@ -386,7 +386,7 @@ tbody tr:hover {
   gap: 11px;
   padding: 13px 0;
   font-size: 12px;
-  border-bottom: 1px solid #f2f2f3;
+  border-bottom: 1px solid var(--line);
 }
 .step:last-child {
   border: 0;
@@ -395,7 +395,7 @@ tbody tr:hover {
   color: var(--green);
   width: 21px;
   height: 21px;
-  background: #eff8f2;
+  background: var(--surface-secondary);
   display: grid;
   place-items: center;
   border-radius: 50%;
@@ -404,21 +404,21 @@ tbody tr:hover {
 }
 .step.error .check {
   color: var(--red);
-  background: #fff0ef;
+  background: var(--surface-secondary);
 }
 .step small {
   margin-left: auto;
-  color: #a4a3a6;
+  color: var(--muted);
   font-size: 11px;
   white-space: nowrap;
 }
 .log {
-  background: #fdfbfa;
+  background: var(--surface);
   padding: 20px;
   font-family: 'IBM Plex Mono', monospace;
   font-size: 11px;
   line-height: 2;
-  color: #737376;
+  color: var(--muted);
   overflow: auto;
   margin: 0;
   min-height: 240px;
@@ -427,18 +427,18 @@ tbody tr:hover {
   color: var(--red);
 }
 .log .time {
-  color: #adadaf;
+  color: var(--muted);
 }
 .notice {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  background: #fff9ef;
+  background: var(--surface-secondary);
   border: 1px solid #f2e8d5;
   border-radius: 7px;
   padding: 13px 16px;
   margin-bottom: 22px;
-  color: #967037;
+  color: var(--amber);
   font-size: 12px;
   line-height: 1.6;
 }
@@ -465,7 +465,7 @@ tbody tr:hover {
 .chart-bottom {
   display: flex;
   justify-content: space-between;
-  color: #aaa9ac;
+  color: var(--muted);
   font-size: 10px;
 }
 .chart-grid {
@@ -722,7 +722,7 @@ tbody tr:hover {
   }
   .responsive-table td > .secondary {
     font-size: 11px;
-    color: #6e6d71;
+    color: var(--muted);
     margin: 0;
   }
   .responsive-table td > .mono {
@@ -812,7 +812,7 @@ tbody tr:hover {
     gap: 0;
     border: 1px solid var(--line);
     border-radius: 7px;
-    background: #fff;
+    background: var(--surface);
     overflow: hidden;
     margin-bottom: 16px;
   }

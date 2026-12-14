@@ -492,8 +492,8 @@
     border-radius: 10px;
     box-shadow: none;
     color: var(--muted);
-    --g-button-background-color: #fff;
-    --g-button-background-color-hover: #f5f5f6;
+    --g-button-background-color: var(--surface);
+    --g-button-background-color-hover: var(--surface-hover);
     --g-button-text-color: var(--muted);
     --g-button-text-color-hover: var(--text);
   }
@@ -515,7 +515,7 @@
     bottom: 0;
     height: calc(76px + env(safe-area-inset-bottom));
     z-index: 98;
-    background: #fff;
+    background: var(--surface);
     border-top: 1px solid var(--line);
     box-shadow: 0 -4px 16px #22222205;
   }

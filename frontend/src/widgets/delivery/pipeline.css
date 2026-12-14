@@ -1,8 +1,8 @@
 .pipeline-view {
-  --pipeline-line: #dedfe3;
-  --pipeline-success: #21804d;
-  --pipeline-running: #b94f00;
-  --pipeline-error: #c3333a;
+  --pipeline-line: var(--line);
+  --pipeline-success: var(--green);
+  --pipeline-running: var(--amber);
+  --pipeline-error: var(--red);
 }
 .pipeline-summary {
   display: flex;
@@ -54,7 +54,7 @@
 }
 .pipeline-progress-track {
   height: 4px;
-  background: #eeeff1;
+  background: var(--surface-secondary);
   overflow: hidden;
   margin: 0 20px;
   border-radius: 4px;
@@ -90,7 +90,7 @@
   overflow-x: auto;
   padding: 24px 20px;
   border-block: 1px solid var(--line);
-  background-color: #fafafb;
+  background-color: var(--surface);
   background-image: radial-gradient(#d5d7dd 0.6px, transparent 0.6px);
   background-size: 16px 16px;
   overscroll-behavior-x: contain;
@@ -115,9 +115,9 @@
   text-align: left;
   width: 100%;
   padding: 16px;
-  background: #fff;
+  background: var(--surface);
   color: var(--text);
-  border: 1px solid #dfe1e6;
+  border: 1px solid var(--line);
   border-radius: 12px;
   box-shadow: 0 2px 6px #22222205;
   transition:
@@ -128,7 +128,7 @@
 }
 .pipeline-node:hover {
   box-shadow: 0 4px 14px #2222220c;
-  border-color: #adb0b8;
+  border-color: var(--line);
 }
 .pipeline-node[aria-pressed='true'] {
   outline: 2px solid #be570030;
@@ -147,7 +147,7 @@
   font:
     11px 'IBM Plex Mono',
     monospace;
-  color: #8c8f99;
+  color: var(--muted);
 }
 .pipeline-node > strong {
   font-size: 14px;
@@ -181,7 +181,7 @@
   display: flex;
   justify-content: flex-end;
   align-items: center;
-  color: #aeb1bb;
+  color: var(--muted);
 }
 .pipeline-edge::before {
   content: '';
@@ -220,8 +220,8 @@
   width: 100%;
   min-height: 58px;
   padding: 10px;
-  border: 1px solid #e5e6ea;
-  background: #fff;
+  border: 1px solid var(--line);
+  background: var(--surface);
   border-radius: 8px;
   color: var(--text);
   font: inherit;
@@ -229,7 +229,7 @@
   cursor: pointer;
 }
 .pipeline-unit-node:hover {
-  border-color: #c8cbd3;
+  border-color: var(--line);
 }
 .pipeline-unit-node > span:last-child {
   min-width: 0;

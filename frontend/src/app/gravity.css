@@ -1,6 +1,6 @@
 /* Platform Gravity UI theme: neutral surfaces and a muted plum brand accent. */
-.g-root.g-root_theme_light {
-  --g-color-base-brand: var(--accent);
+.g-root {
+  --g-color-base-brand: var(--accent-fill);
   --g-color-base-brand-hover: var(--accent-hover);
   --g-color-base-brand-light: var(--accent-soft);
   --g-color-base-brand-heavy: var(--accent-strong);
@@ -17,27 +17,22 @@
   --g-color-line-focus: var(--accent);
   --g-color-base-focus: var(--accent);
   --g-font-family-sans: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --g-color-text-primary: #292a2d;
-  --g-color-text-secondary: #77797f;
-  --g-color-base-background: #f7f7f8;
-  --g-color-line-generic: #e6e6e8;
-  --accent: #76556f;
-  --accent-soft: #f4edf2;
-  --bg: #f7f7f8;
-  --text: #292a2d;
-  --line: #e6e6e8;
+  --g-color-text-primary: var(--text);
+  --g-color-text-secondary: var(--muted);
+  --g-color-base-background: var(--bg);
+  --g-color-line-generic: var(--line);
   --g-card-border-radius: 12px;
   --g-button-border-radius: 7px;
   --g-text-input-border-radius: 7px;
   --gn-aside-header-expanded-width: 232px;
-  --gn-aside-header-background-color: #fff;
-  --gn-aside-header-expanded-background-color: #fff;
-  --gn-aside-header-collapsed-background-color: #fff;
+  --gn-aside-header-background-color: var(--surface);
+  --gn-aside-header-expanded-background-color: var(--surface);
+  --gn-aside-header-collapsed-background-color: var(--surface);
   --gn-aside-header-item-expanded-radius: 7px;
-  --gn-aside-header-decoration-expanded-background-color: #fff;
+  --gn-aside-header-decoration-expanded-background-color: var(--surface);
 }
 body {
-  background: #f7f7f8;
+  background: var(--surface-secondary);
 }
 .g-icon {
   fill: currentColor;
@@ -61,13 +56,13 @@ body {
   --g-button-text-color-hover: #fff;
 }
 .g-card {
-  background: #fff;
+  background: var(--surface);
 }
 .orange-wordmark {
   font-size: 19px;
   font-weight: 750;
   letter-spacing: -0.7px;
-  color: #2e2f33;
+  color: var(--text);
 }
 .orange-wordmark span {
   color: var(--accent);
@@ -75,7 +70,7 @@ body {
 .orange-nav-caption {
   font-size: 10px;
   letter-spacing: 0.9px;
-  color: #919298;
+  color: var(--muted);
   padding: 18px 22px 12px;
   font-weight: 500;
 }
@@ -94,7 +89,7 @@ body {
   gap: 11px;
   margin: 0 12px 12px;
   padding: 14px 8px;
-  border-top: 1px solid #efeff0;
+  border-top: 1px solid var(--line);
   font-size: 13px;
 }
 .orange-profile > span:last-child {
@@ -102,7 +97,7 @@ body {
 }
 .orange-profile small {
   display: block;
-  color: #8a8b90;
+  color: var(--muted);
   font-size: 11px;
   margin-top: 3px;
 }
@@ -114,7 +109,7 @@ body {
 .orange-main {
   min-width: 0;
   min-height: 100vh;
-  background: #f7f7f8;
+  background: var(--surface-secondary);
 }
 .orange-content {
   max-width: 1560px;
@@ -215,7 +210,7 @@ body {
 }
 /* Shared surfaces and controls. Page CSS only describes layout and domain visuals. */
 .g-root {
-  --g-color-base-background: #f7f7f8;
+  --g-color-base-background: var(--bg);
   --g-card-border-radius: 12px;
 }
 .g-card.panel {
@@ -270,7 +265,7 @@ body {
   background: transparent;
 }
 .ui-input:has([readonly]) {
-  --g-color-base-background: #fafafa;
+  --g-color-base-background: var(--bg);
 }
 .ui-textarea textarea {
   resize: vertical;
@@ -280,7 +275,7 @@ body {
 .ui-input:has([aria-invalid='true']),
 .ui-textarea:has([aria-invalid='true']),
 .ui-select:has([aria-invalid='true']) {
-  --g-color-line-generic: var(--g-color-line-danger);
+  --g-color-line-generic: var(--line);
   --g-color-line-generic-hover: var(--g-color-line-danger);
 }
 .ui-select {
@@ -319,7 +314,7 @@ body {
   color: var(--g-color-text-secondary);
 }
 .field:has(.ui-select [aria-invalid='true']) .g-select {
-  --g-color-line-generic: var(--g-color-line-danger);
+  --g-color-line-generic: var(--line);
 }
 .form {
   padding: 20px;
@@ -426,7 +421,7 @@ body {
   display: flex;
   align-items: center;
   position: relative;
-  border-top: 1px solid #efeff0;
+  border-top: 1px solid var(--line);
 }
 .orange-account-row .orange-profile {
   flex: 1;
@@ -467,7 +462,7 @@ body {
   border: 1px solid var(--g-color-line-generic);
   border-left: 0;
   border-radius: 0 7px 7px 0;
-  background: #fff;
+  background: var(--surface);
   opacity: 0;
   transform: translateX(-8px);
   pointer-events: none;
@@ -604,7 +599,7 @@ body {
   content: '';
   position: absolute;
   inset: 1px -8px 0 0;
-  background: #fff;
+  background: var(--surface);
   z-index: 1;
   pointer-events: none;
 }
@@ -678,9 +673,9 @@ body {
     border-color 0.15s;
 }
 .orange-menu-trash.is-over {
-  background: #fff0ef;
+  background: var(--surface-secondary);
   border-color: #d34132;
-  color: #a82620;
+  color: var(--red);
 }
 .orange-trash-placeholder {
   display: none;
@@ -899,7 +894,7 @@ a.proxy-pool-card,
   background: var(--accent-soft);
 }
 .notification-item > .g-icon {
-  color: #c53535;
+  color: var(--red);
   flex-shrink: 0;
   margin-top: 2px;
 }
@@ -961,8 +956,8 @@ body:has(.notification-drawer) .error-toasts {
   inline-size: 40px;
   height: 40px;
   padding: 0;
-  --g-button-background-color: #fff;
-  --g-button-background-color-hover: #fafafa;
+  --g-button-background-color: var(--surface);
+  --g-button-background-color-hover: var(--surface-hover);
 }
 .notification-toggle .g-button__text {
   display: flex;
@@ -1044,7 +1039,7 @@ button.notification-item:hover {
 }
 
 .notification-toggle {
-  color: #78777d;
+  color: var(--muted);
 }
 .project-heading .page-heading > div {
   flex: 0 1 auto;
@@ -1179,7 +1174,7 @@ button.notification-item:hover {
   border: 0;
 }
 .postgres-record-tools {
-  background: #fff;
+  background: var(--surface);
   padding: 12px 0;
 }
 

@@ -22,6 +22,7 @@ import {
   ChevronRight,
 } from '@gravity-ui/icons'
 import { usePageMotion } from '../../shared/ui/usePageMotion'
+import { Palette } from 'lucide-react'
 import { PlatformMark } from './PlatformMark'
 import { MenuSettings } from './MenuSettings'
 import { $session, $mock, allows } from '../../entities/session/model'
@@ -210,6 +211,14 @@ export function Shell({ notificationCenter }: { notificationCenter: ReactNode })
             <Icon data={Gear} />
             Настроить меню
           </Button>
+          <Link
+            className="orange-mobile-link"
+            to="/profile/appearance"
+            onClick={() => setMenuOpen(false)}
+          >
+            <Palette size={18} />
+            Оформление
+          </Link>
           {profile(false)}
         </Dialog.Body>
       </Dialog>
@@ -252,6 +261,14 @@ export function Shell({ notificationCenter }: { notificationCenter: ReactNode })
         aboveMenuContent={
           <div className={'orange-nav-heading' + (compact ? ' is-compact' : '')}>
             {!compact && <span className="orange-nav-caption">РАБОЧЕЕ ПРОСТРАНСТВО</span>}
+            <Link
+              className="theme-shortcut"
+              to="/profile/appearance"
+              aria-label="Оформление"
+              title="Оформление"
+            >
+              <Palette size={16} />
+            </Link>
             <Button
               view="flat-secondary"
               size="s"
@@ -272,6 +289,7 @@ export function Shell({ notificationCenter }: { notificationCenter: ReactNode })
             )}
             <div className="orange-account-row">
               {profile(compact)}
+
               <Button
                 className="orange-collapse"
                 view="flat-secondary"

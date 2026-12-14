@@ -53,7 +53,7 @@
 }
 
 .section-row > svg {
-  color: #78777d;
+  color: var(--muted);
 }
 
 .section-row small {

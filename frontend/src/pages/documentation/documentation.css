@@ -91,7 +91,7 @@
 }
 .documentation-content pre,
 .documentation-workflow {
-  background: #f8f8f9;
+  background: var(--surface-secondary);
   border: 1px solid var(--line);
   padding: 15px 18px;
   border-radius: 7px;
@@ -103,10 +103,10 @@
 .documentation-content code {
   font-family: 'IBM Plex Mono', monospace;
   font-size: 0.9em;
-  background: #f4f4f5;
+  background: var(--surface-secondary);
   padding: 2px 5px;
   border-radius: 4px;
-  color: #5b5b5f;
+  color: var(--muted);
 }
 .documentation-content pre code {
   padding: 0;
@@ -127,7 +127,7 @@
   margin: 18px 0;
   border-left: 3px solid #e9d7ca;
   padding: 2px 0 2px 18px;
-  color: #737276;
+  color: var(--muted);
 }
 .documentation-content blockquote p:last-child {
   margin-bottom: 0;
@@ -151,7 +151,7 @@
   white-space: nowrap;
 }
 .documentation-content th {
-  background: #f8f8f9;
+  background: var(--surface-secondary);
   font-weight: 550;
 }
 .documentation-content th,
@@ -160,7 +160,7 @@
 }
 .documentation-content .admonition,
 .documentation-content details {
-  background: #fef8f3;
+  background: var(--surface-secondary);
   border: 1px solid #fbe8db;
   border-left: 3px solid #f1a773;
   padding: 13px 16px;
@@ -169,7 +169,7 @@
 }
 .documentation-content .admonition.warning,
 .documentation-content details.warning {
-  background: #fffbf0;
+  background: var(--surface-secondary);
   border-color: #f0ddb0;
 }
 .documentation-content .admonition-title,
@@ -183,16 +183,16 @@
 .documentation-content .highlight .k,
 .documentation-content .highlight .kn,
 .documentation-content .highlight .nt {
-  color: #aa5c24;
+  color: var(--amber);
 }
 .documentation-content .highlight .s,
 .documentation-content .highlight .s1,
 .documentation-content .highlight .s2 {
-  color: #21734e;
+  color: var(--green);
 }
 .documentation-content .highlight .c1,
 .documentation-content .highlight .c {
-  color: #88878b;
+  color: var(--muted);
 }
 .documentation-content input {
   width: auto;
@@ -204,7 +204,7 @@
 }
 .documentation-content .toc {
   border: 1px solid var(--line);
-  background: #fdfbfa;
+  background: var(--surface);
   border-radius: 6px;
   padding: 16px;
   margin-bottom: 22px;
@@ -278,7 +278,7 @@
 }
 
 .docs-crumbs a {
-  color: #65646a;
+  color: var(--muted);
 }
 
 .docs-crumbs a:hover {
@@ -332,11 +332,11 @@
 
 .docs-source-list small {
   grid-column: 2;
-  color: #636266;
+  color: var(--muted);
 }
 
 .docs-source-list svg {
-  color: #757479;
+  color: var(--muted);
 }
 
 .docs-source-list svg:last-child {
@@ -467,7 +467,7 @@
   border: 0;
   border-radius: 5px;
   background: transparent;
-  color: #65646a;
+  color: var(--muted);
   text-align: left;
   font-size: 12px;
   overflow-wrap: anywhere;
@@ -523,7 +523,7 @@
 .docs-outline a {
   display: block;
   padding: 5px 0;
-  color: #636266;
+  color: var(--muted);
   font-size: 12px;
   line-height: 1.4;
   overflow-wrap: anywhere;

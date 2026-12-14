@@ -10,15 +10,16 @@ import '@fontsource/ibm-plex-mono/latin-400.css'
 import '@fontsource/ibm-plex-mono/cyrillic-400.css'
 import { createRoot } from 'react-dom/client'
 import { App } from './app/App'
-import { Provider } from '@gravity-ui/uikit'
+import { ThemeRoot } from './app/ThemeRoot'
 import './app/layout.css'
 import './app/style.css'
 import '@gravity-ui/uikit/styles/styles.css'
 import './app/gravity.css'
 import './app/mobile.css'
 import './app/motion.css'
+import './app/themes.css'
 createRoot(document.getElementById('root')!).render(
-  <Provider theme="light" lang="ru">
+  <ThemeRoot>
     <App />
-  </Provider>,
+  </ThemeRoot>,
 )

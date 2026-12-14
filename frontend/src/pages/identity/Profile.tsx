@@ -1,7 +1,8 @@
 import './access.css'
+import { ThemeSettings } from '../../widgets/appearance/ThemeSettings'
 import { Avatar, Label } from '@gravity-ui/uikit'
 import { ControlButton, ControlInput, ControlSelect } from '../../shared/ui/controls'
-import { ChevronRight, LogOut, KeyRound, Laptop, Send } from 'lucide-react'
+import { ChevronRight, LogOut, KeyRound, Laptop, Send, Palette } from 'lucide-react'
 import { Link, useParams } from 'react-router-dom'
 import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
 import { useUnit } from 'effector-react'
@@ -71,15 +72,17 @@ export function ProfilePage() {
     !!session.user.telegram,
   ])
   const viewLabel =
-    view === 'sessions'
-      ? 'Сессии'
-      : view === 'password'
-        ? 'Смена пароля'
-        : view === 'telegram-login'
-          ? 'Вход через Telegram'
-          : view === 'telegram'
-            ? 'Уведомления в Telegram'
-            : 'Профиль'
+    view === 'appearance'
+      ? 'Оформление'
+      : view === 'sessions'
+        ? 'Сессии'
+        : view === 'password'
+          ? 'Смена пароля'
+          : view === 'telegram-login'
+            ? 'Вход через Telegram'
+            : view === 'telegram'
+              ? 'Уведомления в Telegram'
+              : 'Профиль'
   return (
     <>
       {view && (
@@ -114,6 +117,7 @@ export function ProfilePage() {
         title={viewLabel}
       />
       <ErrorNotice error={logoutError} />
+      {view === 'appearance' && <ThemeSettings />}
       {!view && (
         <div className="profile-overview">
           <Panel className="profile-account">
@@ -146,7 +150,15 @@ export function ProfilePage() {
               </div>
             </dl>
           </Panel>
-          <Panel title="Безопасность и связь" className="profile-navigation">
+          <Panel title="Настройки профиля" className="profile-navigation">
+            <Link to="/profile/appearance">
+              <Palette size={18} />
+              <div>
+                <strong>Оформление</strong>
+                <span>Цветовая тема интерфейса</span>
+              </div>
+              <ChevronRight size={15} />
+            </Link>
             <Link to="/profile/sessions">
               <Laptop size={18} />
               <div>
@@ -373,9 +385,10 @@ export function ProfilePage() {
           )}
         </Panel>
       )}
-      {view && !['sessions', 'password', 'telegram', 'telegram-login'].includes(view) && (
-        <Empty>Раздел не найден.</Empty>
-      )}
+      {view &&
+        !['sessions', 'password', 'telegram', 'telegram-login', 'appearance'].includes(view) && (
+          <Empty>Раздел не найден.</Empty>
+        )}
     </>
   )
 }

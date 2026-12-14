@@ -5,10 +5,10 @@
   border-radius: 50%;
 }
 .repo-status-icon.is-success {
-  color: #24824f;
+  color: var(--green);
 }
 .repo-status-icon.is-danger {
-  color: #c53535;
+  color: var(--red);
 }
 .repo-status-icon.is-pending {
   color: var(--accent);
@@ -22,5 +22,5 @@
 }
 
 .repo-status-icon.is-warning {
-  color: #b27000;
+  color: var(--amber);
 }

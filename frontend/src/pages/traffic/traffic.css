@@ -22,7 +22,7 @@
   align-items: center;
   gap: 6px 8px;
   margin-bottom: 13px;
-  color: #636266;
+  color: var(--muted);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
@@ -75,7 +75,7 @@
 .proxy-domain-heading > svg,
 .proxy-node-heading > svg {
   flex: none;
-  color: #77767c;
+  color: var(--muted);
 }
 
 .proxy-pool-counts {
@@ -83,7 +83,7 @@
   gap: 6px 12px;
   margin-top: 10px;
   font-size: 11px;
-  color: #636266;
+  color: var(--muted);
 }
 
 .proxy-pool-counts span {
@@ -94,7 +94,7 @@
 
 .proxy-pool-card p {
   overflow-wrap: anywhere;
-  color: #636266;
+  color: var(--muted);
   margin: 8px 0 0;
 }
 
@@ -206,7 +206,7 @@
   gap: 6px;
   padding: 0 14px 10px;
   margin: -3px 0 0;
-  color: #636266;
+  color: var(--muted);
   font-size: 11px;
 }
 
@@ -226,11 +226,11 @@
 }
 
 .proxy-route summary:hover {
-  background: #fdfaf7;
+  background: var(--surface-secondary);
 }
 
 .proxy-route summary > svg {
-  color: #757479;
+  color: var(--muted);
   flex: none;
 }
 
@@ -256,7 +256,7 @@
 
 .proxy-route-target small,
 .proxy-replica-count {
-  color: #636266;
+  color: var(--muted);
   font-size: 11px;
 }
 
@@ -277,7 +277,7 @@
   gap: 8px;
   padding: 7px 8px;
   border-top: 1px solid var(--line);
-  color: #636266;
+  color: var(--muted);
   font-size: 11px;
 }
 
@@ -299,7 +299,7 @@
 }
 
 .proxy-node dt {
-  color: #636266;
+  color: var(--muted);
 }
 
 .proxy-node dd {
@@ -311,7 +311,7 @@
 }
 
 .proxy-page .proxy-inline-error {
-  color: #a43a36;
+  color: var(--red);
   overflow-wrap: anywhere;
 }
 
@@ -327,7 +327,7 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
-  color: #636266;
+  color: var(--muted);
 }
 
 .proxy-import-button {
@@ -358,8 +358,8 @@
   min-height: min(55dvh, 560px);
   resize: vertical;
   padding: 12px 14px;
-  background: #fdfaf8;
-  color: #343436;
+  background: var(--surface-secondary);
+  color: var(--text);
   font:
     12px/1.6 'IBM Plex Mono',
     monospace;
@@ -379,7 +379,7 @@
   justify-items: start;
   gap: 7px;
   padding: 12px;
-  background: #fffbef;
+  background: var(--surface-secondary);
   border: 1px solid #ecd8a9;
   border-radius: 6px;
 }

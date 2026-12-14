@@ -22,7 +22,7 @@
 
 .access-navigation a > svg,
 .access-user-link > svg {
-  color: #78777d;
+  color: var(--muted);
 }
 
 .access-navigation a:hover,
