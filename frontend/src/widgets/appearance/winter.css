@@ -1,0 +1,101 @@
+/* Winter is a static illustration layer, never a layer above controls or data. */
+.orange-main:has(> .winter-decor) {
+  position: relative;
+  isolation: isolate;
+}
+.winter-decor {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  background-image: radial-gradient(circle at 1px 1px, #a33f4a0b 0.8px, transparent 1px);
+  background-size: 22px 22px;
+}
+.winter-decor svg {
+  position: absolute;
+  display: block;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.4;
+  fill: none;
+}
+.winter-decor .winter-garland {
+  inset: 0 0 auto;
+  width: 100%;
+  height: 36px;
+  opacity: 0.65;
+}
+.winter-garland-wire {
+  stroke: #658275;
+  stroke-width: 1.1;
+}
+.winter-garland-light {
+  stroke-width: 1.2;
+}
+.winter-light-0 {
+  stroke: #a33f4a;
+  fill: #b75d64;
+}
+.winter-light-1 {
+  stroke: #9c7d43;
+  fill: #c4a66a;
+}
+.winter-light-2 {
+  stroke: #426b59;
+  fill: #638a75;
+}
+.winter-decor .winter-forest {
+  left: 18px;
+  bottom: 20px;
+  width: 300px;
+  height: 202px;
+  opacity: 0.19;
+}
+.winter-pine {
+  stroke: #476d5b;
+  fill: #638a750a;
+}
+.winter-pine-small {
+  stroke: #73917f;
+}
+.winter-present {
+  stroke: #a33f4a;
+  fill: #a33f4a08;
+}
+.winter-snowflake {
+  stroke: #a98955;
+}
+.winter-decor .winter-parcel {
+  right: 24px;
+  bottom: 28px;
+  width: 162px;
+  height: 160px;
+  opacity: 0.2;
+}
+@media (max-width: 760px) {
+  .winter-decor .winter-garland {
+    height: 24px;
+    width: 180%;
+  }
+  .winter-decor .winter-forest {
+    width: 190px;
+    height: 128px;
+    left: -12px;
+    bottom: 96px;
+    opacity: 0.14;
+  }
+  .winter-decor .winter-parcel {
+    width: 112px;
+    height: 110px;
+    right: -9px;
+    bottom: 96px;
+    opacity: 0.15;
+  }
+}
+@media print {
+  .winter-decor {
+    display: none;
+  }
+}

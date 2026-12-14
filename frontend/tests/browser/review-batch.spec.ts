@@ -67,35 +67,21 @@ test('invitation status filter, contextual create action and password-reset role
   await expect(dialog.getByRole('combobox', { name: 'Роль', exact: true })).toHaveCount(0)
   await page.keyboard.press('Escape')
 })
-test('menu removal only appears while dragging and profile is responsive', async ({ page }) => {
+test('menu edits happen on the sidebar and cancel restores the saved menu', async ({ page }) => {
   await login(page)
   await page.goto('/profile')
-  await expect(page.locator('.profile-identity')).toBeVisible()
-  await page.getByRole('button', { name: 'Настроить меню', exact: true }).click()
-  const dialog = page.getByRole('dialog', { name: 'Настройка меню', exact: true })
-  await expect(dialog.locator('.orange-menu-trash')).toBeHidden()
-  await expect(dialog.getByRole('button', { name: /Убрать:/ })).toHaveCount(0)
-  const grip = dialog.getByRole('button', { name: 'Переместить: Обзор', exact: true })
-  await grip.focus()
-  await page.keyboard.press('Space')
-  await expect(dialog.locator('.orange-menu-trash')).toBeVisible()
-  await page.keyboard.press('Escape')
-  await expect(dialog.locator('.orange-menu-trash')).toBeHidden()
-  const before = await dialog.locator('.orange-menu-sortable-row').count()
-  const handle = (await grip.boundingBox())!
-  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2)
-  await page.mouse.down()
-  await page.mouse.move(handle.x + handle.width / 2 + 10, handle.y + handle.height / 2 + 10, {
-    steps: 5,
-  })
-  await expect(dialog.locator('.orange-menu-trash')).toBeVisible()
-  const trash = (await dialog.locator('.orange-menu-trash').boundingBox())!
-  await page.mouse.move(trash.x + trash.width / 2, trash.y + trash.height / 2, { steps: 20 })
-  await expect(dialog.locator('.orange-menu-trash')).toHaveClass(/is-over/)
-  await page.mouse.up()
-  await expect(dialog.locator('.orange-menu-sortable-row')).toHaveCount(before - 1)
-  await expect(dialog.locator('.orange-menu-trash')).toBeHidden()
-  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: 'Настройки', exact: true }).click()
+  const settings = page.getByRole('dialog', { name: 'Настройки', exact: true })
+  await settings.getByRole('button', { name: 'Настройки меню', exact: true }).click()
+  await settings.getByRole('button', { name: 'Редактировать сайдбар' }).click()
+  const menu = page.locator('.sidebar-menu.is-editing')
+  await expect(menu).toBeVisible()
+  await menu.getByRole('button', { name: 'Скрыть Обзор', exact: true }).click()
+  await expect(menu.getByRole('button', { name: 'Скрыть Обзор', exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Отмена', exact: true }).click()
+  await expect(
+    page.locator('.sidebar-menu').getByRole('link', { name: 'Обзор', exact: true }),
+  ).toBeVisible()
   await page.setViewportSize({ width: 390, height: 844 })
   await expect
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))

@@ -1,21 +1,25 @@
 import { useUnit } from 'effector-react'
-import { Check, Leaf, Moon, Snowflake } from 'lucide-react'
+import { Check } from 'lucide-react'
 import { $theme, themes, themeSelected } from '../../entities/appearance/model'
-import { Panel } from '../../shared/ui'
+import type { CSSProperties } from 'react'
 
-const icons = { olive: Leaf, plum: Moon, holiday: Snowflake }
 export function ThemeSettings() {
   const selected = useUnit($theme)
   return (
-    <Panel title="Тема интерфейса">
+    <section>
       <fieldset className="theme-settings">
         <legend>Выберите оформление</legend>
         <p className="subtitle">Применяется сразу и сохраняется в этом браузере.</p>
         <div className="theme-options">
           {themes.map((theme) => {
-            const Icon = icons[theme.id]
+            const Icon = theme.icon
             return (
-              <label className="theme-option" key={theme.id} data-choice={theme.id}>
+              <label
+                className="theme-option"
+                key={theme.id}
+                data-choice={theme.id}
+                data-decoration={'decoration' in theme ? theme.decoration : undefined}
+              >
                 <input
                   type="radio"
                   name="appearance"
@@ -23,7 +27,18 @@ export function ThemeSettings() {
                   checked={selected === theme.id}
                   onChange={() => themeSelected(theme.id)}
                 />
-                <span className="theme-preview" aria-hidden="true">
+                <span
+                  className="theme-preview"
+                  aria-hidden="true"
+                  style={
+                    {
+                      '--preview-bg': theme.preview.bg,
+                      '--preview-surface': theme.preview.surface,
+                      '--preview-accent': theme.preview.accent,
+                      '--preview-line': theme.preview.line,
+                    } as CSSProperties
+                  }
+                >
                   <span className="theme-preview-sidebar">
                     <Icon size={16} />
                     <i />
@@ -50,6 +65,6 @@ export function ThemeSettings() {
           })}
         </div>
       </fieldset>
-    </Panel>
+    </section>
   )
 }

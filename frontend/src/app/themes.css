@@ -29,56 +29,6 @@
   --syntax-number: #8c572a;
   --syntax-comment: #687365;
 }
-:root[data-theme='plum'] {
-  --bg: #19191d;
-  --surface: #222226;
-  --surface-secondary: #28282d;
-  --surface-hover: #303037;
-  --text: #eeeaf0;
-  --muted: #b0a9b5;
-  --line: #3a3740;
-  --accent-fill: #76556f;
-  --accent: #d1acd2;
-  --accent-hover: #8a6684;
-  --accent-strong: #e5c6e5;
-  --accent-soft: #302733;
-  --accent-selection: #3d3040;
-  --accent-selection-hover: #49364c;
-  --accent-focus: #a583a8;
-  --accent-ring: #b78fc52a;
-  --accent-mark: #b78fc540;
-  --surface-border-hover: #76617d;
-  --green: #84c8a4;
-  --red: #f29ba0;
-  --amber: #dcc07b;
-  --success-surface: #20362b;
-  --warning-surface: #3a3222;
-  --danger-surface: #3d262d;
-  --syntax-key: #c8a9e3;
-  --syntax-string: #94c8ab;
-  --syntax-number: #e1bc8a;
-  --syntax-comment: #9996a3;
-}
-:root[data-theme='holiday'] {
-  --bg: #f5f7f5;
-  --surface: #fff;
-  --surface-secondary: #f0f4f1;
-  --surface-hover: #eaf0ec;
-  --text: #29362f;
-  --muted: #68796e;
-  --line: #dce5df;
-  --accent-fill: #2e6552;
-  --accent: #2b604d;
-  --accent-hover: #245340;
-  --accent-strong: #204535;
-  --accent-soft: #eaf2ed;
-  --accent-selection: #deebe2;
-  --accent-selection-hover: #ceded2;
-  --accent-focus: #8aaa97;
-  --accent-ring: #2e655220;
-  --accent-mark: #2e655238;
-  --surface-border-hover: #95b29f;
-}
 
 body {
   background: var(--bg);
@@ -209,17 +159,7 @@ body {
   border-radius: 6px;
   overflow: hidden;
 }
-[data-choice='plum'] .theme-preview {
-  --preview-bg: #19191d;
-  --preview-surface: #28282d;
-  --preview-accent: #b18bb6;
-  --preview-line: #3a3740;
-}
-[data-choice='holiday'] .theme-preview {
-  --preview-bg: #f0f4f1;
-  --preview-accent: #2e6552;
-  --preview-line: #d8e3da;
-}
+
 .theme-preview-sidebar {
   width: 42px;
   padding: 12px 9px;
@@ -269,10 +209,10 @@ body {
   background: var(--preview-accent);
   align-self: flex-end;
 }
-[data-choice='holiday'] .theme-preview-content {
+[data-decoration='winter'] .theme-preview-content {
   position: relative;
 }
-[data-choice='holiday'] .theme-preview-content::after {
+[data-decoration='winter'] .theme-preview-content::after {
   content: '✦';
   position: absolute;
   right: 14px;
@@ -280,13 +220,13 @@ body {
   color: #aa7355;
   font-size: 18px;
 }
-[data-theme='holiday'] .orange-nav-heading {
+[data-theme-decoration='winter'] .orange-nav-heading {
   background-image:
     radial-gradient(circle at 20px 4px, #b4cabb 1px, transparent 1.5px),
     radial-gradient(circle at 77px 18px, #b4cabb 1px, transparent 1.5px);
   background-size: 96px 34px;
 }
-[data-theme='holiday'] .orange-wordmark::after {
+[data-theme-decoration='winter'] .orange-wordmark::after {
   content: '✦';
   margin-left: 8px;
   color: #aa7355;
@@ -294,25 +234,25 @@ body {
 }
 
 /* Code colours remain distinct in both themes. Overlay editors stay transparent. */
-:root[data-theme='plum'] :is(.postgres-sql-keyword, .json-token-key) {
+:root[data-color-scheme='dark'] :is(.postgres-sql-keyword, .json-token-key) {
   color: var(--syntax-key);
 }
-:root[data-theme='plum'] :is(.postgres-sql-string, .json-token-string) {
+:root[data-color-scheme='dark'] :is(.postgres-sql-string, .json-token-string) {
   color: var(--syntax-string);
 }
-:root[data-theme='plum'] :is(.postgres-sql-number, .json-token-number) {
+:root[data-color-scheme='dark'] :is(.postgres-sql-number, .json-token-number) {
   color: var(--syntax-number);
 }
-:root[data-theme='plum'] .postgres-sql-identifier {
+:root[data-color-scheme='dark'] .postgres-sql-identifier {
   color: #9cbddd;
 }
-:root[data-theme='plum'] .postgres-sql-comment {
+:root[data-color-scheme='dark'] .postgres-sql-comment {
   color: var(--syntax-comment);
 }
-:root[data-theme='plum'] .json-token-literal {
+:root[data-color-scheme='dark'] .json-token-literal {
   color: #d5a5cc;
 }
-:root[data-theme='plum'] .json-null {
+:root[data-color-scheme='dark'] .json-null {
   color: var(--muted);
 }
 
@@ -332,16 +272,16 @@ body {
 .theme-option:has(input:checked) .theme-preview {
   outline: 1px solid var(--accent-ring);
 }
-:root[data-theme='plum'] {
+:root[data-color-scheme='dark'] {
   --pipeline-line: var(--line);
   --pipeline-error: var(--red);
   --pipeline-success: var(--green);
   --pipeline-running: var(--amber);
 }
-:root[data-theme='plum'] .vps-yaml-key {
+:root[data-color-scheme='dark'] .vps-yaml-key {
   color: var(--syntax-key);
 }
-:root[data-theme='plum'] .vps-yaml-string {
+:root[data-color-scheme='dark'] .vps-yaml-string {
   color: var(--syntax-string);
 }
 
@@ -355,16 +295,16 @@ body {
   background: var(--surface);
   border: 1px solid var(--line);
 }
-:root[data-theme='plum'] .json-key {
+:root[data-color-scheme='dark'] .json-key {
   color: var(--syntax-key);
 }
-:root[data-theme='plum'] .json-string {
+:root[data-color-scheme='dark'] .json-string {
   color: var(--syntax-string);
 }
-:root[data-theme='plum'] .json-number {
+:root[data-color-scheme='dark'] .json-number {
   color: var(--syntax-number);
 }
-:root[data-theme='plum'] .json-literal {
+:root[data-color-scheme='dark'] .json-literal {
   color: #d5a5cc;
 }
 .g-button.notification-toggle {

@@ -22,11 +22,9 @@ test('appearance offers three themes, persists selection and supports keyboard c
       writes.push(req.method())
   })
   await page.goto('/profile')
-  await page
-    .getByRole('link', { name: /Оформление/ })
-    .first()
-    .click()
-  await expect(page).toHaveURL(/profile\/appearance$/)
+  await page.getByRole('button', { name: 'Настройки', exact: true }).click()
+  await expect(page).toHaveURL(/\/profile$/)
+  await expect(page.getByRole('dialog', { name: 'Настройки', exact: true })).toBeVisible()
   await expect(page.getByRole('radio')).toHaveCount(3)
   await expect(page.getByText('Раздел не найден.', { exact: true })).toHaveCount(0)
   await page.getByText('Слива', { exact: true }).click()
@@ -34,6 +32,7 @@ test('appearance offers three themes, persists selection and supports keyboard c
   await expect(page.getByRole('radio', { name: /Слива/ })).toBeChecked()
   await page.reload()
   await expect(page.locator('.g-root')).toHaveClass(/g-root_theme_dark/)
+  await page.getByRole('button', { name: 'Настройки', exact: true }).click()
   await page.getByRole('radio', { name: /Слива/ }).focus()
   await page.keyboard.press('ArrowRight')
   await expect(page.getByRole('radio', { name: /Новый год/ })).toBeChecked()
@@ -57,7 +56,7 @@ test('dark surfaces stay readable across widgets and themes fit the mobile setti
   await expect
     .poll(() =>
       page
-        .getByRole('button', { name: 'Уведомления', exact: true })
+        .locator('.notification-toggle')
         .evaluate((el) => getComputedStyle(el, '::before').backgroundColor),
     )
     .toBe('rgb(34, 34, 38)')

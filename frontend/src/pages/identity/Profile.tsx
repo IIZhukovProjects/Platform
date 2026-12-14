@@ -1,5 +1,4 @@
 import './access.css'
-import { ThemeSettings } from '../../widgets/appearance/ThemeSettings'
 import { Avatar, Label } from '@gravity-ui/uikit'
 import { ControlButton, ControlInput, ControlSelect } from '../../shared/ui/controls'
 import { ChevronRight, LogOut, KeyRound, Laptop, Send, Palette } from 'lucide-react'
@@ -117,7 +116,6 @@ export function ProfilePage() {
         title={viewLabel}
       />
       <ErrorNotice error={logoutError} />
-      {view === 'appearance' && <ThemeSettings />}
       {!view && (
         <div className="profile-overview">
           <Panel className="profile-account">
@@ -151,11 +149,11 @@ export function ProfilePage() {
             </dl>
           </Panel>
           <Panel title="Настройки профиля" className="profile-navigation">
-            <Link to="/profile/appearance">
+            <Link to="/profile?settings=themes">
               <Palette size={18} />
               <div>
-                <strong>Оформление</strong>
-                <span>Цветовая тема интерфейса</span>
+                <strong>Настройки</strong>
+                <span>Темы и настройки меню</span>
               </div>
               <ChevronRight size={15} />
             </Link>
