@@ -8,10 +8,10 @@ import sqlite3
 import tarfile
 import tempfile
 import time
-from contextlib import closing
+from contextlib import ExitStack, closing
 from pathlib import Path, PurePosixPath
 
-from .observability_journal import journal_path
+from .observability_journal import journal_files, locked_journals
 
 SERVICES = ("prometheus", "loki", "tempo", "mimir")
 MAX_BYTES = 16 * 1024**3
@@ -80,7 +80,7 @@ def start_stack(root, compose):
 
 def snapshot_history(root, archive, compose):
     manifest = compatibility(root)
-    journal_path(root)
+    journal_files(root)
     try:
         compose(root, "stop", "--timeout", "60", *SERVICES, "readiness")
         if not archive.exists():
@@ -130,7 +130,7 @@ def extract(archive, stage, expected):
 
 def restore_history(root, archive, snapshot_id, captured_at, compose):
     paths = storage_paths(root)
-    journal = journal_path(root)
+    journals = journal_files(root)
     previous = root / ("history-previous-" + snapshot_id)
     with tempfile.TemporaryDirectory(dir=root) as directory:
         stage = Path(directory)
@@ -138,17 +138,23 @@ def restore_history(root, archive, snapshot_id, captured_at, compose):
         previous.mkdir(mode=0o700)
         try:
             compose(root, "stop", "--timeout", "60", *SERVICES, "otlp", "readiness")
-            for path in paths:
-                path.rename(previous / path.name)
-                (stage / path.name).rename(path)
-            with closing(sqlite3.connect(journal, timeout=30)) as db, db:
-                db.execute(
-                    """UPDATE receipts SET delivered_at=NULL, due_at=?, attempts=0
-                       WHERE delivered_at >= ?""",
-                    (time.time(), captured_at),
-                )
+            with locked_journals(root, exclusive=True), ExitStack() as stack:
+                if journals != journal_files(root):
+                    raise ValueError("Journal layout changed during history restore")
+                for path in paths:
+                    path.rename(previous / path.name)
+                    (stage / path.name).rename(path)
+                for journal in journals:
+                    uri = journal.absolute().as_uri() + "?mode=rw"
+                    db = stack.enter_context(closing(sqlite3.connect(uri, timeout=30, uri=True)))
+                    stack.enter_context(db)
+                    db.execute(
+                        """UPDATE receipts SET delivered_at=NULL, due_at=?, attempts=0
+                           WHERE delivered_at >= ?""",
+                        (time.time(), captured_at),
+                    )
             start_stack(root, compose)
-        except (OSError, RuntimeError, sqlite3.Error):
+        except (OSError, RuntimeError, sqlite3.Error, ValueError):
             if any(previous.iterdir()):
                 compose(root, "stop", "--timeout", "60", *SERVICES, "otlp", "readiness")
                 for path in paths:

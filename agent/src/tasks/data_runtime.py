@@ -39,7 +39,7 @@ class DataTask(BaseModel):
     instanceId: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,90}$")
     fence: int = Field(ge=1)
     action: str = Field(
-        pattern=r"^(apply|inspect|stop|start|garage|snapshot|restore|remove-snapshot|postgres-sanitize|destroy|snapshot-journal|restore-journal|snapshot-history|restore-history|public-proxy|public-certificate|delivery-start|delivery-stop|delivery-restore|delivery-command|delivery-gateway|delivery-repair|internet-wg|internet-control|internet-transport|internet-relay|internet-wg-forward|internet-wg-sessions)$"
+        pattern=r"^(apply|inspect|stop|start|garage|snapshot|restore|remove-snapshot|postgres-sanitize|destroy|journal-status|snapshot-journal|restore-journal|snapshot-history|restore-history|public-proxy|public-certificate|delivery-start|delivery-stop|delivery-restore|delivery-command|delivery-gateway|delivery-repair|internet-wg|internet-control|internet-transport|internet-relay|internet-wg-forward|internet-wg-sessions)$"
     )
     payload: SecretStr
 
@@ -131,16 +131,18 @@ class DataRuntime:
             time.sleep(min(.05, max(0, deadline - time.monotonic())))
 
     @contextmanager
-    def instance(self, id, fence):
+    def instance(self, id, fence, *, observe=False):
         root = self.root / "instances" / safe(id)
-        root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with open(root / "lock", "a") as stream:
+        if not observe:
+            root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with open(root / "lock", "rb" if observe else "a") as stream:
             fcntl.flock(stream, fcntl.LOCK_EX)
             path = root / "fence"
             current = int(path.read_text()) if path.exists() else 0
             if fence < current:
                 raise ValueError("Stale operation fence")
-            self.write(path, str(fence))
+            if not observe:
+                self.write(path, str(fence))
             yield root
 
     def write(self, path, content):
@@ -230,7 +232,7 @@ class DataRuntime:
                 from ..modules.internet import relay_fence
                 if request.fence!=relay_fence(payload):
                     raise ValueError("Relay task fence does not match immutable delivery")
-            with self.instance(request.instanceId, request.fence) as root:
+            with self.instance(request.instanceId, request.fence, observe=request.action == "journal-status") as root:
                 result = self.perform(root, request.action, payload)
             status = "succeeded"
         except Exception as exc:
@@ -301,6 +303,8 @@ class DataRuntime:
 
         if action == "apply":
             bundle = payload["files"]
+            from .observability_journal import guard_journal_apply
+            guard_journal_apply(root, bundle)
             directories = payload.get("directories", [])
             if (
                 not isinstance(directories, list)
@@ -491,6 +495,9 @@ class DataRuntime:
             return restore_history(
                 root, archive, snapshot_id, float(payload["capturedAt"]), self.compose
             )
+        if action == "journal-status":
+            from .observability_journal import journal_status
+            return journal_status(root)
         if action in ("snapshot-journal", "restore-journal"):
             from .observability_journal import restore_journal, snapshot_journal
 
@@ -499,8 +506,16 @@ class DataRuntime:
             archive.parent.mkdir(exist_ok=True, mode=0o700)
             if action == "snapshot-journal":
                 if not archive.exists():
-                    snapshot_journal(root, archive)
-                return self.export_info(archive, snapshot_id)
+                    limits = snapshot_journal(root, archive)
+                else:
+                    from .observability_journal import journal_status
+                    limits = journal_status(root)["signalLimitsMiB"]
+                    if limits:
+                        raise ValueError("A partitioned snapshot requires a new snapshot ID")
+                result = self.export_info(archive, snapshot_id)
+                if limits:
+                    result["signalLimitsMiB"] = limits
+                return result
             return restore_journal(root, archive)
         if action == "snapshot":
             id = safe(payload["snapshotId"])
@@ -713,6 +728,7 @@ def install_data_routes(app, auth, settings):
                 "bundles",
                 "bundle-volume-directories",
                 "bundle-group-writable-directories",
+                "otlp-signal-journals-v1",
                 "bundle-registry-pull-v1",
                 SOFTWARE_UPGRADE_GATE,
                 "observability-journal-backup",

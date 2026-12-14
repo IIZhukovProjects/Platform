@@ -17,7 +17,7 @@ from platform_backend.modules.observability.repository import (
 from platform_backend.modules.vps.service import active_host
 from platform_backend.modules.observability.service import scoped_job
 
-from .observability_bundle import JOURNAL_VOLUME, SERVICES, VOLUMES, render_bundle
+from .observability_bundle import JOURNAL_VOLUME, SERVICES, VOLUMES, journal_policy, render_bundle
 from .observability_collector import VOLUME as COLLECTOR_VOLUME
 
 
@@ -56,6 +56,10 @@ def deploy_zone_site(store, job):
     context = SimpleNamespace(
         job={**job, "generation": record["generation"]}, check=checkpoint
     )
+    try:
+        limits = journal_policy(store.state_dir, zone_id, site, host["id"])
+    except (OSError, ValueError, RecursionError):
+        raise DomainError("invalid_input", "Unreadable scoped OTLP journal policy") from None
     agent = AgentTasks(store)
     agent.call(
         node,
@@ -73,13 +77,14 @@ def deploy_zone_site(store, job):
                 ingestion_mode=zone.ingestionMode,
                 endpoints=endpoints,
                 resource_profile=site,
+                signal_limits=limits,
             ),
             "directories": directories,
             "groupWritableDirectories": [COLLECTOR_VOLUME],
         },
         context,
         "apply-observability",
-        feature="bundle-group-writable-directories",
+        feature="otlp-signal-journals-v1" if limits else "bundle-group-writable-directories",
     )
     deadline = time.monotonic() + 180
     attempt = 0
@@ -105,6 +110,7 @@ def deploy_zone_site(store, job):
                 "zoneId": zone_id,
                 "site": site,
                 "storage": "local",
+                **({"signalLimitsMiB": limits} if limits else {}),
                 "bundleVersion": BUNDLE_VERSION,
                 "receiptCopies": 2 if peer and zone.ingestionMode == 'two-receipt' else 1,
                 "ingestionMode": zone.ingestionMode,

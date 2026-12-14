@@ -117,3 +117,44 @@ def test_grafana_reads_the_same_infrastructure_tenant_as_host_ingestion():
         assert sources[uid]["secureJsonData"]["httpHeaderValue1"] == tenant_id(
             INFRASTRUCTURE_SCOPE
         )
+
+
+def test_partitioned_journal_requires_exact_private_placement_policy(tmp_path):
+    import pytest
+    from platform_vps_worker.observability_bundle import journal_policy, render_bundle
+
+    zone, host = "obs_" + "1" * 32, "vps_" + "2" * 32
+    path = tmp_path / f"observability-journal-{zone}-primary-{host}.json"
+    limits = {"metrics": 512, "logs": 384, "traces": 128}
+    policy = {"zoneId": zone, "site": "primary", "vpsId": host, "limitsMiB": limits}
+    def read():
+        return journal_policy(tmp_path, zone, "primary", host)
+    assert read() is None
+    path.write_text(json.dumps(policy))
+    path.chmod(0o644)
+    with pytest.raises(ValueError):
+        read()
+    path.chmod(0o600)
+    assert read() == limits
+    assert journal_policy(tmp_path, zone, "recovery", host) is None
+    for bad in ({"site": "recovery"}, {"limitsMiB": {**limits, "metrics": True}},
+                {"limitsMiB": {**limits, "logs": 2048}}, {"unknown": True}):
+        path.write_text(json.dumps({**policy, **bad}))
+        with pytest.raises(ValueError):
+            read()
+    path.write_text('{"site":"primary",' + json.dumps(policy)[1:])
+    with pytest.raises(ValueError):
+        read()
+    args = ("10.77.0.2", 19001, "fixture", 30001, "00" * 32)
+    assert "OTLP_JOURNAL_SIGNAL_LIMITS" not in render_bundle(*args)["compose.json"]
+    with pytest.raises(ValueError):
+        render_bundle(*args, signal_limits=limits)
+    for site, memory in (("primary", 3072), ("recovery", 2304)):
+        output = render_bundle(*args, signal_limits=limits, ingestion_mode="available-site",
+                               peer=("10.77.0.3", 30002), resource_profile=site,
+                               endpoints=["http://10.77.0.2:30001", "http://10.77.0.3:30002"])
+        service = json.loads(output["compose.json"])["services"]["otlp"]
+        assert json.loads(service["environment"]["OTLP_JOURNAL_SIGNAL_LIMITS"]) == limits
+        assert service["mem_limit"] == f"{memory}m"
+        assert service["memswap_limit"] == f"{memory + 384}m"
+        assert "./volume-otlp-journal:/journal" in service["volumes"]

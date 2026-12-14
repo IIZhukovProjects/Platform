@@ -1,6 +1,9 @@
 """Render zone backends, private gateways and host collection."""
 
 import json
+import os
+import re
+import stat
 from pathlib import Path
 
 from platform_backend.modules.observability import otlp_gateway, otlp_journal
@@ -31,7 +34,36 @@ RECOVERY_MEMORY = {**SERVICE_MEMORY, 'grafana': 384, 'prometheus': 320,
 RECOVERY_GO_MEMORY = {'grafana': 153, 'prometheus': 102, 'tempo': 768}
 
 
-def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id=None, grafana_url=None, ingestion_mode='two-receipt', endpoints=(), resource_profile='primary'):
+def _unique_pairs(pairs):
+    values = dict(pairs)
+    if len(values) != len(pairs):
+        raise ValueError("Duplicate journal policy key")
+    return values
+
+
+def journal_policy(state_dir, zone, site, host):
+    """Only opt in one exact placement. The agent refuses implicit downgrades."""
+    if not (re.fullmatch(r"obs_[a-f0-9]{32}", zone) and site in ("primary", "recovery")
+            and re.fullmatch(r"vps_[a-f0-9]{32}", host)):
+        return None
+    path = Path(state_dir) / f"observability-journal-{zone}-{site}-{host}.json"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid()
+                or stat.S_IMODE(info.st_mode) not in (0o400, 0o600) or not 0 < info.st_size <= 4096):
+            raise ValueError("Invalid journal policy file")
+        policy = json.loads(stream.read(4097), object_pairs_hook=_unique_pairs)
+    if (not isinstance(policy, dict) or set(policy) != {"zoneId", "site", "vpsId", "limitsMiB"}
+            or (policy["zoneId"], policy["site"], policy["vpsId"]) != (zone, site, host)):
+        raise ValueError("Journal policy does not match the placement")
+    return otlp_journal.validate_signal_limits(policy["limitsMiB"])
+
+
+def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id=None, grafana_url=None, ingestion_mode='two-receipt', endpoints=(), resource_profile='primary', signal_limits=None):
     if resource_profile not in ('primary', 'recovery'):
         raise ValueError('Unknown observability resource profile')
     def mounted(name, path):
@@ -150,6 +182,13 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
             REPLICA_PORT=str(peer[1]),
             OTLP_JOURNAL_PATH="/journal/receipts.sqlite",
         )
+    if signal_limits is not None:
+        if ingestion_mode != "available-site" or peer is None or len(set(endpoints)) != 2 or len(endpoints) != 2:
+            raise ValueError("Signal journals require an applied available-site pair")
+        limits = otlp_journal.validate_signal_limits(signal_limits)
+        services["otlp"]["environment"]["OTLP_JOURNAL_SIGNAL_LIMITS"] = json.dumps(limits, sort_keys=True)
+        memory = 3072 if resource_profile == "primary" else 2304
+        services["otlp"].update(mem_limit=f"{memory}m", memswap_limit=f"{memory + 384}m")
     for name, service in services.items():
         service["restart"] = "unless-stopped"
         # The agent installs bundle files as UID 999 with mode 0600.

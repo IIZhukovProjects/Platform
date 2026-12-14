@@ -4,13 +4,26 @@ import json
 from copy import deepcopy
 
 from platform_backend.modules.observability.host_samples import PERSISTENT_FILESYSTEM_TYPES
-from platform_backend.modules.observability.otlp_gateway import issue_host_token
+from platform_backend.modules.observability.metrics_gateway import DIRECT_HEADER, producer_proof
+from platform_backend.modules.observability.otlp_gateway import (
+    COLLECTION_FANOUT_HEADER, COLLECTION_FANOUT_VALUE, issue_host_token,
+)
 
 IMAGE = "otel/opentelemetry-collector-contrib:0.142.0"
 VOLUME = "volume-host-collector"
+HOST_METRICS_INTERVAL = 30
+HA_EXPORTERS = ("otlphttp/ha_primary", "otlphttp/ha_recovery")
 
 
-def fanout(config, endpoints):
+def retain_metrics_queue(config):
+    """Keep the original metrics queue live when ICMP owns new host samples."""
+    config["receivers"]["nop/drain"] = {}
+    config["service"]["pipelines"]["metrics/legacy_drain"] = {
+        "receivers": ["nop/drain"], "exporters": ["otlphttp"],
+    }
+
+
+def fanout(config, endpoints, *, drain_metrics=False):
     """Drain the unchanged legacy queue; enqueue new samples independently."""
     if len(endpoints) != 2 or len(set(endpoints)) != 2:
         raise ValueError("Fanout requires two distinct sites")
@@ -23,16 +36,52 @@ def fanout(config, endpoints):
             continue
         signals.add(name.split("/", 1)[0])
         pipeline["exporters"] = [value for value in pipeline["exporters"] if value != "otlphttp"]
-        pipeline["exporters"] += ["otlphttp/ha_primary", "otlphttp/ha_recovery"]
+        pipeline["exporters"] += HA_EXPORTERS
     # Never mark historical requests as independently queued in two sites.
     # nop is a bundled receiver in the pinned collector; it creates no input.
     for signal in signals:
         pipelines[signal + "/legacy_drain"] = {"receivers": ["nop/drain"], "exporters": ["otlphttp"]}
-    for site, endpoint in zip(("primary", "recovery"), endpoints):
+    if drain_metrics:
+        retain_metrics_queue(config)
+        pipelines["metrics/independent_drain"] = {
+            "receivers": ["nop/drain"], "exporters": list(HA_EXPORTERS),
+        }
+    for name, endpoint in zip(HA_EXPORTERS, endpoints, strict=True):
         exporter = deepcopy(legacy)
         exporter["endpoint"] = endpoint
-        exporter["headers"]["X-Platform-Collection-Fanout"] = "independent-sites-v1"
-        config["exporters"]["otlphttp/ha_" + site] = exporter
+        exporter["headers"][COLLECTION_FANOUT_HEADER] = COLLECTION_FANOUT_VALUE
+        config["exporters"][name] = exporter
+
+
+def metrics_pilot(config, key, host_id, interval_seconds, direct_endpoints=()):
+    """Adopt the existing host-only writer pair without moving any queue IDs."""
+    if "hostmetrics" in config["receivers"]:
+        config["receivers"]["hostmetrics"]["collection_interval"] = f"{interval_seconds}s"
+    config["extensions"]["file_storage"]["fsync"] = True
+    if not direct_endpoints:
+        return
+    expected = "Bearer " + issue_host_token(bytes.fromhex(key), host_id)
+    proof = producer_proof(bytes.fromhex(key), host_id)
+    branches = [config["exporters"][name] for name in HA_EXPORTERS]
+    pipelines = config["service"]["pipelines"]
+    receivers = pipelines.get("metrics", {}).get("receivers", [])
+    direct_pipeline = "metrics" if receivers else "metrics/independent_drain"
+    writers = pipelines[direct_pipeline]["exporters"]
+    if receivers not in ([], ["hostmetrics"]) or tuple(writers) != HA_EXPORTERS or any(
+        set(pipeline["exporters"]).intersection(HA_EXPORTERS)
+        for name, pipeline in pipelines.items() if name != direct_pipeline and not name.startswith("logs")
+    ):
+        raise ValueError("Direct endpoints require only the dedicated infrastructure metrics pipeline")
+    for branch in branches:
+        if (branch["sending_queue"].get("storage") != "file_storage"
+                or branch["headers"].get("Authorization") != expected
+                or branch["headers"].get(COLLECTION_FANOUT_HEADER) != COLLECTION_FANOUT_VALUE):
+            raise ValueError("Direct metrics require the existing authenticated persistent queues")
+    # OTel keys queue storage by component ID and signal. Keep legacy queues,
+    # the journal endpoint for logs, and the per-site exporter names unchanged.
+    for branch, endpoint in zip(branches, direct_endpoints, strict=True):
+        branch["metrics_endpoint"] = endpoint + "/v1/metrics"
+        branch["headers"][DIRECT_HEADER] = proof
 
 
 def render_collector(key, host_id, address, otlp_port, health_port, *, workloads=(), platform_project=None, platform_labels=None, pull=False):
@@ -44,7 +93,7 @@ def render_collector(key, host_id, address, otlp_port, health_port, *, workloads
         "receivers": {
             "hostmetrics": {
                 "root_path": "/hostfs",
-                "collection_interval": "30s",
+                "collection_interval": f"{HOST_METRICS_INTERVAL}s",
                 "scrapers": {
                     name: {} if name != "filesystem" else {
                         "include_fs_types": {"fs_types": list(PERSISTENT_FILESYSTEM_TYPES), "match_type": "strict"},

@@ -1,12 +1,18 @@
 """Durable local receipt and replay queue for the OTLP gateway."""
 
+import fcntl
 import hashlib
+import json
 import logging
 import math
+import os
 import sqlite3
+import tempfile
 import time
-from contextlib import contextmanager
+import uuid
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from queue import Empty, Full, Queue
 from threading import Event, Lock
 
@@ -18,6 +24,18 @@ REPLAY_REPORT_SECONDS = 60
 REPLAY_LOG = logging.getLogger('platform.otlp.replay')
 PERMANENT_FAILURES = {400, 413, 415, 422}
 METADATA_HEADROOM = 8 * 1024**2
+MIB = 1024**2
+LEGACY_LIMIT = 2048 * MIB
+SIGNAL_LIMITS_ENV = 'OTLP_JOURNAL_SIGNAL_LIMITS'
+SIGNAL_CATALOG = 'catalog.json'
+SIGNAL_ROUTES = {
+    'metrics': ('/v1/metrics', '/prometheus/write'),
+    'logs': ('/v1/logs', '/loki/write'),
+    'traces': ('/v1/traces',),
+}
+ROUTE_SIGNAL = {route: signal for signal, routes in SIGNAL_ROUTES.items() for route in routes}
+SIGNAL_WAL_LIMIT = 128 * MIB
+SIGNAL_DISK_RESERVE = 512 * MIB
 INDEX_ROW_LIMIT = 50_000
 INDEX_WORK_LIMIT = 8_000_000
 INDEX_SECONDS = 30.0
@@ -28,12 +46,19 @@ PRUNE_WRITE_BYTES = 4 * 1024**2
 WRITE_BATCHES_BEFORE_PRUNE = 8
 PRUNE_ELIGIBLE = ('(delivered_at < ? OR rejected_at < ?) '
                   'AND (replica_due_at IS NULL OR replicated_at IS NOT NULL)')
+REPLICA_ACK = 'UPDATE receipts SET replicated_at=? WHERE id=? AND replicated_at IS NULL'
 INDEXES = {
     'receipts_due': 'ON receipts(due_at) WHERE delivered_at IS NULL',
     'receipts_delivered': 'ON receipts(delivered_at) WHERE delivered_at IS NOT NULL',
     'receipts_replica_due': 'ON receipts(replica_due_at) WHERE replica_due_at IS NOT NULL AND replicated_at IS NULL',
     'receipts_rejected': 'ON receipts(rejected_at) WHERE rejected_at IS NOT NULL',
     'receipts_freshness': 'ON receipts(tenant,route,accepted_at) WHERE delivered_at IS NULL AND rejected_at IS NULL',
+}
+SIGNAL_INDEXES = {
+    **INDEXES,
+    'receipts_due': 'ON receipts(route,due_at) WHERE delivered_at IS NULL AND rejected_at IS NULL',
+    'receipts_replica_due': ('ON receipts(route,replica_due_at) WHERE replica_due_at IS NOT NULL '
+                             'AND replicated_at IS NULL'),
 }
 
 
@@ -50,6 +75,11 @@ class Write:
     done: Event = field(default_factory=Event)
     error: sqlite3.Error | None = None
     new_receipt: bool = False
+    affected: int = 0
+
+
+class ReceiptAdmissionError(sqlite3.OperationalError):
+    """One new receipt was refused without invalidating the writer batch."""
 
 
 def receipt_id(tenant, route, data):
@@ -59,8 +89,12 @@ def receipt_id(tenant, route, data):
 
 
 class Journal:
-    def __init__(self, path, *, size_limit=2 * 1024**3, keep_open=False, prepare=True):
+    def __init__(self, path, *, size_limit=LEGACY_LIMIT, keep_open=False, prepare=True,
+                 require_existing=False, partition=None, initialize_partition=False):
         self.path = path
+        self._uri = Path(path).absolute().as_uri() if require_existing or (partition and not initialize_partition) else None
+        self._partition = partition
+        self._index_specs = SIGNAL_INDEXES if partition is not None else INDEXES
         self.max_pages = size_limit // 4096
         self.wakeup = Event()
         self.writes = Queue(maxsize=48)
@@ -75,6 +109,9 @@ class Journal:
         self._prune_after_completion = {}
         db = self._connect()
         try:
+            if (partition is not None and not initialize_partition
+                    and db.execute('SELECT id FROM journal_partition LIMIT 2').fetchall() != [(partition,)]):
+                raise ValueError('Signal journal identity does not match its catalog')
             db.execute("PRAGMA page_size=4096")
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("BEGIN IMMEDIATE")
@@ -107,6 +144,9 @@ class Journal:
                                ("replicated_at", "REAL"), ("replica_attempts", "INTEGER NOT NULL DEFAULT 0")):
                 if name not in columns:
                     db.execute(f"ALTER TABLE receipts ADD COLUMN {name} {kind}")
+            if initialize_partition:
+                db.execute('CREATE TABLE journal_partition (id TEXT NOT NULL PRIMARY KEY)')
+                db.execute('INSERT INTO journal_partition VALUES (?)', (partition,))
             db.commit()
             self.indexes = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='index'")}
             if prepare:
@@ -131,6 +171,10 @@ class Journal:
     @property
     def indexes_ready(self):
         return set(INDEXES) <= self.indexes
+
+    @property
+    def ready(self):
+        return self.indexes_ready and self.writer_ready.is_set()
 
     def prepare_indexes(self, db=None):
         if db is None:
@@ -166,7 +210,7 @@ class Journal:
             # so SQLite must not spill its index sorter into /tmp. No bodies
             # participate in these indexes or the primary-key count above.
             db.execute("PRAGMA temp_store=MEMORY")
-            for name, definition in INDEXES.items():
+            for name, definition in self._index_specs.items():
                 if name in self.indexes:
                     continue
                 if exhausted():
@@ -181,7 +225,8 @@ class Journal:
             db.set_progress_handler(None, 0)
 
     def _connect(self):
-        db = sqlite3.connect(self.path, timeout=3)
+        db = (sqlite3.connect(self._uri + '?mode=rw', timeout=3, uri=True) if self._uri
+              else sqlite3.connect(self.path, timeout=3))
         try:
             db.execute("PRAGMA synchronous=FULL")
             db.execute(f"PRAGMA max_page_count={self.max_pages + METADATA_HEADROOM // 4096:d}")
@@ -201,19 +246,38 @@ class Journal:
 
     def append(self, tenant, route, data, *, replicate=False):
         ident = receipt_id(tenant, route, data)
+        self._append(ident, tenant, route, data, replicate=replicate)
+        return ident
+
+    def _append(self, ident, tenant, route, data, *, replicate):
         now = time.time()
         self.write(
             """INSERT INTO receipts(id, tenant, route, body, due_at, accepted_at, replica_due_at)
                VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
-               replica_due_at=COALESCE(receipts.replica_due_at, excluded.replica_due_at)""",
+               replica_due_at=excluded.replica_due_at
+               WHERE receipts.replica_due_at IS NULL AND excluded.replica_due_at IS NOT NULL""",
             (ident, tenant, route, data, now, now, now if replicate else None),
             new_receipt=True,
         )
         self.wakeup.set()
-        return ident
+
+    def retain_existing(self, ident, *, replicate):
+        # WAL readers do not take the legacy writer's transaction lock. Never
+        # send a new identity through the old writer or carry its BLOB here.
+        uri = Path(self.path).absolute().as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(uri, timeout=0.1, uri=True)) as db:
+            row = db.execute('SELECT replica_due_at,replicated_at FROM receipts WHERE id=?', (ident,)).fetchone()
+        if row is None:
+            return False
+        if not replicate or any(stamp is not None for stamp in row):
+            return True
+        # A first peer obligation needs a durable update. Concurrent retention
+        # can remove a completed row; never recreate that row in the old DB.
+        return bool(self.write('UPDATE receipts SET replica_due_at=COALESCE(replica_due_at,?) WHERE id=?',
+                               (time.time(), ident)))
 
     def replicated(self, ident):
-        self.write("UPDATE receipts SET replicated_at=? WHERE id=?", (time.time(), ident))
+        self.write(REPLICA_ACK, (time.time(), ident))
 
     def run_replication(self, send, stop, *, route=None):
         """Independent persistent outbox; local backend delivery cannot starve it.
@@ -240,7 +304,18 @@ class Journal:
                     continue
                 ident, tenant, entry_route, body, attempts = entry
                 if send(tenant, entry_route, body):
-                    self.replicated(ident)
+                    del entry, body
+                    params = (time.time(), ident)
+                    while True:
+                        try:
+                            if not self._write_replay(REPLICA_ACK, params, stop):
+                                return
+                            break
+                        except sqlite3.Error:
+                            # The peer has already durably accepted the packet.
+                            # Retry only the local ACK while this worker lives.
+                            if stop.wait(1):
+                                return
                 else:
                     self.write("UPDATE receipts SET replica_attempts=?,replica_due_at=? WHERE id=?",
                         (attempts+1, time.time()+min(60, 2**min(attempts,6)), ident))
@@ -264,26 +339,46 @@ class Journal:
                     stamps.append(self.legacy_origin)
         return max(0, time.time()-min(stamps)) if stamps else 0
 
-    def _execute_write(self, db, item):
+    def _check_signal_space(self, body_bytes):
+        # Account for the new batch and some B-tree/SQLite frame overhead. A
+        # filesystem reserve also covers concurrent writers and completion
+        # metadata; only new admissions are checked, never ACKs or cleanup.
+        needed = body_bytes + 128 * 1024
+        try:
+            filesystem = os.statvfs(self.path)
+            wal_bytes = os.stat(str(self.path) + '-wal').st_size
+        except OSError as exc:
+            raise ReceiptAdmissionError('signal storage check failed') from exc
+        if filesystem.f_bavail * filesystem.f_frsize < SIGNAL_DISK_RESERVE + needed:
+            raise ReceiptAdmissionError('signal filesystem reserve')
+        if wal_bytes + needed > SIGNAL_WAL_LIMIT:
+            raise ReceiptAdmissionError('signal WAL reserve')
+
+    def _execute_write(self, db, item, *, admitted_bytes=0):
         # Metadata headroom is never an increased ingestion quota. Check inside
         # the same writer transaction and isolate a full new append from ACKs.
         if item.new_receipt and not db.in_transaction:
             db.execute('BEGIN IMMEDIATE')
         if item.new_receipt and not db.execute('SELECT 1 FROM receipts WHERE id=?', (item.params[0],)).fetchone():
+            new_bytes = len(item.params[3]) + 128 * 1024
+            if self._partition is not None:
+                self._check_signal_space(len(item.params[3]) + admitted_bytes)
             db.execute('SAVEPOINT receipt_append')
             try:
-                db.execute(item.statement, item.params)
+                item.affected = db.execute(item.statement, item.params).rowcount
                 used = db.execute('PRAGMA page_count').fetchone()[0] - db.execute('PRAGMA freelist_count').fetchone()[0]
                 if used > self.max_pages:
-                    raise sqlite3.OperationalError('Receipt journal full')
+                    raise ReceiptAdmissionError('Receipt journal full')
             except sqlite3.Error:
                 if db.in_transaction:
                     db.execute('ROLLBACK TO receipt_append')
                     db.execute('RELEASE receipt_append')
                 raise
             db.execute('RELEASE receipt_append')
+            return new_bytes
         else:
-            db.execute(item.statement, item.params)
+            item.affected = db.execute(item.statement, item.params).rowcount
+            return 0
 
     def write(self, statement, params, *, new_receipt=False):
         item = Write(statement, params, new_receipt=new_receipt)
@@ -292,7 +387,7 @@ class Journal:
                 raise sqlite3.OperationalError("Receipt writer unavailable")
             with self.connection() as db:
                 self._execute_write(db, item)
-            return
+            return item.affected
         try:
             self.writes.put(item, timeout=0.1)
         except Full as exc:
@@ -301,6 +396,7 @@ class Journal:
             raise sqlite3.OperationalError("Receipt transaction timed out")
         if item.error is not None:
             raise item.error
+        return item.affected
 
     def _write_replay(self, statement, params, stop):
         """Finish one known upstream result through the existing writer."""
@@ -332,14 +428,15 @@ class Journal:
     def _commit_batch(self, db, batch):
         try:
             with db:
+                admitted_bytes = 0
                 for item in batch:
                     try:
-                        self._execute_write(db, item)
-                    except sqlite3.OperationalError as exc:
-                        if item.new_receipt and str(exc) == 'Receipt journal full':
-                            item.error = exc
+                        if self._partition is None:
+                            self._execute_write(db, item)
                         else:
-                            raise
+                            admitted_bytes += self._execute_write(db, item, admitted_bytes=admitted_bytes)
+                    except ReceiptAdmissionError as exc:
+                        item.error = exc
         except sqlite3.Error as exc:
             for item in batch:
                 item.error = exc
@@ -406,8 +503,14 @@ class Journal:
         with self.connection() as db:
             while not stop.wait(8):
                 try:
-                    db.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
-                except sqlite3.Error:
+                    busy, frames, done = db.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+                    if (self._partition is not None and not busy and frames == done
+                            and os.stat(str(self.path) + '-wal').st_size >= SIGNAL_WAL_LIMIT // 2):
+                        # Reclaim allocated WAL frames only when immediately
+                        # available. An active reader must never stall writers.
+                        db.execute('PRAGMA busy_timeout=0')
+                        db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+                except (sqlite3.Error, OSError):
                     continue
 
     def _prune_candidates(self, cutoff):
@@ -636,3 +739,185 @@ class Journal:
                        status=status, sql_code=getattr(error, "sqlite_errorcode", None))
                 # Retain existing receipts and retry after a transient disk error.
                 stop.wait(1)
+
+
+def _unique_items(items):
+    result = dict(items)
+    if len(result) != len(items):
+        raise ValueError('Duplicate journal signal limit')
+    return result
+
+
+def validate_signal_limits(limits):
+    """Normalize the worker/gateway profile expressed in transaction MiB."""
+    if (not isinstance(limits, dict) or limits.keys() != SIGNAL_ROUTES.keys()
+            or any(type(limit) is not int or limit < 8 for limit in limits.values())
+            or sum(limits.values()) > LEGACY_LIMIT // MIB):
+        raise ValueError(f'{SIGNAL_LIMITS_ENV} must set metrics/logs/traces in MiB (each >=8, total <=2048)')
+    return {signal: limits[signal] for signal in SIGNAL_ROUTES}
+
+
+def _sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _create_signal_directory(directory, anchor, limits):
+    # Publish a complete catalog and empty SQLite schemas in one durable
+    # rename. No requests can enter staged files, even if startup is killed.
+    fs = os.statvfs(directory.parent)
+    needed = sum(limits.values()) * MIB + len(limits) * (METADATA_HEADROOM + SIGNAL_WAL_LIMIT)
+    if fs.f_bavail * fs.f_frsize < SIGNAL_DISK_RESERVE + needed:
+        raise ValueError('Insufficient filesystem reserve to activate signal journals')
+    identities = {signal: uuid.uuid4().hex for signal in SIGNAL_ROUTES}
+    raw = json.dumps({'version': 1, 'limits': limits, 'identities': identities}, sort_keys=True).encode()
+    with tempfile.TemporaryDirectory(prefix='.otlp-signal-init-', dir=directory.parent) as temp:
+        stage = Path(temp) / 'catalog'
+        stage.mkdir(mode=0o700)
+        for signal, identity in identities.items():
+            path = stage / f'{signal}.sqlite'
+            with Journal(path, size_limit=limits[signal] * MIB, partition=identity,
+                         initialize_partition=True) as journal:
+                if not journal.indexes_ready:
+                    raise ValueError('Could not prepare empty signal journal indexes')
+            with path.open('rb') as stream:
+                os.fsync(stream.fileno())
+        with (stage / SIGNAL_CATALOG).open('xb') as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        witness = Path(temp) / 'activation'
+        with witness.open('xb') as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(_catalog_digest(raw))
+            stream.flush()
+            os.fsync(stream.fileno())
+        _sync_directory(stage)
+        stage.rename(directory)
+        _sync_directory(directory.parent)
+        # A separate witness makes loss of the entire signal directory fail
+        # closed. If killed between these two publications, an orphan catalog
+        # also fails closed; neither state can acknowledge any signal writes.
+        os.link(witness, anchor)
+        _sync_directory(directory.parent)
+
+
+def _catalog_digest(raw):
+    return (hashlib.sha256(raw).hexdigest() + '\n').encode('ascii')
+
+
+@contextmanager
+def _lock_activation(anchor):
+    # Native restore takes LOCK_EX on the same inode while a gateway is
+    # stopped. Online backup may take another shared lock.
+    with os.fdopen(os.open(anchor, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as witness:
+        fcntl.flock(witness.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+        if not os.path.samestat(os.fstat(witness.fileno()), anchor.lstat()) or not anchor.is_file():
+            raise ValueError('Signal journal activation witness changed during open')
+        yield witness
+
+
+def _catalog_identities(directory, witness, limits):
+    marker = directory / SIGNAL_CATALOG
+    if directory.is_symlink() or marker.is_symlink() or not marker.is_file():
+        raise ValueError('Invalid signal journal catalog')
+    with marker.open('rb') as stream:
+        raw = stream.read(4097)
+    if len(raw) > 4096:
+        raise ValueError('Invalid signal journal catalog size')
+    if witness.read(66) != _catalog_digest(raw):
+        raise ValueError('Signal journal activation witness does not match its catalog')
+    catalog = json.loads(raw, object_pairs_hook=_unique_items)
+    if not isinstance(catalog, dict) or catalog.keys() != {'version', 'limits', 'identities'}:
+        raise ValueError('Invalid signal journal catalog schema')
+    if (type(catalog['version']) is not int or catalog['version'] != 1
+            or validate_signal_limits(catalog['limits']) != limits):
+        raise ValueError('Signal journal profile change requires an explicit migration')
+    identities = catalog['identities']
+    if (not isinstance(identities, dict) or identities.keys() != SIGNAL_ROUTES.keys()
+            or any(not isinstance(ident, str) or len(ident) != 32 for ident in identities.values())
+            or len(set(identities.values())) != len(identities)):
+        raise ValueError('Invalid signal journal identities')
+    return identities
+
+
+class PartitionedJournal:
+    """Keep old receipt owners and route new identities into independent WALs."""
+
+    def __init__(self, legacy, signals):
+        self.legacy = legacy
+        self.signals = signals
+        self.workers = ((legacy, tuple(ROUTE_SIGNAL)), *(
+            (signals[signal], routes) for signal, routes in SIGNAL_ROUTES.items()
+        ))
+
+    @property
+    def ready(self):
+        return all(store.ready for store, _ in self.workers)
+
+    def append(self, tenant, route, data, *, replicate=False):
+        ident = receipt_id(tenant, route, data)
+        if self.legacy.retain_existing(ident, replicate=replicate):
+            return self.legacy, ident
+        store = self.signals[ROUTE_SIGNAL[route]]
+        store._append(ident, tenant, route, data, replicate=replicate)
+        return store, ident
+
+    def replicated(self, receipt):
+        store, ident = receipt
+        store.replicated(ident)
+
+    def pending_age(self, tenant, routes):
+        routes = tuple(routes)
+        routed = {}
+        for route in routes:
+            routed.setdefault(ROUTE_SIGNAL[route], []).append(route)
+        # Inspect the union. Unavailable SQLite/indexes propagate to the same
+        # strict 503 policy as one store; an unrelated lane cannot stale a read.
+        ages = [self.legacy.pending_age(tenant, routes)]
+        ages.extend(self.signals[signal].pending_age(tenant, scoped) for signal, scoped in routed.items())
+        return max(ages)
+
+
+@contextmanager
+def open_journal(path, signal_limits=None, *, keep_open=True, prepare=False):
+    """Open a legacy or split gateway without moving any receipt or WAL."""
+    path = Path(path)
+    directory = path.with_name(path.name + '.signals')
+    anchor = path.with_name(path.name + '.signals.active')
+    active = os.path.lexists(directory)
+    if active != os.path.lexists(anchor):
+        raise ValueError('Signal journal directory and activation witness must both be present')
+    if signal_limits is None:
+        if active:
+            raise ValueError(f'An active signal journal requires {SIGNAL_LIMITS_ENV}')
+        with Journal(path, keep_open=keep_open, prepare=prepare) as journal:
+            yield journal
+        return
+
+    limits = validate_signal_limits(json.loads(signal_limits, object_pairs_hook=_unique_items))
+    if path.is_symlink() or (active and not path.is_file()):
+        raise ValueError('The retained legacy journal is missing or invalid')
+    # Release the activation lock only after every SQLite keeper closes,
+    # including the legacy keeper opened before first publication.
+    with ExitStack() as activation, ExitStack() as databases:
+        if active:
+            witness = activation.enter_context(_lock_activation(anchor))
+            identities = _catalog_identities(directory, witness, limits)
+        legacy = databases.enter_context(Journal(path, keep_open=keep_open, prepare=prepare, require_existing=active))
+        if not active:
+            _create_signal_directory(directory, anchor, limits)
+            witness = activation.enter_context(_lock_activation(anchor))
+            identities = _catalog_identities(directory, witness, limits)
+        signals = {}
+        for signal, identity in identities.items():
+            leaf = directory / f'{signal}.sqlite'
+            if leaf.is_symlink() or not leaf.is_file():
+                raise ValueError('An activated signal journal is missing or invalid')
+            signals[signal] = databases.enter_context(Journal(leaf, size_limit=limits[signal] * MIB,
+                partition=identity, keep_open=keep_open, prepare=prepare))
+        yield PartitionedJournal(legacy, signals)

@@ -18,9 +18,11 @@ from threading import BoundedSemaphore, Event, Lock, Thread
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 if __package__:
-    from .otlp_journal import PERMANENT_FAILURES, REPLAY_LOG, Journal, receipt_id
+    from .otlp_journal import (PERMANENT_FAILURES, REPLAY_LOG, SIGNAL_LIMITS_ENV,
+        Journal, PartitionedJournal, ReceiptAdmissionError, open_journal, receipt_id)
 else:
-    from otlp_journal import PERMANENT_FAILURES, REPLAY_LOG, Journal, receipt_id
+    from otlp_journal import (PERMANENT_FAILURES, REPLAY_LOG, SIGNAL_LIMITS_ENV,
+        Journal, PartitionedJournal, ReceiptAdmissionError, open_journal, receipt_id)
 
 ROUTES = {
     "/v1/metrics": ("mimir", 9009, "/otlp/v1/metrics"),
@@ -29,6 +31,8 @@ ROUTES = {
     "/loki/write": ("loki", 3100, "/loki/api/v1/push"),
     "/prometheus/write": ("mimir", 9009, "/api/v1/push"),
 }
+READ_ROUTES = {backend: tuple(route for route, target in ROUTES.items() if target[0] == backend)
+               for backend in ('mimir', 'loki', 'tempo')}
 MAX_BODY = 4 * 1024 * 1024
 MAX_RESPONSE = 64 * 1024
 MAX_QUERY_RESPONSE = 2 * 1024 * 1024
@@ -305,7 +309,13 @@ class GatewayServer(ThreadingHTTPServer):
         self.replication_key = hmac.digest(
             key, b"observability-replication-v1", "sha256"
         )
-        self.slots = BoundedSemaphore(32)
+        split = isinstance(journal, PartitionedJournal)
+        # A split gateway has 32 background tasks with a peer. Leave space
+        # within the existing 64-PID container budget for listener/requests.
+        self.slots = BoundedSemaphore(24 if split else 32)
+        # server_close() joins split request handlers before open_journal
+        # releases the witness lock that excludes native restore.
+        self.daemon_threads = not split
         self.read_slots = BoundedSemaphore(8)
         self.next_journal_warning = 0
         super().__init__(address, GatewayHandler)
@@ -348,7 +358,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return
         if self.path == '/readyz':
             journal = self.server.journal
-            self.reply(204 if journal is not None and journal.indexes_ready and journal.writer_ready.is_set() else 503)
+            self.reply(204 if journal is not None and journal.ready else 503)
             return
         if not self.path.startswith("/read/"):
             self.reply(404)
@@ -370,10 +380,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
         try:
             recovery = getattr(self.server, "read_recovery", None)
             if self.server.journal is not None:
-                routes = {"mimir": ("/v1/metrics", "/prometheus/write"),
-                          "loki": ("/v1/logs", "/loki/write"), "tempo": ("/v1/traces",)}
                 try:
-                    age = self.server.journal.pending_age(tenant, routes[host])
+                    age = self.server.journal.pending_age(tenant, READ_ROUTES[host])
                 except sqlite3.Error:
                     if recovery is not None:
                         recovery.observe(tenant, host, 503)
@@ -509,12 +517,13 @@ class GatewayHandler(BaseHTTPRequestHandler):
             producer_fanout = (trusted_collector and self.server.ingestion_mode == "available-site"
                 and self.headers.get(COLLECTION_FANOUT_HEADER) == COLLECTION_FANOUT_VALUE)
             peer_required = bool(self.server.peer and not replication and not producer_fanout)
-            ident = self.server.journal.append(tenant, route, data, replicate=peer_required)
+            receipt = self.server.journal.append(tenant, route, data, replicate=peer_required)
         except sqlite3.Error as exc:
             now = time.monotonic()
             if now >= self.server.next_journal_warning:
                 self.server.next_journal_warning = now + 30
-                logging.warning("OTLP receipt write failed: %s", getattr(exc, "sqlite_errorname", type(exc).__name__))
+                reason = str(exc) if isinstance(exc, ReceiptAdmissionError) else getattr(exc, "sqlite_errorname", type(exc).__name__)
+                logging.warning("OTLP receipt write failed: %s", reason)
             self.reply(503)
             return
         if replication:
@@ -528,7 +537,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 self.reply(503)
                 return
             try:
-                self.server.journal.replicated(ident)
+                self.server.journal.replicated(receipt)
             except sqlite3.Error:
                 pass  # Both copies are durable; retaining outbox only retries deduplicated data.
         self.reply(200)
@@ -682,23 +691,33 @@ if __name__ == "__main__":
     # Pin before schema work, so closing the initializer cannot checkpoint the
     # entire retained WAL before HTTP starts. Index preparation is bounded and
     # deferred until after listener/writer startup; readiness remains closed.
-    with Journal(os.environ['OTLP_JOURNAL_PATH'], keep_open=True, prepare=False) as journal, GatewayServer(
+    with open_journal(os.environ['OTLP_JOURNAL_PATH'], os.environ.get(SIGNAL_LIMITS_ENV)) as journal, GatewayServer(
         ("0.0.0.0", 4318), signing_key, journal=journal, peer=peer,
         ingestion_mode=os.environ.get("INGESTION_MODE", "two-receipt")
     ) as server:
-        Thread(target=journal.run_writer, args=(stop,), daemon=True).start()
-        if not journal.writer_ready.wait(8):
-            raise RuntimeError("Could not start the receipt writer")
-        Thread(target=journal.checkpoint, args=(stop,), daemon=True).start()
-        Thread(target=journal.maintenance, args=(stop,), daemon=True).start()
-        for route in ROUTES:
-            Thread(target=journal.run, args=(route, forward, stop),
-                   kwargs={"diagnostics": True}, daemon=True).start()
-        if peer:
-            for route in ROUTES:
-                Thread(target=journal.run_replication, args=(server.replicate, stop),
-                       kwargs={"route": route}, daemon=True).start()
+        split = isinstance(journal, PartitionedJournal)
+        workers = journal.workers if split else ((journal, ROUTES),)
+        threads = []
+
+        def start(target, *args, **kwargs):
+            thread = Thread(target=target, args=args, kwargs=kwargs, daemon=True)
+            thread.start()
+            threads.append(thread)
+
         try:
+            for store, routes in workers:
+                start(store.run_writer, stop)
+                if not store.writer_ready.wait(8):
+                    raise RuntimeError("Could not start a receipt writer")
+                start(store.checkpoint, stop)
+                start(store.maintenance, stop)
+                for route in routes:
+                    start(store.run, route, forward, stop, diagnostics=True)
+                    if peer:
+                        start(store.run_replication, server.replicate, stop, route=route)
             server.serve_forever()
         finally:
             stop.set()
+            if split:
+                for thread in threads:
+                    thread.join()
