@@ -492,6 +492,7 @@ function Collectors({
         ) : (
           <Table
             heads={['VPS', 'Сбор', 'Статус', ...(manage ? [''] : [])]}
+            rowKeys={(query.data ?? []).map((c) => c.vpsId)}
             rows={(query.data ?? []).map((c) => [
               hosts.find((h) => h.id === c.vpsId)?.name ?? c.vpsId,
               c.enabled ? 'Включён' : 'Отключён',

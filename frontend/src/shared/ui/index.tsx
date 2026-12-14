@@ -186,6 +186,11 @@ export function Tabs({ items }: { items: [string, string][] }) {
     </TabProvider>
   )
 }
+// TanStack renders this function as a component. Keep its identity stable so
+// rerendering a row does not remount its controls and operation subscriptions.
+const renderTableCell: ColumnDef<ReactNode[]>['cell'] = (context) =>
+  context.row.original[Number(context.column.id)]
+
 export function Table({
   heads,
   rows,
@@ -198,7 +203,7 @@ export function Table({
   const columns: ColumnDef<ReactNode[]>[] = heads.map((header, index) => ({
     id: String(index),
     header,
-    cell: (context) => context.row.original[index],
+    cell: renderTableCell,
     enableSorting: false,
   }))
   return rows.length ? <DataTable columns={columns} data={rows} rowKeys={rowKeys} /> : <Empty />

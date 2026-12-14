@@ -243,3 +243,64 @@ test('new zone sends the selected ingestion mode without changing the existing p
     ingestionMode: 'available-site',
   })
 })
+
+test('collector operations stay mounted across updates and refresh the list on completion', async ({
+  page,
+}) => {
+  await login(page)
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  page.on('console', (message) => {
+    if (/maximum update depth|React error #185/i.test(message.text())) errors.push(message.text())
+  })
+  const zone = {
+    id: 'ops-zone',
+    name: 'Зона',
+    status: 'deployed',
+    primary: { vpsId: 'vps_hub', failureDomain: 'dc-a' },
+  }
+  const api = '**/api/v1/observability/zones'
+  await page.route(api, (route) => route.fulfill({ json: [zone] }))
+  await page.route(api + '/ops-zone/deployments', (route) => route.fulfill({ json: [] }))
+  let lists = 0,
+    finishedReads = 0,
+    activeReads = 0
+  let complete = false
+  await page.route(api + '/ops-zone/collectors', (route) => {
+    lists++
+    return route.fulfill({
+      json: [
+        { vpsId: 'vps_lectify', enabled: true, status: 'succeeded', operationId: 'collector-done' },
+        {
+          vpsId: 'other-host',
+          enabled: true,
+          status: complete ? 'succeeded' : 'running',
+          operationId: 'collector-active',
+        },
+      ],
+    })
+  })
+  await page.route('**/api/v1/operations/collector-*', (route) => {
+    const id = route.request().url().split('/').pop()!
+    if (id === 'collector-done') finishedReads++
+    else activeReads++
+    const status = id === 'collector-done' || complete ? 'succeeded' : 'running'
+    return route.fulfill({
+      json: { data: { id }, entities: { operations: { [id]: { id, status } } } },
+    })
+  })
+  await page.goto('/observability/ops-zone/collectors')
+  const done = page.locator('tr').filter({ hasText: 'collector-done' })
+  const active = page.locator('tr').filter({ hasText: 'collector-active' })
+  await expect(done.getByText('Завершено', { exact: true })).toHaveCount(2, { timeout: 5000 })
+  await expect(active.getByText('Выполняется', { exact: true })).toHaveCount(2)
+  expect(errors).toEqual([])
+  await expect.poll(() => lists).toBe(2)
+  const start = lists
+  complete = true
+  await expect(active.getByText('Завершено', { exact: true })).toHaveCount(2, { timeout: 5000 })
+  expect(lists).toBe(start + 1)
+  expect(activeReads).toBeGreaterThan(1)
+  expect(finishedReads).toBeLessThanOrEqual(3)
+  expect(errors).toEqual([])
+})
