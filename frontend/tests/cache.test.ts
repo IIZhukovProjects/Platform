@@ -295,3 +295,25 @@ test('pure browser read jobs keep metadata stable; writes still invalidate by de
   await commandFx({ path: '/data-resources/db/row-mutations', method: 'POST', body: {} })
   assert.equal($version.getState(), before + 1)
 })
+
+test('background retries keep the previous error and data visible until recovery', async () => {
+  globalThis.fetch = async () => Response.json({ revision: 1 })
+  await loadResource('/stable-widget')
+  globalThis.fetch = async () => Response.json({ detail: 'Unavailable' }, { status: 503 })
+  await loadResource('/stable-widget').catch(() => {})
+  const previous = $responses.getState()['/stable-widget']
+  let recover!: (response: Response) => void
+  globalThis.fetch = () =>
+    new Promise((resolve) => {
+      recover = resolve
+    })
+  const retry = loadResource('/stable-widget')
+  const pending = $responses.getState()['/stable-widget']
+  assert.equal(pending.error, previous.error)
+  assert.deepEqual(pending.data, { revision: 1 })
+  assert.equal(pending.loading, true)
+  recover(Response.json({ revision: 2 }))
+  await retry
+  assert.equal($responses.getState()['/stable-widget'].error, undefined)
+  assert.deepEqual($responses.getState()['/stable-widget'].data, { revision: 2 })
+})

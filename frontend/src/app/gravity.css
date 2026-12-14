@@ -1,28 +1,28 @@
-/* Platform Gravity UI theme: neutral surfaces and a dark orange brand accent. */
+/* Platform Gravity UI theme: neutral surfaces and a muted plum brand accent. */
 .g-root.g-root_theme_light {
-  --g-color-base-brand: #bd5200;
-  --g-color-base-brand-hover: #a94700;
-  --g-color-base-brand-light: #fff1e6;
-  --g-color-base-brand-heavy: #923e00;
-  --g-color-text-brand: #ad4900;
-  --g-color-text-brand-heavy: #863900;
+  --g-color-base-brand: var(--accent);
+  --g-color-base-brand-hover: var(--accent-hover);
+  --g-color-base-brand-light: var(--accent-soft);
+  --g-color-base-brand-heavy: var(--accent-strong);
+  --g-color-text-brand: var(--accent);
+  --g-color-text-brand-heavy: var(--accent-strong);
   --g-color-text-brand-contrast: #fff;
-  --g-color-line-brand: #bd5200;
-  --g-color-line-brand-hover: #a94700;
-  --g-color-base-selection: #fff0e4;
-  --g-color-base-selection-hover: #fce4d1;
-  --g-color-text-link: #ad4900;
-  --g-color-text-link-hover: #863900;
-  --g-color-text-link-visited: #ad4900;
-  --g-color-line-focus: #bd5200;
-  --g-color-base-focus: #bd5200;
+  --g-color-line-brand: var(--accent);
+  --g-color-line-brand-hover: var(--accent-hover);
+  --g-color-base-selection: var(--accent-selection);
+  --g-color-base-selection-hover: var(--accent-selection-hover);
+  --g-color-text-link: var(--accent);
+  --g-color-text-link-hover: var(--accent-strong);
+  --g-color-text-link-visited: var(--accent);
+  --g-color-line-focus: var(--accent);
+  --g-color-base-focus: var(--accent);
   --g-font-family-sans: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --g-color-text-primary: #292a2d;
   --g-color-text-secondary: #77797f;
   --g-color-base-background: #f7f7f8;
   --g-color-line-generic: #e6e6e8;
-  --accent: #ad4900;
-  --accent-soft: #fff1e7;
+  --accent: #76556f;
+  --accent-soft: #f4edf2;
   --bg: #f7f7f8;
   --text: #292a2d;
   --line: #e6e6e8;
@@ -70,7 +70,7 @@ body {
   color: #2e2f33;
 }
 .orange-wordmark span {
-  color: #bd5200;
+  color: var(--accent);
 }
 .orange-nav-caption {
   font-size: 10px;
@@ -86,7 +86,7 @@ body {
   padding-top: 0;
 }
 .orange-shell .gn-composite-bar-item_current .gn-composite-bar-item__link {
-  color: #ad4900;
+  color: var(--accent);
 }
 .orange-profile {
   display: flex;
@@ -122,14 +122,14 @@ body {
   padding: 27px 32px 42px;
 }
 .orange-content :focus-visible {
-  outline-color: #bd5200;
+  outline-color: var(--accent);
 }
 .orange-content .ui-button.primary {
-  background: #bd5200;
-  border-color: #bd5200;
+  background: var(--accent);
+  border-color: var(--accent);
 }
 .orange-content .ui-button.primary:hover {
-  background: #a94700;
+  background: var(--accent-hover);
 }
 .orange-mobile-link {
   display: flex;
@@ -140,8 +140,8 @@ body {
   border-radius: 7px;
 }
 .orange-mobile-link.current {
-  color: #ad4900;
-  background: #fff0e4;
+  color: var(--accent);
+  background: var(--accent-selection);
 }
 @media (max-width: 760px) {
   .orange-shell .gn-aside-header__aside {
@@ -164,8 +164,8 @@ body {
   margin-bottom: 4px;
 }
 .orange-shell {
-  --gn-aside-header-item-current-text-color: #ad4900;
-  --gn-aside-header-item-current-icon-color: #ad4900;
+  --gn-aside-header-item-current-text-color: var(--accent);
+  --gn-aside-header-item-current-icon-color: var(--accent);
 }
 .ga-table-tools .g-text-input__start-content {
   display: flex;

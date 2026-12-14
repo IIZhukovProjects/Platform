@@ -383,7 +383,7 @@ function FileJobState({
   return (
     <>
       <FileError error={job.error} retry={job.retry ?? retryPreview} />
-      {job.busy && <Busy />}
+      {job.busy && !job.data && <Busy />}
     </>
   )
 }

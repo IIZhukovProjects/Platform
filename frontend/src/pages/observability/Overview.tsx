@@ -39,18 +39,7 @@ export function AlertHighlights({
   retry?: () => void
 }) {
   return (
-    <Panel
-      title="Сработавшие алерты"
-      className="obs-alert-highlights"
-      action={
-        loading &&
-        alerts.length > 0 && (
-          <span className="secondary" role="status">
-            Обновляем…
-          </span>
-        )
-      }
-    >
+    <Panel title="Сработавшие алерты" className="obs-alert-highlights">
       {Boolean(error) && retry && (
         <ErrorNotice error={error} retry={retry} stale={alerts.length > 0} />
       )}
@@ -160,7 +149,7 @@ export function ObservabilityOverview() {
         <AlertHighlights
           alerts={alerts}
           issues={issues}
-          loading={query.loading}
+          loading={query.loading && !query.data}
           error={query.error}
         />
       )}

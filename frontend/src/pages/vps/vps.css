@@ -293,7 +293,7 @@
   outline: none;
 }
 .vps-json-editor textarea::selection {
-  background: #bd520033;
+  background: var(--accent-mark);
   color: transparent;
 }
 .json-key {

@@ -1,0 +1,129 @@
+/* A compact workspace. Movement communicates an action, never live data ticks. */
+.g-root.g-root_theme_light {
+  --motion-fast: 120ms;
+  --motion-normal: 180ms;
+  --motion-slow: 240ms;
+  --motion-ease: cubic-bezier(0.2, 0, 0, 1);
+  --surface-border-hover: #c9c7c3;
+}
+
+.orange-content h1 {
+  text-wrap: balance;
+  letter-spacing: -0.035em;
+}
+.orange-content :is(.stat-value, .pipeline-counters dd, time, .g-label) {
+  font-variant-numeric: tabular-nums;
+}
+.orange-content .panel {
+  border-color: #e5e5e7;
+  box-shadow: 0 1px 2px #25252803;
+}
+.orange-content .panel-head {
+  background: #fdfdfd;
+}
+.orange-content :is(.text-link, .page-breadcrumb a, .notification-item) {
+  transition:
+    color var(--motion-fast) ease,
+    background-color var(--motion-fast) ease;
+}
+.orange-content .text-link:hover {
+  color: var(--accent-strong);
+}
+
+/* Feedback stays local to the control, preserving table and toolbar alignment. */
+.g-button {
+  transition: transform var(--motion-fast) var(--motion-ease);
+}
+.g-button:not(:disabled):active {
+  transform: scale(0.97);
+}
+.g-button::before {
+  transition:
+    background-color var(--motion-fast) ease,
+    border-color var(--motion-fast) ease,
+    box-shadow var(--motion-fast) ease;
+}
+.g-text-input,
+.g-text-area {
+  transition: box-shadow var(--motion-fast) ease;
+}
+.g-text-input:focus-within,
+.g-text-area:focus-within {
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+/* Only navigable surfaces lift. Informational cards remain still. */
+@media (hover: hover) and (pointer: fine) {
+  :is(a.project-card, .overview-links a, .obs-monitor-links a) {
+    transition:
+      transform var(--motion-normal) var(--motion-ease),
+      border-color var(--motion-normal) ease,
+      box-shadow var(--motion-normal) ease,
+      background-color var(--motion-normal) ease;
+  }
+  :is(a.project-card, .overview-links a, .obs-monitor-links a):hover {
+    transform: translateY(-2px);
+    border-color: var(--surface-border-hover);
+    box-shadow: 0 4px 12px #29252408;
+  }
+  .project-card-arrow {
+    transition:
+      transform var(--motion-normal) var(--motion-ease),
+      color var(--motion-fast) ease;
+  }
+  a.project-card:hover .project-card-arrow {
+    transform: translateX(3px);
+    color: var(--accent);
+  }
+  .orange-content .gt-table__row > td {
+    transition: background-color var(--motion-fast) ease;
+  }
+  .orange-content .gt-table__row:hover > td {
+    background-color: #faf9f7;
+  }
+}
+.pipeline-progress-track > span {
+  transition:
+    width var(--motion-slow) var(--motion-ease),
+    background-color var(--motion-normal) ease;
+}
+.pipeline-node {
+  transition:
+    border-color var(--motion-normal) ease,
+    background-color var(--motion-normal) ease,
+    box-shadow var(--motion-normal) ease;
+}
+
+/* Native details keep keyboard and screen-reader semantics. No JS height reads. */
+@supports (interpolate-size: allow-keywords) {
+  .orange-content details {
+    interpolate-size: allow-keywords;
+  }
+  .orange-content details::details-content {
+    block-size: 0;
+    overflow: clip;
+    opacity: 0;
+    transition:
+      block-size var(--motion-slow) var(--motion-ease),
+      opacity var(--motion-normal) ease,
+      content-visibility var(--motion-slow) allow-discrete;
+  }
+  .orange-content details[open]::details-content {
+    block-size: auto;
+    opacity: 1;
+  }
+}
+
+/* Limit overrides to our surfaces, preserving framework positioning transitions. */
+@media (prefers-reduced-motion: reduce) {
+  .g-root.g-root_theme_light {
+    --motion-fast: 0s;
+    --motion-normal: 0s;
+    --motion-slow: 0s;
+  }
+  .g-button:not(:disabled):active,
+  :is(a.project-card, .overview-links a, .obs-monitor-links a):hover,
+  a.project-card:hover .project-card-arrow {
+    transform: none;
+  }
+}

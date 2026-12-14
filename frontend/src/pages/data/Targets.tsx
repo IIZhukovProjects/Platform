@@ -187,7 +187,7 @@ export function TargetForm({ onClose }: { onClose: () => void }) {
             <p className="form-hint">
               Подключение и доступ берутся из write connection bucket. Пароли не требуются.
             </p>
-            {!buckets.length && !resources.loading && (
+            {!buckets.length && !!resources.data && !resources.error && (
               <p className="form-hint">Нет доступных bucket с read/write connection.</p>
             )}
             <ErrorNotice error={resources.error} retry={resources.reload} />

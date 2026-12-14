@@ -55,7 +55,7 @@ export const loadFx = createEffect(async (path: string) => {
 export const $responses = createStore<Record<string, Entry>>({})
   .on(loadFx, (state, path) => ({
     ...state,
-    [path]: { ...state[path], error: undefined, loading: true },
+    [path]: { ...state[path], loading: true },
   }))
   .on(loadFx.done, (state, { params, result }) =>
     result.epoch !== epoch || latest.get(params) !== result.stamp

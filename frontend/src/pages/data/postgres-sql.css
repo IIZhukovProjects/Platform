@@ -56,7 +56,7 @@
 
 .postgres-sql-input > textarea::selection {
   color: transparent;
-  background: #bd520033;
+  background: var(--accent-mark);
 }
 
 .postgres-sql-keyword {

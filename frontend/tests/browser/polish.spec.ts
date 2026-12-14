@@ -92,5 +92,5 @@ test('project context, three-column cards and environment overview stay compact'
   ).toBe(3)
   await page.locator('.ga-env-link').first().click()
   await expect(page.getByRole('navigation', { name: 'Разделы окружения' })).toBeVisible()
-  await expect(page.locator('main h1')).toHaveCount(0)
+  await expect(page.locator('main h1')).toBeVisible()
 })

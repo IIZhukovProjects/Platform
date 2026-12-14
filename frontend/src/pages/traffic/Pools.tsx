@@ -343,8 +343,8 @@ function ProxyPoolDetail({ poolId, section }: { poolId: string; section?: string
             canManage={canManage}
             canReadOperations={canReadOperations}
             retryBusy={cmd.busy}
-            deploymentLoading={deployments.loading}
-            certificateLoading={certificates.loading}
+            deploymentLoading={deployments.loading && !deployments.data}
+            certificateLoading={certificates.loading && !certificates.data}
             onRetry={() => void retry()}
             onCertificates={async () => {
               await cmd.run(path + '/certificates', { method: 'POST' })

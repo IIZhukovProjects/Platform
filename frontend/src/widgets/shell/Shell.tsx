@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useUnit } from 'effector-react'
 import { AsideHeader, type AsideHeaderItem } from '@gravity-ui/navigation'
@@ -21,6 +21,7 @@ import {
   ChevronLeft,
   ChevronRight,
 } from '@gravity-ui/icons'
+import { usePageMotion } from '../../shared/ui/usePageMotion'
 import { PlatformMark } from './PlatformMark'
 import { MenuSettings } from './MenuSettings'
 import { $session, $mock, allows } from '../../entities/session/model'
@@ -76,6 +77,8 @@ export function Shell({ notificationCenter }: { notificationCenter: ReactNode })
     setMenuOpen(false)
     setSettingsOpen(true)
   }
+  const content = useRef<HTMLElement>(null)
+  usePageMotion(content)
   const location = useLocation(),
     navigate = useNavigate()
   const [compact, setCompact] = useState(false),
@@ -284,7 +287,7 @@ export function Shell({ notificationCenter }: { notificationCenter: ReactNode })
         )}
         renderContent={() => (
           <div className="orange-main">
-            <main id="main" className="orange-content">
+            <main ref={content} id="main" className="orange-content">
               <Outlet />
             </main>
           </div>

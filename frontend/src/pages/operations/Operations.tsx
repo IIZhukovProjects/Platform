@@ -1,6 +1,6 @@
 import { JsonTokens } from '../../shared/ui/JsonCode'
 import { ControlButton } from '../../shared/ui/controls'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { useUnit } from 'effector-react'
 import { $session, allows } from '../../entities/session/model'
@@ -196,7 +196,9 @@ export function OperationPage() {
 function OperationLogs({ id, step, active }: { id: string; step: string; active: boolean }) {
   const [cursor, setCursor] = useState(0),
     [output, setOutput] = useState(''),
-    [clipped, setClipped] = useState(false)
+    [clipped, setClipped] = useState(false),
+    [received, setReceived] = useState(false)
+  const wasActive = useRef(active)
   const params = new URLSearchParams({ cursor: String(cursor), limit: '65536' })
   if (step) params.set('stepId', step)
   const path = '/operations/' + encodeURIComponent(id ?? '') + '/logs?' + params
@@ -209,6 +211,7 @@ function OperationLogs({ id, step, active }: { id: string; step: string; active:
   )
   useEffect(() => {
     if (!query.data) return
+    setReceived(true)
     const chunk = query.data
     if (chunk.nextCursor > cursor) {
       setOutput((old) => {
@@ -219,24 +222,33 @@ function OperationLogs({ id, step, active }: { id: string; step: string; active:
       setCursor(chunk.nextCursor)
     }
   }, [query.data, cursor])
+  useEffect(() => {
+    // Collect the final output when the operation stops polling.
+    if (wasActive.current && !active) void query.reload()
+    wasActive.current = active
+  }, [active])
+  const text = output || query.data?.data
   return (
-    <>
-      <ErrorNotice error={query.error} retry={query.reload} />
+    <div className="operation-log-body">
+      <ErrorNotice error={query.error} retry={query.reload} stale={!!text} />
       {clipped && <div className="notice">Показан последний 1 МБ лога.</div>}
-      <pre className="log" aria-label="Вывод операции">
-        <JsonTokens
-          text={
-            output ||
-            query.data?.data ||
-            (query.loading ? 'Загрузка…' : query.error ? 'Логи недоступны' : 'Вывод отсутствует')
-          }
-        />
-      </pre>
+      {text ? (
+        <pre className="log" aria-label="Вывод операции">
+          <JsonTokens text={text} />
+        </pre>
+      ) : !received && !query.data && !query.error ? (
+        <Busy />
+      ) : !query.error ? (
+        <div className="operation-log-empty">
+          <span className="operation-log-indicator" data-active={active} aria-hidden="true" />
+          <span>{active ? 'Ожидаем вывод операции' : 'Операция не оставила вывода'}</span>
+        </div>
+      ) : null}
       {query.data && (
         <div className="panel-footer">
           {query.data.truncated && <span>Вывод ограничен источником</span>}
         </div>
       )}
-    </>
+    </div>
   )
 }

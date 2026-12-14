@@ -172,7 +172,7 @@ export function ApplicationOverview({ app }: { app: Application }) {
               <div className="ga-empty">
                 <Loader size="s" />
               </div>
-            ) : (
+            ) : services.error && !services.data ? null : (
               <DataTable
                 data={visible}
                 onRowClick={(service) =>

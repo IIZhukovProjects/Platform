@@ -5,8 +5,15 @@
   --text: #2a2a2c;
   --muted: #78818e;
   --line: #ececec;
-  --accent: #e87929;
-  --accent-soft: #fdf5ef;
+  --accent: #76556f;
+  --accent-hover: #63455c;
+  --accent-strong: #543a50;
+  --accent-selection: #eee3eb;
+  --accent-selection-hover: #e3d3de;
+  --accent-focus: #baa3b5;
+  --accent-ring: #76556f18;
+  --accent-mark: #76556f33;
+  --accent-soft: #f4edf2;
   --green: #23845b;
   --red: #d14d49;
   --amber: #ab751b;
@@ -47,7 +54,7 @@ a:focus-visible,
 summary:focus-visible,
 select:focus-visible,
 input:focus-visible {
-  outline: 3px solid #f6c6a4;
+  outline: 3px solid var(--accent-focus);
   outline-offset: 3px;
 }
 button {

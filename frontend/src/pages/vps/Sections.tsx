@@ -547,7 +547,7 @@ export function MetricsPage({ host }: { host: Vps }) {
       {query.loading && !query.data ? (
         <Busy />
       ) : (
-        !query.error && (
+        (query.data || !query.error) && (
           <div className="chart-grid">
             {series.map((s) => (
               <MetricChart key={s.id} series={s} />
@@ -555,7 +555,7 @@ export function MetricsPage({ host }: { host: Vps }) {
           </div>
         )
       )}
-      {!query.error && series.length > 0 && (
+      {series.length > 0 && (
         <p className="metric-caption">
           Последнее измерение:{' '}
           {date(
@@ -567,7 +567,7 @@ export function MetricsPage({ host }: { host: Vps }) {
           )}
         </p>
       )}
-      {series.length === 0 && !query.loading && !query.error && (
+      {series.length === 0 && !!query.data && !query.error && (
         <Empty>Нет измерений за выбранный период.</Empty>
       )}
     </>

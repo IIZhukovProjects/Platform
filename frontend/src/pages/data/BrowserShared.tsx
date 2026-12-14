@@ -112,7 +112,7 @@ export function JobState({ job }: { job: BrowserJob }) {
         error={typeof job.error === 'string' ? new Error(job.error) : job.error}
         retry={job.retry}
       />
-      {job.busy && <Busy />}
+      {job.busy && !job.data && <Busy />}
     </>
   )
 }

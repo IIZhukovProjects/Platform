@@ -132,7 +132,7 @@
 }
 .pipeline-node[aria-pressed='true'] {
   outline: 2px solid #be570030;
-  border-color: #bd5200;
+  border-color: var(--accent);
 }
 .pipeline-node[data-status='failed'] {
   border-color: #e4a0a5;

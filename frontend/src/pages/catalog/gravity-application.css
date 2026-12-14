@@ -26,7 +26,7 @@
   border-radius: 12px;
   display: grid;
   place-items: center;
-  color: #ad4900;
+  color: var(--accent);
   flex-shrink: 0;
 }
 .ga-eyebrow {
@@ -141,7 +141,7 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  color: #ad4900;
+  color: var(--accent);
   white-space: nowrap;
 }
 .ga-services {
@@ -219,7 +219,7 @@
   font-size: 13px;
 }
 .ga-service-open:hover {
-  color: #ad4900;
+  color: var(--accent);
 }
 .ga-service-open small {
   display: block;
@@ -270,12 +270,12 @@
   justify-content: space-between;
   gap: 8px;
   font-size: 13px;
-  color: #ad4900;
+  color: var(--accent);
   overflow-wrap: anywhere;
   margin-bottom: 24px;
 }
 .ga-repo-url:hover {
-  color: #863900;
+  color: var(--accent-strong);
 }
 .ga-page dl {
   margin: 0;
@@ -335,7 +335,7 @@
   font-size: 12px;
 }
 .ga-links a:hover {
-  color: #ad4900;
+  color: var(--accent);
   background: #fffbf7;
 }
 .ga-links a > .g-icon:first-child {

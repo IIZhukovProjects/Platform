@@ -174,7 +174,7 @@ function ProjectMonitor({ projectId, section }: { projectId: string; section?: s
                     ]
                   : []
               }
-              loading={awaitingZone || alertSource.loading}
+              loading={awaitingZone || (alertSource.loading && !alertSource.data)}
               error={alertSource.error}
               retry={alertSource.reload}
             />

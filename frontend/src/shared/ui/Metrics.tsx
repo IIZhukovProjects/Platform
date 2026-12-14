@@ -96,6 +96,9 @@ export function ResourceMetrics({ path }: { path: string }) {
       >
         <ErrorNotice error={query.error} retry={query.reload} stale={!!query.data} />
         {query.loading && !query.data && <Busy />}
+        {query.data && !series.length && !query.error && (
+          <Empty>Нет измерений за выбранный период.</Empty>
+        )}
       </Panel>
       {series.length > 0 && (
         <div className="chart-grid">
