@@ -1,4 +1,22 @@
 docs:
+  overview:
+    name: Руководство
+    path: README.md
   services:
-    name: Сервисы платформы
+    name: Устройство платформы
     path: services.md
+  applications:
+    name: Приложения и выкладка
+    path: applications.md
+  servers:
+    name: Серверы и сеть
+    path: servers.md
+  data:
+    name: Данные и настройки
+    path: data.md
+  access:
+    name: Пользователи и доступ
+    path: access.md
+  observability:
+    name: Наблюдаемость
+    path: observability.md
