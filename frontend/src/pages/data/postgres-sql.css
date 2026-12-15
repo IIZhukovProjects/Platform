@@ -130,3 +130,61 @@
     background: Highlight;
   }
 }
+
+.postgres-sql-completions {
+  position: fixed;
+  z-index: 10050;
+  width: min(340px, calc(100vw - 16px));
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 8px 24px #00000020;
+  font-size: 12px;
+  overscroll-behavior: contain;
+}
+.postgres-sql-completion {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  min-width: 0;
+}
+.postgres-sql-completion[aria-selected='true'] {
+  background: var(--accent-selection);
+  color: var(--accent);
+}
+.postgres-sql-completion > span:nth-child(2) {
+  flex: 1;
+  overflow-wrap: anywhere;
+  font-family: 'IBM Plex Mono', monospace;
+}
+.postgres-sql-completion-kind {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  color: var(--muted);
+  font-size: 10px;
+}
+.postgres-sql-completion small {
+  color: var(--muted);
+  flex: none;
+}
+.postgres-sql-completion-hint {
+  position: sticky;
+  bottom: -4px;
+  margin: 4px -4px -4px;
+  padding: 7px 8px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 10px;
+}

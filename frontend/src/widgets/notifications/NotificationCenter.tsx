@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useUnit } from 'effector-react'
+import { createEvent, createStore } from 'effector'
 import { Link } from 'react-router-dom'
 import { Button, Drawer, Icon, Tooltip } from '@gravity-ui/uikit'
 import { Bell, Xmark, CircleExclamation } from '@gravity-ui/icons'
@@ -8,15 +9,28 @@ import {
   $notificationSeenAt,
   notificationsSeen,
   notificationsCleared,
+  notificationDismissed,
   type SessionNotification,
 } from '../../shared/ui/feedback'
 import { $session } from '../../entities/session/model'
 import type { ProjectMonitoringSummary } from '../../entities/observability/types'
 import { projectObservabilityPath } from '../../entities/observability/types'
 import { visibleProjectMonitoring } from '../../entities/observability/access'
-import { useResource } from '../../shared/api/model'
+import { clearCache, useResource } from '../../shared/api/model'
+import { SwipeDismiss } from '../../shared/ui/SwipeDismiss'
 import { Busy } from '../../shared/ui'
 import { EditorDialog } from '../../shared/ui/EditorDialog'
+
+const alertDismissed = createEvent<string>()
+const alertsObserved = createEvent<string[]>()
+const hiddenAlertsShown = createEvent()
+const $hiddenAlerts = createStore<string[]>([])
+  .on(alertDismissed, (items, id) => (items.includes(id) ? items : [...items, id]))
+  .on(alertsObserved, (items, firing) => {
+    const next = items.filter((id) => firing.includes(id))
+    return next.length === items.length ? items : next
+  })
+  .reset(clearCache, hiddenAlertsShown)
 
 const time = (at: number) =>
   new Date(at).toLocaleString('ru-RU', {
@@ -29,22 +43,48 @@ function AlertFeed({ close }: { close: () => void }) {
   const session = useUnit($session)
   const query = useResource<ProjectMonitoringSummary[]>('/observability/projects', 30000)
   const permitted = visibleProjectMonitoring(session, query.data ?? [])
+  const hidden = useUnit($hiddenAlerts)
   const rows = permitted
     .flatMap((item) =>
       item.alerts
         .filter((rule) => rule.enabled && rule.state === 'firing')
         .map((rule) => ({
           rule,
+          key: item.projectId + ':' + rule.id + ':' + (rule.firedAt ?? 'current'),
           project: { id: item.projectId, name: item.projectName },
           path: projectObservabilityPath(item.projectId) + '/alerts',
         })),
     )
     .sort((a, b) => (b.rule.evaluatedAt ?? 0) - (a.rule.evaluatedAt ?? 0))
     .slice(0, 20)
+  useEffect(() => {
+    if (query.data && !query.loading && !query.error) {
+      alertsObserved(
+        visibleProjectMonitoring(session, query.data).flatMap((item) =>
+          item.alerts
+            .filter((rule) => rule.enabled && rule.state === 'firing')
+            .map((rule) => item.projectId + ':' + rule.id + ':' + (rule.firedAt ?? 'current')),
+        ),
+      )
+    }
+  }, [query.data, query.loading, query.error, session])
+  const visible = rows.filter((row) => !hidden.includes(row.key))
   const loading = !query.data && query.loading
   return (
     <section className="notification-feed">
-      <h3>Сработавшие алерты</h3>
+      <div className="notification-feed-heading">
+        <h3>Сработавшие алерты</h3>
+        {hidden.length > 0 && (
+          <Button
+            className="notification-show-hidden"
+            view="flat-secondary"
+            size="s"
+            onClick={() => hiddenAlertsShown()}
+          >
+            Показать скрытые алерты
+          </Button>
+        )}
+      </div>
       {query.error && (
         <div className="notification-inline-error">
           Не удалось проверить алерты.{' '}
@@ -53,26 +93,31 @@ function AlertFeed({ close }: { close: () => void }) {
           </Button>
         </div>
       )}
-      {rows.map(({ rule, project, path }) => (
-        <Link
-          className="notification-item"
-          key={project.id + ':' + rule.id}
-          to={path + '#alert-' + encodeURIComponent(rule.id)}
-          onClick={close}
-        >
-          <Icon data={CircleExclamation} size={18} />
-          <div>
-            <strong>{rule.name}</strong>
-            <span>{project.name}</span>
-            {rule.evaluatedAt != null && <time>{time(rule.evaluatedAt * 1000)}</time>}
-          </div>
-        </Link>
+      {visible.map(({ rule, project, path, key }) => (
+        <SwipeDismiss key={key} label={'Алерт ' + rule.name} onDismiss={() => alertDismissed(key)}>
+          <Link
+            className="notification-item"
+            to={path + '#alert-' + encodeURIComponent(rule.id)}
+            onClick={close}
+          >
+            <Icon data={CircleExclamation} size={18} />
+            <div>
+              <strong>{rule.name}</strong>
+              <span>{project.name}</span>
+              {rule.evaluatedAt != null && <time>{time(rule.evaluatedAt * 1000)}</time>}
+            </div>
+          </Link>
+        </SwipeDismiss>
       ))}
       {loading ? (
         <Busy />
       ) : (
         !query.error &&
-        !rows.length && <p className="notification-empty">Сработавших алертов нет.</p>
+        !visible.length && (
+          <p className="notification-empty">
+            {rows.length ? 'Все текущие алерты скрыты в уведомлениях.' : 'Сработавших алертов нет.'}
+          </p>
+        )
       )}
     </section>
   )
@@ -142,21 +187,26 @@ export function NotificationCenter() {
               </div>
               {history.length ? (
                 history.map((item) => (
-                  <button
-                    type="button"
-                    className="notification-item"
+                  <SwipeDismiss
                     key={item.id}
-                    onClick={() => {
-                      setOpen(false)
-                      setSelected(item)
-                    }}
+                    label={'Уведомление ' + item.title}
+                    onDismiss={() => notificationDismissed(item.id)}
                   >
-                    <Icon data={CircleExclamation} size={18} />
-                    <div>
-                      <strong>{item.title}</strong>
-                      <time>{time(item.at)}</time>
-                    </div>
-                  </button>
+                    <button
+                      type="button"
+                      className="notification-item"
+                      onClick={() => {
+                        setOpen(false)
+                        setSelected(item)
+                      }}
+                    >
+                      <Icon data={CircleExclamation} size={18} />
+                      <div>
+                        <strong>{item.title}</strong>
+                        <time>{time(item.at)}</time>
+                      </div>
+                    </button>
+                  </SwipeDismiss>
                 ))
               ) : (
                 <p className="notification-empty">Уведомлений пока нет.</p>

@@ -1,5 +1,6 @@
 import { Alert } from '@gravity-ui/uikit'
 import { ControlButton } from './controls'
+import { SwipeDismiss } from './SwipeDismiss'
 import { useEffect, useRef } from 'react'
 import { createEvent, createStore } from 'effector'
 import { useUnit } from 'effector-react'
@@ -61,6 +62,7 @@ export const activityReported = createEvent<{
   message: string
   path: string
 }>()
+export const notificationDismissed = createEvent<string>()
 export const notificationsCleared = createEvent()
 export const notificationsSeen = createEvent()
 export const $notificationSeenAt = createStore(0)
@@ -93,6 +95,7 @@ export const $notificationHistory = createStore<SessionNotification[]>([])
   .on(activityReported, (history, item) =>
     [{ ...item, at: Date.now() }, ...history.filter((row) => row.id !== item.id)].slice(0, 40),
   )
+  .on(notificationDismissed, (history, id) => history.filter((item) => item.id !== id))
   .reset(clearCache, notificationsCleared)
 
 clearCache.watch(() => recent.clear())
@@ -152,28 +155,36 @@ function ErrorToast({ notification }: { notification: Notification }) {
     return () => clearTimeout(timer)
   }, [notification])
   return (
-    <Alert
-      className="ui-error-toast"
-      theme="danger"
-      title={errorText(error)}
-      onClose={() => dismissError(notification)}
-      message={
-        <>
-          {isRevisionError(error) && <p>Обновите данные перед повторным сохранением.</p>}
-          {error instanceof ApiError && error.fields.length > 0 && (
-            <ul>
-              {error.fields.map((field, i) => (
-                <li key={i}>
-                  {field.path ? field.path + ': ' : ''}
-                  {field.message}
-                </li>
-              ))}
-            </ul>
-          )}
-          {error instanceof ApiError && error.requestId && <small>Запрос: {error.requestId}</small>}
-        </>
-      }
-    />
+    <SwipeDismiss
+      label={errorText(error)}
+      onDismiss={() => dismissError(notification)}
+      showClose={false}
+    >
+      <Alert
+        className="ui-error-toast"
+        theme="danger"
+        title={errorText(error)}
+        onClose={() => dismissError(notification)}
+        message={
+          <>
+            {isRevisionError(error) && <p>Обновите данные перед повторным сохранением.</p>}
+            {error instanceof ApiError && error.fields.length > 0 && (
+              <ul>
+                {error.fields.map((field, i) => (
+                  <li key={i}>
+                    {field.path ? field.path + ': ' : ''}
+                    {field.message}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {error instanceof ApiError && error.requestId && (
+              <small>Запрос: {error.requestId}</small>
+            )}
+          </>
+        }
+      />
+    </SwipeDismiss>
   )
 }
 

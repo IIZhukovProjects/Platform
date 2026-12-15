@@ -4,14 +4,26 @@ import { ModalSurface, type ModalHandle } from '../../shared/ui/ModalSurface'
 import { LoadMore } from '../../shared/ui/LoadMore'
 import { isPageAccessError, usePaginationSession } from '../../shared/api/useCursorPages'
 import { ButtonLink, ControlButton, ControlInput, ControlSelect } from '../../shared/ui/controls'
-import { ArrowLeft, List, Pencil, Plus, RefreshCw, Table2, Terminal, X } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  ArrowLeft,
+  Eye,
+  List,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Table2,
+  Terminal,
+  Trash2,
+  X,
+} from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, Navigate, useSearchParams } from 'react-router-dom'
 import type { DataCluster, DataResource } from '../../entities/data/types'
 import { Busy, Empty, ErrorNotice, Field, Panel, Submit, formData } from '../../shared/ui'
 import { Grid, JobState, json, pending, render, useJob, type Result } from './BrowserShared'
 import { clusterUrl, DataBreadcrumb, resourceUrl } from './Navigation'
 import { PostgresSqlEditor } from './PostgresSqlEditor'
+import type { SqlCompletionTable } from './postgres-completion'
 import { usePostgresRows } from './usePostgresRows'
 
 type TableName = { schema: string; name: string }
@@ -240,6 +252,16 @@ function TableRowsPanel({
     denyAccess,
   })
   const data = rows.data
+  const showRow = (values: unknown[], index: number) => {
+    if (!data) return
+    openRow({
+      values,
+      index,
+      columns: data.columns,
+      primaryKey: data.primaryKey,
+      editable: data.editable,
+    })
+  }
   return (
     <Panel
       title="Строки"
@@ -270,15 +292,18 @@ function TableRowsPanel({
           <Grid
             data={data}
             compact
-            onRowClick={(values, index) =>
-              openRow({
-                values,
-                index,
-                columns: data.columns,
-                primaryKey: data.primaryKey,
-                editable: data.editable,
-              })
-            }
+            onRowClick={showRow}
+            action={(values, index) => (
+              <ControlButton
+                type="button"
+                className="btn postgres-icon-button"
+                iconOnly
+                aria-label={'Открыть строку ' + (index + 1)}
+                onClick={() => showRow(values, index)}
+              >
+                <Eye size={15} />
+              </ControlButton>
+            )}
             footer={
               rows.hasMore && (
                 <LoadMore
@@ -361,8 +386,49 @@ function TableRows({
   const snapshot = record && record !== 'new' ? record : undefined
   const values = snapshot?.values
   const mutationBusy = mutate.busy || mutationLocked
+  const identified = Boolean(
+    snapshot?.primaryKey.length &&
+    snapshot.primaryKey.every((key) => {
+      const index = snapshot.columns.findIndex((column) => column.name === key)
+      const value = snapshot.values[index]
+      return (
+        index >= 0 &&
+        value != null &&
+        !(typeof value === 'number' && Number.isInteger(value) && !Number.isSafeInteger(value))
+      )
+    }),
+  )
   const canEditRecord =
-    canWrite && (isNew || Boolean(snapshot?.editable && (editing || !mutationBusy)))
+    canWrite && (isNew || Boolean(snapshot?.editable && identified && (editing || !mutationBusy)))
+  const readOnlyReason = !canWrite
+    ? resource.writeConnectionId
+      ? 'Нет доступа на изменение данных в этой базе.'
+      : 'В этой базе не настроено подключение для записи.'
+    : !snapshot?.editable || !snapshot.primaryKey.length
+      ? 'Редактирование и удаление доступны для таблиц с первичным ключом.'
+      : !identified
+        ? 'Не удалось точно определить ключ этой строки.'
+        : undefined
+  const removeRow = async () => {
+    if (
+      !canDelete ||
+      !canEditRecord ||
+      !values ||
+      !snapshot ||
+      mutationBusy ||
+      !(await confirmAction('Удалить выбранную строку?'))
+    )
+      return
+    const meta = Object.fromEntries(snapshot.columns.map(({ name }, i) => [name, values[i]]))
+    changeRows([
+      {
+        operation: 'delete',
+        values: {},
+        key: Object.fromEntries(snapshot.primaryKey.map((name) => [name, meta[name]])),
+        expected: meta,
+      },
+    ])
+  }
   const changeRows = (changes: unknown[]) => {
     if (!canEditRecord || !dialog.current?.open || mutationInFlight.current) return
     mutationInFlight.current = true
@@ -410,6 +476,17 @@ function TableRows({
                 Изменить строку
               </ControlButton>
             )}
+            {!isNew && canDelete && canEditRecord && (
+              <ControlButton
+                type="button"
+                iconOnly
+                className="btn danger"
+                disabled={mutationBusy}
+                onClick={() => void removeRow()}
+              >
+                <Trash2 size={16} /> Удалить
+              </ControlButton>
+            )}
             <ControlButton iconOnly className="btn" onClick={() => dialog.current?.close()}>
               <X />
               Закрыть запись
@@ -418,6 +495,11 @@ function TableRows({
           <span id="postgres-record-title" className="sr-only">
             {isNew ? 'Новая строка' : 'Запись ' + (record.index + 1)}
           </span>
+          {!isNew && readOnlyReason && (
+            <p className="postgres-record-readonly" role="note">
+              {readOnlyReason}
+            </p>
+          )}
           <form
             className="form postgres-record-form"
             onSubmit={(event) => {
@@ -476,6 +558,7 @@ function TableRows({
                     <dd>
                       {editing ? (
                         <JsonEditor
+                          aria-label={name}
                           name={'column-' + index}
                           defaultValue={
                             typeof values?.[index] === 'string'
@@ -500,36 +583,6 @@ function TableRows({
             )}
             {(editing || isNew) && (
               <div className="row-actions">
-                {!isNew && canDelete && (
-                  <ControlButton
-                    type="button"
-                    className="btn danger"
-                    disabled={mutationBusy}
-                    onClick={async () => {
-                      if (
-                        !values ||
-                        !snapshot ||
-                        !(await confirmAction('Удалить выбранную строку?'))
-                      )
-                        return
-                      const meta = Object.fromEntries(
-                        snapshot.columns.map(({ name }, i) => [name, values[i]]),
-                      )
-                      changeRows([
-                        {
-                          operation: 'delete',
-                          values: {},
-                          key: Object.fromEntries(
-                            snapshot.primaryKey.map((name) => [name, meta[name]]),
-                          ),
-                          expected: meta,
-                        },
-                      ])
-                    }}
-                  >
-                    Удалить
-                  </ControlButton>
-                )}
                 {!isNew && (
                   <ControlButton
                     type="button"
@@ -565,6 +618,38 @@ function SQLConsole({
   canExecute: boolean
 }) {
   const sql = useJob(resource)
+  const names = useJob(resource, 1000, { pauseOnAccessError: true })
+  const metadata = useJob(resource, 1000, { pauseOnAccessError: true })
+  const loadNames = names.run,
+    loadMetadata = metadata.run
+  const canIntrospect = resource.allowedActions.includes('data.content.read')
+  const refreshSchema = useCallback(() => {
+    if (!canIntrospect) return
+    void loadNames('introspections', { tablesOnly: true })
+    void loadMetadata('introspections', { tablesOnly: false })
+  }, [canIntrospect, loadNames, loadMetadata])
+  useEffect(refreshSchema, [refreshSchema])
+  const tables = useMemo(() => {
+    const result = new Map<string, SqlCompletionTable>()
+    const add = (schema: string, name: string) => {
+      const key = schema + '\0' + name
+      if (!result.has(key)) result.set(key, { schema, name, columns: [] })
+      return result.get(key)!
+    }
+    for (const [schema, name] of names.data?.rows ?? [])
+      if (typeof schema === 'string' && typeof name === 'string') add(schema, name)
+    for (const [schema, name, column] of metadata.data?.rows ?? []) {
+      if (typeof schema !== 'string' || typeof name !== 'string' || typeof column !== 'string')
+        continue
+      const item = add(schema, name)
+      if (!item.columns!.includes(column)) item.columns!.push(column)
+    }
+    if (table) add(table.schema, table.name)
+    return [...result.values()]
+  }, [names.data, metadata.data, table?.schema, table?.name])
+  const columns = tables.find(
+    (item) => item.schema === table?.schema && item.name === table?.name,
+  )?.columns
   const [query, setQuery] = useState(() => tableQuery(table))
   const columnWidths = sql.data?.columns.map(({ name, typeOid }) =>
     typeOid === 2950 || /(?:^id$|_id$|uuid$)/i.test(name) || name.endsWith('Id') ? 336 : 176,
@@ -574,11 +659,29 @@ function SQLConsole({
       title="Редактор запроса"
       className="postgres-sql"
       action={
-        table && (
-          <ControlButton className="btn" type="button" onClick={() => setQuery(tableQuery(table))}>
-            SELECT из выбранной таблицы
-          </ControlButton>
-        )
+        <div className="row-actions">
+          {table && (
+            <ControlButton
+              className="btn"
+              type="button"
+              onClick={() => setQuery(tableQuery(table))}
+            >
+              SELECT из выбранной таблицы
+            </ControlButton>
+          )}
+          {canIntrospect && (
+            <ControlButton
+              className="btn"
+              iconOnly
+              type="button"
+              aria-label="Обновить подсказки схемы"
+              disabled={names.busy || metadata.busy}
+              onClick={refreshSchema}
+            >
+              <RefreshCw size={15} />
+            </ControlButton>
+          )}
+        </div>
       }
     >
       <form
@@ -591,9 +694,28 @@ function SQLConsole({
           void sql.run('queries', { sql: query, write })
         }}
       >
-        <Field label="Запрос" hint="Ctrl / ⌘ + Enter для выполнения">
-          <PostgresSqlEditor value={query} onChange={setQuery} busy={sql.busy} />
+        <Field label="Запрос" hint="Ctrl / ⌘ + Enter — выполнить · Ctrl + Space — подсказки">
+          <PostgresSqlEditor
+            value={query}
+            onChange={setQuery}
+            busy={sql.busy}
+            tables={tables}
+            columns={columns?.length ? columns : sql.data?.columns.map(({ name }) => name)}
+          />
         </Field>
+        {(names.error || metadata.error) && (
+          <p className="secondary" role="note">
+            Не удалось загрузить часть подсказок схемы.{' '}
+            <ControlButton type="button" onClick={refreshSchema}>
+              Повторить
+            </ControlButton>
+          </p>
+        )}
+        {metadata.data?.truncated && (
+          <p className="secondary" role="note">
+            Подсказки колонок доступны для первых 1 000 полей схемы.
+          </p>
+        )}
         {canQuery && canExecute && (
           <Field label="Режим">
             <ControlSelect name="mode">

@@ -1,0 +1,67 @@
+.swipe-dismiss {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  isolation: isolate;
+  overscroll-behavior-x: contain;
+  background: var(--surface-secondary);
+  pointer-events: auto;
+}
+.swipe-dismiss-reveal {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.swipe-dismiss-content {
+  position: relative;
+  background: var(--surface);
+  transform: translateX(var(--swipe-offset, 0));
+  opacity: var(--swipe-opacity, 1);
+  transition:
+    transform 140ms ease-out,
+    opacity 140ms ease-out;
+}
+.swipe-dismiss-content.has-dismiss-button > .notification-item {
+  padding-right: 50px;
+}
+.swipe-dismiss-close {
+  position: absolute;
+  right: 12px;
+  top: 12px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.swipe-dismiss-close:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+.error-toasts > .swipe-dismiss {
+  border-radius: var(--g-border-radius-m);
+  box-shadow: 0 5px 24px #292a2d15;
+}
+.notification-feed .swipe-dismiss .notification-item {
+  width: 100%;
+}
+@media (prefers-reduced-motion: reduce) {
+  .swipe-dismiss-content {
+    transition: none;
+  }
+}
+
+.notification-feed-heading .notification-show-hidden {
+  flex: none;
+  margin-right: 12px;
+  max-width: 180px;
+}
