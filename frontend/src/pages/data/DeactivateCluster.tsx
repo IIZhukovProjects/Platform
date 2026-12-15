@@ -1,12 +1,19 @@
 import { ModalSurface, type ModalHandle } from '../../shared/ui/ModalSurface'
 import { ControlButton, ControlInput } from '../../shared/ui/controls'
 import { useEffect, useRef, useState } from 'react'
-import type { DataCluster } from '../../entities/data/types'
+import { InfraReceipt } from './Shared'
+import { useResource } from '../../shared/api/model'
+import type { DataCluster, InfrastructureJob } from '../../entities/data/types'
 import { dataPath } from '../../entities/data/types'
 import { ApiError } from '../../shared/api/client'
 import { Field, useCommand } from '../../shared/ui'
 
 const messages: Record<string, string> = {
+  'Cluster operation requires inspection before decommission':
+    'Деактивация не началась. Результат предыдущей операции неизвестен. Администратору нужно проверить состояние кластера и подтвердить результат. Затем обновите список и повторите деактивацию.',
+  'Cluster decommission already in progress': 'Деактивация уже запущена. Обновите список.',
+  'Cluster is already archived': 'Кластер уже архивирован.',
+  'Cluster operation in progress': 'Дождитесь завершения текущей операции и обновите список.',
   'Archive dependent resources first': 'Сначала архивируйте ресурсы этого кластера.',
   'Archive backup destinations before removing their S3 resource':
     'Сначала перенесите или архивируйте назначения бэкапов, использующие этот кластер.',
@@ -33,6 +40,14 @@ export function DeactivateCluster({
   const managed = cluster.management === 'managed'
   const error = cmd.error
   const needsRefresh = error instanceof ApiError && [409, 412].includes(error.status)
+
+  const blockerId =
+    error instanceof ApiError && error.status === 409 ? error.operationId : undefined
+  const blocker = useResource<InfrastructureJob>(
+    blockerId && /^dij_[a-f0-9]{32}$/.test(blockerId)
+      ? dataPath('data-infra-jobs', blockerId)
+      : null,
+  )
 
   useEffect(() => {
     const element = dialog.current
@@ -112,6 +127,9 @@ export function DeactivateCluster({
           )}
         </div>
       </form>
+      {blocker.data?.clusterId === cluster.id && blocker.data.id === blockerId && (
+        <InfraReceipt initial={blocker.data} />
+      )}
     </ModalSurface>
   )
 }

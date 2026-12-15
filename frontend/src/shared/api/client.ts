@@ -8,6 +8,7 @@ export class ApiError extends Error {
     public fields: { path: string; message: string }[] = [],
     public requestId?: string,
     public traceId?: string,
+    public operationId?: string,
   ) {
     super(message)
   }
@@ -92,6 +93,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
       fields,
       data?.meta?.requestId ?? response.headers.get('X-Request-Id') ?? undefined,
       data?.meta?.traceId ?? response.headers.get('X-Trace-Id') ?? undefined,
+      typeof error?.operationId === 'string' ? error.operationId : undefined,
     )
   }
   if (text && data === undefined)

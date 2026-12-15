@@ -7,7 +7,7 @@ import time
 import httpx
 from platform_backend.infrastructure import traced_http
 from platform_backend.modules.vps.service import agent_client, require_host
-from platform_backend.common.errors import DomainError
+from platform_backend.common.errors import AgentApplyFailed, DomainError
 
 
 class AgentTaskFailure(DomainError):
@@ -102,7 +102,9 @@ class AgentTasks:
                 time.sleep(1 if "delivery-v1" in required else 0.3)
                 data = send("GET", "/v1/data/tasks/" + identity)
             if data["status"] != "succeeded":
-                code = data.get("result", {}).get("errorCode")
+                if action == "apply" and step == "apply" and data["status"] == "failed":
+                    raise AgentApplyFailed("unavailable", "Agent apply failed (" + identity + ")")
+                code = (data.get("result") or {}).get("errorCode")
                 if code in {
                     "PUBLIC_PROXY_CONFIG_INVALID",
                     "PUBLIC_PROXY_ACME_FAILED",

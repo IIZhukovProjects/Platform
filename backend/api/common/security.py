@@ -157,7 +157,7 @@ STATUS = {
 }
 
 
-def error_response(exc):
+def error_response(exc, *, operation_id=None):
     status = STATUS[exc.code]
     return JSONResponse(
         {
@@ -166,7 +166,7 @@ def error_response(exc):
                 "message": str(exc),
                 "fieldErrors": [],
                 "retryable": status >= 500,
-                "operationId": None,
+                "operationId": operation_id,
             }
         },
         status_code=status,

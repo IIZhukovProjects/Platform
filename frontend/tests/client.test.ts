@@ -166,3 +166,13 @@ test('API transport refuses redirects and paths outside the API boundary', async
     await assert.rejects(request(path))
   assert.equal(calls, 1)
 })
+
+test('decommission conflict keeps the blocking infrastructure job ID', async () => {
+  const operationId = 'dij_' + '1'.repeat(32)
+  globalThis.fetch = async () =>
+    Response.json({ error: { code: 'CONFLICT', message: 'Blocked', operationId } }, { status: 409 })
+  await assert.rejects(
+    request('/data-clusters/one/decommission', { method: 'POST' }),
+    (error: unknown) => error instanceof ApiError && error.operationId === operationId,
+  )
+})

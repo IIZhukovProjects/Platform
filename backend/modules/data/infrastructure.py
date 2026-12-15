@@ -20,6 +20,12 @@ from .infra_repository import public_job
 from .placement_ports import free_blocks
 
 
+class DecommissionBlocked(DomainError):
+    def __init__(self, message, operation_id=None):
+        super().__init__("conflict", message)
+        self.operation_id = operation_id
+
+
 def placement_hash(body, hosts):
     # Reject a silent downgrade to legacy checks between planning and approval.
     # Do not freeze unrelated ports or expose the observation in the plan API.
@@ -523,7 +529,7 @@ class InfrastructureService:
             )
             return records.save("policies", model, new=previous is None)
 
-    def request(self, principal, cluster_id, action, payload, key):
+    def request(self, principal, cluster_id, action, payload, key, *, confirmation=None):
         permission = {
             "backup": "data.backup.request",
             "observe": "data.cluster.manage",
@@ -538,6 +544,29 @@ class InfrastructureService:
         }[action]
         with self.repository.transaction() as records:
             cluster = self._visible(principal, records, cluster_id, permission)
+            if action == "decommission":
+                if confirmation != (cluster.revision, cluster.name):
+                    raise DomainError("conflict", "Cluster confirmation or revision does not match")
+                if cluster.phase == "archived":
+                    raise DomainError("conflict", "Cluster is already archived")
+                active = records.jobs(
+                    statuses=("queued", "running", "outcome-unknown"), cluster_id=cluster.id
+                )
+                for job in active:
+                    if job["status"] == "outcome-unknown":
+                        visible = principal.admin or job["actorId"] == principal.user_id
+                        raise DecommissionBlocked(
+                            "Cluster operation requires inspection before decommission",
+                            job["id"] if visible else None,
+                        )
+                for job in active:
+                    if job["action"] == "decommission":
+                        if (job["actorId"] == principal.user_id
+                                and self.store.decrypt(job["request"])["deleteData"] == payload["deleteData"]):
+                            return public_job(job)
+                        raise DomainError("conflict", "Cluster decommission already in progress")
+                if any(job["action"] != "observe" for job in active):
+                    raise DomainError("conflict", "Cluster operation in progress")
             if action in ("stop", "decommission") and records.catalog.backup_consumers(
                 [
                     r.id
@@ -762,14 +791,9 @@ class InfrastructureService:
         self, principal, cluster_id, revision, confirm_name, delete_data, key
     ):
         principal.require("data.cluster.delete")
-        with self.repository.transaction() as records:
-            cluster = records.catalog.one("clusters", cluster_id)
-            if cluster.revision != revision or cluster.name != confirm_name:
-                raise DomainError(
-                    "conflict", "Cluster confirmation or revision does not match"
-                )
         return self.request(
-            principal, cluster_id, "decommission", {"deleteData": delete_data}, key
+            principal, cluster_id, "decommission", {"deleteData": delete_data}, key,
+            confirmation=(revision, confirm_name),
         )
 
     def backup_action(self, principal, backup_id, action, payload, key):

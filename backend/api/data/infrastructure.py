@@ -10,6 +10,8 @@ from platform_backend.modules.data.models import (
     BackupArtifact,
     ResourceGrant,
 )
+from platform_backend.modules.data.infrastructure import DecommissionBlocked
+from platform_backend.api.common.security import error_response
 from .routers import Revision, Key
 from . import requests as inputs
 
@@ -160,14 +162,17 @@ def create_infrastructure_router(service):
         revision: Revision,
         key: Key,
     ):
-        return service.decommission(
-            request.state.principal,
-            id,
-            revision,
-            body.confirmName,
-            body.deleteData,
-            key,
-        )
+        try:
+            return service.decommission(
+                request.state.principal,
+                id,
+                revision,
+                body.confirmName,
+                body.deleteData,
+                key,
+            )
+        except DecommissionBlocked as exc:
+            return error_response(exc, operation_id=exc.operation_id)
 
     @router.delete("/backup-targets/{id}", response_model=BackupTarget)
     def archive_target(id: str, request: Request, revision: Revision):
