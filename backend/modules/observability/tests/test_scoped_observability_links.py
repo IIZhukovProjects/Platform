@@ -302,3 +302,23 @@ def test_otel_collects_persistent_filesystems_with_existing_batch_bound():
     assert {"tmpfs", "devtmpfs", "overlay", "squashfs", "proc", "sysfs", "nfs"}.isdisjoint(PERSISTENT_FILESYSTEM_TYPES)
     assert 'attributes["mountpoint"] != "/"' not in json.dumps(config["processors"]["filter/host_metrics"])
     assert config["processors"]["batch"]["send_batch_max_size"] == 128
+
+
+@pytest.mark.parametrize("org", [8, 9])
+def test_admin_pair_is_scoped_to_same_org(monkeypatch, org):
+    grafana, _ = explore_fixture(monkeypatch)
+    original = grafana.request
+
+    def request(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if "settings" in result:
+            result["settings"]["orgMapping"] += f" platform-admin-prj-first:{org}:Admin"
+        return result
+
+    monkeypatch.setattr(grafana, "request", request)
+    client = SimpleNamespace(base_url=SimpleNamespace(host="primary.test"))
+    if org == 8:
+        assert grafana_links.confirmed_org(grafana, client, "prj-first") == 8
+    else:
+        with pytest.raises(DomainError):
+            grafana_links.confirmed_org(grafana, client, "prj-first")

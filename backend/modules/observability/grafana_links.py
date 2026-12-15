@@ -12,7 +12,7 @@ from platform_backend.modules.identity.grafana import CLIENT_ID, FLOW
 
 from .active_alerts import project_scope
 from .dashboards import INFRASTRUCTURE_DASHBOARDS, available_dashboard
-from .grafana import SSO_SETTINGS, SYSTEM
+from .grafana import SSO_SETTINGS, SYSTEM, admin_scope
 
 
 def confirmed_org(grafana, client, scope):
@@ -28,7 +28,11 @@ def confirmed_org(grafana, client, scope):
     if not org.isascii() or not org.isdecimal() or len(org) > 19 or org.startswith("0"):
         raise DomainError("upstream_unavailable", "Grafana project mapping cannot be verified")
     org = int(org)
-    if org <= 1 or any(len(parts) == 3 and parts[0] != scope and parts[1] == str(org) for parts in entries):
+    admin = admin_scope(scope)
+    for parts in entries:
+        if len(parts) == 3 and parts[0] == admin and parts != [admin, str(org), "Admin"]:
+            raise DomainError("upstream_unavailable", "Invalid Grafana administrator mapping")
+    if org <= 1 or any(len(parts) == 3 and parts[0] not in {scope, admin} and parts[1] == str(org) for parts in entries):
         raise DomainError("upstream_unavailable", "Grafana project mapping conflicts with another scope")
     sources = grafana.request(client, "GET", "/api/datasources", headers={"X-Grafana-Org-Id": str(org)})
     observed, confirmed = grafana.organization_source_scopes(sources)

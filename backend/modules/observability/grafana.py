@@ -22,6 +22,10 @@ PROJECT_SOURCES = (("prometheus", "Metrics"), ("loki", "Logs"), ("tempo", "Trace
 ORGANIZATION_NAME_LIMIT = 190
 
 
+def admin_scope(project_id):
+    return "platform-admin-" + project_id
+
+
 def organization_key(name):
     return normalize("NFKC", name).strip().casefold()
 
@@ -84,7 +88,8 @@ class Grafana:
 
     def organizations(self, actor, zone):
         result = [
-            project.id for project in self.projects(zone)
+            admin_scope(project.id) if actor.admin and project.slug.casefold() != "vpn" else project.id
+            for project in self.projects(zone)
             if actor.allows("observability.read", [project.id])
         ]
         if actor.allows("observability.zone.manage"):
@@ -163,6 +168,8 @@ class Grafana:
                 )))
             preserved = preserved_mapping.get(project.id) if project.id in protected else None
             mapping.extend(preserved or [f"{project.id}:{org_id}:Viewer"])
+            if project.id not in protected:
+                mapping.append(f"{admin_scope(project.id)}:{org_id}:Admin")
         settings = {
             "name": "Platform",
             "enabled": True,
@@ -198,12 +205,19 @@ class Grafana:
             entries = (current.get("orgMapping") or "").split()
         by_scope, owners = defaultdict(set), defaultdict(set)
         mapping_entries = defaultdict(list)
+        aliases = {admin_scope(p.id): p.id for p in projects}
         for entry in entries:
             parts = entry.split(":")
             if len(parts) != 3:
                 continue
             scope, org, role = parts
             if org.isascii() and org.isdecimal() and len(org) <= 19 and int(org) in orgs:
+                # The admin alias must be paired with the same project's Viewer mapping.
+                if scope in aliases and role == "Admin":
+                    if f"{aliases[scope]}:{org}:Viewer" not in entries:
+                        raise DomainError("upstream_unavailable", "Unpaired Grafana administrator mapping")
+                    owners[int(org)].add(aliases[scope])
+                    continue
                 owners[int(org)].add(scope)
                 if role in {"Viewer", "Editor", "Admin"}:
                     by_scope[scope].add(int(org))

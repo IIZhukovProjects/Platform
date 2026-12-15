@@ -268,3 +268,37 @@ def test_rename_checks_sources_persisted_after_provisioning(sync, invalid):
     assert api.names[2] == "Platform prj_new"
     assert api.source_reads == [2, 2]
     assert ("PUT", "/api/orgs/2") not in api.writes
+
+
+def test_platform_admin_roles_and_demotion(monkeypatch):
+    from platform_backend.modules.identity.permissions import Principal
+    grafana = Grafana(None, None, PLATFORM, "https://grafana.example", ZONE.name)
+    projects = [project("prj_alpha", "Alpha", "alpha"), project("prj_vpn", "VPN", "vpn")]
+    monkeypatch.setattr(grafana, "projects", lambda _: projects)
+    assert grafana.organizations(Principal("user", True), ZONE) == [
+        "platform-admin-prj_alpha", "prj_vpn", "infrastructure-admin"
+    ]
+    grants = (("project", "prj_alpha", ("observability.read",)),
+              ("platform", None, ("observability.zone.manage",)))
+    assert grafana.organizations(Principal("user", False, grants), ZONE) == [
+        "prj_alpha", "infrastructure-admin"
+    ]
+
+
+def test_new_and_existing_projects_keep_paired_roles(sync):
+    items = [project("prj_alpha", "Alpha", "alpha"), project("prj_beta", "Beta", "beta")]
+    api = GrafanaAPI({2: "Alpha"}, "prj_alpha:2:Viewer", {2: project_sources("prj_alpha")})
+    sync(api, items)
+    first = api.settings["orgMapping"]
+    for item, org in zip(items, [2, 3]):
+        assert f"{item.id}:{org}:Viewer" in first.split()
+        assert f"platform-admin-{item.id}:{org}:Admin" in first.split()
+    sync(api, items)
+    assert api.settings["orgMapping"] == first
+
+
+def test_admin_alias_cannot_cross_projects(sync):
+    api = GrafanaAPI({2: "Alpha", 3: "Beta"}, "prj_alpha:2:Viewer platform-admin-prj_alpha:3:Admin")
+    with pytest.raises(DomainError):
+        sync(api, [project("prj_alpha", "Alpha", "alpha")])
+    assert not api.writes
