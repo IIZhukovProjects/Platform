@@ -78,7 +78,7 @@ test('menu editing stays in settings and unsaved changes leave primary navigatio
     .click()
   const settings = page.getByRole('dialog', { name: 'Настройки', exact: true })
   await settings.getByRole('button', { name: 'Настройки меню', exact: true }).click()
-  const menu = settings.locator('.sidebar-menu.is-editing')
+  const menu = settings.locator('.menu-tree-editor')
   await menu.getByRole('button', { name: 'Скрыть Обзор', exact: true }).click()
   await expect(
     page.locator('.orange-shell .sidebar-menu').getByRole('link', { name: 'Обзор', exact: true }),

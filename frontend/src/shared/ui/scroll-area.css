@@ -28,11 +28,11 @@
 }
 .scroll-area::before {
   top: 0;
-  background: linear-gradient(to bottom, var(--surface), transparent);
+  background: linear-gradient(to bottom, var(--scroll-edge-color, var(--surface)), transparent);
 }
 .scroll-area::after {
   bottom: 0;
-  background: linear-gradient(to top, var(--surface), transparent);
+  background: linear-gradient(to top, var(--scroll-edge-color, var(--surface)), transparent);
 }
 .scroll-area[data-scroll-top='true']::before,
 .scroll-area[data-scroll-bottom='true']::after {
@@ -43,4 +43,8 @@
   .scroll-area::after {
     transition: none;
   }
+}
+
+.shell-navigation-scroll {
+  --scroll-edge-color: var(--accent-selection-hover);
 }

@@ -1,0 +1,147 @@
+.menu-tree-editor {
+  min-width: 0;
+  outline: none;
+}
+.menu-tree-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 8px 14px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.menu-tree-toolbar button,
+.menu-tree-grip,
+.menu-tree-toggle,
+.menu-tree-action {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.menu-tree-toolbar button:hover,
+.menu-tree-toggle:hover,
+.menu-tree-action:hover {
+  background: var(--surface-hover);
+  color: var(--accent);
+}
+.menu-tree-list {
+  min-height: 40px;
+}
+.menu-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 6px 6px;
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  border: 1px solid transparent;
+}
+.menu-tree-row:hover {
+  background: var(--surface-secondary);
+}
+.menu-tree-row.is-child {
+  padding-left: 34px;
+}
+.menu-tree-row.is-folder-target {
+  background: var(--accent-selection);
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.menu-tree-row.is-dragging {
+  box-shadow: 0 6px 24px #00000020;
+}
+.menu-tree-row > svg,
+.menu-tree-row > .g-icon {
+  flex: none;
+}
+.menu-tree-grip {
+  width: 20px;
+  cursor: grab;
+}
+.menu-tree-grip:active {
+  cursor: grabbing;
+}
+.menu-tree-toggle {
+  width: 16px;
+}
+.menu-tree-toggle[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+.menu-tree-chevron-space {
+  width: 16px;
+  flex: none;
+}
+.menu-tree-title {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+button.menu-tree-title {
+  cursor: default;
+  min-height: 28px;
+}
+.menu-tree-row.is-hidden .menu-tree-title,
+.menu-tree-row.is-hidden > .g-icon {
+  color: var(--muted);
+  opacity: 0.7;
+}
+.menu-tree-name-form {
+  flex: 1;
+  min-width: 0;
+}
+.menu-tree-name-form input,
+.menu-tree-new-folder input {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  height: 30px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  font: inherit;
+}
+.menu-tree-new-folder {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 6px 6px 50px;
+}
+.menu-tree-new-folder > svg {
+  flex: none;
+  color: var(--accent);
+}
+@media (max-width: 600px) {
+  .menu-tree-row {
+    gap: 6px;
+    font-size: 12px;
+  }
+  .menu-tree-row.is-child {
+    padding-left: 22px;
+  }
+  .menu-tree-action {
+    width: 26px;
+  }
+  .menu-tree-new-folder {
+    padding-left: 30px;
+  }
+}
