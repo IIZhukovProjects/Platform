@@ -1,21 +1,20 @@
 from __future__ import annotations
-import hashlib
+
 import json
 import time
+
 from platform_backend.modules.vps import repository
-from platform_backend.modules.vps.service import (
-    agent_client as agent,
-    project_fingerprint,
+from platform_backend.modules.vps.detachment import (
+    inventory_fingerprint,
+    read_inventory,
+    require_no_consumers,
 )
+from platform_backend.modules.vps.service import agent_client as agent
 
 
 def run_host_job(store, job):
     if job["kind"] != "vps.detach":
         raise ValueError("Unsupported host workflow")
-    from platform_backend.modules.traffic.repository import vps_public_consumers
-
-    if vps_public_consumers(store.engine, job["host_id"]):
-        raise ValueError("VPS still serves public traffic")
     row = store.host(job["host_id"])
     payload = json.loads(job["input"])
     plan = payload["plan"]
@@ -28,38 +27,13 @@ def run_host_job(store, job):
     public = json.loads(row["public"])
     if plan["revision"] != public.get("revision", 1):
         raise ValueError("Host revision changed after plan")
-    client = agent(store, row)
-    try:
-        projects = client.request("GET", "/v1/projects")["projects"]
-        if project_fingerprint(projects) != plan["fingerprint"]:
-            raise ValueError("Project consumers changed after plan")
-        if payload["instanceDisposition"] == "stop-owned":
-            for project in projects:
-                suffix = hashlib.sha256(project["projectId"].encode()).hexdigest()[:12]
-                command_id = job["id"] + "_" + suffix
-                result = client.request(
-                    "POST",
-                    "/v1/projects/" + project["projectId"] + "/down",
-                    {"commandId": command_id, "timeoutSeconds": 300},
-                )
-                deadline = time.monotonic() + 310
-                while (
-                    result["status"] in ("queued", "running")
-                    and time.monotonic() < deadline
-                ):
-                    time.sleep(0.5)
-                    result = client.request("GET", "/v1/commands/" + command_id)
-                if result["status"] != "succeeded":
-                    raise RuntimeError("Owned project stop did not succeed")
-                owner = row["id"] + "/" + project["projectId"]
-                if owner in store.network().get("dns_record_owners", {}).values():
-                    from .dns import update_project_dns
-
-                    update_project_dns(
-                        store, row, project["projectId"], operation_id=job["id"]
-                    )
-    finally:
-        client.close()
+    if plan.get("inventoryVersion") != 1 or payload["instanceDisposition"] != "retain":
+        raise ValueError("Create a new delivery inventory detach plan")
+    require_no_consumers(store, row["id"])
+    inventory = read_inventory(store, row)
+    if inventory_fingerprint(inventory) != plan["fingerprint"]:
+        raise ValueError("Delivery inventory changed after plan")
+    require_no_consumers(store, row["id"])
     client = agent(store, row)
     try:
         ack = client.request("POST", "/v1/lifecycle/detach", {"commandId": job["id"]})

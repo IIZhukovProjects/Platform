@@ -1,4 +1,3 @@
-from platform_backend.modules.delivery.service import project_records
 """DNS lifecycle checks use private agent HTTP; SSH is forbidden after enrollment."""
 from copy import deepcopy
 import base64
@@ -46,30 +45,7 @@ def agent(monkeypatch, status):
     monkeypatch.setattr(worker, 'AgentClient', Client)
 
 
-def test_down_removes_only_owned_names_after_success(store, api, network, publication, monkeypatch):
-    network['dns_records'].update({'api.demo.apps.platform.internal': '10.77.0.1', 'api.other.apps.platform.internal': '10.77.0.1', 'custom.demo.platform.internal': '10.77.0.1'})
-    network['dns_record_owners'] = {'api.demo.apps.platform.internal': 'vps_one/demo', 'api.other.apps.platform.internal': 'vps_one/other', 'custom.demo.platform.internal': 'vps_one/demo'}
-    store.save_network(network)
-    agent(monkeypatch, 'succeeded')
-    response = api.post('/api/v1/vps/vps_one/projects/demo/down', json={}, headers={'Idempotency-Key': 'down'})
-    assert response.status_code == 202
-    worker.once(store, 'worker')
-    records = store.network()['dns_records']
-    assert 'api.demo.apps.platform.internal' not in records
-    assert 'custom.demo.platform.internal' not in records
-    assert 'api.other.apps.platform.internal' in records
-    assert 'one.vps.platform.internal' in records
-    assert publication
 
-def test_failed_down_preserves_dns(store, api, network, publication, monkeypatch):
-    network['dns_records']['api.demo.apps.platform.internal'] = '10.77.0.1'
-    network['dns_record_owners'] = {'api.demo.apps.platform.internal': 'vps_one/demo'}
-    store.save_network(network)
-    agent(monkeypatch, 'failed')
-    api.post('/api/v1/vps/vps_one/projects/demo/down', json={}, headers={'Idempotency-Key': 'down'})
-    worker.once(store, 'worker')
-    assert 'api.demo.apps.platform.internal' in store.network()['dns_records']
-    assert not publication
 
 def test_manual_record_requires_app_domain_and_allocated_ip(api, store, network, publication):
     for body in [{'name': 'one.vps.platform.internal', 'ip': '10.77.0.1'}, {'name': 'api.custom.apps.platform.internal', 'ip': '10.77.0.99'}, {'name': 'x.example.com', 'ip': '10.77.0.1'}]:
@@ -82,9 +58,5 @@ def test_manual_record_requires_app_domain_and_allocated_ip(api, store, network,
     assert store.get_job(identity)['status'] == 'succeeded'
     assert publication[-1]['dns_records']['api.custom.apps.platform.internal'] == '10.77.0.1'
 
-def test_project_ids_validated_by_controller_before_proxy_or_enqueue(api):
-    assert api.get('/api/v1/vps/vps_one/projects/invalid.name').status_code == 422
-
-def test_normalization_collision_is_rejected():
-    with pytest.raises(ValueError, match='collide'):
-        project_records({'mesh_ip': '10.77.0.3'}, 'demo', {'services': {'api_server': {}, 'api-server': {}}})
+def test_removed_compose_route_is_not_exposed(api):
+    assert api.get('/api/v1/vps/vps_one/projects/invalid.name').status_code == 404

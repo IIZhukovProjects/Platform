@@ -32,7 +32,9 @@ class Backend(Input):
 
     @model_validator(mode="after")
     def primary(self):
-        if any(e.backup for e in self.endpoints) and not any(not e.backup for e in self.endpoints):
+        if any(e.backup for e in self.endpoints) and not any(
+            not e.backup for e in self.endpoints
+        ):
             raise ValueError("A backup pool requires a primary endpoint")
         return self
 
@@ -46,13 +48,17 @@ class Route(Input):
     retryNonIdempotent: bool = False
     maxBodyBytes: int | None = Field(default=None, ge=1, le=64 * 1024**2, strict=True)
     upstreamTimeoutSeconds: int | None = Field(default=None, ge=1, le=300, strict=True)
-    allowedMethods: list[Literal["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]] | None = Field(default=None, min_length=1, max_length=7)
+    allowedMethods: (
+        list[Literal["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]] | None
+    ) = Field(default=None, min_length=1, max_length=7)
 
     @model_validator(mode="after")
     def route_options(self):
         if self.stripPrefix and not self.pathPrefix.endswith("/"):
             raise ValueError("Prefix stripping requires a trailing slash")
-        if self.allowedMethods is not None and len(set(self.allowedMethods)) != len(self.allowedMethods):
+        if self.allowedMethods is not None and len(set(self.allowedMethods)) != len(
+            self.allowedMethods
+        ):
             raise ValueError("Allowed methods must be unique")
         return self
 

@@ -21,7 +21,6 @@ class Receipts:
                 process_stamp TEXT, exit_code INTEGER, error TEXT, output BLOB NOT NULL DEFAULT X'',
                 truncated INTEGER NOT NULL DEFAULT 0, cancel_requested INTEGER NOT NULL DEFAULT 0
             );
-            CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, manifest TEXT NOT NULL, digest TEXT NOT NULL);
             """)
         os.chmod(self.path, 0o600)
 

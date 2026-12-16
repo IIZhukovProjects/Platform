@@ -1,7 +1,7 @@
 import re
 
-from ..infrastructure.errors import AgentError
-from .executor import Command, ServiceAction, TaskExecutor
+from ...infrastructure.errors import AgentError
+from ..executor import Command, ServiceAction, TaskExecutor
 
 
 class ManageServiceTask:

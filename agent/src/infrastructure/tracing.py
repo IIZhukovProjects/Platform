@@ -38,13 +38,17 @@ class GatewayExporter(SpanExporter):
         self.export_context = export_context
 
     def export(self, spans):
-        targets, attributes = self.export_context() if self.export_context else (self.targets(), ())
+        targets, attributes = (
+            self.export_context() if self.export_context else (self.targets(), ())
+        )
         if not targets:
             return SpanExportResult.FAILURE
         message = encode_spans(spans)
         if attributes:
             for group in message.resource_spans:
-                existing = {attribute.key: attribute for attribute in group.resource.attributes}
+                existing = {
+                    attribute.key: attribute for attribute in group.resource.attributes
+                }
                 for key, value in attributes:
                     attribute = existing.get(key)
                     if attribute is None:
@@ -76,7 +80,16 @@ class GatewayExporter(SpanExporter):
 
 
 class Tracing:
-    def __init__(self, service, targets, instance=None, *, processor=None, export_context=None, batch_delay_ms=1000):
+    def __init__(
+        self,
+        service,
+        targets,
+        instance=None,
+        *,
+        processor=None,
+        export_context=None,
+        batch_delay_ms=1000,
+    ):
         attributes = {"service.name": service}
         if instance:
             attributes["service.instance.id"] = instance

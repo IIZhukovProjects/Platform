@@ -1,13 +1,15 @@
-from copy import deepcopy
 import base64
 import json
+from copy import deepcopy
+
 import pytest
 from pydantic import ValidationError
+
 from agent.src.modules.configuration import (
+    ConfigurationError,
     HostConfiguration,
     HostConfigurator,
     System,
-    ConfigurationError,
 )
 
 
@@ -183,8 +185,11 @@ def test_configuration_api_subprocess_can_import_agent_without_inheriting_secret
     tmp_path, configuration
 ):
     """Exercises the actual CLI subprocess, which safely refuses the non-Linux test OS."""
-    import time, platform
+    import platform
+    import time
+
     from fastapi.testclient import TestClient
+
     from agent.src.app import create_app
 
     if platform.system() == "Linux":
@@ -266,6 +271,7 @@ def test_changed_configurator_implementation_reconciles_same_desired_generation(
 def test_package_commands_keep_host_configuration_without_stdin(tmp_path, monkeypatch):
     import subprocess
     from types import SimpleNamespace
+
     from agent.src.infrastructure.system import System
 
     calls = []

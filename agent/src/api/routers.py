@@ -3,8 +3,8 @@ from fastapi.responses import JSONResponse
 
 from ..infrastructure.errors import AgentError
 from ..modules.ingress import IngressManager
-from ..tasks.configure_host import ApplyConfiguration
-from ..tasks.executor import Action, Command, ServiceAction, TaskHandler
+from ..tasks.executor import Command, ServiceAction, TaskHandler
+from ..tasks.host.configure import ApplyConfiguration
 
 
 def install_routes(
@@ -15,10 +15,8 @@ def install_routes(
     configurator,
     executor,
     inventory,
-    applications,
     run_command: TaskHandler[Command],
     configure_host: TaskHandler[ApplyConfiguration],
-    stop_application: TaskHandler[Action],
     manage_service: TaskHandler[ServiceAction],
 ):
     @app.get("/v1/configuration", dependencies=[Depends(auth)])
@@ -63,20 +61,6 @@ def install_routes(
     @app.post("/v1/commands/{identity}/cancel", dependencies=[Depends(auth)])
     async def cancel(identity: str):
         return await executor.cancel(identity)
-
-    @app.get("/v1/projects/{identity}", dependencies=[Depends(auth)])
-    async def read_project(identity: str):
-        return await applications.read_project(identity)
-
-    @app.get("/v1/projects", dependencies=[Depends(auth)])
-    async def list_projects():
-        return await applications.list_projects()
-
-    @app.post(
-        "/v1/projects/{identity}/down", status_code=202, dependencies=[Depends(auth)]
-    )
-    async def down(identity: str, request: Action):
-        return await stop_application.execute(request, identity)
 
     @app.post(
         "/v1/services/{name}/actions", status_code=202, dependencies=[Depends(auth)]

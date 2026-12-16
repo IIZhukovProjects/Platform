@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent.src.modules.public_proxy import PublicProxy, render
-from agent.src.tasks.public_proxy import Configuration
+from agent.src.tasks.proxy.models import Configuration
 
 POOL = "edge_" + "a" * 32
 
@@ -148,3 +148,61 @@ def test_pool_502_page_uses_exact_root_location_and_escapes_text():
     prefix = text.split("location ^~ / {")[-1]
     assert "error_page" not in prefix
     assert page_filename(page) != page_filename(unavailable_page(spec()))
+
+
+@pytest.mark.parametrize("action", ["public-proxy", "public-certificate"])
+@pytest.mark.parametrize("failed", [False, True])
+def test_proxy_tasks_keep_pool_lock_receipt_and_idempotency(
+    tmp_path, monkeypatch, action, failed
+):
+    import fcntl
+
+    from agent.src.modules.public_proxy import PublicProxyError
+    from agent.src.settings import Settings
+    from agent.src.tasks.runtime import DataRuntime, DataTask
+
+    runtime = DataRuntime(Settings.load(tmp_path, "proxy-test-token-long-enough"))
+    calls = []
+    pool_root = runtime.root / "instances" / ("edge-" + POOL)
+
+    class Manager:
+        def __init__(self, executor, root):
+            assert executor is runtime
+            assert root == pool_root
+
+        def apply(self, payload):
+            return self.execute("public-proxy", payload)
+
+        def certificate(self, payload):
+            return self.execute("public-certificate", payload)
+
+        def execute(self, operation, payload):
+            with open(pool_root / "public.lock", "a") as lock:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            calls.append((operation, payload))
+            if failed:
+                raise PublicProxyError("PUBLIC_PROXY_CONFIG_INVALID")
+            return {"revision": 2}
+
+    monkeypatch.setattr("agent.src.modules.public_proxy.PublicProxy", Manager)
+    payload = {"poolId": POOL, "revision": 2}
+    request = DataTask(
+        taskId="proxy-task",
+        instanceId="proxy-operation",
+        fence=1,
+        action=action,
+        payload=json.dumps(payload),
+    )
+    try:
+        runtime.submit(request)
+        result = runtime.wait(request.taskId, 3)
+        assert result["status"] == ("failed" if failed else "succeeded")
+        if failed:
+            assert result["result"]["errorCode"] == "PUBLIC_PROXY_CONFIG_INVALID"
+        else:
+            assert result["result"] == {"revision": 2}
+        assert runtime.submit(request) == result
+        assert calls == [(action, payload)]
+    finally:
+        runtime.close()

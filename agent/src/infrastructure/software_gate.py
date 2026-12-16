@@ -1,8 +1,8 @@
 """Serialize software upgrades with live requests and native configure."""
 
-from contextlib import contextmanager
 import fcntl
 import os
+from contextlib import contextmanager
 
 from starlette.responses import JSONResponse
 
@@ -35,7 +35,9 @@ class SoftwareWriterGate:
     async def __call__(self, scope, receive, send):
         kind = scope["type"]
         if kind not in ("http", "websocket") or (
-            kind == "http" and scope["method"] == "GET" and scope["path"] in READINESS_PATHS
+            kind == "http"
+            and scope["method"] == "GET"
+            and scope["path"] in READINESS_PATHS
         ):
             await self.app(scope, receive, send)
             return

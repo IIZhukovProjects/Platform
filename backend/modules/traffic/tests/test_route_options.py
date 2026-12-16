@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from sqlalchemy import insert, update
 
 from agent.src.modules.public_proxy import render
-from agent.src.tasks.public_proxy import Route as AgentRoute
+from agent.src.tasks.proxy.models import Route as AgentRoute
 from platform_backend.modules.traffic.models import Route
 from platform_backend.modules.traffic.repository import nodes, pools
 from platform_backend.modules.observability.models import ObservabilityZone, ZonePlacement

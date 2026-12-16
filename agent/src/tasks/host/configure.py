@@ -4,9 +4,9 @@ import sys
 
 from pydantic import Field
 
-from ..infrastructure.system import System
-from ..modules.configuration import HostConfiguration
-from .executor import Command, Input, TaskExecutor
+from ...infrastructure.system import System
+from ...modules.configuration import HostConfiguration
+from ..executor import Command, Input, TaskExecutor
 
 
 class ApplyConfiguration(Input):
@@ -19,7 +19,6 @@ class ConfigureHostTask:
         self.executor = executor
 
     async def execute(self, request: ApplyConfiguration, identity: str | None = None):
-
         configuration = request.configuration.model_dump(mode="json")
         canonical = json.dumps(configuration, sort_keys=True, separators=(",", ":"))
         digest = hashlib.sha256(canonical.encode()).hexdigest()

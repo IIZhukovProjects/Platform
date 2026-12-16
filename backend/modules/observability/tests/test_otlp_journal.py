@@ -217,7 +217,7 @@ def test_concurrent_acknowledgments_are_committed_by_the_writer(tmp_path):
 
 
 def test_online_backup_replays_only_committed_receipts(tmp_path):
-    from agent.src.tasks.observability_journal import restore_journal, snapshot_journal
+    from agent.src.tasks.observability.journal import restore_journal, snapshot_journal
 
     primary, recovery = (tmp_path / name for name in ("primary", "recovery"))
     for root in (primary, recovery):

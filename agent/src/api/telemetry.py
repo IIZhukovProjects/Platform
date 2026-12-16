@@ -30,10 +30,13 @@ class TraceDestinations:
 
     def install(self, app, auth, settings):
         from ..modules.host_metrics import HostMetrics
+
         sampler = HostMetrics(app.state.token_state)
 
-        @app.get('/v1/telemetry/host', dependencies=[Depends(auth)])
-        def host_metrics(persistent_filesystems: bool = Query(False, alias='persistentFilesystems')):
+        @app.get("/v1/telemetry/host", dependencies=[Depends(auth)])
+        def host_metrics(
+            persistent_filesystems: bool = Query(False, alias="persistentFilesystems"),
+        ):
             return sampler.snapshot(persistent_filesystems=persistent_filesystems)
 
         @app.put(

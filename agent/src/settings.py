@@ -58,7 +58,12 @@ class Settings:
         network = ipaddress.ip_network(
             env.get("PLATFORM_AGENT_WG_CIDR", "10.77.0.0/24")
         )
-        if network.version != 4 or not network.is_private or network.is_loopback or network.prefixlen != 24:
+        if (
+            network.version != 4
+            or not network.is_private
+            or network.is_loopback
+            or network.prefixlen != 24
+        ):
             raise ValueError("Agent requires a private WireGuard IPv4 /24")
         private = env.get("PLATFORM_AGENT_PRIVATE_IP") or None
         if private:

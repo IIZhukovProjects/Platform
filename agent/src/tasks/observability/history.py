@@ -11,7 +11,7 @@ import time
 from contextlib import ExitStack, closing
 from pathlib import Path, PurePosixPath
 
-from .observability_journal import journal_files, locked_journals
+from .journal import journal_files, locked_journals
 
 SERVICES = ("prometheus", "loki", "tempo", "mimir")
 MAX_BYTES = 16 * 1024**3
@@ -146,7 +146,9 @@ def restore_history(root, archive, snapshot_id, captured_at, compose):
                     (stage / path.name).rename(path)
                 for journal in journals:
                     uri = journal.absolute().as_uri() + "?mode=rw"
-                    db = stack.enter_context(closing(sqlite3.connect(uri, timeout=30, uri=True)))
+                    db = stack.enter_context(
+                        closing(sqlite3.connect(uri, timeout=30, uri=True))
+                    )
                     stack.enter_context(db)
                     db.execute(
                         """UPDATE receipts SET delivered_at=NULL, due_at=?, attempts=0

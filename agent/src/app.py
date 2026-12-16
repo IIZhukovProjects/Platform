@@ -10,24 +10,22 @@ from .api.routers import (
     install_ingress_routes,
     install_routes,
 )
-from .api.terminal import install_terminal_route
 from .api.telemetry import TraceDestinations
-from .infrastructure.tracing import Tracing, TraceMiddleware
+from .api.terminal import install_terminal_route
 from .infrastructure.process import LocalProcessRunner
-from .infrastructure.storage import Receipts
 from .infrastructure.software_gate import SoftwareWriterGate
-from .modules.applications import ApplicationManager
+from .infrastructure.storage import Receipts
+from .infrastructure.tracing import TraceMiddleware, Tracing
 from .modules.configuration import HostConfigurator
 from .modules.identity import VERSION, TokenState
 from .modules.inventory import Inventory
 from .settings import Settings
-from .tasks.configure_host import ConfigureHostTask
-from .tasks.detach_agent import DetachAgentTask
+from .tasks.commands import RunCommandTask
 from .tasks.executor import TaskExecutor
-from .tasks.manage_service import ManageServiceTask
-from .tasks.restart_agent import RestartAgentTask
-from .tasks.run_command import RunCommandTask
-from .tasks.stop_application import StopApplicationTask
+from .tasks.host.configure import ConfigureHostTask
+from .tasks.host.detach import DetachAgentTask
+from .tasks.host.restart import RestartAgentTask
+from .tasks.host.services import ManageServiceTask
 
 
 def create_app(
@@ -41,7 +39,6 @@ def create_app(
     identity = TokenState(receipts.root, settings.token)
     runner = LocalProcessRunner(settings)
     executor = TaskExecutor(receipts, runner, settings)
-    applications = ApplicationManager(receipts, runner)
     destinations = TraceDestinations()
     tracing = Tracing("platform-agent", destinations, settings.private_ip)
 
@@ -59,7 +56,7 @@ def create_app(
         finally:
             await executor.cancel_all()
             tracing.close()
-            if hasattr(app.state,"data_runtime"):
+            if hasattr(app.state, "data_runtime"):
                 app.state.data_runtime.close()
             owner_file.close()
 
@@ -90,10 +87,8 @@ def create_app(
         configurator=configurator,
         executor=executor,
         inventory=Inventory(receipts, identity, runner, configurator),
-        applications=applications,
         run_command=RunCommandTask(executor),
         configure_host=ConfigureHostTask(executor),
-        stop_application=StopApplicationTask(executor, applications),
         manage_service=ManageServiceTask(executor),
     )
     if settings.private_ip:
@@ -104,17 +99,34 @@ def create_app(
             private_ip=settings.private_ip,
             config_path=settings.ingress_config,
         )
-    from .tasks.data_runtime import install_data_routes
+    from .tasks.runtime import install_data_routes
+
     install_data_routes(app, auth, settings)
     from .api.public_proxy import install_routes as install_public_proxy_routes
+
     install_public_proxy_routes(app, auth, app.state.data_runtime)
     install_terminal_route(app, identity, settings)
     from fastapi.exceptions import RequestValidationError
     from fastapi.responses import JSONResponse
-    previous=app.exception_handlers[RequestValidationError]
+
+    previous = app.exception_handlers[RequestValidationError]
+
     @app.exception_handler(RequestValidationError)
-    async def data_validation(request,exc):
-        if not (request.url.path.startswith("/v1/data/") or request.url.path == "/v1/telemetry/traces"): return await previous(request,exc)
-        return JSONResponse({"detail":[{"loc":e["loc"],"type":e["type"],"msg":e["msg"]} for e in exc.errors()]},status_code=422)
+    async def data_validation(request, exc):
+        if not (
+            request.url.path.startswith("/v1/data/")
+            or request.url.path == "/v1/telemetry/traces"
+        ):
+            return await previous(request, exc)
+        return JSONResponse(
+            {
+                "detail": [
+                    {"loc": e["loc"], "type": e["type"], "msg": e["msg"]}
+                    for e in exc.errors()
+                ]
+            },
+            status_code=422,
+        )
+
     app.add_middleware(TraceMiddleware, runtime=tracing, only_propagated=True)
     return app

@@ -49,8 +49,8 @@ def install_terminal_route(app, token_state, settings):
                             message.get("columns", 80),
                         )
                         if (
-                            type(rows) != int
-                            or type(cols) != int
+                            type(rows) is not int
+                            or type(cols) is not int
                             or (not (1 <= rows <= 500 and 1 <= cols <= 500))
                         ):
                             return

@@ -1,18 +1,20 @@
 """Opaque authenticated backup chunks on selected VPS; no decryption key lives here."""
 
 import base64
+import fcntl
 import hashlib
 import json
 import os
-from pathlib import Path
 import shutil
 import tempfile
-import fcntl
 from contextlib import contextmanager
+from pathlib import Path
+
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from .data_runtime import safe
+
+from ..validation import safe
 
 
 class Chunk(BaseModel):

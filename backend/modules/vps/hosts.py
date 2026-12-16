@@ -1,25 +1,15 @@
 from __future__ import annotations
+
 import json
 import time
+
 from platform_backend.common.errors import DomainError
+
 from . import repository
-from .models import HostChange, DetachCommand
+from .access import agent_client, require_host
+from .detachment import inventory_fingerprint, read_inventory, require_no_consumers
+from .models import DetachCommand, HostChange
 from .repository import identifier
-from .access import require_host, agent_client
-from .detachment import project_fingerprint
-
-
-def project_consumers(store, row):
-    client = agent_client(store, row)
-    try:
-        return client.request("GET", "/v1/projects")["projects"]
-    except Exception:
-        raise DomainError(
-            "upstream_unavailable",
-            "Cannot verify projects on the VPS; detach is blocked",
-        ) from None
-    finally:
-        client.close()
 
 
 def change_host(store, id: str, body: HostChange, if_match: str):
@@ -57,49 +47,31 @@ def change_host(store, id: str, body: HostChange, if_match: str):
     return require_host(store, id)
 
 
-def delivery_consumers(store, id):
-    from platform_backend.modules.delivery.repository import vps_consumers
-    if vps_consumers(store.engine, id):
-        raise DomainError("conflict", "VPS hosts an active application deployment")
-
-
 def create_detach_plan(store, id: str):
-    delivery_consumers(store, id)
-    from platform_backend.modules.traffic.repository import vps_public_consumers
-
-    if vps_public_consumers(store.engine, id):
-        raise DomainError(
-            "conflict", "Remove public proxy nodes and replicas before detaching this VPS"
-        )
-    from platform_backend.modules.data.repository import vps_data_consumers
-    if vps_data_consumers(store.engine,id): raise DomainError("conflict","VPS hosts data instances or backup repositories; move these dependencies first")
+    require_no_consumers(store, id)
     row = require_host(store, id)
     if row["status"] != "ready":
         raise DomainError("conflict", "Only ready managed VPS can be detached")
-    hub = store.network().get("hub_host", {}).get("id")
-    if hub == id:
-        raise DomainError(
-            "conflict",
-            "VPS provides shared network/DNS; move that dependency before detaching",
-        )
-    projects = project_consumers(store, row)
+    inventory = read_inventory(store, row)
     plan = {
         "planId": identifier("detach_plan"),
         "vpsId": id,
         "name": row["name"],
         "revision": json.loads(row["public"]).get("revision", 1),
         "expiresAt": time.time() + 600,
-        "projects": projects,
-        "fingerprint": project_fingerprint(projects),
+        "inventoryVersion": 1,
+        "instances": inventory["instances"],
+        "fingerprint": inventory_fingerprint(inventory),
     }
     repository.create_secret_setting(store, "detach:" + plan["planId"], plan)
     return {
         "planId": plan["planId"],
         "expiresAt": plan["expiresAt"],
-        "instanceIds": [p["projectId"] for p in projects],
-        "projects": projects,
+        "instanceIds": [],
+        "inventoryVersion": 1,
+        "instances": inventory["instances"],
         "blockingReasons": [],
-        "allowedDispositions": ["retain", "stop-owned"],
+        "allowedDispositions": ["retain"],
         "networkRetained": True,
         "agentWillBeStopped": True,
         "volumesRetained": True,
@@ -107,20 +79,14 @@ def create_detach_plan(store, id: str):
 
 
 def request_detach(store, id: str, body: DetachCommand, idempotency_key: str):
-    delivery_consumers(store, id)
-    from platform_backend.modules.traffic.repository import vps_public_consumers
-
-    if vps_public_consumers(store.engine, id):
-        raise DomainError(
-            "conflict", "Remove public proxy nodes and replicas before detaching this VPS"
-        )
-    from platform_backend.modules.data.repository import vps_data_consumers
-    if vps_data_consumers(store.engine,id): raise DomainError("conflict","VPS hosts data instances or backup repositories")
+    require_no_consumers(store, id)
     row = require_host(store, id)
     encrypted = repository.secret_setting(store, "detach:" + body.planId)
     if not encrypted:
         raise DomainError("not_found", "Detach plan not found")
     plan = store.decrypt(encrypted)
+    if plan.get("inventoryVersion") != 1:
+        raise DomainError("conflict", "Create a new delivery inventory detach plan")
     if plan["vpsId"] != id or plan["name"] != body.confirmName:
         raise DomainError("conflict", "Detach plan or confirmation does not match VPS")
     payload = {"plan": plan, "instanceDisposition": body.instanceDisposition}
@@ -155,7 +121,6 @@ def cancel_operation(store, id: str):
         raise DomainError("conflict", "Operation is already terminal")
     if job["kind"] not in (
         "vps.command",
-        "vps.project-down",
         "vps.service-action",
     ):
         raise DomainError("conflict", "Operation has no safe cancellation point")
@@ -173,9 +138,20 @@ def cancel_operation(store, id: str):
     return (store.get_job(id), receipt)
 
 
-def register_host(store, name, incoming, labels, region, idempotency_key,*,enrollment_mode="automatic",actor=None):
+def register_host(
+    store,
+    name,
+    incoming,
+    labels,
+    region,
+    idempotency_key,
+    *,
+    enrollment_mode="automatic",
+    actor=None,
+):
     """Validate registration before atomically allocating a host and onboarding job."""
-    if enrollment_mode not in ("automatic","ssh-script"):raise DomainError("invalid_input","Invalid enrollment mode")
+    if enrollment_mode not in ("automatic", "ssh-script"):
+        raise DomainError("invalid_input", "Invalid enrollment mode")
     if bool(incoming.get("password")) == bool(incoming.get("private_key")):
         raise DomainError(
             "invalid_input", "Choose exactly one SSH password or privateKey"
@@ -188,8 +164,14 @@ def register_host(store, name, incoming, labels, region, idempotency_key,*,enrol
         actor.require("vps.agent.manage")
         actor.require("vps.prepare")
     return repository.register_host(
-        store, name, incoming, labels, region, idempotency_key,
-        enrollment_mode=enrollment_mode, **({"actor": actor} if actor is not None else {})
+        store,
+        name,
+        incoming,
+        labels,
+        region,
+        idempotency_key,
+        enrollment_mode=enrollment_mode,
+        **({"actor": actor} if actor is not None else {}),
     )
 
 

@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 import tarfile
 from types import SimpleNamespace
-from agent.src.tasks.backup_storage import BackupStorage, Chunk, Manifest
+from agent.src.tasks.data.backups import BackupStorage, Chunk, Manifest
 from platform_backend.common.errors import DomainError
 from platform_backend.modules.data.key_search import key_regex
 

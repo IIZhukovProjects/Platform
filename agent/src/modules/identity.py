@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from ..infrastructure.errors import AgentError
 
-VERSION = "0.2.7"
+VERSION = "0.2.8"
 
 
 def digest(token):
@@ -82,7 +82,6 @@ class TokenState:
         return self.read()["configGeneration"]
 
     def set_config_generation(self, generation):
-
         def apply(value):
             if generation < value["configGeneration"]:
                 raise ValueError("Configuration generation cannot move backwards")
@@ -180,7 +179,6 @@ class TokenState:
         return self.change(apply)
 
     def revoke(self):
-
         def apply(value):
             value.update(revoked=True, pending=None)
 

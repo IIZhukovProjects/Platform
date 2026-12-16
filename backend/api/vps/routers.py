@@ -5,7 +5,6 @@ from __future__ import annotations
 import hmac
 import ipaddress
 import json
-import re
 from typing import Annotated, Literal
 from fastapi import Depends, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
@@ -28,12 +27,6 @@ from .presenters import VpsPresenter
 from platform_backend.common.models import OperationStatus
 
 
-def validate_project_id(value):
-    if not re.fullmatch("[a-z][a-z0-9-]{0,48}", value):
-        raise HTTPException(
-            422, "Project ID must be a lowercase DNS label, at most 49 characters"
-        )
-    return value
 
 
 def install(app, store=None, token=None, auth_dependency=None, host_key_inspector=None):
@@ -133,7 +126,6 @@ def install(app, store=None, token=None, auth_dependency=None, host_key_inspecto
         project_ids = host_projects_map(database, [r["id"] for r in rows])
         if auth_dependency is not None:
             principal = request.state.principal
-            from platform_backend.modules.vps.repository import host_project_ids
 
             rows = [
                 row
@@ -250,29 +242,7 @@ def install(app, store=None, token=None, auth_dependency=None, host_key_inspecto
             id, "vps.command", body.model_dump(exclude_none=True), idempotency_key, actor=request.state.principal if getattr(request.state, "principal", None) and request.state.principal.session_id else None
         )
 
-    @app.post(
-        "/api/v1/vps/{id}/projects/{project_id}/down",
-        dependencies=deps,
-        tags=["real-vps"],
-        status_code=202,
-    )
-    def down(
-        id: str,
-        project_id: str,
-        body: Empty,
-        idempotency_key: Annotated[str, Header(min_length=1)],
-    ):
-        validate_project_id(project_id)
-        return enqueue(
-            id, "vps.project-down", {"projectId": project_id}, idempotency_key
-        )
 
-    @app.get(
-        "/api/v1/vps/{id}/projects/{project_id}", dependencies=deps, tags=["real-vps"]
-    )
-    def project_status(id: str, project_id: str):
-        validate_project_id(project_id)
-        return proxy(id, "GET", "/v1/projects/" + project_id)
 
     @app.get("/api/v1/operations", dependencies=deps, tags=["real-vps"])
     def operations(
@@ -500,9 +470,6 @@ def install(app, store=None, token=None, auth_dependency=None, host_key_inspecto
             status_code=422,
         )
 
-    @app.get("/api/v1/vps/{id}/projects", dependencies=deps, tags=["real-vps"])
-    def list_host_projects(id: str):
-        return proxy(id, "GET", "/v1/projects")
 
     from platform_backend.api.vps.agents import install_agent_routes
 

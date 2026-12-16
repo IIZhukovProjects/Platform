@@ -102,14 +102,6 @@ def create_dispatcher(client_factory):
             "vps.command": JobDefinition(
                 jobs.CommandJob(client_factory, "/v1/commands")
             ),
-            "vps.project-down": JobDefinition(
-                jobs.CommandJob(
-                    client_factory,
-                    "/v1/projects/{projectId}/down",
-                    ("projectId",),
-                    jobs.project_stopped,
-                )
-            ),
             "vps.service-action": JobDefinition(
                 jobs.CommandJob(
                     client_factory,

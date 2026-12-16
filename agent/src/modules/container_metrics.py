@@ -1,8 +1,7 @@
 """Read Docker cgroup v2 usage without sampling every container with docker stats."""
 
-from pathlib import Path
 import re
-
+from pathlib import Path
 
 CONTAINER = re.compile(r"[a-f0-9]{12,64}")
 

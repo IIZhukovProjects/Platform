@@ -49,7 +49,7 @@ def retry(repo, **kwargs):
 
 def test_native_floor_only_moves_forward_preserves_history_and_actor(deployment, tmp_path):
     from agent.src.settings import Settings
-    from agent.src.tasks.data_runtime import DataRuntime
+    from agent.src.tasks.runtime import DataRuntime
 
     repo, before = deployment
     original = repo.store.get_job(before['job_id'])

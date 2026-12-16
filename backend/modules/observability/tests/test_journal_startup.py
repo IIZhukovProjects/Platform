@@ -12,7 +12,7 @@ from unittest.mock import patch
 from platform_backend.modules.observability import otlp_journal as module
 from platform_backend.modules.observability.otlp_journal import Journal, METADATA_HEADROOM, receipt_id
 from platform_backend.modules.observability.otlp_gateway import GatewayServer
-from agent.src.tasks.observability_journal import restore_journal, snapshot_journal
+from agent.src.tasks.observability.journal import restore_journal, snapshot_journal
 
 
 class JournalStartupTests(unittest.TestCase):

@@ -1,9 +1,9 @@
 import asyncio
 import hashlib
 
-from ..infrastructure.errors import AgentError
-from ..infrastructure.process import ProcessRunner
-from ..modules.identity import TokenState
+from ...infrastructure.errors import AgentError
+from ...infrastructure.process import ProcessRunner
+from ...modules.identity import TokenState
 
 
 class RestartAgentTask:
@@ -12,7 +12,6 @@ class RestartAgentTask:
         self.state = state
 
     async def execute(self, request, identity: str | None = None):
-
         def record(value):
             old = value["restarts"].get(request.commandId)
             if old:

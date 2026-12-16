@@ -1,11 +1,9 @@
 """In-process synthetic agent: reads/receipts only, never shell/SSH/HTTP execution."""
 
 from copy import deepcopy
-import json
 import time
 from urllib.parse import urlsplit, parse_qs
 from platform_backend.infrastructure.vps.client import AgentHTTPError
-from platform_backend.modules.vps import service, repository
 
 
 class SimulatedAgent:
@@ -42,9 +40,10 @@ class SimulatedAgent:
             "/v1/identity": lambda: self.runtime.identity(host_id),
             "/v1/system": lambda: self.runtime.inventory(host_id),
             "/v1/system/observation": lambda: self.runtime.inventory(host_id),
-            "/v1/projects": lambda: {
-                "projects": deepcopy(self.runtime.projects.get(host_id, [])),
-                "observedAt": time.time(),
+            "/v1/delivery/inventory": lambda: {
+                "version": 1,
+                "instances": deepcopy(self.runtime.delivery_instances.get(host_id, [])),
+                "legacyProjectCount": 0,
             },
             "/v1/configuration": lambda: self.runtime.configuration_status(host_id),
             "/v1/ingress/routes": lambda: {
@@ -54,22 +53,6 @@ class SimulatedAgent:
         }
         if method == "GET" and parsed.path in readers:
             return readers[parsed.path]()
-        if method == "GET" and len(parts) == 3 and parts[1] == "projects":
-            project = next(
-                (
-                    p
-                    for p in self.runtime.projects.get(host_id, [])
-                    if p["projectId"] == parts[2]
-                ),
-                None,
-            )
-            if project is None:
-                raise AgentHTTPError(404)
-            return {
-                "projectId": project["projectId"],
-                "observedAt": time.time(),
-                "containers": deepcopy(project["containers"]),
-            }
         if len(parts) >= 3 and parts[1] == "commands":
             identity = parts[2]
             receipt = self.runtime.receipts.get(identity)

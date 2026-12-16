@@ -24,8 +24,8 @@ def main():
         parser.error("configure requires --file")
     settings = Settings.load(args.state_dir, require_token=args.command == "serve")
     if args.command == "configure":
-        from agent.src.modules.configuration import HostConfigurator
         from agent.src.infrastructure.software_gate import shared_software_gate
+        from agent.src.modules.configuration import HostConfigurator
 
         try:
             settings.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -45,6 +45,7 @@ def main():
             )
             return 1
     import uvicorn
+
     from agent.src.app import create_app
 
     uvicorn.run(

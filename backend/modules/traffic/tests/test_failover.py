@@ -5,7 +5,7 @@ import pytest
 from pydantic import ValidationError
 
 from agent.src.modules.public_proxy import render
-from agent.src.tasks.public_proxy import Backend as AgentBackend
+from agent.src.tasks.proxy.models import Backend as AgentBackend
 from agent.tests.test_public_proxy import spec as agent_spec
 from platform_backend.modules.traffic.models import BackendPool, Replica
 from platform_backend.common.errors import DomainError

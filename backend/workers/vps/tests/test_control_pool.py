@@ -139,7 +139,7 @@ def test_immutable_inspection_progresses_behind_unrelated_typed_writer(store,rea
 @pytest.mark.parametrize('kind,body,probe_kind',[
     ('internet.transport.dispatch',{'batchId':'tbatch_'+'a'*32,'probeId':None},'internet.transport.dispatch'),
     ('internet.relay.dispatch',{'deliveryId':'rdelivery_'+'a'*32,'probeId':None},'internet.relay.dispatch'),
-    ('agent.upgrade',{'version':'0.2.7'},'internet.transport.dispatch'),
+    ('agent.upgrade',{'version':'0.2.8'},'internet.transport.dispatch'),
     ('vps.command',{'argv':['true'],'deliveryId':'wgdelivery_'+'a'*32},'internet.transport.dispatch'),
     ('internet.relay.dispatch',{'deliveryId':'rdelivery_bad','probeId':None},'internet.transport.dispatch'),
     ('internet.node.apply',{'workloadId':'wrong','request':{'nodeId':'vps_one'}},'internet.transport.dispatch'),

@@ -84,7 +84,7 @@ def test_configured_capacity_is_atomic_on_postgres(tmp_path, store):
 @pytest.mark.parametrize('kind,body', [
     ('internet.transport.dispatch', {'probeId': None}),
     ('vps.command', {'argv': ['true']}),
-    ('agent.upgrade', {'version': '0.2.7'}),
+    ('agent.upgrade', {'version': '0.2.8'}),
 ])
 def test_raised_capacity_does_not_share_conflicting_mutations(store, kind, body):
     store.config = replace(store.config, control_inspections_per_host=4)

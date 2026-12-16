@@ -96,7 +96,6 @@ class VpsPresenter:
             value["error"]["retryable"] = job["status"] == "queued"
         cancellable = active and job["kind"] in (
             "vps.command",
-            "vps.project-down",
             "vps.service-action",
         )
         value["cancellation"]["safePointAvailable"] = cancellable

@@ -38,7 +38,7 @@ import {
 } from '../../shared/ui'
 import { OperationReceipt } from '../../entities/operation/ui'
 import { SshPage, AgentPage, ProjectsPage, DetachPage, MetricsPage } from './Sections'
-import { HostComposeProjects, HostReleaseReplicas } from './Workloads'
+import { HostReleaseReplicas } from './Workloads'
 import { HostObservability } from './Observability'
 import { HostDatabases } from './Databases'
 import './vps.css'
@@ -74,7 +74,6 @@ export function VpsDetailPage() {
     metrics: 'Метрики',
     operations: 'Операции',
     projects: 'Доступ проектов',
-    compose: 'Compose-проекты',
     workloads: 'Приложения на сервере',
     databases: 'Базы данных и хранилища',
     terminal: 'Терминал',
@@ -166,7 +165,6 @@ export function VpsDetailPage() {
               )}
               <HostReleaseReplicas hostId={host.id} />
               {databases && <HostDatabases hostId={host.id} compact />}
-              {operations && <HostComposeProjects host={host} root={root} />}
               <HostConnection host={host} root={root} />
             </>
           ) : tab === 'ssh' && can('vps.connection.update') ? (
@@ -190,8 +188,6 @@ export function VpsDetailPage() {
             />
           ) : tab === 'projects' ? (
             <ProjectsPage host={host} />
-          ) : tab === 'compose' && operations ? (
-            <HostComposeProjects host={host} root={root} manage />
           ) : tab === 'workloads' && workloads ? (
             <HostReleaseReplicas hostId={host.id} showTitle={false} />
           ) : tab === 'databases' && databases ? (

@@ -7,13 +7,13 @@ import time
 from pathlib import Path
 from typing import Literal, Protocol, TypeVar
 
+from opentelemetry.trace import SpanKind
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from opentelemetry.trace import SpanKind
-from ..infrastructure.tracing import span
 from ..infrastructure.errors import AgentError
 from ..infrastructure.process import ProcessRunner, process_stamp
 from ..infrastructure.storage import Receipts
+from ..infrastructure.tracing import span
 
 
 class Input(BaseModel):

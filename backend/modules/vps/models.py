@@ -155,7 +155,7 @@ class HostConfigurationView(ReadModel):
     agent: AgentView
 
 
-AGENT_VERSION = "0.2.7"
+AGENT_VERSION = "0.2.8"
 
 
 class HostKeyConfirmation(Model):
@@ -180,7 +180,7 @@ class HostChange(Model):
 
 class DetachCommand(Model):
     planId: str
-    instanceDisposition: Literal["retain", "stop-owned"]
+    instanceDisposition: Literal["retain"]
     confirmName: str
 
 

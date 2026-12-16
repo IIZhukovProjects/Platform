@@ -5,7 +5,7 @@ import stat
 import pytest
 
 from agent.src.settings import Settings
-from agent.src.tasks.data_runtime import DataRuntime
+from agent.src.tasks.runtime import DataRuntime
 
 
 def test_only_explicit_volume_gets_group_write_and_changes_invalidate_bundle(
@@ -14,7 +14,7 @@ def test_only_explicit_volume_gets_group_write_and_changes_invalidate_bundle(
     runtime = DataRuntime(
         Settings.load(tmp_path, "test-agent-token-that-is-long-enough")
     )
-    monkeypatch.setattr("agent.src.tasks.data_runtime.os.chown", lambda *_: None)
+    monkeypatch.setattr("agent.src.tasks.data.bundles.os.chown", lambda *_: None)
     calls = []
     monkeypatch.setattr(
         runtime, "compose", lambda root, *args: calls.append(args) or b"[]"

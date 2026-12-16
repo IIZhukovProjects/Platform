@@ -226,7 +226,7 @@ def test_wrong_assigned_source_does_not_reload_or_drain(clusters):
 
 def test_fenced_source_final_wal_and_lost_promotion_reply_remain_safe_on_restart(clusters):
     import psycopg
-    from agent.src.tasks.data_runtime import DataRuntime
+    from agent.src.tasks.runtime import DataRuntime
 
     c = clusters
     writer = c['application']()

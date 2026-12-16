@@ -82,7 +82,7 @@ def test_native_apply_accepts_and_privately_creates_maintenance_volume(tmp_path,
     import os
     import stat
     from types import SimpleNamespace
-    from agent.src.tasks.data_runtime import DataRuntime
+    from agent.src.tasks.runtime import DataRuntime
 
     root = tmp_path / 'managed'
     root.mkdir(mode=0o700)

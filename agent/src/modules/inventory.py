@@ -177,7 +177,9 @@ class Inventory:
         process = None
         try:
             process = await self.runner.spawn(
-                "ss", "-H", "-ltn",
+                "ss",
+                "-H",
+                "-ltn",
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
                 start_new_session=True,

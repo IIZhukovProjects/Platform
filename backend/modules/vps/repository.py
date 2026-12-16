@@ -508,7 +508,6 @@ class Store:
                     "network.dns",
                     "network.delivery-dns",
                     "observability.dns",
-                    "vps.project-down",
                     "vps.detach",
                     "agent.upgrade",
                     "agent.re-enroll",

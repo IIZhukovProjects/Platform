@@ -20,7 +20,7 @@ def reserve(root, **overrides):
 
 
 def test_native_agent_rejects_old_tasks_but_next_generation_remains_usable(tmp_path):
-    from agent.src.tasks.data_runtime import DataRuntime
+    from agent.src.tasks.runtime import DataRuntime
 
     runtime = object.__new__(DataRuntime)
     runtime.root = tmp_path
@@ -136,7 +136,7 @@ def test_invalid_or_future_generation_scope_cannot_fence(tmp_path, overrides):
 
 
 def test_legacy_standby_epoch_is_not_transplanted_to_new_managed_instance(tmp_path):
-    from agent.src.tasks.data_runtime import DataRuntime
+    from agent.src.tasks.runtime import DataRuntime
 
     runtime = object.__new__(DataRuntime)
     runtime.root = tmp_path

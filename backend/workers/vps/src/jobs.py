@@ -13,7 +13,6 @@ from platform_backend.modules.data.placement_ports import valid_snapshot
 from platform_backend.infrastructure.vps.client import AgentClient, AgentHTTPError
 from platform_backend.modules.vps import repository, service as state
 from .readiness import await_identity
-from .dns import update_project_dns
 from platform_backend.infrastructure.execution import checkpoint, ReceiptWaitExpired
 from platform_backend.modules.observability.collectors import ensure_default_collector
 from platform_backend.modules.observability.recovery_staging import trace_configuration_paused
@@ -294,9 +293,6 @@ class CommandJob:
             client.close()
 
 
-def project_stopped(store, host, job, payload, result):
-    update_project_dns(store, host, payload["projectId"], operation_id=job["id"])
-    result["privateEndpoints"] = []
 
 
 @dataclass(frozen=True)

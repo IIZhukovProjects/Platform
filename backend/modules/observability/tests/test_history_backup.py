@@ -4,7 +4,7 @@ import pytest
 from platform_backend.modules.observability.otlp_journal import Journal
 from platform_vps_worker.observability_bundle import render_bundle
 
-from agent.src.tasks import observability_history as history
+from agent.src.tasks.observability import history as history
 
 
 def prepare(root, content):

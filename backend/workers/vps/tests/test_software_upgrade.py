@@ -34,7 +34,7 @@ def test_legacy_and_software_idempotency_payloads_cannot_alias(api, store):
     assert replay.json()["entities"] == initial.json()["entities"]
     assert api.post(path, headers=headers, json={}).status_code == 409
     operation = store.claim("fixture")
-    assert json.loads(operation["input"]) == {**body, "version": "0.2.7"}
+    assert json.loads(operation["input"]) == {**body, "version": "0.2.8"}
     assert operation["actor_user_id"] is None  # The trusted control actor has no human session.
     audit = repository.audit_records(store, "vps_one", 20)
     assert any(json.loads(row["details"]).get("actorUserId") == "service:control" for row in audit)
@@ -52,7 +52,7 @@ def test_lost_ssh_submit_reply_only_polls_original_receipt(store, bridge, monkey
     state.observe_agent(store, host["id"], identity)
     digest = hashlib.sha256(agent_archive(Path(agent.__file__).resolve().parent)).hexdigest()
     operation = store.enqueue(
-        host["id"], "agent.upgrade", {"mode": "software-only", "version": "0.2.7", "sourceSha256": digest},
+        host["id"], "agent.upgrade", {"mode": "software-only", "version": "0.2.8", "sourceSha256": digest},
         "software-fixture",
     )
     job = store.claim("worker")
@@ -69,7 +69,7 @@ def test_lost_ssh_submit_reply_only_polls_original_receipt(store, bridge, monkey
     installed = {**identity, "bootId": "new boot"}
     winner = {
         "hostId": host["id"], "jobId": job["id"], "sourceSha256": digest,
-        "version": "0.2.7", "status": "succeeded", "sourceMatches": True, "installed": installed,
+        "version": "0.2.8", "status": "succeeded", "sourceMatches": True, "installed": installed,
     }
     invocations = []
 

@@ -2,7 +2,7 @@
 
 import base64
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import timezone
 from dataclasses import replace
 import hashlib
 import json
@@ -66,7 +66,7 @@ class Runtime:
         self.receipts = {}
         self.receipt_hosts = {}
         self.outputs = {}
-        self.projects = {}
+        self.delivery_instances = {}
         self.routes = {}
         self.boots = {}
         key = paramiko.RSAKey.generate(2048)
@@ -91,7 +91,6 @@ class Runtime:
             "network.dns": self.publish_dns,
             "vps.command": self.command,
             "vps.service-action": self.command,
-            "vps.project-down": self.command,
             **{
                 "agent." + a: self.agent_action
                 for a in (
@@ -153,7 +152,7 @@ class Runtime:
             },
             "runtime": {"dockerVersion": "27.5.1", "composeVersion": "2.32.4"},
             "docker": {
-                "runningCount": len(self.projects.get(host_id, [])),
+                "runningCount": len(self.delivery_instances.get(host_id, [])),
                 "containers": [],
             },
             "bootedAt": now - 172800,
@@ -365,22 +364,6 @@ class Runtime:
                         )
                     )
         repository.set_host_projects(self.store, "vps_lectify", ["lectify"])
-        self.projects["vps_lectify"] = [
-            {
-                "projectId": "lectify",
-                "digest": "mock-lectify-compose",
-                "containers": [
-                    {
-                        "ID": "mock_gateway",
-                        "Name": "platform-lectify-gateway-1",
-                        "Service": "gateway",
-                        "State": "running",
-                        "Status": "Up 2 days",
-                        "Publishers": [],
-                    }
-                ],
-            }
-        ]
         self.routes["vps_lectify"] = [
             {
                 "projectId": "lectify",
@@ -424,7 +407,7 @@ class Runtime:
                         status = (
                             result.get("status", "succeeded")
                             if job["kind"]
-                            in ("vps.command", "vps.service-action", "vps.project-down")
+                            in ("vps.command", "vps.service-action")
                             else "succeeded"
                         )
                         error = "MOCK_COMMAND_FAILED" if status == "failed" else None
@@ -463,7 +446,6 @@ class Runtime:
                     if job["kind"] in (
                         "vps.command",
                         "vps.service-action",
-                        "vps.project-down",
                     ):
                         self.receipt_hosts[job["id"]] = job["host_id"]
                         self.receipts[job["id"]] = {
@@ -551,18 +533,6 @@ class Runtime:
             error="Synthetic failure" if failed else None,
             outputBytes=len(output.encode()),
         )
-        if job["kind"] == "vps.project-down" and not failed:
-            self.projects[job["host_id"]] = [
-                p
-                for p in self.projects.get(job["host_id"], [])
-                if p["projectId"] != payload["projectId"]
-            ]
-            self.routes[job["host_id"]] = [
-                r
-                for r in self.routes.get(job["host_id"], [])
-                if r["projectId"] != payload["projectId"]
-            ]
-            return {**receipt, "privateEndpoints": []}
         return deepcopy(receipt)
 
     def deploy_observability(self, job):
@@ -590,14 +560,11 @@ class Runtime:
             "revision"
         ] != public.get("revision", 1):
             raise ValueError("Detach plan expired or VPS changed")
-        if (
-            service.project_fingerprint(self.projects.get(host["id"], []))
-            != payload["plan"]["fingerprint"]
-        ):
-            raise ValueError("Consumers changed")
-        if payload["instanceDisposition"] == "stop-owned":
-            self.projects[host["id"]] = []
-            self.routes[host["id"]] = []
+        from platform_backend.modules.vps.detachment import require_no_consumers
+        require_no_consumers(self.store, host["id"])
+        inventory = {"version": 1, "instances": self.delivery_instances.get(host["id"], []), "legacyProjectCount": 0}
+        if payload["plan"].get("inventoryVersion") != 1 or inventory["instances"] or service.inventory_fingerprint(inventory) != payload["plan"]["fingerprint"]:
+            raise ValueError("Delivery inventory changed")
         repository.update_agent(
             self.store, host["id"], status="revoked", desired_status="revoked"
         )

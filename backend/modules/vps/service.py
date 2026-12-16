@@ -18,7 +18,7 @@ from .repository import (
     operation_steps,
 )
 from .naming import host_dns_label
-from .detachment import project_fingerprint
+from .detachment import inventory_fingerprint
 from .access import require_host, active_host, agent_client, agent_request
 from .connections import confirm_host_key, change_connection
 from .hosts import (

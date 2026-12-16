@@ -4,10 +4,10 @@ import json
 import re
 from ipaddress import IPv4Address, ip_network
 from pathlib import Path
-from ..infrastructure.registry import registry_session
 
-from .data_runtime import safe
-from .delivery_ports import port_conflict, recover_publication, run_published
+from ...infrastructure.registry import registry_session
+from ..validation import safe
+from .ports import port_conflict, recover_publication, run_published
 
 IMAGE = re.compile(r"[A-Za-z0-9.:/_-]+@sha256:[0-9a-f]{64}")
 ENV = re.compile(r"[A-Z][A-Z0-9_]{0,127}")
@@ -33,9 +33,16 @@ class DeploymentRuntime:
         return info
 
     def relocation_reference(self, payload):
-        expected, image = payload.get("expectedContainerId"), payload.get("expectedImageId")
-        if not (isinstance(expected, str) and re.fullmatch(r"[0-9a-f]{64}", expected)
-                and isinstance(image, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", image)):
+        expected, image = (
+            payload.get("expectedContainerId"),
+            payload.get("expectedImageId"),
+        )
+        if not (
+            isinstance(expected, str)
+            and re.fullmatch(r"[0-9a-f]{64}", expected)
+            and isinstance(image, str)
+            and re.fullmatch(r"sha256:[0-9a-f]{64}", image)
+        ):
             raise ValueError("Exact relocation source identity required")
         info = self.inspect()
         if not info or (info["Id"], info["Image"]) != (expected, image):
@@ -45,7 +52,9 @@ class DeploymentRuntime:
         return expected
 
     def remove(self, payload=None):
-        if payload and ("expectedContainerId" in payload or "expectedImageId" in payload):
+        if payload and (
+            "expectedContainerId" in payload or "expectedImageId" in payload
+        ):
             identity = self.relocation_reference(payload)
             self.runtime.run(["docker", "rm", "-f", identity], timeout=35)
             if self.inspect() is not None:
@@ -55,7 +64,9 @@ class DeploymentRuntime:
         return {}
 
     def stop(self, payload=None):
-        if payload and ("expectedContainerId" in payload or "expectedImageId" in payload):
+        if payload and (
+            "expectedContainerId" in payload or "expectedImageId" in payload
+        ):
             identity = self.relocation_reference(payload)
             self.runtime.run(["docker", "stop", "-t", "15", identity], timeout=35)
             self.relocation_reference(payload)
@@ -66,7 +77,9 @@ class DeploymentRuntime:
         return {}
 
     def restore(self, port, payload=None):
-        if payload and ("expectedContainerId" in payload or "expectedImageId" in payload):
+        if payload and (
+            "expectedContainerId" in payload or "expectedImageId" in payload
+        ):
             identity = self.relocation_reference(payload)
             self.runtime.run(["docker", "start", identity], timeout=35)
             self.relocation_reference(payload)
@@ -95,7 +108,10 @@ class DeploymentRuntime:
         if not IMAGE.fullmatch(image):
             raise ValueError("Expected a digest-pinned image")
         credentials = payload.get("registry")
-        with registry_session(self.root, [image], credentials or None) as (docker, directory):
+        with registry_session(self.root, [image], credentials or None) as (
+            docker,
+            directory,
+        ):
             self.runtime.run([*docker, "pull", image], timeout=900)
             existing = self.inspect()
             if existing:
@@ -178,11 +194,23 @@ class DeploymentRuntime:
         ports = []
         for key, bindings in (info["NetworkSettings"].get("Ports") or {}).items():
             target, protocol = key.split("/")
-            if protocol == "tcp" and bindings and len(bindings) == 1 and bindings[0]["HostIp"] == self.ip:
-                ports.append({"containerPort": int(target), "port": int(bindings[0]["HostPort"])})
-        result = {"id": self.root.name, "containerId": info["Id"],
-                "running": info["State"]["Running"], "ip": self.ip,
-                "portConflict": port_conflict(info), "ports": ports}
+            if (
+                protocol == "tcp"
+                and bindings
+                and len(bindings) == 1
+                and bindings[0]["HostIp"] == self.ip
+            ):
+                ports.append(
+                    {"containerPort": int(target), "port": int(bindings[0]["HostPort"])}
+                )
+        result = {
+            "id": self.root.name,
+            "containerId": info["Id"],
+            "running": info["State"]["Running"],
+            "ip": self.ip,
+            "portConflict": port_conflict(info),
+            "ports": ports,
+        }
         if relocation:
             result["relocation"] = self.relocation_proof(info)
         return result
@@ -192,28 +220,52 @@ class DeploymentRuntime:
         image_id = info["Image"]
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
             raise ValueError("Invalid immutable workload image")
-        image = json.loads(self.runtime.run(["docker", "image", "inspect", image_id], timeout=8))[0]
+        image = json.loads(
+            self.runtime.run(["docker", "image", "inspect", image_id], timeout=8)
+        )[0]
         if image.get("Id") != image_id:
             raise ValueError("Workload image changed during inspection")
         config, host = info["Config"], info["HostConfig"]
         reasons = []
         checks = {
-            "volumes": bool(info.get("Mounts") or host.get("Mounts") or host.get("Binds")
-                or host.get("Tmpfs") or host.get("VolumesFrom") or config.get("Volumes")
-                or (image.get("Config") or {}).get("Volumes")),
+            "volumes": bool(
+                info.get("Mounts")
+                or host.get("Mounts")
+                or host.get("Binds")
+                or host.get("Tmpfs")
+                or host.get("VolumesFrom")
+                or config.get("Volumes")
+                or (image.get("Config") or {}).get("Volumes")
+            ),
             "privileged": bool(host.get("Privileged") or host.get("CapAdd")),
-            "devices": bool(host.get("Devices") or host.get("DeviceRequests") or host.get("DeviceCgroupRules")),
+            "devices": bool(
+                host.get("Devices")
+                or host.get("DeviceRequests")
+                or host.get("DeviceCgroupRules")
+            ),
             "host_network": host.get("NetworkMode") not in ("default", "bridge"),
-            "host_namespaces": bool(host.get("PidMode") or host.get("IpcMode") not in (None, "", "private")
-                or host.get("UTSMode") or host.get("UsernsMode")),
+            "host_namespaces": bool(
+                host.get("PidMode")
+                or host.get("IpcMode") not in (None, "", "private")
+                or host.get("UTSMode")
+                or host.get("UsernsMode")
+            ),
         }
         reasons.extend(key for key, unsafe in checks.items() if unsafe)
         current = self.inspect()
-        if (not current or (current["Id"], current["Image"]) != (info["Id"], image_id)
-                or require_running and not current["State"]["Running"]):
+        if (
+            not current
+            or (current["Id"], current["Image"]) != (info["Id"], image_id)
+            or require_running
+            and not current["State"]["Running"]
+        ):
             reasons.append("runtime_changed")
-        return dict(safe=not reasons, reasons=reasons, imageId=image_id,
-            imageReference=config["Image"])
+        return dict(
+            safe=not reasons,
+            reasons=reasons,
+            imageId=image_id,
+            imageReference=config["Image"],
+        )
 
     def state(self, port, *, expected_id=None):
         info = self.inspect()
@@ -309,7 +361,8 @@ class DeploymentRuntime:
                     timeout=15,
                 )
             else:
-                run_published(self,
+                run_published(
+                    self,
                     [
                         "docker",
                         "run",
@@ -322,7 +375,9 @@ class DeploymentRuntime:
                         f"{LABEL}={self.root.name}",
                         "--mount",
                         mount,
-                    ], 8080, [
+                    ],
+                    8080,
+                    [
                         image,
                         "nginx",
                         "-g",
@@ -359,7 +414,11 @@ class DeploymentRuntime:
         if action == "delivery-command":
             return self.start(payload, one_shot=True)
         if action == "delivery-stop":
-            return self.stop(payload) if payload.get("retain") is True else self.remove(payload)
+            return (
+                self.stop(payload)
+                if payload.get("retain") is True
+                else self.remove(payload)
+            )
         if action == "delivery-restore":
             return self.restore(payload["port"], payload)
         if action == "delivery-repair":
@@ -370,11 +429,26 @@ class DeploymentRuntime:
 
 
 def install_observation_routes(app, auth, runtime):
+    import sqlite3
+
     from fastapi import Depends, HTTPException, Query
 
+    from .inventory import inventory
+
+    @app.get("/v1/delivery/inventory", dependencies=[Depends(auth)])
+    def host_inventory():
+        try:
+            return inventory(runtime)
+        except (OSError, RuntimeError, ValueError, sqlite3.Error):
+            raise HTTPException(503, "Delivery inventory unavailable") from None
+
     @app.get("/v1/delivery/instances", dependencies=[Depends(auth)])
-    def observations(ids: list[str] = Query(min_length=1, max_length=64), relocation: bool = False):
-        if len(set(ids)) != len(ids) or any(not re.fullmatch(r"(?:di_|delivery_)[a-f0-9]{32}", value) for value in ids):
+    def observations(
+        ids: list[str] = Query(min_length=1, max_length=64), relocation: bool = False
+    ):
+        if len(set(ids)) != len(ids) or any(
+            not re.fullmatch(r"(?:di_|delivery_)[a-f0-9]{32}", value) for value in ids
+        ):
             raise HTTPException(422, "Invalid workload identities")
         result = []
         for identity in ids:
@@ -382,5 +456,7 @@ def install_observation_routes(app, auth, runtime):
             if not root.is_dir():
                 result.append({"id": identity, "running": False, "ports": []})
             else:
-                result.append(DeploymentRuntime(runtime, root).observation(relocation=relocation))
+                result.append(
+                    DeploymentRuntime(runtime, root).observation(relocation=relocation)
+                )
         return {"instances": result}

@@ -5,8 +5,8 @@ import sqlite3
 import sys
 import tarfile
 
-from fastapi.testclient import TestClient
 import pytest
+from fastapi.testclient import TestClient
 
 from agent.src.app import create_app
 from agent.src.infrastructure import software_installer as install
@@ -14,11 +14,10 @@ from agent.src.infrastructure.software_gate import shared_software_gate
 from agent.src.infrastructure.storage import Receipts
 from agent.src.modules.identity import TokenState
 from agent.src.settings import Settings
-from agent.src.tasks.data_runtime import DataRuntime
-
+from agent.src.tasks.runtime import DataRuntime
 
 TOKEN = "fixture-agent-token-for-software-tests"
-VERSION = "0.2.7"
+VERSION = "0.2.8"
 
 
 def archive(files):
@@ -36,16 +35,21 @@ def archive(files):
     return stream.getvalue()
 
 
-@pytest.mark.parametrize("name,content", [
-    ("agent/../escape.py", b"pass"),
-    ("/agent/main.py", b"pass"),
-    ("agent/helper.py", None),
-    ("agent//helper.py", b"pass"),
-    ("agent/helper.py", b"invalid Python"),
-])
+@pytest.mark.parametrize(
+    "name,content",
+    [
+        ("agent/../escape.py", b"pass"),
+        ("/agent/main.py", b"pass"),
+        ("agent/helper.py", None),
+        ("agent//helper.py", b"pass"),
+        ("agent/helper.py", b"invalid Python"),
+    ],
+)
 def test_archive_refuses_unsafe_members(tmp_path, name, content):
     with pytest.raises(install.Refusal):
-        install.extract_agent(archive([("agent/main.py", b"pass"), (name, content)]), tmp_path / "source")
+        install.extract_agent(
+            archive([("agent/main.py", b"pass"), (name, content)]), tmp_path / "source"
+        )
     assert not (tmp_path / "escape.py").exists()
 
 
@@ -56,13 +60,18 @@ def test_archive_bounds_decompression(tmp_path, monkeypatch):
 
 
 def test_writer_gate_keeps_authenticated_readiness_live(tmp_path):
-    with TestClient(create_app(tmp_path, TOKEN), client=("127.0.0.1", 50000),
-                    headers={"Authorization": "Bearer " + TOKEN}) as client:
+    with TestClient(
+        create_app(tmp_path, TOKEN),
+        client=("127.0.0.1", 50000),
+        headers={"Authorization": "Bearer " + TOKEN},
+    ) as client:
         with shared_software_gate(tmp_path) as admitted:
             assert admitted
             with pytest.raises(install.Refusal, match="HOST_WRITERS_ACTIVE"):
                 with install.lock(tmp_path / install.GATE):
-                    pytest.fail("The installer got the exclusive lock while a writer had a lease")
+                    pytest.fail(
+                        "The installer got the exclusive lock while a writer had a lease"
+                    )
         with install.lock(tmp_path / install.GATE):
             assert client.get("/healthz").status_code == 200
             assert client.get("/v1/identity").status_code == 200
@@ -134,10 +143,15 @@ class FixtureHost(install.InstalledAgent):
         report = self.identity.public()
         if self.actions:
             report["bootId"] = self.current[2]
-        return report, {"version": 1, "features": self.capabilities if self.gated else []}
+        return report, {
+            "version": 1,
+            "features": self.capabilities if self.gated else [],
+        }
 
     def bound_host(self, expectation):
-        install.require(expectation["hostId"] == "vps_fixture", "HOST_CONFIGURATION_MISMATCH")
+        install.require(
+            expectation["hostId"] == "vps_fixture", "HOST_CONFIGURATION_MISMATCH"
+        )
 
     def snapshot(self, expectation):
         return [
@@ -159,7 +173,11 @@ class FixtureHost(install.InstalledAgent):
         if action == "stop":
             self.current = ("inactive", 0, "")
         else:
-            self.current = ("active", 100 + len(self.actions), f"unit-{len(self.actions)}")
+            self.current = (
+                "active",
+                100 + len(self.actions),
+                f"unit-{len(self.actions)}",
+            )
             self.on_start()
 
 
@@ -203,26 +221,50 @@ def test_promote_preserves_exact_protected_state_and_owned_prior_tree(promotion)
     assert before == host.snapshot(request)
     assert install.source_tree(operation / "agent") == original
     assert (host.source / "main.py").read_text() == "print('bundled version')\n"
-    assert [phase for phase, _ in recorded] == ["staged", "stopping", "promoted", "starting", "succeeded"]
+    assert [phase for phase, _ in recorded] == [
+        "staged",
+        "stopping",
+        "promoted",
+        "starting",
+        "succeeded",
+    ]
     assert recorded[-1][1]["installed"]["bootId"] != request["bootId"]
     assert install.same_identity(recorded[-1][1]["installed"], request)
 
 
-@pytest.mark.parametrize("fault,reason", [
-    ("hostId", "HOST_CONFIGURATION_MISMATCH"),
-    ("identity", "OLD_AGENT_WRITER_GATE_UNAVAILABLE"),
-    ("credentialGeneration", "OLD_AGENT_WRITER_GATE_UNAVAILABLE"),
-    ("configGeneration", "OLD_AGENT_WRITER_GATE_UNAVAILABLE"),
-    ("tokenHash", "ACTIVE_ENV_CREDENTIAL_MISMATCH"),
-    ("sourceSha256", "ARCHIVE_HASH_MISMATCH"),
-    ("source-drift", "PRE_SWITCH_COMPARE_FAILED"),
-    ("config-drift", "PRE_SWITCH_COMPARE_FAILED"),
-    ("unit-drift", "PRE_SWITCH_COMPARE_FAILED"),
-    ("import-failed", "CANDIDATE_IMPORT_FAILED"),
-    ("legacy", "OLD_AGENT_WRITER_GATE_UNAVAILABLE"),
-    ("task", "NATIVE_WORK_ACTIVE"),
-    ("command", "NATIVE_WORK_ACTIVE"),
-])
+def test_source_upgrade_refuses_legacy_projects_before_stopping_agent(promotion):
+    host, operation, request, recorded, mark = promotion
+    path = host.state / "commands.sqlite3"
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "CREATE TABLE projects(id TEXT PRIMARY KEY, manifest TEXT, digest TEXT)"
+        )
+        db.execute("INSERT INTO projects VALUES('old','owned.yaml','digest')")
+    with pytest.raises(install.Refusal, match="LEGACY_PROJECTS_REQUIRE_MIGRATION"):
+        install.promote(host, operation, request, mark)
+    assert host.actions == []
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT id FROM projects").fetchall() == [("old",)]
+
+
+@pytest.mark.parametrize(
+    "fault,reason",
+    [
+        ("hostId", "HOST_CONFIGURATION_MISMATCH"),
+        ("identity", "OLD_AGENT_WRITER_GATE_UNAVAILABLE"),
+        ("credentialGeneration", "OLD_AGENT_WRITER_GATE_UNAVAILABLE"),
+        ("configGeneration", "OLD_AGENT_WRITER_GATE_UNAVAILABLE"),
+        ("tokenHash", "ACTIVE_ENV_CREDENTIAL_MISMATCH"),
+        ("sourceSha256", "ARCHIVE_HASH_MISMATCH"),
+        ("source-drift", "PRE_SWITCH_COMPARE_FAILED"),
+        ("config-drift", "PRE_SWITCH_COMPARE_FAILED"),
+        ("unit-drift", "PRE_SWITCH_COMPARE_FAILED"),
+        ("import-failed", "CANDIDATE_IMPORT_FAILED"),
+        ("legacy", "OLD_AGENT_WRITER_GATE_UNAVAILABLE"),
+        ("task", "NATIVE_WORK_ACTIVE"),
+        ("command", "NATIVE_WORK_ACTIVE"),
+    ],
+)
 def test_refusals_happen_before_service_stop(promotion, fault, reason):
     host, operation, request, recorded, mark = promotion
     if fault in request:
@@ -234,8 +276,10 @@ def test_refusals_happen_before_service_stop(promotion, fault, reason):
     elif fault == "unit-drift":
         host.on_preflight = lambda: host.protected_unit.write_text("other unit")
     elif fault == "import-failed":
+
         def missing():
             raise install.Refusal("CANDIDATE_IMPORT_FAILED")
+
         host.on_preflight = missing
     elif fault == "legacy":
         host.gated = False
@@ -244,7 +288,9 @@ def test_refusals_happen_before_service_stop(promotion, fault, reason):
             db.execute("INSERT INTO tasks VALUES ('fixture','test','running','{}')")
     elif fault == "command":
         with sqlite3.connect(host.state / "commands.sqlite3") as db:
-            db.execute("INSERT INTO commands(id,digest,status,created) VALUES('fixture','test','queued',1)")
+            db.execute(
+                "INSERT INTO commands(id,digest,status,created) VALUES('fixture','test','queued',1)"
+            )
     with pytest.raises(install.Refusal, match=reason):
         install.promote(host, operation, request, mark)
     assert host.actions == []
@@ -289,7 +335,9 @@ def test_foreign_drift_refuses_autonomous_rollback(promotion, monkeypatch, forei
     assert recorded[-1][0] == "starting"
 
 
-def test_readiness_rejects_missing_registry_capability_with_same_version(promotion, monkeypatch):
+def test_readiness_rejects_missing_registry_capability_with_same_version(
+    promotion, monkeypatch
+):
     host, operation, request, recorded, mark = promotion
     host.capabilities.remove(install.REGISTRY_FEATURE)
     clock = iter(range(0, 100, 8))
@@ -299,8 +347,12 @@ def test_readiness_rejects_missing_registry_capability_with_same_version(promoti
     assert recorded[-1][0] == "rolled_back"
 
 
-@pytest.mark.parametrize("reply", ["identity-list", "version-missing", "features-null", "proc-race"])
-def test_malformed_readiness_or_process_race_triggers_guarded_rollback(promotion, monkeypatch, reply):
+@pytest.mark.parametrize(
+    "reply", ["identity-list", "version-missing", "features-null", "proc-race"]
+)
+def test_malformed_readiness_or_process_race_triggers_guarded_rollback(
+    promotion, monkeypatch, reply
+):
     host, operation, request, recorded, mark = promotion
     before = host.snapshot(request)
     original = install.source_tree(host.source)
@@ -358,12 +410,18 @@ def durable_fixture_operation(promotion):
     directory = install.work_directory(host, "recovery-fixture", create=True)
     staged.rename(directory)
     install.durable_json(directory / "request.json", request)
-    install.durable_json(directory / "receipt.json", {"status": "submitted", "jobId": directory.name})
+    install.durable_json(
+        directory / "receipt.json", {"status": "submitted", "jobId": directory.name}
+    )
     return host, directory, request
 
 
-@pytest.mark.parametrize("cut", ["after-stop", "after-exchange", "after-candidate-start"])
-def test_separate_recovery_restores_exact_original_after_interruption(promotion, monkeypatch, cut):
+@pytest.mark.parametrize(
+    "cut", ["after-stop", "after-exchange", "after-candidate-start"]
+)
+def test_separate_recovery_restores_exact_original_after_interruption(
+    promotion, monkeypatch, cut
+):
     host, directory, request = durable_fixture_operation(promotion)
     original = install.source_tree(host.source)
     protected = host.snapshot(request)
@@ -386,6 +444,7 @@ def test_separate_recovery_restores_exact_original_after_interruption(promotion,
 
             patch.setattr(install, "exchange", exchange_then_kill)
         else:
+
             def kill_before_readiness(*args, **kwargs):
                 raise SupervisorKilled()
 
@@ -403,19 +462,28 @@ def test_separate_recovery_restores_exact_original_after_interruption(promotion,
     assert result["installed"]["bootId"] != request["bootId"]
     assert install.source_tree(host.source) == original
     assert host.snapshot(request) == protected
-    assert host.actions == (["stop", "start", "stop", "start"] if cut == "after-candidate-start" else ["stop", "start"])
+    assert host.actions == (
+        ["stop", "start", "stop", "start"]
+        if cut == "after-candidate-start"
+        else ["stop", "start"]
+    )
     with shared_software_gate(host.state) as admitted:
         assert admitted
     assert install.recover(host, directory.name) == result
 
 
-@pytest.mark.parametrize("drift,reason", [
-    ("source", "ROLLBACK_SOURCE_DRIFT"),
-    ("runtime", "ROLLBACK_RUNTIME_DRIFT"),
-    ("protected", "ROLLBACK_PROTECTED_STATE_DRIFT"),
-    ("intent", "RECOVERY_INTENT_DRIFT"),
-])
-def test_separate_recovery_refuses_foreign_drift_without_mutation(promotion, monkeypatch, drift, reason):
+@pytest.mark.parametrize(
+    "drift,reason",
+    [
+        ("source", "ROLLBACK_SOURCE_DRIFT"),
+        ("runtime", "ROLLBACK_RUNTIME_DRIFT"),
+        ("protected", "ROLLBACK_PROTECTED_STATE_DRIFT"),
+        ("intent", "RECOVERY_INTENT_DRIFT"),
+    ],
+)
+def test_separate_recovery_refuses_foreign_drift_without_mutation(
+    promotion, monkeypatch, drift, reason
+):
     host, directory, _ = durable_fixture_operation(promotion)
     exchange = install.exchange
 
@@ -435,13 +503,20 @@ def test_separate_recovery_refuses_foreign_drift_without_mutation(promotion, mon
     elif drift == "protected":
         host.protected_file.write_text("foreign setting")
     elif drift == "intent":
-        install.durable_json(host.state / install.PENDING_NAME, {"operation": "another"})
+        install.durable_json(
+            host.state / install.PENDING_NAME, {"operation": "another"}
+        )
     assert install.recover(host, directory.name)["error"] == reason
     assert host.actions == ["stop"]
-    assert install.has_pending_intent(host) and install.receipt(directory)["status"] == "needs_attention"
+    assert (
+        install.has_pending_intent(host)
+        and install.receipt(directory)["status"] == "needs_attention"
+    )
 
 
-def test_recovery_rechecks_owned_source_before_retry_after_unit_start_limit(promotion, monkeypatch):
+def test_recovery_rechecks_owned_source_before_retry_after_unit_start_limit(
+    promotion, monkeypatch
+):
     host, directory, _ = durable_fixture_operation(promotion)
     control = host.control
 
@@ -469,22 +544,28 @@ def test_recovery_rechecks_owned_source_before_retry_after_unit_start_limit(prom
     assert host.actions == ["stop", "start"]
 
 
-@pytest.mark.parametrize(("terminal", "drift", "error"), [
-    ("succeeded", None, None),
-    ("rolled_back", None, None),
-    ("refused", None, None),
-    ("succeeded", "phase", "RECOVERY_FINAL_RUNTIME_DRIFT"),
-    ("rolled_back", "phase", "RECOVERY_FINAL_RUNTIME_DRIFT"),
-    ("refused", "phase", "RECOVERY_FINAL_RUNTIME_DRIFT"),
-    ("succeeded", "boot", "RECOVERY_FINAL_ATTESTATION_DRIFT"),
-    ("refused", "boot", "RECOVERY_FINAL_ATTESTATION_DRIFT"),
-    ("succeeded", "environment", "RECOVERY_FINAL_ENV_DRIFT"),
-    ("succeeded", "capability", "RECOVERY_FINAL_ATTESTATION_DRIFT"),
-])
-def test_terminal_recovery_checks_exact_runtime_before_disarming(promotion, monkeypatch, terminal, drift, error):
+@pytest.mark.parametrize(
+    ("terminal", "drift", "error"),
+    [
+        ("succeeded", None, None),
+        ("rolled_back", None, None),
+        ("refused", None, None),
+        ("succeeded", "phase", "RECOVERY_FINAL_RUNTIME_DRIFT"),
+        ("rolled_back", "phase", "RECOVERY_FINAL_RUNTIME_DRIFT"),
+        ("refused", "phase", "RECOVERY_FINAL_RUNTIME_DRIFT"),
+        ("succeeded", "boot", "RECOVERY_FINAL_ATTESTATION_DRIFT"),
+        ("refused", "boot", "RECOVERY_FINAL_ATTESTATION_DRIFT"),
+        ("succeeded", "environment", "RECOVERY_FINAL_ENV_DRIFT"),
+        ("succeeded", "capability", "RECOVERY_FINAL_ATTESTATION_DRIFT"),
+    ],
+)
+def test_terminal_recovery_checks_exact_runtime_before_disarming(
+    promotion, monkeypatch, terminal, drift, error
+):
     host, directory, _ = durable_fixture_operation(promotion)
     with monkeypatch.context() as patch:
         if terminal == "refused":
+
             def refuse_stop(*args, **kwargs):
                 raise install.Refusal("SYNTHETIC_STOP_REFUSAL")
 
@@ -512,7 +593,9 @@ def test_terminal_recovery_checks_exact_runtime_before_disarming(promotion, monk
         state, pid, _ = host.current
         host.current = (state, pid + 1, "foreign-invocation")
     if drift == "environment":
-        monkeypatch.setattr(host, "process", lambda _: ("127.0.0.1", TOKEN, {"changed": True}))
+        monkeypatch.setattr(
+            host, "process", lambda _: ("127.0.0.1", TOKEN, {"changed": True})
+        )
     if drift in ("boot", "capability"):
         attest = host.attest
 
@@ -535,25 +618,37 @@ def test_terminal_recovery_checks_exact_runtime_before_disarming(promotion, monk
         assert install.has_pending_intent(host)
 
 
-@pytest.mark.parametrize(("field", "value"), [
-    ("OnFailure", "unrelated.service"),
-    ("OnSuccess", "unrelated.service"),
-    ("FailureAction", "reboot"),
-    ("SuccessAction", "exit"),
-    ("StartLimitAction", "poweroff"),
-    ("JobTimeoutAction", "reboot-force"),
-    ("StateDirectory", "fixture-directory"),
-    ("CacheDirectory", "fixture-directory"),
-    ("LogsDirectory", "fixture-directory"),
-    ("ConfigurationDirectory", "fixture-directory"),
-])
-def test_unit_rejects_lifecycle_propagation_and_manager_actions(promotion, monkeypatch, field, value):
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("OnFailure", "unrelated.service"),
+        ("OnSuccess", "unrelated.service"),
+        ("FailureAction", "reboot"),
+        ("SuccessAction", "exit"),
+        ("StartLimitAction", "poweroff"),
+        ("JobTimeoutAction", "reboot-force"),
+        ("StateDirectory", "fixture-directory"),
+        ("CacheDirectory", "fixture-directory"),
+        ("LogsDirectory", "fixture-directory"),
+        ("ConfigurationDirectory", "fixture-directory"),
+    ],
+)
+def test_unit_rejects_lifecycle_propagation_and_manager_actions(
+    promotion, monkeypatch, field, value
+):
     host, _, _, _, _ = promotion
     fields = dict.fromkeys(install.SERVICE_FIELDS, "")
     fields.update(
-        Id=install.UNIT, FragmentPath=str(host.unit_path), KillMode="control-group",
-        DynamicUser="no", NeedDaemonReload="no", Type="simple", FailureAction="none",
-        SuccessAction="none", StartLimitAction="none", JobTimeoutAction="none",
+        Id=install.UNIT,
+        FragmentPath=str(host.unit_path),
+        KillMode="control-group",
+        DynamicUser="no",
+        NeedDaemonReload="no",
+        Type="simple",
+        FailureAction="none",
+        SuccessAction="none",
+        StartLimitAction="none",
+        JobTimeoutAction="none",
         EnvironmentFiles=f"{host.config / 'agent.env'} (ignore_errors=no)",
         ExecStart=f"path={host.python} ; argv[]={host.python} {host.source / 'main.py'} ; ",
     )
@@ -564,15 +659,24 @@ def test_unit_rejects_lifecycle_propagation_and_manager_actions(promotion, monke
         host.unit()
 
 
-@pytest.mark.parametrize(("reply", "error"), [
-    (b'{"type":"a(sasbttttuii)","data":[]}\n', None),
-    (b'{"type":"a(sasbttttuii)","data":[["/bin/true"]]}\n', "UNSUPPORTED_AGENT_UNIT"),
-    (b'{"type":"as","data":[]}\n', "SYSTEMD_PROPERTIES_UNAVAILABLE"),
-    (b'{"type":"a(sasbttttuii)","data":null}\n', "SYSTEMD_PROPERTIES_UNAVAILABLE"),
-    (b'{"type":"a(sasbttttuii)","data":[]}\nnull\n', "SYSTEMD_PROPERTIES_UNAVAILABLE"),
-    (b'not JSON', "SYSTEMD_PROPERTIES_UNAVAILABLE"),
-    (None, "SYSTEMD_PROPERTIES_UNAVAILABLE"),
-])
+@pytest.mark.parametrize(
+    ("reply", "error"),
+    [
+        (b'{"type":"a(sasbttttuii)","data":[]}\n', None),
+        (
+            b'{"type":"a(sasbttttuii)","data":[["/bin/true"]]}\n',
+            "UNSUPPORTED_AGENT_UNIT",
+        ),
+        (b'{"type":"as","data":[]}\n', "SYSTEMD_PROPERTIES_UNAVAILABLE"),
+        (b'{"type":"a(sasbttttuii)","data":null}\n', "SYSTEMD_PROPERTIES_UNAVAILABLE"),
+        (
+            b'{"type":"a(sasbttttuii)","data":[]}\nnull\n',
+            "SYSTEMD_PROPERTIES_UNAVAILABLE",
+        ),
+        (b"not JSON", "SYSTEMD_PROPERTIES_UNAVAILABLE"),
+        (None, "SYSTEMD_PROPERTIES_UNAVAILABLE"),
+    ],
+)
 def test_omitted_exec_hook_requires_exact_empty_dbus_array(monkeypatch, reply, error):
     probes = []
 
@@ -587,20 +691,31 @@ def test_omitted_exec_hook_requires_exact_empty_dbus_array(monkeypatch, reply, e
     monkeypatch.setattr(install, "run", run)
     if error is None:
         assert install.properties(install.UNIT, ("Id", "ExecStartPre")) == {
-            "Id": install.UNIT, "ExecStartPre": "",
+            "Id": install.UNIT,
+            "ExecStartPre": "",
         }
     else:
         with pytest.raises(install.Refusal, match=error):
             install.properties(install.UNIT, ("Id", "ExecStartPre"))
     assert probes[1] == [
-        "busctl", "--system", "--json=short", "get-property", "org.freedesktop.systemd1",
-        "/org/freedesktop/systemd1/unit/platform_2dagent_2eservice", "org.freedesktop.systemd1.Service", "ExecStartPre",
+        "busctl",
+        "--system",
+        "--json=short",
+        "get-property",
+        "org.freedesktop.systemd1",
+        "/org/freedesktop/systemd1/unit/platform_2dagent_2eservice",
+        "org.freedesktop.systemd1.Service",
+        "ExecStartPre",
     ]
 
 
-@pytest.mark.parametrize(("unit", "field"), [
-    ("other.service", "ExecStartPre"), (install.UNIT, "OnFailure"),
-])
+@pytest.mark.parametrize(
+    ("unit", "field"),
+    [
+        ("other.service", "ExecStartPre"),
+        (install.UNIT, "OnFailure"),
+    ],
+)
 def test_other_missing_properties_are_never_inferred(monkeypatch, unit, field):
     def run(arguments, **kwargs):
         assert arguments[0] == "systemctl"
@@ -623,8 +738,18 @@ def test_only_agent_unit_is_stopped_and_started(monkeypatch, tmp_path):
     install.InstalledAgent.control(host, "stop")
     install.InstalledAgent.control(host, "start")
     assert calls == [
-        ["systemctl", "--job-mode=ignore-dependencies", "stop", "platform-agent.service"],
-        ["systemctl", "--job-mode=ignore-dependencies", "start", "platform-agent.service"],
+        [
+            "systemctl",
+            "--job-mode=ignore-dependencies",
+            "stop",
+            "platform-agent.service",
+        ],
+        [
+            "systemctl",
+            "--job-mode=ignore-dependencies",
+            "start",
+            "platform-agent.service",
+        ],
     ]
 
 
@@ -655,11 +780,16 @@ def test_ambiguous_submission_cannot_start_another_supervisor(tmp_path, monkeypa
         install.submit(host, "different-operation", expectation)
     assert len(started) == 1
     assert started[0][0] == "systemd-run"
-    assert any(value.startswith("--property=ExecStopPost=") and value.endswith(" recover original-operation")
-               for value in started[0])
-    assert TOKEN not in str(install.read_private(
-        install.work_directory(host, "original-operation") / "request.json"
-    ))
+    assert any(
+        value.startswith("--property=ExecStopPost=")
+        and value.endswith(" recover original-operation")
+        for value in started[0]
+    )
+    assert TOKEN not in str(
+        install.read_private(
+            install.work_directory(host, "original-operation") / "request.json"
+        )
+    )
 
 
 def test_local_probe_stdout_bounded(tmp_path, monkeypatch):

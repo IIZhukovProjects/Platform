@@ -10,7 +10,7 @@ import time
 from html import escape
 from pathlib import Path
 
-from ..tasks.public_proxy import Configuration, Route
+from ..tasks.proxy.models import Configuration, Route
 
 NGINX_IMAGE = "nginx:1.30.4-alpine"
 CERTBOT_IMAGE = "certbot/certbot:v5.8.0"
@@ -139,15 +139,25 @@ def render(spec, digest):
                     "proxy_set_header Forwarded ''; proxy_set_header X-Real-IP $remote_addr; proxy_set_header X-Forwarded-Host $host; proxy_set_header X-Forwarded-Port $server_port;",
                     "proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection $connection_upgrade;",
                     f"proxy_connect_timeout {min(3, route.upstreamTimeoutSeconds or 3)}s; proxy_read_timeout {route.upstreamTimeoutSeconds or 60}s; proxy_next_upstream error timeout http_502 http_503 http_504"
-                    + (" non_idempotent" if route.retryNonIdempotent else "") + ";",
+                    + (" non_idempotent" if route.retryNonIdempotent else "")
+                    + ";",
                     "proxy_next_upstream_tries 2;",
                 ]
                 if route.allowedMethods is not None:
-                    directives.insert(0, "limit_except " + " ".join(route.allowedMethods) + " { deny all; }")
+                    directives.insert(
+                        0,
+                        "limit_except "
+                        + " ".join(route.allowedMethods)
+                        + " { deny all; }",
+                    )
                 if route.maxBodyBytes is not None:
-                    directives.insert(0, "client_max_body_size " + str(route.maxBodyBytes) + ";")
+                    directives.insert(
+                        0, "client_max_body_size " + str(route.maxBodyBytes) + ";"
+                    )
                 if route.upstreamTimeoutSeconds is not None:
-                    directives.insert(0, f"proxy_send_timeout {route.upstreamTimeoutSeconds}s;")
+                    directives.insert(
+                        0, f"proxy_send_timeout {route.upstreamTimeoutSeconds}s;"
+                    )
                 if route.pathPrefix == "/":
                     lines.extend(
                         [

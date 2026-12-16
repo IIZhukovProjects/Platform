@@ -595,7 +595,7 @@ export function ProjectsPage({ host }: { host: Vps }) {
       <Panel title="Привязки доступа к проектам">
         <ErrorNotice error={bindings.error} retry={bindings.reload} />
         {bindings.data && (
-          <KV label="Проекты">
+          <KV label="Контейнеры приложений">
             {boundIds.map((id) => choices.get(id)).join(', ') || 'Нет привязок'}
           </KV>
         )}
@@ -659,7 +659,7 @@ export function ProjectsPage({ host }: { host: Vps }) {
 interface DetachPlan {
   planId: string
   expiresAt: number
-  projects: { projectId: string; containers: unknown[] }[]
+  instances: { id: string }[]
   blockingReasons: string[]
   allowedDispositions: string[]
   networkRetained: boolean
@@ -677,8 +677,8 @@ export function DetachPage({ host }: { host: Vps }) {
         <Panel title="Отсоединение VPS">
           <div className="form">
             <p className="subtitle">
-              Сначала получите план с актуальным списком проектов. Подтверждение остановит
-              управление VPS платформой.
+              Сначала перенесите или остановите приложения через раздел доставки. Подтверждение
+              остановит управление VPS платформой.
             </p>
             <ControlButton
               className="btn"
@@ -700,8 +700,8 @@ export function DetachPage({ host }: { host: Vps }) {
         {currentPlan && (
           <Panel title="План отсоединения">
             <KV label="Действует до">{date(currentPlan.expiresAt)}</KV>
-            <KV label="Проекты">
-              {currentPlan.projects.map((p) => p.projectId).join(', ') || 'Нет'}
+            <KV label="Контейнеры приложений">
+              {currentPlan.instances.map((instance) => instance.id).join(', ') || 'Нет'}
             </KV>
             <KV label="Агент">
               {currentPlan.agentWillBeStopped ? 'Будет остановлен' : 'Без изменений'}
@@ -733,7 +733,7 @@ export function DetachPage({ host }: { host: Vps }) {
                 <ControlSelect name="disposition">
                   {currentPlan.allowedDispositions.map((d) => (
                     <option key={d} value={d}>
-                      {d === 'retain' ? 'Оставить работающими' : 'Остановить проекты платформы'}
+                      {d === 'retain' ? 'Сохранить данные и контейнеры' : d}
                     </option>
                   ))}
                 </ControlSelect>

@@ -9,7 +9,9 @@ from urllib.parse import quote
 
 def port_conflict(info):
     error = (info or {}).get("State", {}).get("Error", "").lower()
-    return any(s in error for s in ("port is already allocated", "address already in use"))
+    return any(
+        s in error for s in ("port is already allocated", "address already in use")
+    )
 
 
 def free_port(ip):
@@ -31,8 +33,12 @@ class DockerSocket(http.client.HTTPConnection):
 def docker_request(method, path, body=None):
     client = DockerSocket()
     try:
-        client.request(method, path, None if body is None else json.dumps(body),
-                       {"Content-Type": "application/json"})
+        client.request(
+            method,
+            path,
+            None if body is None else json.dumps(body),
+            {"Content-Type": "application/json"},
+        )
         response = client.getresponse()
         data = response.read(1024 * 1024)
         if response.status >= 300:
@@ -49,7 +55,8 @@ def run_published(deployment, argv, target, command):
         port = free_port(deployment.ip)
         try:
             deployment.runtime.run(
-                [*argv, "-p", f"{deployment.ip}:{port}:{target}/tcp", *command], timeout=120
+                [*argv, "-p", f"{deployment.ip}:{port}:{target}/tcp", *command],
+                timeout=120,
             )
             return
         except RuntimeError:
@@ -81,20 +88,29 @@ def recover_publication(deployment, info, target):
             # Docker image VOLUME declarations otherwise create fresh anonymous
             # volumes. Reattach every existing volume by its actual name.
             configured = {m["Target"] for m in body["HostConfig"].get("Mounts", [])}
-            configured.update(b.split(":")[1] for b in body["HostConfig"].get("Binds") or [])
+            configured.update(
+                b.split(":")[1] for b in body["HostConfig"].get("Binds") or []
+            )
             for mount in info.get("Mounts", []):
                 if mount["Type"] == "volume" and mount["Destination"] not in configured:
-                    body["HostConfig"].setdefault("Mounts", []).append({
-                        "Type": "volume", "Source": mount["Name"],
-                        "Target": mount["Destination"], "ReadOnly": not mount["RW"],
-                    })
+                    body["HostConfig"].setdefault("Mounts", []).append(
+                        {
+                            "Type": "volume",
+                            "Source": mount["Name"],
+                            "Target": mount["Destination"],
+                            "ReadOnly": not mount["RW"],
+                        }
+                    )
             body["HostConfig"]["PortBindings"] = {
-                f"{int(target)}/tcp": [{"HostIp": deployment.ip,
-                                         "HostPort": str(free_port(deployment.ip))}]
+                f"{int(target)}/tcp": [
+                    {"HostIp": deployment.ip, "HostPort": str(free_port(deployment.ip))}
+                ]
             }
             if info["HostConfig"].get("NetworkMode") not in ("default", "bridge"):
                 raise ValueError("Unsupported workload network")
-            created = docker_request("POST", "/containers/create?name=" + quote(deployment.name), body)["Id"]
+            created = docker_request(
+                "POST", "/containers/create?name=" + quote(deployment.name), body
+            )["Id"]
             candidate = deployment.inspect()
             if candidate["Image"] != info["Image"]:
                 raise ValueError("Workload image changed during port recovery")
@@ -108,7 +124,11 @@ def recover_publication(deployment, info, target):
                 return result
             except RuntimeError:
                 failed = deployment.inspect()
-                if not failed or failed["State"]["Running"] or not port_conflict(failed):
+                if (
+                    not failed
+                    or failed["State"]["Running"]
+                    or not port_conflict(failed)
+                ):
                     raise
                 deployment.remove()
                 created = None
@@ -122,5 +142,7 @@ def recover_publication(deployment, info, target):
                 created = candidate["Id"]
         if created:
             deployment.remove()
-        deployment.runtime.run(["docker", "rename", old_id, deployment.name], timeout=15)
+        deployment.runtime.run(
+            ["docker", "rename", old_id, deployment.name], timeout=15
+        )
         raise

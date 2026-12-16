@@ -25,7 +25,7 @@ from platform_backend.infrastructure.secret_storage import EncryptedSecretStorag
 from platform_backend.modules.projects.repository import ProjectRepository
 from platform_backend.modules.identity.service import Principal
 from platform_backend.infrastructure.data.backups import BackupManager
-from agent.src.tasks.backup_storage import BackupStorage, Chunk, Manifest
+from agent.src.tasks.data.backups import BackupStorage, Chunk, Manifest
 from platform_backend.common.errors import DomainError
 
 ADMIN = Principal("admin", True)
