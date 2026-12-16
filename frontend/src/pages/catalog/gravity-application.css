@@ -203,9 +203,6 @@
   padding-left: 0;
   width: 36px;
 }
-.ga-services table tbody tr:hover {
-  background: var(--surface);
-}
 .ga-service-open {
   display: flex;
   gap: 11px;
@@ -218,8 +215,10 @@
   white-space: nowrap;
   font-size: 13px;
 }
-.ga-service-open:hover {
-  color: var(--accent);
+@media (hover: hover) and (pointer: fine) {
+  .ga-service-open:hover {
+    color: var(--accent);
+  }
 }
 .ga-service-open small {
   display: block;

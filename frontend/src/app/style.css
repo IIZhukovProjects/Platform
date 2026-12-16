@@ -502,8 +502,10 @@ form {
   font: inherit;
   color: var(--text);
 }
-.catalog-service-name:hover .name {
-  color: var(--accent);
+@media (hover: hover) and (pointer: fine) {
+  .catalog-service-name:hover .name {
+    color: var(--accent);
+  }
 }
 .catalog-note {
   font-size: 11px;

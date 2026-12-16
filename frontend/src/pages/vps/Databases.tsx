@@ -1,8 +1,9 @@
-import { ArrowRight, Database } from 'lucide-react'
+import { ArrowRight } from 'lucide-react'
 import { useUnit } from 'effector-react'
 import { Link } from 'react-router-dom'
 import type { DataCluster, DataNode, DataResource } from '../../entities/data/types'
 import { dataPath } from '../../entities/data/types'
+import { DataKindIcon } from '../../entities/data/DataKindIcon'
 import { $session, allows } from '../../entities/session/model'
 import { useResource } from '../../shared/api/model'
 import { Busy, Empty, ErrorNotice, Panel, Status } from '../../shared/ui'
@@ -90,7 +91,7 @@ function ClusterOnHost({ cluster, nodes }: { cluster: DataCluster; nodes: DataNo
       <ul className="vps-workload-list">
         {nodes.map((node) => (
           <li key={node.id}>
-            <Database size={15} aria-hidden="true" />
+            <DataKindIcon kind={cluster.kind} size={15} />
             <span>
               <strong>
                 {node.address.includes(':') ? '[' + node.address + ']' : node.address}:{node.port}

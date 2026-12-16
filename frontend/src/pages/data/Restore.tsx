@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import { ControlButton, ControlInput, ControlSelect } from '../../shared/ui/controls'
 import { useState } from 'react'
 import { useUnit } from 'effector-react'
@@ -273,7 +274,13 @@ export function RestoreForm({
           }}
         >
           <KV label="Бэкап">{backup.id}</KV>
-          <KV label="Целевой кластер">{target?.name ?? plan.clusterId}</KV>
+          <KV label="Целевой кластер">
+            {target ? (
+              <Link to={'/data/' + encodeURIComponent(plan.clusterId)}>{target.name}</Link>
+            ) : (
+              plan.clusterId
+            )}
+          </KV>
           <KV label="План действителен до">{date(plan.expiresAt)}</KV>
           <KV label="Hash">
             <code className="backup-hash">{plan.specHash}</code>

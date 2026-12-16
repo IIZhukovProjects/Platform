@@ -102,25 +102,41 @@
   .g-select {
     min-width: 0;
   }
-  .g-text-input {
-    --g-text-input-size: 40px;
-    --g-text-input-height: 40px;
+  /* UIKit size modifiers carry their own height/font rules. Override the actual
+     controls so their text and addons share a single centred 44px field. */
+  .g-text-input .g-text-input__content {
+    min-height: 44px;
+    align-items: center;
   }
-  .g-text-input__control,
-  .g-text-area__control {
+  .g-text-input .g-text-input__control {
+    height: 42px;
+    min-height: 0;
+    padding: 10px 12px;
+    font-size: 16px;
+    line-height: 22px;
+  }
+  .g-text-input .g-text-input__control:focus-visible {
+    outline: none;
+  }
+  .g-text-input .g-text-input__content:focus-within {
+    outline: 2px solid var(--accent-focus);
+    outline-offset: 2px;
+  }
+  .g-text-input .g-text-input__additional-content {
+    height: 42px;
+  }
+  .g-text-area .g-text-area__control {
+    font-size: 16px;
+    line-height: 24px;
+  }
+  .g-select .g-select-control,
+  .g-select .g-select__control {
+    min-height: 44px;
     font-size: 16px;
   }
-  .g-text-input__content {
-    min-height: 40px;
-  }
-  .g-text-input__control {
-    min-height: 40px;
-  }
-  .g-select .g-select-control {
-    min-height: 40px;
-  }
-  .g-select__control {
-    min-height: 40px;
+  .g-select .g-select-control__button {
+    font-size: 16px;
+    line-height: 22px;
   }
   .ui-button,
   .page-heading .g-button,
@@ -400,6 +416,8 @@
   }
   .g-dialog-footer {
     padding: 16px;
+    gap: 10px;
+    flex-wrap: wrap;
   }
   .ui-navigation-dialog .g-dialog-body {
     max-height: calc(100dvh - 140px);
@@ -701,5 +719,33 @@
   .notification-toggle .notification-icon > .notification-count {
     top: -8px;
     right: -9px;
+  }
+}
+
+@media (max-width: 600px) {
+  .auth-page {
+    padding: max(28px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom));
+  }
+  .auth-card {
+    padding: 16px 0;
+  }
+  .auth-card .field > label {
+    font-size: 14px;
+    line-height: 20px;
+  }
+  .auth-card .form {
+    padding-top: 28px;
+    gap: 20px;
+  }
+  .auth-card .g-text-input .g-text-input__content {
+    min-height: 48px;
+  }
+  .auth-card .g-text-input .g-text-input__control {
+    height: 46px;
+    padding-block: 12px;
+  }
+  .auth-card .ui-button {
+    min-height: 48px;
+    font-size: 16px;
   }
 }

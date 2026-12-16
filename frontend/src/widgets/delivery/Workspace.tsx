@@ -56,6 +56,7 @@ import {
   useDeliveryHosts,
 } from './Shared'
 import './delivery.css'
+import { Undeployment } from './Undeployment'
 
 export function DeliveryWorkspace({
   application,
@@ -284,10 +285,20 @@ function EnvironmentContent({
         </nav>
         {!showEnvironmentHeading && releaseAction}
         {!delivery.canDeploy && <span className="secondary">Только чтение</span>}
+        {page === 'overview' && (
+          <Undeployment
+            application={application}
+            environment={environment}
+            state={state}
+            allowed={delivery.canUndeploy === true}
+          />
+        )}
       </div>
       {state.needsAttention ? (
         <p className="delivery-message" role="alert">
-          Окружение требует восстановления. Новые выкладки заблокированы.
+          {activeOperation?.kind === 'undeploy'
+            ? 'Снятие с эксплуатации прервано. Продолжите эту операцию. Новые выкладки заблокированы.'
+            : 'Окружение требует восстановления. Новые выкладки заблокированы.'}
         </p>
       ) : (
         blocked &&
@@ -395,7 +406,9 @@ function EnvironmentContent({
               key={activeOperation.id}
               operationId={activeOperation.id}
               applicationId={application.id}
+              undeploy={activeOperation.kind === 'undeploy'}
               available={
+                (activeOperation.kind !== 'undeploy' || delivery.canUndeploy === true) &&
                 state.needsAttention &&
                 activeOperation.status === 'needs_attention' &&
                 state.operationId === activeOperation.id
@@ -448,7 +461,10 @@ function EnvironmentContent({
             }}
           />
         ) : (
-          <ConfigurationSummary configuration={state.configuration} />
+          <ConfigurationSummary
+            configuration={state.configuration}
+            projectId={application.projectId}
+          />
         ))}
       {!['overview', 'history', 'settings', 'builds'].includes(page) && (
         <Panel>

@@ -48,6 +48,13 @@ const stepNames: Record<string, string> = {
   restore: 'Восстановление реплики',
   discard: 'Удаление новой реплики',
   'restore-environment': 'Восстановление окружения',
+  'remove-public-routes': 'Удаление публичных маршрутов',
+  stop: 'Остановка реплики',
+  'remove-private-dns': 'Удаление внутреннего DNS',
+  'stop-private-gateway': 'Остановка внутреннего ingress',
+  'revoke-runtime-credentials': 'Отзыв runtime-доступов',
+  'deactivate-environment': 'Снятие окружения с эксплуатации',
+  'verify-runtime-removal': 'Проверка удаления контейнеров',
 }
 
 const phaseLabels: Record<string, string> = {

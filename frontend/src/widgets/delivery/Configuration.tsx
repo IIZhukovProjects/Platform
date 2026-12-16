@@ -1,5 +1,9 @@
 import { ControlButton, ControlInput, ControlSelect } from '../../shared/ui/controls'
 import { useState } from 'react'
+import { useUnit } from 'effector-react'
+import { $session, allows } from '../../entities/session/model'
+import { Link } from 'react-router-dom'
+import { secretPath } from '../../entities/secret/types'
 import { Plus, Trash2 } from 'lucide-react'
 import type { Application, Environment, Service } from '../../entities/catalog/types'
 import type { DataCluster, DataResource } from '../../entities/data/types'
@@ -56,9 +60,13 @@ function Options({ items, value }: { items: Option[]; value: string }) {
 
 export function ConfigurationSummary({
   configuration,
+  projectId,
 }: {
   configuration: DeliveryConfiguration | null
+  projectId?: string
 }) {
+  const session = useUnit($session)
+  const canReadSecrets = allows(session, 'secret.read', projectId ? [projectId] : [])
   const hosts = useDeliveryHosts()
   return (
     <Panel title="Настройки окружения">
@@ -83,10 +91,10 @@ export function ConfigurationSummary({
               </small>
             ))}
           </KV>
-          <KV label="ID секретов">
+          <KV label="Переменные и секреты">
             {Object.entries(configuration.secrets).map(([key, id]) => (
               <small className="secondary" key={key}>
-                {key} → {id}
+                {key} → {canReadSecrets ? <Link to={secretPath(id)}>{id}</Link> : id}
               </small>
             ))}
           </KV>
@@ -376,21 +384,56 @@ export function ConfigurationEditor({
         </fieldset>
         <fieldset disabled={command.busy || locked} className="delivery-fields">
           <legend>Секреты</legend>
-          <datalist id="delivery-secret-keys">
-            {requiredSecrets.map((key) => (
-              <option key={key} value={key} />
+          <p className="form-hint">
+            Выберите сервис и переменную окружения, в которую будет передан секрет. Можно указать
+            переменную вручную, даже если её нет в YAML. Сохранение сопоставления не изменяет YAML;
+            для автоматической передачи при релизе переменная должна быть объявлена в манифесте.
+          </p>
+          <datalist id="delivery-secret-services">
+            {services.data?.map((service) => (
+              <option key={service.id} value={service.key} />
             ))}
           </datalist>
           {secrets.map((row) => (
-            <div className="delivery-binding" key={row.id}>
-              <Field label="Сервис/ENV">
+            <div className="delivery-binding delivery-secret-binding" key={row.id}>
+              <Field label="Сервис">
                 <ControlInput
                   required
-                  list="delivery-secret-keys"
-                  placeholder="api/API_TOKEN"
-                  value={row.key}
-                  onChange={(e) => changeRow(setSecrets, row, { key: e.target.value })}
+                  list="delivery-secret-services"
+                  placeholder="api"
+                  value={row.key.split('/')[0]}
+                  onChange={(e) =>
+                    changeRow(setSecrets, row, {
+                      key: e.target.value + '/' + row.key.split('/').slice(1).join('/'),
+                    })
+                  }
                 />
+              </Field>
+              <Field label="Переменная окружения">
+                <ControlInput
+                  required
+                  list={'delivery-secret-variables-' + row.id}
+                  aria-label="Переменная окружения"
+                  placeholder="API_TOKEN"
+                  value={row.key.split('/').slice(1).join('/')}
+                  onChange={(e) =>
+                    changeRow(setSecrets, row, {
+                      key: row.key.split('/')[0] + '/' + e.target.value,
+                    })
+                  }
+                />
+                <datalist id={'delivery-secret-variables-' + row.id}>
+                  {requiredSecrets
+                    .filter((key) => key.split('/')[0] === row.key.split('/')[0])
+                    .map((key) => (
+                      <option key={key} value={key.split('/')[1]} />
+                    ))}
+                </datalist>
+                {row.key && !requiredSecrets.includes(row.key) && (
+                  <small className="form-hint">
+                    Ручное сопоставление · отсутствует в текущем манифесте
+                  </small>
+                )}
               </Field>
               <Field label="ID секрета">
                 <ControlSelect

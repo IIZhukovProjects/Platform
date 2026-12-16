@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import { ControlButton, ControlInput, ControlSelect } from '../../shared/ui/controls'
 import { useUnit } from 'effector-react'
 import { $session, allows } from '../../entities/session/model'
@@ -154,7 +155,8 @@ export function BindingsEditor({
     <div className="secret-rules">
       <p className="form-hint">
         Внутри правила — все условия вместе. Между правилами — ИЛИ. Без правил — только уровень
-        платформы.
+        платформы. Эти правила определяют доступ к секрету. Переменная окружения задаётся отдельно в
+        настройках окружения приложения, в разделе «Секреты».
       </p>
       {value.map((b, i) => (
         <BindingRule
@@ -195,8 +197,22 @@ export function BindingSummary({ binding }: { binding: Binding }) {
   )
   return (
     <span className="secret-binding">
-      {project.data?.name ?? binding.projectId}
-      {binding.applicationId && <> / {app.data?.name ?? binding.applicationId}</>}
+      {canRead && project.data ? (
+        <Link to={catalogPath('projects', binding.projectId)}>{project.data.name}</Link>
+      ) : (
+        (project.data?.name ?? binding.projectId)
+      )}
+      {binding.applicationId && (
+        <>
+          {' '}
+          /{' '}
+          {canRead && app.data ? (
+            <Link to={catalogPath('applications', binding.applicationId)}>{app.data.name}</Link>
+          ) : (
+            binding.applicationId
+          )}
+        </>
+      )}
       {binding.environmentId && (
         <>
           {' '}
@@ -204,7 +220,23 @@ export function BindingSummary({ binding }: { binding: Binding }) {
         </>
       )}
       {binding.serviceId && (
-        <> / {services.data?.find((s) => s.id === binding.serviceId)?.name ?? binding.serviceId}</>
+        <>
+          {' '}
+          /{' '}
+          {canRead && app.data && services.data?.some((s) => s.id === binding.serviceId) ? (
+            <Link
+              to={
+                catalogPath('applications', app.data.id) +
+                '/services/' +
+                encodeURIComponent(binding.serviceId)
+              }
+            >
+              {services.data.find((s) => s.id === binding.serviceId)?.name}
+            </Link>
+          ) : (
+            binding.serviceId
+          )}
+        </>
       )}
       {binding.runtime && <> · Доступ во время работы</>}
     </span>

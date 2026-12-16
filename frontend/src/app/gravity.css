@@ -1063,9 +1063,6 @@ button.notification-item:hover {
 .data-result-grid tbody tr {
   cursor: pointer;
 }
-.table-wrap tbody tr:has(a):hover {
-  background: var(--g-color-base-simple-hover);
-}
 .postgres-rows .row-actions .g-button {
   height: 32px;
   min-height: 32px;
@@ -1155,8 +1152,11 @@ button.notification-item:hover {
   font: inherit;
   cursor: pointer;
 }
-.ga-table-scroll tbody tr[tabindex]:hover {
-  background: var(--g-color-base-simple-hover);
+/* These multi-line names share the row highlight. UIKit still draws its focus ring. */
+.g-button:is(.ga-service-open, .catalog-service-name) {
+  --g-button-background-color-hover: transparent;
+  height: auto;
+  line-height: 1.4;
 }
 .gt-table tr[tabindex]:focus-visible {
   outline: 2px solid var(--accent);
