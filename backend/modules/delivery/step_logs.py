@@ -272,8 +272,15 @@ def page(engine, operation, step, cursor, limit):
                     "invalid_input",
                     "Log limit is smaller than the next UTF-8 character",
                 )
+            # A bounded page may split one stored line. Give each fragment a
+            # stable increasing ID so clients can deduplicate without losing it.
+            fragment = position if row["sequence"] == offset else 0
             result["items"].append(
-                dict(sequence=row["sequence"], stream=row["stream"], text=piece)
+                dict(
+                    sequence=row["sequence"] * (LINE_CAP + 1) + fragment,
+                    stream=row["stream"],
+                    text=piece,
+                )
             )
             used += len(piece.encode())
             if len(piece) < len(text):

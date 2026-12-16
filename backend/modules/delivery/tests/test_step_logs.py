@@ -337,3 +337,19 @@ def test_ansi_cannot_hide_known_secret_or_private_key_markers(capture):
     sink.finish()
     text = contents(operation, engine)
     assert "secret-value" not in text and "body-private" not in text
+
+
+def test_paginated_fragments_have_unique_increasing_sequences(capture):
+    sink, operation, engine = capture
+    sink.write("stdout", "abcdefghij\nnext\n")
+    sink.finish()
+    cursor, parts, sequences = None, [], []
+    while True:
+        response = page(engine, operation, "step_one", cursor, 4)
+        parts.extend(item["text"] for item in response["items"])
+        sequences.extend(item["sequence"] for item in response["items"])
+        if not response["hasMore"]:
+            break
+        cursor = response["nextCursor"]
+    assert "".join(parts) == "abcdefghij\nnext\n"
+    assert sequences == sorted(set(sequences))
