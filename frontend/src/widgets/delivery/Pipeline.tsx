@@ -54,6 +54,7 @@ const stepNames: Record<string, string> = {
   'stop-private-gateway': 'Остановка внутреннего ingress',
   'revoke-runtime-credentials': 'Отзыв runtime-доступов',
   'deactivate-environment': 'Снятие окружения с эксплуатации',
+  'verify-runtime-removal': 'Проверка удаления контейнеров',
 }
 
 const phaseLabels: Record<string, string> = {

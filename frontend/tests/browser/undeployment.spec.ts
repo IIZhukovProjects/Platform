@@ -18,7 +18,7 @@ async function setup(page: Page, allowed: boolean) {
   delivery.canUndeploy = allowed
   await page.route(`**/api/v1/applications/${app.id}/delivery`, (route) => route.fulfill({ json: delivery }))
   const path = `/projects/lectify/deployments/${app.id}/${environment.id}`
-  return { app, environment, state, path }
+  return { app, environment, state, path, delivery }
 }
 
 test('administrator confirms the exact environment and cancellation does not write', async ({ page }) => {
@@ -51,4 +51,26 @@ test('the destructive action is absent without server administrator capability',
   const { path } = await setup(page, false)
   await page.goto(path)
   await expect(page.getByRole('button', { name: 'Снять с эксплуатации', exact: true })).toHaveCount(0)
+})
+
+test('an interrupted undeployment resumes the same operation rather than restoring a release', async ({ page }) => {
+  const { app, environment, state, path, delivery } = await setup(page, true)
+  const operation: DeliveryOperation = { id: 'undeploy_interrupted', applicationId: app.id, environmentId: environment.id,
+    kind: 'undeploy', status: 'needs_attention', createdAt: Date.now() / 1000, steps: [], result: null, error: 'Transient failure' }
+  state.needsAttention = true
+  state.operationId = operation.id
+  delivery.operations = [operation]
+  const requests: string[] = []
+  await page.route(`**/api/v1/applications/${app.id}/undeployments/${operation.id}/resume`, (route) => {
+    requests.push(route.request().url())
+    return route.fulfill({ status: 202, json: { ...operation, status: 'queued' } })
+  })
+  await page.route(`**/api/v1/applications/${app.id}/delivery/operations/${operation.id}`, (route) => route.fulfill({ json: operation }))
+  await page.goto(path)
+  await expect(page.getByRole('alert').filter({ hasText: 'Снятие с эксплуатации прервано' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Снять с эксплуатации', exact: true })).toBeDisabled()
+  await page.getByRole('button', { name: 'Продолжить снятие с эксплуатации', exact: true }).click()
+  await page.getByRole('button', { name: 'Подтвердить', exact: true }).click()
+  await expect.poll(() => requests.length).toBe(1)
+  expect(requests[0]).toContain('/undeployments/undeploy_interrupted/resume')
 })

@@ -296,7 +296,9 @@ function EnvironmentContent({
       </div>
       {state.needsAttention ? (
         <p className="delivery-message" role="alert">
-          Окружение требует восстановления. Новые выкладки заблокированы.
+          {activeOperation?.kind === 'undeploy'
+            ? 'Снятие с эксплуатации прервано. Продолжите эту операцию. Новые выкладки заблокированы.'
+            : 'Окружение требует восстановления. Новые выкладки заблокированы.'}
         </p>
       ) : (
         blocked &&
