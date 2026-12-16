@@ -11,7 +11,7 @@ import { Status } from '../../shared/ui'
 import { values, type Envelope, type Vps } from '../../shared/api/types'
 import { useResource } from '../../shared/api/model'
 
-export function useDeliveryHosts(path = '/vps') {
+export function useDeliveryHosts(path: string | null = '/vps') {
   const query = useResource<Envelope<Vps>>(path)
   return { ...query, hosts: values(query.data, 'vps') }
 }

@@ -9,7 +9,9 @@ export interface Image {
   reference: string
   architecture: string
 }
+export type PlacementMode = 'auto' | 'manual'
 export interface DeliveryConfiguration {
+  placementMode?: PlacementMode
   hosts: string[]
   resources: Record<string, string>
   secrets: Record<string, string>
@@ -90,6 +92,10 @@ export interface Release {
   }
 }
 export interface DeliveryStep {
+  stepId?: string
+  error?: { code: string; message: string; retryable: boolean } | null
+  exitCode?: number | null
+  log?: { available: boolean; truncated: boolean; bytes: number; redacted: boolean }
   name: string
   status: string
   startedAt: number
@@ -110,6 +116,7 @@ export interface DeliveryOperation {
   error: string | null
 }
 export interface Delivery {
+  placementModes?: PlacementMode[]
   canDeploy: boolean
   canConfigure: boolean
   canUndeploy?: boolean
@@ -138,6 +145,9 @@ export interface DeliveryOverview {
   deliveries: Record<string, DeliverySummary>
 }
 export interface PlacementPlan {
+  placementMode?: PlacementMode
+  autoHosts?: string[] | null
+  hostDecisions?: { vpsId: string; eligible: boolean; reason: string }[]
   id: string
   releaseId: string
   baseRevision: number

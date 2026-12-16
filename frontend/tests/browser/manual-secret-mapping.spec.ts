@@ -59,7 +59,7 @@ test('manual secret variable survives missing YAML and can be edited independent
     .filter({ has: page.locator('legend', { hasText: /^Секреты$/ }) })
   await expect(fieldset.getByLabel('Сервис', { exact: true })).toHaveValue('manual')
   await expect(fieldset.getByLabel('Переменная окружения')).toHaveValue('LEGACY_TOKEN')
-  await expect(fieldset.getByText('Ручное сопоставление', { exact: false })).toBeVisible()
+  await expect(fieldset.getByText('Переменная добавлена вручную', { exact: false })).toBeVisible()
   await fieldset.getByLabel('Переменная окружения').fill('NEW_TOKEN')
   await page.getByRole('button', { name: /Сохранить/ }).click()
   await expect.poll(() => bodies.length).toBe(1)

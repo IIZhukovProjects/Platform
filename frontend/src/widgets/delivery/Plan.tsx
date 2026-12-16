@@ -1,5 +1,8 @@
 import { ControlButton, ControlInput } from '../../shared/ui/controls'
 import { useEffect, useRef, useState } from 'react'
+import { useUnit } from 'effector-react'
+import { $session, allows } from '../../entities/session/model'
+import { useResource } from '../../shared/api/model'
 import { useNavigate } from 'react-router-dom'
 import { Play, RefreshCw } from 'lucide-react'
 import type { Environment } from '../../entities/catalog/types'
@@ -18,6 +21,15 @@ import { ApiError } from '../../shared/api/client'
 import type { Vps } from '../../shared/api/types'
 import { bytes, date, Empty, ErrorNotice, KV, Panel, Table, useCommand } from '../../shared/ui'
 import { HostName, Quotas, retryable } from './Shared'
+
+function PlannedHost({ id, hosts }: { id: string; hosts: Vps[] }) {
+  const session = useUnit($session)
+  const known = hosts.some((host) => host.id === id)
+  const detail = useResource<Vps>(
+    !known && allows(session, 'vps.read') ? '/vps/' + encodeURIComponent(id) : null,
+  )
+  return <HostName id={id} hosts={detail.data ? [...hosts, detail.data] : hosts} />
+}
 
 export function DeploymentPlanner({
   applicationId,
@@ -133,6 +145,26 @@ export function DeploymentPlanner({
           <code>{release.commitSha}</code>
         </KV>
         <KV label="Окружение">{environment.kind}</KV>
+        {plan?.placementMode && (
+          <KV label="Выбор серверов">
+            {plan.placementMode === 'auto' ? 'Автоматический' : 'Вручную'}
+          </KV>
+        )}
+        {plan?.placementMode === 'auto' && !plan.errors.length && (
+          <KV label="Серверы по плану">
+            {[...new Set(plan.placement.map((item) => item.vpsId))].map((id) => (
+              <span key={id}>
+                <PlannedHost id={id} hosts={hosts} />{' '}
+              </span>
+            ))}
+          </KV>
+        )}
+        {plan?.placementMode === 'auto' && !!plan.errors.length && (
+          <p className="form-hint">
+            Автоматический подбор не смог разместить все реплики. Проверьте доступность серверов
+            приложения и свободные CPU, RAM и диск, затем пересчитайте план.
+          </p>
+        )}
         <KV label="Миграции">
           {rollback ? (
             'Схема базы сохраняется'
@@ -180,6 +212,25 @@ export function DeploymentPlanner({
               ))}
             </ul>
           ) : null}
+          {plan?.placementMode === 'auto' &&
+            !!plan.errors.length &&
+            !!plan.hostDecisions?.length && (
+              <details className="delivery-host-decisions">
+                <summary>Почему серверы подходят или недоступны</summary>
+                <p className="form-hint">
+                  Подходящие кандидаты ещё не означают, что сервер выбран. Итоговое размещение
+                  определяется планом.
+                </p>
+                <Table
+                  heads={['Сервер', 'Доступность', 'Причина']}
+                  rows={plan.hostDecisions.map((item) => [
+                    <PlannedHost id={item.vpsId} hosts={hosts} />,
+                    item.eligible ? 'Подходит как кандидат' : 'Недоступен',
+                    item.reason,
+                  ])}
+                />
+              </details>
+            )}
           {!!plan?.warnings?.length && (
             <ul className="delivery-warnings">
               {plan.warnings.map((warning, index) => (
@@ -286,7 +337,7 @@ export function DeploymentPlanner({
                     )
                     return [
                       item.component + ' #' + (item.ordinal + 1),
-                      <HostName id={item.vpsId} hosts={hosts} />,
+                      <PlannedHost id={item.vpsId} hosts={hosts} />,
                       <Quotas quota={item.resources} />,
                       previous ? (
                         <span>
@@ -314,7 +365,7 @@ export function DeploymentPlanner({
                   <Table
                     heads={['VPS', 'CPU, ядер', 'RAM', 'Диск']}
                     rows={Object.entries(plan.reservations).map(([id, quota]) => [
-                      <HostName id={id} hosts={hosts} />,
+                      <PlannedHost id={id} hosts={hosts} />,
                       Number(quota.cpu.toFixed(3)),
                       bytes(quota.memory),
                       bytes(quota.disk),

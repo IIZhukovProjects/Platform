@@ -13,6 +13,7 @@ import {
   type DeliveryEnvironment,
   type Release,
   type ResourceKind,
+  type PlacementMode,
 } from '../../entities/delivery/types'
 import type { ManagedSecret } from '../../entities/secret/types'
 import type { Zone } from '../../entities/observability/types'
@@ -67,16 +68,18 @@ export function ConfigurationSummary({
 }) {
   const session = useUnit($session)
   const canReadSecrets = allows(session, 'secret.read', projectId ? [projectId] : [])
-  const hosts = useDeliveryHosts()
+  const hosts = useDeliveryHosts(configuration?.placementMode === 'auto' ? null : '/vps')
   return (
     <Panel title="Настройки окружения">
       {configuration ? (
         <>
           <KV label="VPS">
             <span className="delivery-hosts">
-              {configuration.hosts.map((id) => (
-                <HostName key={id} id={id} hosts={hosts.hosts} />
-              ))}
+              {configuration.placementMode === 'auto'
+                ? 'Автоматический подбор при расчёте плана'
+                : configuration.hosts.map((id) => (
+                    <HostName key={id} id={id} hosts={hosts.hosts} />
+                  ))}
             </span>
           </KV>
           <KV label="Ingress-пул">{configuration.ingressPoolId ?? '—'}</KV>
@@ -112,15 +115,24 @@ export function ConfigurationEditor({
   state,
   release,
   onReload,
+  placementModes,
 }: {
   application: Application
   environment: Environment
   state: DeliveryEnvironment
   release?: Release
+  placementModes?: PlacementMode[]
   onReload: () => Promise<DeliveryEnvironment | undefined>
 }) {
   const root = deliveryRoot(application.id)
-  const [draft, setDraft] = useState(state.configuration ?? emptyConfiguration)
+  const supportsAuto = placementModes?.includes('auto') ?? false
+  const initial = () =>
+    state.configuration ?? {
+      ...emptyConfiguration,
+      ...(supportsAuto ? { placementMode: 'auto' as const } : {}),
+    }
+  const [draft, setDraft] = useState(initial)
+  const automatic = draft.placementMode === 'auto'
   const [revision, setRevision] = useState(state.configurationRevision)
   const [resources, setResources] = useState(() => initialRows(draft.resources))
   const [secrets, setSecrets] = useState(() => initialRows(draft.secrets))
@@ -129,7 +141,7 @@ export function ConfigurationEditor({
   const [reloading, setReloading] = useState(false)
   const [cursor, setCursor] = useState<string | null>(null)
   const hostPath = cursor ? '/vps?cursor=' + encodeURIComponent(cursor) : '/vps'
-  const hosts = useDeliveryHosts(hostPath)
+  const hosts = useDeliveryHosts(automatic ? null : hostPath)
   const clusters = useResource<DataCluster[]>('/data-clusters')
   const catalog = useResource<DataResource[]>('/data-resources')
   const secretCatalog = useResource<ManagedSecret[]>('/secrets')
@@ -219,6 +231,7 @@ export function ConfigurationEditor({
           }
           const configuration: DeliveryConfiguration = {
             ...draft,
+            ...(automatic ? { hosts: [] } : {}),
             resources: Object.fromEntries(
               resources.map((row) => [row.key.trim(), row.value.trim()]),
             ),
@@ -273,7 +286,10 @@ export function ConfigurationEditor({
                 const latest = await onReload()
                 setReloading(false)
                 if (!latest) return
-                const current = latest.configuration ?? emptyConfiguration
+                const current = latest.configuration ?? {
+                  ...emptyConfiguration,
+                  ...(supportsAuto ? { placementMode: 'auto' as const } : {}),
+                }
                 setDraft(current)
                 setResources(initialRows(current.resources))
                 setSecrets(initialRows(current.secrets))
@@ -294,50 +310,75 @@ export function ConfigurationEditor({
         )}
         <fieldset disabled={command.busy || locked} className="delivery-fields">
           <legend>Размещение VPS</legend>
-          {hosts.loading && !hosts.data && <Busy />}
-          <div className="delivery-host-options">
-            {[
-              ...new Map(
-                [
-                  ...hosts.hosts,
-                  ...draft.hosts
-                    .filter((id) => !hosts.hosts.some((host) => host.id === id))
-                    .map((id) => ({ id, name: id })),
-                ].map((host) => [host.id, host]),
-              ).values(),
-            ].map((host) => (
-              <ControlInput
-                type="checkbox"
-                checked={draft.hosts.includes(host.id)}
-                disabled={!draft.hosts.includes(host.id) && draft.hosts.length >= 32}
+          {supportsAuto && (
+            <Field label="Выбор серверов">
+              <ControlSelect
+                value={automatic ? 'auto' : 'manual'}
                 onChange={(event) =>
                   setDraft((current) => ({
                     ...current,
-                    hosts: event.target.checked
-                      ? [...current.hosts, host.id]
-                      : current.hosts.filter((id) => id !== host.id),
+                    placementMode: event.target.value as PlacementMode,
                   }))
                 }
-                className="delivery-check"
-                key={host.id}
               >
-                {host.name}
-              </ControlInput>
-            ))}
-          </div>
-          {hosts.data?.page?.nextCursor && (
-            <ControlButton
-              type="button"
-              className="btn"
-              onClick={() => setCursor(hosts.data?.page?.nextCursor ?? null)}
-            >
-              Следующие VPS
-            </ControlButton>
+                <option value="auto">Подобрать автоматически</option>
+                <option value="manual">Выбрать вручную</option>
+              </ControlSelect>
+            </Field>
           )}
-          {cursor && (
-            <ControlButton type="button" className="btn" onClick={() => setCursor(null)}>
-              К первым VPS
-            </ControlButton>
+          {automatic ? (
+            <p className="form-hint">
+              Платформа подберёт доступные серверы приложения по ресурсам и правилам размещения.
+              Конкретные серверы и распределение реплик появятся в плане выкладки.
+            </p>
+          ) : (
+            <>
+              {hosts.loading && !hosts.data && <Busy />}
+              <div className="delivery-host-options">
+                {[
+                  ...new Map(
+                    [
+                      ...hosts.hosts,
+                      ...draft.hosts
+                        .filter((id) => !hosts.hosts.some((host) => host.id === id))
+                        .map((id) => ({ id, name: id })),
+                    ].map((host) => [host.id, host]),
+                  ).values(),
+                ].map((host) => (
+                  <ControlInput
+                    type="checkbox"
+                    checked={draft.hosts.includes(host.id)}
+                    disabled={!draft.hosts.includes(host.id) && draft.hosts.length >= 32}
+                    onChange={(event) =>
+                      setDraft((current) => ({
+                        ...current,
+                        hosts: event.target.checked
+                          ? [...current.hosts, host.id]
+                          : current.hosts.filter((id) => id !== host.id),
+                      }))
+                    }
+                    className="delivery-check"
+                    key={host.id}
+                  >
+                    {host.name}
+                  </ControlInput>
+                ))}
+              </div>
+              {hosts.data?.page?.nextCursor && (
+                <ControlButton
+                  type="button"
+                  className="btn"
+                  onClick={() => setCursor(hosts.data?.page?.nextCursor ?? null)}
+                >
+                  Следующие VPS
+                </ControlButton>
+              )}
+              {cursor && (
+                <ControlButton type="button" className="btn" onClick={() => setCursor(null)}>
+                  К первым VPS
+                </ControlButton>
+              )}
+            </>
           )}
         </fieldset>
         <fieldset disabled={command.busy || locked} className="delivery-fields">
@@ -386,8 +427,8 @@ export function ConfigurationEditor({
           <legend>Секреты</legend>
           <p className="form-hint">
             Выберите сервис и переменную окружения, в которую будет передан секрет. Можно указать
-            переменную вручную, даже если её нет в YAML. Сохранение сопоставления не изменяет YAML;
-            для автоматической передачи при релизе переменная должна быть объявлена в манифесте.
+            переменную вручную, даже если её нет в YAML. Ручная переменная применяется при релизе.
+            Сохранение сопоставления не изменяет YAML.
           </p>
           <datalist id="delivery-secret-services">
             {services.data?.map((service) => (
@@ -431,7 +472,7 @@ export function ConfigurationEditor({
                 </datalist>
                 {row.key && !requiredSecrets.includes(row.key) && (
                   <small className="form-hint">
-                    Ручное сопоставление · отсутствует в текущем манифесте
+                    Переменная добавлена вручную и отсутствует в YAML
                   </small>
                 )}
               </Field>
@@ -511,7 +552,7 @@ export function ConfigurationEditor({
         <div className="row-actions">
           <Submit
             busy={command.busy}
-            disabled={stale || failedRevision || locked || !draft.hosts.length}
+            disabled={stale || failedRevision || locked || (!automatic && !draft.hosts.length)}
           >
             Сохранить настройки
           </Submit>

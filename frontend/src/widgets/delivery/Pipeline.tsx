@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import './pipeline.css'
+import { StepLogs } from './StepLogs'
 import { Label } from '@gravity-ui/uikit'
 import {
   AlertCircle,
@@ -10,7 +11,7 @@ import {
   Clock,
   ChevronDown,
 } from 'lucide-react'
-import { date } from '../../shared/ui'
+import { Busy, date } from '../../shared/ui'
 import {
   deliveryKinds,
   deliveryStepComponent,
@@ -204,23 +205,55 @@ function StepRow({
   operation: DeliveryOperation
   grouped: boolean
 }) {
+  const [open, setOpen] = useState(() => stepStatus(step, operation) === 'failed')
   const [kind, ...detail] = step.name.split('/')
   const status = stepStatus(step, operation)
   const host = step.request?.vpsId
   const suffix = grouped && placementSteps.has(kind) ? '' : detail.join(' / ')
   return (
-    <li className={'delivery-step-row ' + status}>
-      <Marker status={status} />
-      <span>
-        <strong>{stepNames[kind] ?? kind}</strong>
-        {(suffix || host) && <small>{[suffix, host].filter(Boolean).join(' · ')}</small>}
-      </span>
-      <StepStatus value={status} />
-      <time title={date(step.startedAt)}>
-        {['interrupted', 'queued', 'pending', 'not_run'].includes(status)
-          ? '—'
-          : elapsed(step.startedAt || undefined, step.finishedAt)}
-      </time>
+    <li className="pipeline-step-item">
+      <details
+        className={'pipeline-step-details ' + status}
+        onToggle={(event) => setOpen(event.currentTarget.open)}
+        open={status === 'failed' ? true : undefined}
+      >
+        <summary className={'delivery-step-row ' + status}>
+          <Marker status={status} />
+          <span>
+            <strong>{stepNames[kind] ?? kind}</strong>
+            {(suffix || host) && <small>{[suffix, host].filter(Boolean).join(' · ')}</small>}
+          </span>
+          <StepStatus value={status} />
+          <time title={date(step.startedAt)}>
+            {['interrupted', 'queued', 'pending', 'not_run'].includes(status)
+              ? '—'
+              : elapsed(step.startedAt || undefined, step.finishedAt)}
+          </time>
+          <ChevronDown size={16} className="pipeline-step-chevron" aria-hidden="true" />
+        </summary>
+        <div className="pipeline-step-output">
+          {step.error?.message && <p role="alert">{step.error.message}</p>}
+          {step.exitCode != null && <p className="secondary">Код завершения: {step.exitCode}</p>}
+          {step.stepId && step.log?.available ? (
+            open ? (
+              <StepLogs
+                key={operation.applicationId + ':' + operation.id + ':' + step.stepId}
+                applicationId={operation.applicationId}
+                operationId={operation.id}
+                stepId={step.stepId}
+              />
+            ) : (
+              <Busy />
+            )
+          ) : (
+            <p className="secondary">
+              {['queued', 'pending', 'not_run'].includes(status)
+                ? 'Шаг ещё не выполнялся.'
+                : 'Для этой операции журнал шага недоступен.'}
+            </p>
+          )}
+        </div>
+      </details>
     </li>
   )
 }
@@ -466,6 +499,15 @@ export function Pipeline({
             </button>
           )}
         </div>
+        {operation.error &&
+          selected.units.some((unit) =>
+            unit.steps.some((step) => stepStatus(step, operation) === 'failed'),
+          ) && (
+            <div className="pipeline-operation-error" role="alert">
+              <strong>Ошибка операции</strong>
+              <p>{operation.error}</p>
+            </div>
+          )}
         {selected.units.map((unit, index) => (
           <div className="pipeline-inspector-unit" key={index}>
             {unit.name && <h4>{unit.name}</h4>}

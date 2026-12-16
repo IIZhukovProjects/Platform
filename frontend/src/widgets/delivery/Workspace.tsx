@@ -449,6 +449,7 @@ function EnvironmentContent({
       {page === 'settings' &&
         (delivery.canDeploy && delivery.canConfigure ? (
           <ConfigurationEditor
+            placementModes={delivery.placementModes}
             application={application}
             environment={environment}
             state={state}
