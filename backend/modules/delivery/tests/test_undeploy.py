@@ -72,6 +72,8 @@ def worker_for(service):
 
 def test_undeploy_fences_revision_idempotency_and_retains_data(api):
     client, service, *_rest, path, env = api
+    capability = client.get('/api/v1/application-workflow-capabilities')
+    assert capability.status_code == 200 and capability.json()['undeployment']['adminOnly'] is True
     app_id, env_id, active = active_environment(api)
     worker, agents, routes, revoked = worker_for(service)
     endpoint = env + '/undeployments'
@@ -113,7 +115,7 @@ def test_undeploy_failure_requires_resume_same_operation(api):
     assert client.get(path + '/delivery').json()['environments'][0]['active'] is None
 
 
-def test_undeploy_is_admin_only_even_with_all_delegated_permissions(api):
+def test_undeploy_is_admin_only_even_with_all_delegated_permissions(api, monkeypatch):
     client, service, *_rest, path, env = api
     app_id, env_id, active = active_environment(api)
     delegated = Principal('non-admin', False, grants=(('platform', None, tuple(PERMISSIONS)),))
@@ -123,3 +125,7 @@ def test_undeploy_is_admin_only_even_with_all_delegated_permissions(api):
         resume(service, delegated, app_id, 'anything')
     assert service.listing(delegated, app_id)['canUndeploy'] is False
     assert client.get(path + '/delivery').json()['canUndeploy'] is True
+    monkeypatch.setattr(client.app.state.identity.sessions, 'authenticate', lambda cookie: delegated)
+    headers = {'Authorization': '', 'Idempotency-Key': 'http-forbidden'}
+    denied = client.post(env + '/undeployments', json={'expectedRevision': 1, 'deploymentId': active['deploymentId']}, headers=headers)
+    assert denied.status_code == 403 and 'administrator' in denied.json()['error']['message']

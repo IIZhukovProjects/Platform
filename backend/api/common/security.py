@@ -134,6 +134,7 @@ IDENTITY_PREFIXES = (
     "/secrets",
     "/projects",
     "/applications",
+    "/application-workflow-capabilities",
     "/deployments",
     "/environments",
     "/services",
