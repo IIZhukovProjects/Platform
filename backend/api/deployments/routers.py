@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends, Header, Query
 from platform_backend.api.common.security import authenticated
 from platform_backend.common.models import Model
 from platform_backend.modules.delivery.contracts import Plan, TargetSettings
@@ -47,6 +47,14 @@ def create_router(service):
     @router.get("/delivery/operations/{identity}")
     def operation(application: str, identity: str, actor: Actor):
         return service.operation(actor, application, identity)
+
+    @router.get("/delivery/operations/{identity}/steps/{step}/logs")
+    def step_logs(application: str, identity: str, step: str, actor: Actor,
+                  cursor: str | None = Query(None, max_length=1024),
+                  limit: int = Query(65536, ge=1, le=65536)):
+        from platform_backend.modules.delivery.step_logs import page
+        operation = service.operation(actor, application, identity)
+        return page(service.repository.engine, operation, step, cursor, limit)
 
     @router.post("/delivery/operations/{identity}/recovery", status_code=202)
     def recover(application: str, identity: str, actor: Actor, key: Key):

@@ -162,9 +162,25 @@ class DeploymentRuntime:
                 run_published(self, argv, port, command)
             if one_shot:
                 try:
-                    code = self.runtime.run(
-                        ["docker", "wait", self.name], timeout=300
-                    ).strip()
+                    try:
+                        code = self.runtime.run(
+                            ["docker", "wait", self.name], timeout=300
+                        ).strip()
+                    except RuntimeError:
+                        if payload.get("captureLogs") is not True:
+                            raise
+                        code = b"-1"
+                    if payload.get("captureLogs") is True:
+                        from .logs import capture
+
+                        try:
+                            diagnostics = capture(self.name, tuple(payload["env"].values()))
+                        except (OSError, RuntimeError):
+                            diagnostics = dict(available=False, text="", truncated=False,
+                                               redacted=True, unavailableReason="capture_failed")
+                        if code == b"-1":
+                            diagnostics["waitFailed"] = True
+                        return {"exitCode": int(code), "diagnostics": diagnostics}
                     if code != b"0":
                         raise RuntimeError("Workload command failed")
                     return {"exitCode": 0}

@@ -177,3 +177,96 @@ def test_delivery_configuration_auto_without_ids_and_manual_compatibility(
             assert requests[-1]["configuration"]["placementMode"] == "manual"
 
     anyio.run(run)
+
+
+def test_operation_view_keeps_explicit_step_diagnostics_without_execution_payloads():
+    operation = {
+        "id": "build_one",
+        "status": "failed",
+        "request": {"environment": {"TOKEN": "must-not-leak"}},
+        "error": {"code": "FAILED", "message": "Build failed", "retryable": False},
+        "steps": [
+            {
+                "stepId": "step_one",
+                "name": "tests",
+                "status": "failed",
+                "exitCode": 2,
+                "log": {
+                    "available": True,
+                    "bytes": 12,
+                    "truncated": False,
+                    "redacted": True,
+                },
+                "error": {
+                    "code": "PROCESS_FAILED",
+                    "message": "Tests failed",
+                    "retryable": False,
+                },
+                "result": {"token": "must-not-leak"},
+                "request": {"secret": "must-not-leak"},
+            }
+        ],
+        "result": {"releaseId": "release_one", "environment": "must-not-leak"},
+    }
+    value = mcp_server.operation_view(operation)
+    assert "must-not-leak" not in json.dumps(value)
+    assert value["steps"][0]["exitCode"] == 2
+    assert value["steps"][0]["log"]["available"] is True
+    assert value["result"] == {"releaseId": "release_one"}
+
+
+def test_mcp_step_logs_uses_scoped_path_cursor_and_bounded_limit(tmp_path, monkeypatch):
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "stepId": "step_one",
+                "items": [{"sequence": 0, "stream": "stderr", "text": "safe failure"}],
+                "nextCursor": None,
+                "hasMore": False,
+                "truncated": False,
+                "complete": True,
+            },
+        )
+
+    monkeypatch.setattr(
+        mcp_server,
+        "Client",
+        lambda state: Client(state, transport=httpx.MockTransport(respond)),
+    )
+    credentials = tmp_path / "credentials.json"
+    private_write(
+        credentials,
+        json.dumps(
+            {"url": "https://platform.test", "session": "active", "csrf": "csrf"}
+        ),
+    )
+
+    async def run():
+        async with create_connected_server_and_client_session(
+            mcp_server.create_server(credentials)
+        ) as session:
+            args = dict(
+                application_id="app_one",
+                operation_id="build_one",
+                step_id="step_one",
+                cursor="opaque+/=",
+                limit=1024,
+            )
+            result = await session.call_tool("get_delivery_step_logs", args)
+            assert not result.isError and "safe failure" in result.content[0].text
+            assert (
+                requests[-1].url.path
+                == "/api/v1/applications/app_one/delivery/operations/build_one/steps/step_one/logs"
+            )
+            assert requests[-1].url.params["cursor"] == "opaque+/="
+            assert requests[-1].url.params["limit"] == "1024"
+            result = await session.call_tool(
+                "get_delivery_step_logs", {**args, "limit": 65537}
+            )
+            assert result.isError and len(requests) == 1
+
+    anyio.run(run)

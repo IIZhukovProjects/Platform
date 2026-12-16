@@ -43,16 +43,34 @@ class OperationContext:
             record["request"] = request
         self.operation["steps"].append(record)
         self.persist()
+        from .step_logs import StepLog, active_log
+        record["stepId"] = "step_" + uuid4().hex
+        sink = StepLog(self, record)
+        token = active_log.set(sink)
+        self.persist()
         result = {}
         try:
+            sink.event("Started " + name)
             yield result
-        except Exception:
-            record.update(status="failed", finishedAt=time.time(), result=result)
-            self.persist()
+        except Exception as exc:
+            from .step_logs import redact
+            message = redact(str(exc), sink.secrets)[:1024] if isinstance(exc, DomainError) else "Delivery step failed; see diagnostics"
+            record.update(status="failed", finishedAt=time.time(), result=result,
+                          error=dict(code="DELIVERY_STEP_FAILED", message=message, retryable=False))
             raise
         else:
             record.update(status="succeeded", finishedAt=time.time(), result=result)
-            self.persist()
+        finally:
+            try:
+                sink.event("Finished " + name + ": " + record["status"])
+                sink.finish()
+                self.persist()
+            except Exception:
+                if record["status"] != "failed":
+                    raise
+                logger.warning("Step diagnostics persistence failed")
+            finally:
+                active_log.reset(token)
 
     def use(self, kind, identity):
         dependencies = self.operation.setdefault("dependencies", {})

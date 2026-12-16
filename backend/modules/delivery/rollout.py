@@ -283,7 +283,7 @@ class Rollout:
             component, {name: env[name] for name in command.environment}, resources
         )
         payload["command"] = command.command
-        self.agents.call(
+        result = self.agents.call(
             context.operation,
             instance_id(context.operation, key + "-" + label, 0),
             host,
@@ -291,6 +291,25 @@ class Rollout:
             payload,
             context.check,
         )
+        from .step_logs import active_log
+
+        sink = active_log.get()
+        diagnostics = result.get("diagnostics") if isinstance(result, dict) else None
+        if sink is not None:
+            if diagnostics and diagnostics.get("available"):
+                sink.event("Combined container stdout/stderr (last 200 lines)")
+                sink.write("stdout", diagnostics.get("text", ""), secrets=tuple(env.values()))
+                if diagnostics.get("truncated"):
+                    sink.truncated = True
+                    sink.event("Agent command output was truncated")
+            else:
+                sink.event("Agent command logs unavailable (agent upgrade or capture required)")
+            if diagnostics and diagnostics.get("waitFailed"):
+                sink.event("Command wait failed or timed out; exit status is unknown")
+            if isinstance(result, dict) and type(result.get("exitCode")) is int:
+                sink.exit_code(result["exitCode"])
+        if isinstance(result, dict) and result.get("exitCode", 0) != 0:
+            raise DomainError("conflict", "Workload command exited with code " + str(result["exitCode"]))
 
     def migrate(self, context, key, component, selected, plan, dependencies):
         for kind, dependency in component.resources.items():

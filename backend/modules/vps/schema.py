@@ -49,6 +49,7 @@ def initialize(engine):
         import_module("platform_backend.modules.documentation.repository")
         import_module("platform_backend.modules.dynamic_config.repository")
         import_module("platform_backend.modules.delivery.repository")
+        import_module("platform_backend.modules.delivery.step_logs")
         from platform_backend.infrastructure.trace_jobs import contexts
 
         from platform_backend.modules.observability.personal_notifications import TABLES as notification_tables

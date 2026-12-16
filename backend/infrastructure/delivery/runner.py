@@ -57,6 +57,10 @@ class GitHubSource:
             credentials = base64.b64encode(
                 ("x-access-token:" + token).encode()
             ).decode()
+            from platform_backend.modules.delivery.step_logs import active_log
+            sink = active_log.get()
+            if sink:
+                sink.secrets.update((token, credentials))
             env.update(
                 GIT_CONFIG_COUNT="2",
                 GIT_CONFIG_KEY_1="http.https://github.com/.extraheader",
@@ -75,30 +79,83 @@ class GitHubSource:
             env,
             "checkout pinned source",
         )
-        head = run(["git", "rev-parse", "HEAD"], destination, env, "verify source SHA")
+        head = run(["git", "rev-parse", "HEAD"], destination, env, "verify source SHA", require_complete_output=True)
         if head != commit:
             raise DomainError("conflict", "Checkout SHA differs from source snapshot")
         shutil.rmtree(destination / ".git")
 
 
 @trace_call("delivery subprocess", SpanKind.INTERNAL)
-def run(argv, cwd, env, label, timeout=300):
+def run(argv, cwd, env, label, timeout=300, *, require_complete_output=False):
+    import codecs
+    import selectors
+    import signal
+    import time
+    from platform_backend.modules.delivery.step_logs import active_log
+
     checkpoint()
+    sink = active_log.get()
+    secrets = [value for key, value in env.items()
+               if any(word in key.upper() for word in ("TOKEN", "PASSWORD", "SECRET", "CREDENTIAL", "AUTH", "GIT_CONFIG_VALUE"))]
+    if sink:
+        sink.event("Running " + label)
+        sink.secrets.update(secrets)
+    process = None
+    output = bytearray()
+    overflow = False
     try:
-        completed = subprocess.run(
-            argv,
-            cwd=cwd,
-            env=env,
-            check=True,
-            timeout=timeout,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-        )
-    except (OSError, subprocess.SubprocessError):
+        process = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, start_new_session=True)
+        deadline = time.monotonic() + timeout
+        decoders = {"stdout": codecs.getincrementaldecoder("utf-8")("replace"),
+                    "stderr": codecs.getincrementaldecoder("utf-8")("replace")}
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ, "stdout")
+            selector.register(process.stderr, selectors.EVENT_READ, "stderr")
+            while selector.get_map():
+                checkpoint()
+                if time.monotonic() > deadline:
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                for key, _ in selector.select(0.2):
+                    chunk = os.read(key.fileobj.fileno(), 8192)
+                    if not chunk:
+                        selector.unregister(key.fileobj)
+                        text = decoders[key.data].decode(b"", final=True)
+                    else:
+                        text = decoders[key.data].decode(chunk)
+                        if key.data == "stdout":
+                            # Machine-readable exporter/inspect results have their own
+                            # explicit cap; the diagnostics stream is drained regardless.
+                            remaining = 2 * 1024 * 1024 - len(output)
+                            overflow = overflow or len(chunk) > remaining
+                            output.extend(chunk[:remaining])
+                    if sink and text:
+                        sink.write(key.data, text, secrets)
+            code = process.wait(timeout=max(0.01, deadline - time.monotonic()))
+        if sink:
+            sink.exit_code(code)
+        if overflow and sink:
+            sink.event("Command stdout exceeded the return-value cap; diagnostics were truncated")
+        if overflow and require_complete_output:
+            raise DomainError("invalid_input", "Build command result exceeds limit")
+        if code:
+            raise subprocess.CalledProcessError(code, argv)
+    except (OSError, subprocess.SubprocessError) as exc:
+        if sink:
+            sink.event(("Command timed out: " if isinstance(exc, subprocess.TimeoutExpired) else "Command failed: ") + label)
         raise DomainError("unavailable", "Build step failed: " + label) from None
+    finally:
+        if process is not None:
+            # Descendants may retain pipes after the process leader exits.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait(timeout=5)
+            process.stdout.close()
+            process.stderr.close()
     checkpoint()
-    return completed.stdout.strip()
+    return output.decode("utf-8", "replace").strip()
 
 
 class CodegenWheel:
@@ -203,7 +260,8 @@ class DockerRunner:
             source.mkdir()
             with step("checkout"):
                 self.source.checkout(snapshot, source)
-            self.safe_tree(source)
+            with step("validate-checkout"):
+                self.safe_tree(source)
             lock = source / "codegen.lock.yaml"
             with step("toolchain"):
                 if not lock.is_file() or lock.stat().st_size > 8192:
@@ -287,7 +345,7 @@ class DockerRunner:
                     repository = f"{self.registry}/{operation['applicationId']}/{key}"
                     tag = cache.staged[key]
                     pushed = run(
-                        ["docker", "push", tag], root, env, "push image", timeout=900
+                        ["docker", "push", tag], root, env, "push image", timeout=900, require_complete_output=True
                     )
                     digest = re.search(r"\bdigest: (sha256:[0-9a-f]{64})\b", pushed)
                     if not digest:
@@ -306,7 +364,7 @@ class DockerRunner:
                         ],
                         root,
                         env,
-                        "inspect architecture",
+                        "inspect architecture", require_complete_output=True,
                     ).split()
                     if architecture != self.architecture:
                         raise DomainError(
@@ -327,7 +385,7 @@ class DockerRunner:
                     [str(python), "-I", str(exporter), str(source), str(inputs), str(artifact)],
                     root,
                     env,
-                    "export deployment requirements",
+                    "export deployment requirements", require_complete_output=True,
                 )
                 manifest = Manifest.model_validate_json(result)
             return manifest, {
@@ -354,6 +412,11 @@ class DockerRunner:
 
     def test(self, source, wheel, env, identity):
         if not (source / "scripts/test.py").is_file():
+            from platform_backend.modules.delivery.step_logs import active_log
+
+            sink = active_log.get()
+            if sink:
+                sink.event("No scripts/test.py; project tests were not run")
             return
         from uuid import uuid4
 
@@ -443,7 +506,7 @@ class DockerRunner:
                     ["docker", "info", "--format", "{{.NCPU}}"],
                     context,
                     env,
-                    "inspect build engine CPU capacity",
+                    "inspect build engine CPU capacity", require_complete_output=True,
                 )
                 if not cpu_count.isdecimal() or int(cpu_count) < 1:
                     raise DomainError("unavailable", "Invalid build engine CPU capacity")

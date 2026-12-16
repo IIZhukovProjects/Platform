@@ -383,6 +383,7 @@ def install_data_routes(app, auth, settings):
                 "public-proxy-failover-v1",
                 "public-proxy-page-v1",
                 "delivery-v1",
+                "delivery-command-logs-v1",
                 "delivery-inventory-v1",
                 "delivery-port-reconciliation-v1",
                 "delivery-rolling-v1",

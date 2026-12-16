@@ -12,12 +12,11 @@ from agent.src.app import create_app
 from agent.src.infrastructure import software_installer as install
 from agent.src.infrastructure.software_gate import shared_software_gate
 from agent.src.infrastructure.storage import Receipts
-from agent.src.modules.identity import TokenState
+from agent.src.modules.identity import VERSION, TokenState
 from agent.src.settings import Settings
 from agent.src.tasks.runtime import DataRuntime
 
 TOKEN = "fixture-agent-token-for-software-tests"
-VERSION = "0.2.8"
 
 
 def archive(files):

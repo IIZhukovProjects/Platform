@@ -18,7 +18,7 @@ def test_image(tmp_path, monkeypatch):
     state = SimpleNamespace(source=source, wheel=wheel, builds=[], calls=[], cleanup=[], fail=None,
                             cleanup_timeout=False)
 
-    def run(argv, cwd, env, label, timeout=300):
+    def run(argv, cwd, env, label, timeout=300, *, require_complete_output=False):
         state.calls.append((argv, label, env))
         if label == "build test environment":
             state.builds.append({path.relative_to(cwd).as_posix(): path.read_bytes()

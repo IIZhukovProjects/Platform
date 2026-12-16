@@ -61,6 +61,14 @@ class Agents:
             },
             check=check,
         )
+        if action == "command":
+            client = self.tasks.client(host)
+            try:
+                features = client.request("GET", "/v1/data/capabilities").get("features", ())
+            finally:
+                client.close()
+            if "delivery-command-logs-v1" in features:
+                payload = {**payload, "captureLogs": True}
         return self.tasks.call(
             node,
             "delivery-" + action,
