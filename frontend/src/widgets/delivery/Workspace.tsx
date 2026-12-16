@@ -56,6 +56,7 @@ import {
   useDeliveryHosts,
 } from './Shared'
 import './delivery.css'
+import { Undeployment } from './Undeployment'
 
 export function DeliveryWorkspace({
   application,
@@ -284,6 +285,14 @@ function EnvironmentContent({
         </nav>
         {!showEnvironmentHeading && releaseAction}
         {!delivery.canDeploy && <span className="secondary">Только чтение</span>}
+        {page === 'overview' && (
+          <Undeployment
+            application={application}
+            environment={environment}
+            state={state}
+            allowed={delivery.canUndeploy === true}
+          />
+        )}
       </div>
       {state.needsAttention ? (
         <p className="delivery-message" role="alert">
@@ -395,7 +404,9 @@ function EnvironmentContent({
               key={activeOperation.id}
               operationId={activeOperation.id}
               applicationId={application.id}
+              undeploy={activeOperation.kind === 'undeploy'}
               available={
+                (activeOperation.kind !== 'undeploy' || delivery.canUndeploy === true) &&
                 state.needsAttention &&
                 activeOperation.status === 'needs_attention' &&
                 state.operationId === activeOperation.id

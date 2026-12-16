@@ -100,7 +100,7 @@ export interface DeliveryOperation {
   id: string
   applicationId: string
   environmentId: string | null
-  kind: 'build' | 'deploy' | 'rollback' | 'recover' | 'relocate' | 'reconcile'
+  kind: 'build' | 'deploy' | 'rollback' | 'recover' | 'relocate' | 'reconcile' | 'undeploy'
   status: string
   createdAt: number
   startedAt?: number | null
@@ -112,6 +112,7 @@ export interface DeliveryOperation {
 export interface Delivery {
   canDeploy: boolean
   canConfigure: boolean
+  canUndeploy?: boolean
   environments: DeliveryEnvironment[]
   operations: DeliveryOperation[]
   releases: Release[]
@@ -181,6 +182,7 @@ export const deliveryKinds = {
   recover: 'Восстановление',
   relocate: 'Перенос реплик',
   reconcile: 'Сверка портов',
+  undeploy: 'Снятие с эксплуатации',
 }
 export const imageDigest = (image: Image) => image.reference.split('@').at(-1) ?? image.reference
 export const migrationStepLabel = (name: string) =>

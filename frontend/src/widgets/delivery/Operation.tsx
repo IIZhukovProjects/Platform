@@ -84,10 +84,12 @@ export function Recovery({
   operationId,
   applicationId,
   available,
+  undeploy = false,
 }: {
   operationId: string
   applicationId: string
   available: boolean
+  undeploy?: boolean
 }) {
   const command = useCommand()
   const navigate = useNavigate()
@@ -98,10 +100,12 @@ export function Recovery({
   const retry = retryable(command.error)
   if (!available && !retry) return null
   return (
-    <Panel title="Восстановление окружения">
+    <Panel title={undeploy ? 'Продолжить снятие с эксплуатации' : 'Восстановление окружения'}>
       <div className="form">
         <p className="subtitle">
-          Платформа попытается вернуть реплики и маршруты до неудачной выкладки.
+          {undeploy
+            ? 'Платформа продолжит остановку этого приложения. Данные сохраняются.'
+            : 'Платформа попытается вернуть реплики и маршруты до неудачной выкладки.'}
         </p>
         <ErrorNotice error={command.error} />
         <ControlButton
@@ -109,19 +113,35 @@ export function Recovery({
           className="btn primary"
           disabled={command.busy}
           onClick={async () => {
-            if (retry || (await confirmAction('Запустить восстановление окружения?')))
+            if (
+              retry ||
+              (await confirmAction(
+                undeploy
+                  ? 'Продолжить снятие приложения с эксплуатации?'
+                  : 'Запустить восстановление окружения?',
+              ))
+            )
               void command.run(
-                deliveryRoot(applicationId) +
-                  '/delivery/operations/' +
-                  encodeURIComponent(operationId) +
-                  '/recovery',
+                undeploy
+                  ? deliveryRoot(applicationId) +
+                      '/undeployments/' +
+                      encodeURIComponent(operationId) +
+                      '/resume'
+                  : deliveryRoot(applicationId) +
+                      '/delivery/operations/' +
+                      encodeURIComponent(operationId) +
+                      '/recovery',
                 { method: 'POST' },
                 'delivery:recovery:' + operationId,
               )
           }}
         >
           <RotateCcw />
-          {retry ? 'Повторить запрос восстановления' : 'Восстановить окружение'}
+          {undeploy
+            ? 'Продолжить снятие с эксплуатации'
+            : retry
+              ? 'Повторить запрос восстановления'
+              : 'Восстановить окружение'}
         </ControlButton>
       </div>
     </Panel>
@@ -267,7 +287,9 @@ export function DeliveryOperationDetail({
               key={operation.id}
               applicationId={applicationId}
               operationId={operation.id}
+              undeploy={operation.kind === 'undeploy'}
               available={
+                (operation.kind !== 'undeploy' || delivery.data.canUndeploy === true) &&
                 operation.status === 'needs_attention' &&
                 !!state?.needsAttention &&
                 state.operationId === operation.id
