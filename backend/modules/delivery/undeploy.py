@@ -92,6 +92,16 @@ def execute(rollout, actor, context):
     with context.step("stop-private-gateway"):
         rollout.agents.call(operation, rollout.routes.gateway_id(env), active.gateway.vpsId,
                             "stop", {}, context.check, suffix="-undeploy-gateway")
+    with context.step("verify-runtime-removal") as result:
+        identities = {}
+        for endpoint in active.instances:
+            identities.setdefault(endpoint.vpsId, []).append(endpoint.id)
+        identities.setdefault(active.gateway.vpsId, []).append(rollout.routes.gateway_id(env))
+        for host, ids in identities.items():
+            observed = rollout.agents.observe(host, ids)
+            if any(row.running or row.containerId is not None for row in observed.values()):
+                raise DomainError("unavailable", "A removed application container is still present")
+            result[host] = {identity: {"containerAbsent": True} for identity in ids}
     with context.step("revoke-runtime-credentials"):
         service.dependencies.revoke(app.id, original["steps"])
     with context.step("deactivate-environment"):

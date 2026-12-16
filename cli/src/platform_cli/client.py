@@ -84,6 +84,18 @@ class Client:
     def close(self):
         self.http.close()
 
+    def prepare_grafana(self):
+        """Run the normal authenticated launch preparation without following redirects or moving cookies."""
+        base = validate_url(self.state.get("url", ""))
+        if not self.state.get("session"):
+            raise ClientError("Run platform login first")
+        response = self.http.get(base + "/api/v1/grafana/oauth/launch", headers={
+            "Cookie": "platform_session=" + self.state["session"], "Accept": "text/html",
+        })
+        if response.status_code != 303:
+            raise APIError(response.status_code, "Grafana launch preparation did not complete")
+        return {"prepared": True, "browserSignInRequiredForUi": True}
+
     def request(self, method, path, body=None, *, vpn=True, headers=None):
         base = self.state.get("apiUrl") if vpn else self.state.get("url")
         if not base:

@@ -30,6 +30,69 @@ def register_application_tools(mcp, call):
                 raise ToolError("Service does not belong to application")
         return app
 
+    async def public_origin(application_id, environment_id):
+        await scope(application_id, environment_id)
+        delivery = await call('GET', f'/applications/{application_id}/delivery')
+        state = next(r for r in delivery['environments'] if r['id'] == environment_id)
+        if not state.get('active') or state.get('operationId') or state.get('needsAttention'):
+            raise ToolError('A settled active deployment is required')
+        environments = await call('GET', f'/applications/{application_id}/environments')
+        kind = next(r['kind'] for r in environments if r['id'] == environment_id)
+        release = next(r for r in delivery['releases'] if r['id'] == state['active']['releaseId'])
+        hosts = release['manifest']['environments'][kind].get('ingress', [])
+        if len(hosts) != 1 or hosts[0]['tls'] != 'automatic':
+            raise ToolError('One declared automatic-TLS hostname is required for public verification')
+        import re
+        hostname = hosts[0]['hostname']
+        if not re.fullmatch(r'[a-z0-9][a-z0-9.-]*[a-z0-9]', hostname):
+            raise ToolError('Invalid public hostname in release')
+        return 'https://' + hostname, state, release
+
+    @mcp.tool(annotations=ADD)
+    async def verify_public_poll(application_id: Id, environment_id: Id) -> Record:
+        """Run the poll template's public HTTPS create/read/vote/repeat/isolation scenario on disposable test polls. Writes test votes only to newly created fixtures, never existing polls. Returns release identity, test IDs and a trace ID for telemetry verification."""
+        import httpx
+        import time
+        from uuid import uuid4
+        origin, state, release = await public_origin(application_id, environment_id)
+        async with httpx.AsyncClient(base_url=origin, trust_env=False, timeout=15) as one, httpx.AsyncClient(base_url=origin, trust_env=False, timeout=15) as two:
+            async def request(client, method, path, **kwargs):
+                result = await client.request(method, path, **kwargs)
+                if result.status_code >= 400:
+                    raise ToolError(f'Public poll scenario failed: {method} {path.split("/")[2]} HTTP {result.status_code}')
+                return result
+            await request(one, 'GET', '/api/session')
+            await request(two, 'GET', '/api/session')
+            poll = (await request(one, 'POST', '/api/polls', json={'question': 'MCP lifecycle smoke', 'options': ['Works', 'Needs work']})).json()['id']
+            initial = (await request(two, 'GET', '/api/polls/' + poll)).json()
+            voted = (await request(two, 'POST', '/api/polls/' + poll + '/votes', json={'option_id': 0})).json()
+            repeated = (await request(two, 'POST', '/api/polls/' + poll + '/votes', json={'option_id': 1})).json()
+            isolated = (await request(one, 'POST', '/api/polls', json={'question': 'MCP isolation smoke', 'options': ['A', 'B']})).json()['id']
+            untouched = (await request(two, 'GET', '/api/polls/' + isolated)).json()
+            if initial['total'] != 0 or voted['total'] != 1 or repeated['total'] != 1 or repeated['selected'] != 0 or untouched['total'] != 0:
+                raise ToolError('Public voting invariants failed')
+            trace = uuid4().hex
+            observed = await request(one, 'GET', '/api/polls/' + poll, headers={'traceparent': '00-' + trace + '-' + uuid4().hex[:16] + '-01'})
+            return {'status': 'succeeded', 'origin': origin, 'commitSha': release['commitSha'],
+                    'deploymentId': state['active']['deploymentId'], 'pollId': poll, 'isolationPollId': isolated,
+                    'refreshMs': observed.json()['results_refresh_ms'], 'traceId': trace,
+                    'receivedTraceId': observed.headers.get('x-trace-id'), 'observedAt': time.time(),
+                    'independentHttpSessions': 2, 'realBrowserEnginesTested': 0}
+
+    @mcp.tool(annotations=READ)
+    async def inspect_public_poll_configuration(application_id: Id, environment_id: Id, poll_id: Id,
+                                                 expected_refresh_ms: Annotated[int, Field(ge=100, le=60000)]) -> Record:
+        """Read an existing test poll over public HTTPS and verify its current refresh interval without recording votes. Use after config publication and allow the runtime poll interval to elapse."""
+        import httpx
+        origin, state, release = await public_origin(application_id, environment_id)
+        async with httpx.AsyncClient(trust_env=False, timeout=15) as client:
+            result = await client.get(origin + '/api/polls/' + poll_id)
+        if result.status_code != 200:
+            raise ToolError(f'Public config check HTTP {result.status_code}')
+        refresh = result.json()['results_refresh_ms']
+        return {'status': 'succeeded' if refresh == expected_refresh_ms else 'pending', 'refreshMs': refresh,
+                'expectedRefreshMs': expected_refresh_ms, 'deploymentId': state['active']['deploymentId'], 'commitSha': release['commitSha']}
+
     @mcp.tool(annotations=READ)
     async def get_application_capabilities() -> Record:
         """Describe the application workflow and ownership boundaries. Call whoami first."""
@@ -164,6 +227,14 @@ def register_application_tools(mcp, call):
                 "workloads": await call("GET", f"/applications/{application_id}/observability-identities"),
                 "grafana": await call("GET", f"/projects/{project}/observability/grafana-links?serviceId={service_id}"),
                 "activeAlerts": await call("GET", f"/projects/{project}/observability/active-alerts?serviceId={service_id}")}
+
+    @mcp.tool(annotations=ADD)
+    async def prepare_application_grafana(application_id: Id, service_id: Id) -> Record:
+        """Prepare Grafana through the current account's normal SSO launch and verify this project's mapping/sources. Does not follow the redirect, reveal credentials, sign into a browser or enable notifications."""
+        app = await scope(application_id, service_id=service_id)
+        await call("GET", f"/projects/{app['projectId']}/observability-zone")
+        prepared = await call("GRAFANA_PREPARE", "/")
+        return {**prepared, "grafana": await call("GET", f"/projects/{app['projectId']}/observability/grafana-links?serviceId={service_id}")}
 
     @mcp.tool(annotations=READ)
     async def query_application_telemetry(application_id: Id, signal: Literal["metrics", "logs", "trace"],

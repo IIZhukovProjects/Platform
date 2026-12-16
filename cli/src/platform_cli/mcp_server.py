@@ -59,6 +59,8 @@ def create_server(credentials: Path) -> FastMCP:
             ) from None
         try:
             with closing(Client(state)) as client:
+                if method == "GRAFANA_PREPARE":
+                    return client.prepare_grafana()
                 return client.request(method, path, body, vpn=False, headers=headers)
         except APIError as exc:
             if exc.status_code == 401:

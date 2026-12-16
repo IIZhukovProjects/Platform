@@ -61,6 +61,9 @@ class Agents:
             raise RuntimeError('transient stop failure')
         self.stopped.append(ident)
 
+    def observe(self, host, identities):
+        return {ident: SimpleNamespace(running=False, containerId=None) for ident in identities}
+
 
 def worker_for(service):
     agents, routes, revoked = Agents(), Routes(), []
