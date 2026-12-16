@@ -57,8 +57,13 @@ def initialize(engine):
         existing = set(connection.execute(select(versions.c.version)).scalars())
         if not existing:
             metadata.create_all(connection)
-        for version in range(1, 45):
+        for version in range(1, 46):
             if version not in existing:
+                if version == 45:
+                    from platform_backend.modules.delivery.step_logs import logs
+                    logs.create(connection, checkfirst=True)
+                    for index in logs.indexes:
+                        index.create(connection, checkfirst=True)
                 if version == 44:
                     from platform_backend.modules.dynamic_config.repository import deletion_archive
                     metadata.create_all(connection, tables=[*notification_tables, deletion_archive])
