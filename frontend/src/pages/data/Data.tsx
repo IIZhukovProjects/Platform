@@ -3,10 +3,7 @@ import {
   ArrowRight,
   Plus,
   ChartNoAxesCombined,
-  Database,
   History,
-  HardDrive,
-  KeyRound,
   ChevronRight,
   Settings2,
 } from 'lucide-react'
@@ -24,6 +21,7 @@ import type {
   InfrastructureJob,
 } from '../../entities/data/types'
 import { dataPath } from '../../entities/data/types'
+import { DataKindIcon } from '../../entities/data/DataKindIcon'
 import { $backupJobs, canRestore, deletingLastCopy, jobActive } from '../../features/backups/model'
 import { $responses, useResource } from '../../shared/api/model'
 import {
@@ -136,11 +134,7 @@ export function DataPage() {
               const status = latest?.status ?? job?.status
               return [
                 <div className="data-catalog-name">
-                  {c.kind === 's3' ? (
-                    <HardDrive size={16} aria-hidden="true" />
-                  ) : (
-                    <Database size={16} aria-hidden="true" />
-                  )}
+                  <DataKindIcon kind={c.kind} />
                   <span>
                     <Link className="text-link" to={clusterUrl(c.id)}>
                       {c.name}
@@ -418,7 +412,6 @@ function Resources({
   const kv = kind === 'kv-namespace'
   const title = bucket ? 'Бакеты' : kv ? 'Пространства ключей' : 'Базы данных'
   const rows = (resource.data ?? []).filter((row) => row.kind === kind && row.status !== 'archived')
-  const Icon = bucket ? HardDrive : kv ? KeyRound : Database
   return (
     <Panel title={title}>
       <ErrorNotice error={resource.error} retry={resource.reload} />
@@ -428,7 +421,7 @@ function Resources({
           <ul className="data-database-list">
             {rows.map((row) => (
               <li key={row.id}>
-                <Icon size={17} aria-hidden="true" />
+                <DataKindIcon kind={row.kind} size={17} />
                 <div className="data-resource-name">
                   {(bucket ? canOpenBucket(row, administrator) : canBrowse(row)) ? (
                     <Link to={resourceUrl(clusterId, row.id)}>{row.name}</Link>

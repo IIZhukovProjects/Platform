@@ -1,3 +1,4 @@
+import { UserReference } from '../../shared/ui/UserReference'
 import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
 import { Label } from '@gravity-ui/uikit'
 import { ModalSurface, type ModalHandle } from '../../shared/ui/ModalSurface'
@@ -545,7 +546,9 @@ function SecretCard({ id, tab }: { id: string; tab: string }) {
                   <KV label="Текущая версия">v{record.currentVersion}</KV>
                   <KV label="Создан">{date(record.createdAt)}</KV>
                   <KV label="Обновлён">{date(record.updatedAt)}</KV>
-                  <KV label="Автор">{record.createdBy}</KV>
+                  <KV label="Автор">
+                    <UserReference id={record.createdBy} />
+                  </KV>
                 </div>
               </Panel>
               <Panel>
@@ -715,7 +718,7 @@ function SecretCard({ id, tab }: { id: string; tab: string }) {
                   )}
                 </span>,
                 date(v.createdAt),
-                v.createdBy,
+                <UserReference id={v.createdBy} />,
                 canReveal ? (
                   <ControlButton
                     className="btn"
@@ -770,7 +773,7 @@ function SecretCard({ id, tab }: { id: string; tab: string }) {
                       archive: 'Архивирование',
                     } as Record<string, string>
                   )[a.action] ?? a.action,
-                  a.actorId,
+                  <UserReference id={a.actorId} />,
                   `v${a.version}`,
                 ])}
               />

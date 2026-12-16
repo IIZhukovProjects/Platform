@@ -577,3 +577,15 @@
   gap: 8px;
   padding: 14px 16px;
 }
+
+.delivery-secret-binding {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.4fr) auto;
+}
+@media (max-width: 730px) {
+  .delivery-secret-binding {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .delivery-secret-binding > .field:nth-child(-n + 2) {
+    grid-column: 1 / -1;
+  }
+}

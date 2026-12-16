@@ -1,3 +1,4 @@
+import { UserReference } from '../../shared/ui/UserReference'
 import { JsonCode, JsonEditor } from '../../shared/ui/JsonCode'
 import { EditorDialog } from '../../shared/ui/EditorDialog'
 import { confirmAction } from '../../shared/ui/Confirmations'
@@ -440,7 +441,7 @@ function ConfigHistory({
               {row.restoredFrom && <small className="secondary">Из v{row.restoredFrom}</small>}
             </span>,
             date(row.createdAt),
-            row.createdBy,
+            <UserReference id={row.createdBy} />,
             <ControlButton
               type="button"
               className="btn"

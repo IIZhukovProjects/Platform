@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import { ControlInput } from '../../shared/ui/controls'
 import { useEffect, useRef, useState } from 'react'
 import { useUnit } from 'effector-react'
@@ -68,7 +69,13 @@ export function InfraReceipt({ initial }: { initial: InfrastructureJob }) {
         <Status value={job.status} />
       </div>
       {job.action === 'decommission' && (
-        <KV label="Кластер">{cluster.data?.name ?? job.clusterId}</KV>
+        <KV label="Кластер">
+          {cluster.data ? (
+            <Link to={'/data/' + encodeURIComponent(job.clusterId)}>{cluster.data.name}</Link>
+          ) : (
+            job.clusterId
+          )}
+        </KV>
       )}
       <KV label="ID">{job.id}</KV>
       <KV label="Запрошена">{date(job.requestedAt)}</KV>

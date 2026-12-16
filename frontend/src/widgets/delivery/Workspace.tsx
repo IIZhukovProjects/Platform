@@ -448,7 +448,10 @@ function EnvironmentContent({
             }}
           />
         ) : (
-          <ConfigurationSummary configuration={state.configuration} />
+          <ConfigurationSummary
+            configuration={state.configuration}
+            projectId={application.projectId}
+          />
         ))}
       {!['overview', 'history', 'settings', 'builds'].includes(page) && (
         <Panel>
