@@ -156,7 +156,7 @@ def placement(manifest, environment, hosts, previous=(), *, include_reservations
             else:
                 raise DomainError(
                     "conflict",
-                    f"{key}: insufficient VPS quotas or datacenters for {replicas} replica(s) "
+                    f"{key}: incompatible architecture, insufficient VPS quotas or datacenters for {replicas} replica(s) "
                     f"at {request.memoryMiB} MiB and {request.cpuCores:g} CPU per replica",
                 )
     if not include_reservations:

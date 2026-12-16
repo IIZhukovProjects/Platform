@@ -59,6 +59,7 @@ class Delivery:
                 "canDeploy": actor.allows("application.deploy", [app.projectId]),
                 "canConfigure": actor.allows("application.delivery.configure"),
                 "canUndeploy": actor.admin,
+                "placementModes": ["auto", "manual"],
             }
 
     def overview(self, actor, project_id=None, application_id=None, vps_id=None):
@@ -323,7 +324,7 @@ class Delivery:
         declared = manifest.environments.get(env.kind)
         if not declared or not declared.enabled or not state["configuration"]:
             raise DomainError("conflict", "An enabled configured environment is required")
-        config = TargetSettings.model_validate({**state["configuration"], "hosts": hosts})
+        config = TargetSettings.model_validate({**state["configuration"], "hosts": hosts, "placementMode": "manual"})
         entries = self.catalog.all("services", application_id=app.id)
         services = {s.key: s.id for s in entries if s.discoveryStatus == "present" and s.key in manifest.components}
         _capacity, versions = self.dependencies.inspect(actor, app, env, manifest, declared, config, services, existing_only=True)
@@ -334,7 +335,7 @@ class Delivery:
         return dict(baseline=self.relocation_baseline(app, env, release, state),
             services=services, versions=versions)
 
-    def context(self, actor, records, app, env, release, state, *, target_hosts=None, prepared=None):
+    def context(self, actor, records, app, env, release, state, *, target_hosts=None, prepared=None, auto_hosts=None, selection=None):
         if target_hosts is not None:
             app = self.catalog.one("applications", app.id, connection=records.connection)
             env = self.catalog.one("environments", env.id, connection=records.connection)
@@ -353,7 +354,15 @@ class Delivery:
             raise DomainError("conflict", "Configure placement and bindings first")
         config = TargetSettings.model_validate(state["configuration"])
         if target_hosts is not None:
-            config = TargetSettings.model_validate({**config.model_dump(), "hosts": target_hosts})
+            config = TargetSettings.model_validate({**config.model_dump(), "hosts": target_hosts, "placementMode": "manual"})
+        elif config.placementMode == "auto":
+            config, decisions = self.dependencies.resolve_hosts(
+                actor, app, config, records.connection, auto_hosts
+            )
+            if selection is not None:
+                selection.update(hosts=config.hosts, decisions=decisions)
+        elif auto_hosts is not None:
+            raise DomainError("revision_mismatch", "Placement mode changed; create a new plan")
         previous = (
             ActiveEnvironment.model_validate(state["active"])
             if state["active"]
@@ -457,6 +466,7 @@ class Delivery:
                 requestedBy=actor.user_id,
                 sourceProofs=proofs,
                 originalHosts=state["configuration"]["hosts"],
+                originalPlacementMode=TargetSettings.model_validate(state["configuration"]).placementMode,
                 residualGatewayVpsId=previous.gateway.vpsId,
                 warnings=["The private gateway remains on its current VPS; this plan moves HTTP replicas only.",
                     "Container writable layers are recreated; only stateless workloads are supported."],
@@ -498,11 +508,14 @@ class Delivery:
             )
             errors, assignments, reservations, services, signature = [], [], {}, {}, ""
             migration_steps = []
+            selection = {}
             requires_confirmation = False
             try:
                 manifest, declared, _, previous, services, capacity, signature = (
-                    self.context(actor, records, app, env, release, state)
+                    self.context(actor, records, app, env, release, state, selection=selection)
                 )
+                if selection and not capacity:
+                    raise DomainError("conflict", "No eligible application VPS; check pool, access and fresh observations")
                 if not rollback:
                     migration_steps = [
                         f"migrate/{key}/{kind}"
@@ -547,6 +560,9 @@ class Delivery:
                 reservations=reservations,
                 errors=errors,
                 expiresAt=time.time() + 600,
+                placementMode="auto" if selection else "manual",
+                autoHosts=selection.get("hosts"),
+                hostDecisions=selection.get("decisions", []),
                 rollback=rollback,
                 schemaCompatible=compatible,
             )
@@ -607,7 +623,7 @@ class Delivery:
                 raise DomainError("conflict", "Create a new deployable plan")
             release = records.one(releases, plan.releaseId)
             _, _, _, _, _, capacity, signature = self.context(
-                actor, records, app, env, release, state, target_hosts=plan.targetHosts, prepared=prepared
+                actor, records, app, env, release, state, target_hosts=plan.targetHosts, prepared=prepared, auto_hosts=plan.autoHosts
             )
             if signature != plan.fingerprint:
                 raise DomainError(

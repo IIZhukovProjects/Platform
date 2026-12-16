@@ -356,21 +356,24 @@ def create_server(credentials: Path) -> FastMCP:
         application_id: Id,
         environment_id: Id,
         expected_revision: Revision,
-        hosts: Hosts,
+        hosts: Hosts | None = None,
         resources: dict[str, Id] | None = None,
         secrets: dict[str, Id] | None = None,
         ingress_pool_id: Id | None = None,
         observability_zone_id: Id | None = None,
         public_ip_ingress: bool = False,
+        placement_mode: Literal["auto", "manual"] | None = None,
     ) -> Record:
-        """Replace delivery settings for an environment using configurationRevision from get_delivery. Resources map manifest resource keys to platform IDs. Secrets map component/VARIABLE to secret IDs. Omitted settings are cleared."""
+        """Replace settings using configurationRevision from get_delivery. Omit hosts for auto selection from authorized application VPS. For manual mode, hosts are explicit VPS IDs, never names. Inspect get_delivery.placementModes before using auto against an older server. Resources map manifest resource keys to platform IDs. Secrets map component/VARIABLE to secret IDs. Omitted settings are cleared."""
         return await call(
             "PUT",
             f"/applications/{application_id}/environments/{environment_id}/delivery-configuration",
             {
                 "expectedRevision": expected_revision,
                 "configuration": {
-                    "hosts": hosts,
+                    "hosts": hosts or [],
+                    "placementMode": placement_mode
+                    or ("manual" if hosts is not None else "auto"),
                     "resources": resources or {},
                     "secrets": secrets or {},
                     "ingressPoolId": ingress_pool_id,

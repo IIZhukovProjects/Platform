@@ -37,15 +37,15 @@ class Rollout:
             state = records.environment(env.id)
             manifest, declared, config, previous, services, _capacities, signature = (
                 service.context(actor, records, app, env, release, state,
-                    target_hosts=plan.targetHosts, prepared=prepared)
+                    target_hosts=plan.targetHosts, prepared=prepared, auto_hosts=plan.autoHosts)
             )
             if signature != plan.fingerprint or state["operationId"] != operation["id"]:
                 raise DomainError(
                     "revision_mismatch", "Confirmed deployment inputs have changed"
                 )
-            if plan.kind == "relocate":
+            if plan.kind == "relocate" or plan.autoHosts is not None:
                 from .relocation import require_capacity
-                if operation["kind"] != "relocate":
+                if plan.kind == "relocate" and operation["kind"] != "relocate":
                     raise DomainError("conflict", "Relocation operation kind changed")
                 require_capacity(plan, _capacities)
             previous_operation = (
@@ -517,7 +517,8 @@ class Rollout:
                 if previous and retire:
                     restored = previous.model_copy(update={"instances": list(old.values())})
                     if plan.kind == "relocate":
-                        context.activate(restored, target_hosts=plan.originalHosts)
+                        context.activate(restored, target_hosts=plan.originalHosts,
+                            **({"placement_mode": "auto"} if plan.originalPlacementMode == "auto" else {}))
                     else:
                         context.activate(restored)
                 context.service.dependencies.revoke(app.id, steps)

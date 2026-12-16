@@ -263,12 +263,16 @@ def test_normal_rollout_activation_clears_durable_client_refresh_marker(setup):
     assert state(delivery, env)['clientsNeedRefresh'] is False
 
 
-def test_gateway_change_uses_quota_aware_plan_and_same_release_rollout(setup):
+@pytest.mark.parametrize("mode", ["manual", "auto"])
+def test_gateway_change_uses_quota_aware_plan_and_same_release_rollout(setup, mode):
     from platform_backend.modules.delivery.repository import releases, plans
     client, delivery, app, env, agents, routes, reconciler, worker = setup
     response = client.put(env + '/delivery-configuration', json={
-        'expectedRevision': 0, 'configuration': {'hosts': ['one', 'two']}})
+        'expectedRevision': 0, 'configuration': ({'hosts': ['one', 'two']} if mode == 'manual' else {})})
     assert response.status_code == 200, response.text
+    if mode == 'auto':
+        delivery.dependencies.resolve_hosts = lambda actor, app, config, connection, frozen=None: (
+            config.model_copy(update={'hosts': frozen if frozen is not None else ['one', 'two']}), [])
     with delivery.repository.transaction(write=True) as records:
         current = records.environment(env.rsplit('/', 1)[-1])
         release = records.one(releases, current['active']['releaseId'])
@@ -282,6 +286,8 @@ def test_gateway_change_uses_quota_aware_plan_and_same_release_rollout(setup):
                 plan = records.one(plans, context.operation['request']['planId'])
                 current = records.environment(env.rsplit('/', 1)[-1])
             assert plan['releaseId'] == release['id']
+            assert plan['placementMode'] == mode
+            assert plan['autoHosts'] == (['one', 'two'] if mode == 'auto' else None)
             assert plan['previous']['gateway']['port'] == 34000
             assert plan['reservations'] and current['pendingReservations']
             active = ActiveEnvironment.model_validate(current['active']).model_copy(update={'deploymentId': context.operation['id']})

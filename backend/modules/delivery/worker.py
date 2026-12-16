@@ -65,16 +65,20 @@ class OperationContext:
         self.operation["attention"] = reason
         self.persist()
 
-    def activate(self, active, *, clients_need_refresh=None, target_hosts=None):
+    def activate(self, active, *, clients_need_refresh=None, target_hosts=None, placement_mode=None):
         with self.repository.transaction(write=True) as records:
             self.repository.check(records, self.operation["id"], self.owner)
             state = records.environment(self.operation["environmentId"])
             if state["operationId"] != self.operation["id"]:
                 raise LeaseLost("Environment ownership lost")
             state.update(active=active.model_dump(), revision=state["revision"] + 1)
-            if target_hosts is not None and state["configuration"]["hosts"] != target_hosts:
-                state["configuration"] = {**state["configuration"], "hosts": target_hosts}
-                state["configurationRevision"] += 1
+            if target_hosts is not None:
+                configuration = {**state["configuration"], "hosts": target_hosts}
+                if placement_mode is not None or "placementMode" in configuration:
+                    configuration["placementMode"] = placement_mode or "manual"
+                if configuration != state["configuration"]:
+                    state["configuration"] = configuration
+                    state["configurationRevision"] += 1
             if active.deploymentId == self.operation["id"]:
                 state["active"]["configurationRevision"] = state["configurationRevision"]
             if clients_need_refresh is not None:

@@ -128,3 +128,52 @@ def test_bind_secret_requires_complete_metadata_before_replacing_rules(
             assert requests[-1].method == "PATCH"
 
     anyio.run(run)
+
+
+def test_delivery_configuration_auto_without_ids_and_manual_compatibility(
+    tmp_path, monkeypatch
+):
+    requests = []
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"saved": True})
+
+    monkeypatch.setattr(
+        mcp_server,
+        "Client",
+        lambda state: Client(state, transport=httpx.MockTransport(respond)),
+    )
+    credentials = tmp_path / "credentials.json"
+    private_write(
+        credentials,
+        json.dumps(
+            {"url": "https://platform.test", "session": "active", "csrf": "csrf"}
+        ),
+    )
+
+    async def run():
+        async with create_connected_server_and_client_session(
+            mcp_server.create_server(credentials)
+        ) as session:
+            tool = next(
+                t
+                for t in (await session.list_tools()).tools
+                if t.name == "configure_delivery"
+            )
+            assert "hosts" not in tool.inputSchema.get("required", [])
+            arguments = dict(
+                application_id="app_one", environment_id="env_one", expected_revision=0
+            )
+            result = await session.call_tool("configure_delivery", arguments)
+            assert not result.isError
+            assert requests[-1]["configuration"]["hosts"] == []
+            assert requests[-1]["configuration"]["placementMode"] == "auto"
+            result = await session.call_tool(
+                "configure_delivery", {**arguments, "hosts": ["vps_one"]}
+            )
+            assert not result.isError
+            assert requests[-1]["configuration"]["hosts"] == ["vps_one"]
+            assert requests[-1]["configuration"]["placementMode"] == "manual"
+
+    anyio.run(run)

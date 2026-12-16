@@ -115,17 +115,29 @@ class Manifest(Model):
 
 
 class TargetSettings(Model):
-    hosts: list[str] = Field(min_length=1, max_length=32)
+    hosts: list[str] = Field(default_factory=list, max_length=32)
+    placementMode: Literal["auto", "manual"] = "auto"
     resources: dict[str, str] = Field(default_factory=dict)
     secrets: dict[str, str] = Field(default_factory=dict)
     ingressPoolId: str | None = None
     publicIpIngress: bool = False
     observabilityZoneId: str | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def legacy_hosts(cls, value):
+        if isinstance(value, dict) and "placementMode" not in value and "hosts" in value:
+            return {**value, "placementMode": "manual"}
+        return value
+
     @model_validator(mode="after")
     def unique(self):
         if len(self.hosts) != len(set(self.hosts)):
             raise ValueError("VPS selections must be unique")
+        if self.placementMode == "manual" and not self.hosts:
+            raise ValueError("Manual placement requires VPS IDs in hosts")
+        if self.placementMode == "auto" and self.hosts:
+            raise ValueError("Automatic placement does not accept manual hosts")
         return self
 
 
@@ -216,6 +228,12 @@ class RelocationCandidate(Model):
     predictedFree: Reservation = Field(description="Admission headroom minus additional reservation; estimate from the named observation")
 
 
+class HostDecision(Model):
+    vpsId: str
+    eligible: bool
+    reason: str
+
+
 class Plan(Model):
     id: str
     applicationId: str
@@ -230,11 +248,15 @@ class Plan(Model):
     services: dict[Key, str]
     errors: list[str]
     expiresAt: float
+    placementMode: Literal["auto", "manual"] = "manual"
+    autoHosts: list[str] | None = None
+    hostDecisions: list[HostDecision] = Field(default_factory=list)
     rollback: bool = False
     schemaCompatible: bool = False
     kind: Literal["deploy", "relocate"] = "deploy"
     targetHosts: list[str] | None = None
     originalHosts: list[str] | None = None
+    originalPlacementMode: Literal["auto", "manual"] = "manual"
     candidates: list[RelocationCandidate] = Field(default_factory=list)
     residualGatewayVpsId: str | None = None
     requestedBy: str | None = None

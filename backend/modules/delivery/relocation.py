@@ -47,7 +47,7 @@ def require_capacity(plan, capacity):
     free = {h.id: (h.cpu, h.memory, h.disk) for h in capacity}
     for host, quota in plan.reservations.items():
         if not fits((quota.cpu, quota.memory, quota.disk), free.get(host, ZERO)):
-            raise DomainError("conflict", "VPS quotas changed; create a new relocation plan")
+            raise DomainError("conflict", "VPS quotas changed; create a new deployment plan")
 
 
 def validate_proofs(endpoints, proofs, expected=None):

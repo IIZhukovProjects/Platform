@@ -175,7 +175,7 @@ def test_explicit_relocation_preserves_release_skips_commands_and_switches_after
     assert after['active']['instances'][0]['vpsId'] == 'two'
     assert after['active']['instances'][0]['port'] == 33000
     assert after['active']['gateway']['vpsId'] == 'one'
-    assert after['configuration'] == {**m.config, 'hosts': ['two'], 'ingressPoolId': None, 'publicIpIngress': False}
+    assert after['configuration'] == {**m.config, 'hosts': ['two'], 'placementMode': 'manual', 'ingressPoolId': None, 'publicIpIngress': False}
     assert after['configurationRevision'] == 2 and not after['pendingReservations']
     assert m.runner.commits == ['a' * 40]
     operation = m.client.get(m.app + '/delivery/operations/' + response.json()['id']).json()
@@ -599,3 +599,31 @@ def test_real_postgres_single_checkout_plan_execute_and_rolling_worker(moving, t
         with admin.begin() as c:
             c.exec_driver_sql('DROP SCHEMA ' + schema + ' CASCADE')
         admin.dispose()
+
+
+
+def test_failed_relocation_from_auto_restores_auto_configuration(moving, monkeypatch):
+    m = moving
+    with m.delivery.repository.transaction(write=True) as records:
+        current = records.environment(m.env.rsplit('/', 1)[-1])
+        current['configuration'].update(hosts=[], placementMode='auto')
+        records.save_environment(current)
+    original = state(m)['configuration']
+    p = plan(m)
+    assert p['originalPlacementMode'] == 'auto' and p['originalHosts'] == []
+    from platform_backend.modules.delivery.worker import OperationContext
+    real_activate = OperationContext.activate
+
+    def fail_after_cutover(context, active, **kwargs):
+        real_activate(context, active, **kwargs)
+        if active.deploymentId == context.operation['id']:
+            raise RuntimeError('fixture failure after cutover')
+
+    monkeypatch.setattr('platform_backend.modules.delivery.worker.OperationContext.activate', fail_after_cutover)
+    assert execute(m, p).status_code == 202
+    assert m.worker.tick()
+    after = state(m)
+    assert after['configuration'] == original
+    assert after['configuration']['placementMode'] == 'auto'
+    assert after['configuration']['hosts'] == []
+    assert not after['needsAttention'] and not after['operationId']

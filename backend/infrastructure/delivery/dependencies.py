@@ -102,6 +102,25 @@ class Dependencies:
         from .agents import Agents
         return Agents(self.store).relocation_proofs(endpoints)
 
+    def resolve_hosts(self, actor, app, config, connection, frozen_hosts=None):
+        from platform_backend.modules.network.repository import delivery_safety_configuration
+        from platform_backend.modules.observability.repository import delivery_safety_configurations
+        from .selection import resolve_hosts
+
+        monitors = delivery_safety_configurations(connection)
+        protected = {m.vpsId for m in monitors} | {h for m in monitors for h in m.platformApiVpsIds}
+        _revision, network = delivery_safety_configuration(connection)
+        if network:
+            protected.update(p.vpsId for p in (*network.proxies, *network.ingresses, *network.topology.gateways))
+            protected.update(h for pool in network.topology.pools for h in pool.exits)
+            if network.controller:
+                protected.add(network.controller.vpsId)
+        mesh = self.store.network(connection=connection)
+        if mesh.get("hub_host"):
+            protected.add(mesh["hub_host"]["id"])
+        return resolve_hosts(self.store, actor, app, config, connection, frozen_hosts,
+                             protected_hosts=protected)
+
     def references_changed(self, env, manifest, active):
         gateways = self.delivery.gateway_endpoints()
         bindings = self.delivery.gateway_bindings(active.deploymentId)

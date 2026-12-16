@@ -361,8 +361,9 @@ def vps_consumers(engine, identity):
                 )
             ):
                 return True
-            if state["operationId"] and identity in (state["configuration"] or {}).get(
-                "hosts", []
+            if state["operationId"] and (
+                identity in (state["configuration"] or {}).get("hosts", [])
+                or identity in state.get("pendingReservations", {})
             ):
                 return True
     return False

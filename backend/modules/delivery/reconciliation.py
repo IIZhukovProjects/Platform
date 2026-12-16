@@ -153,8 +153,9 @@ class PortReconciler:
                 context.check(records.connection)
                 state = records.environment(env.id)
                 release = records.one(releases, state["active"]["releaseId"])
+                selection = {}
                 manifest, declared, _, previous, services, capacity, signature = service.context(
-                    actor, records, app, env, release, state
+                    actor, records, app, env, release, state, selection=selection
                 )
                 assignments, reservations = placement(manifest, declared, capacity, previous.instances,
                                                        include_reservations=True)
@@ -163,7 +164,10 @@ class PortReconciler:
                             configurationRevision=state["configurationRevision"], fingerprint=signature,
                             previous=previous, placement=assignments, reservations=reservations,
                             services=services, errors=[], expiresAt=time.time() + 600,
-                            schemaCompatible=True)
+                            schemaCompatible=True,
+                            placementMode="auto" if selection else "manual",
+                            autoHosts=selection.get("hosts"),
+                            hostDecisions=selection.get("decisions", []))
                 records.add(plans, plan.id, plan.model_dump(), application=app.id)
                 operation["request"]["planId"] = plan.id
                 records.save(jobs, operation["id"], operation)
