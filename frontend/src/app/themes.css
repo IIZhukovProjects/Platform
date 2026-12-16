@@ -60,9 +60,6 @@ body {
 .orange-content .panel {
   border-color: var(--line);
 }
-.orange-content .gt-table__row:hover > td {
-  background: var(--surface-hover);
-}
 .orange-content .ui-button.primary {
   background: var(--accent-fill);
   border-color: var(--accent-fill);

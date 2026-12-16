@@ -74,12 +74,18 @@
     transform: translateX(3px);
     color: var(--accent);
   }
-  .orange-content .gt-table__row > td {
+  .orange-content .gt-table__row {
     transition: background-color var(--motion-fast) ease;
   }
-  .orange-content .gt-table__row:hover > td {
-    background-color: var(--surface-secondary);
+  .orange-content .gt-table__row:hover {
+    background-color: var(--surface-hover);
+    box-shadow: inset 0 0 0 1px var(--surface-border-hover);
   }
+}
+/* Mobile rows are grids with gaps. Highlight the entire row, including its padding. */
+.orange-content .gt-table__row:is(:focus-visible, :has(:focus-visible)) {
+  background-color: var(--surface-hover);
+  box-shadow: inset 0 0 0 1px var(--surface-border-hover);
 }
 .pipeline-progress-track > span {
   transition:
