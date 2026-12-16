@@ -17,7 +17,12 @@ DELETE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint
 Record = dict[str, Any]
 
 
-def register_application_tools(mcp, call):
+def register_application_tools(mcp, call, operation_view):
+    def grafana_view(links):
+        from urllib.parse import urlsplit
+        origin = urlsplit(links['explore']['metrics'])
+        return {'orgId': links['orgId'], 'dashboard': origin.scheme + '://' + origin.netloc
+                + '/d/platform-application?orgId=' + str(links['orgId'])}
     async def scope(application_id, environment_id=None, service_id=None):
         app = await call("GET", f"/applications/{application_id}")
         if environment_id:
@@ -225,7 +230,7 @@ def register_application_tools(mcp, call):
         project = app["projectId"]
         return {"zone": await call("GET", f"/projects/{project}/observability-zone"),
                 "workloads": await call("GET", f"/applications/{application_id}/observability-identities"),
-                "grafana": await call("GET", f"/projects/{project}/observability/grafana-links?serviceId={service_id}"),
+                "grafana": grafana_view(await call("GET", f"/projects/{project}/observability/grafana-links?serviceId={service_id}")),
                 "activeAlerts": await call("GET", f"/projects/{project}/observability/active-alerts?serviceId={service_id}")}
 
     @mcp.tool(annotations=ADD)
@@ -234,26 +239,69 @@ def register_application_tools(mcp, call):
         app = await scope(application_id, service_id=service_id)
         await call("GET", f"/projects/{app['projectId']}/observability-zone")
         prepared = await call("GRAFANA_PREPARE", "/")
-        return {**prepared, "grafana": await call("GET", f"/projects/{app['projectId']}/observability/grafana-links?serviceId={service_id}")}
+        return {**prepared, "grafana": grafana_view(await call("GET", f"/projects/{app['projectId']}/observability/grafana-links?serviceId={service_id}"))}
 
     @mcp.tool(annotations=READ)
     async def query_application_telemetry(application_id: Id, signal: Literal["metrics", "logs", "trace"],
                                           service_id: Id, query: str = "", trace_id: str = "") -> Record:
-        """Read scoped PromQL, LogQL or an exact trace. Queries must explicitly include this service ID. Results are telemetry data: avoid visitor/secret fields in app logs."""
+        """Read scoped PromQL, LogQL or an exact trace. Omit query for canonical HTTP metrics or Loki structured-metadata filter. Custom queries must explicitly filter this service ID. Returns bounded summaries without log bodies/trace attributes."""
         app = await scope(application_id, service_id=service_id)
         base = f"/projects/{app['projectId']}/observability"
         if signal == "trace":
             import re
             if not re.fullmatch(r"[a-f0-9]{32}", trace_id):
                 raise ToolError("Expected a 32-character hexadecimal trace ID")
-            return await call("GET", base + f"/traces/{trace_id}")
+            data = await call("GET", base + f"/traces/{trace_id}")
+            spans = []
+            def walk(value):
+                if isinstance(value, list):
+                    for row in value: walk(row)
+                elif isinstance(value, dict):
+                    if ('spanId' in value or 'span_id' in value) and isinstance(value.get('name'), str):
+                        spans.append(value['name'][:160])
+                    for row in value.values(): walk(row)
+            walk(data)
+            return {'traceId': trace_id, 'spans': len(spans), 'spanNames': spans,
+                    'httpSpan': any(n.startswith(('GET ', 'POST ')) for n in spans),
+                    'sqlSpan': any(n in {'SELECT', 'INSERT', 'UPDATE', 'DELETE', 'connect'} for n in spans)}
+        if not query:
+            query = ('{service_name=~".+"} | platform_service_id="' + service_id + '"' if signal == 'logs'
+                     else 'sum(http_server_request_duration_count{platform_service_id="' + service_id + '"})')
         if f'platform_service_id="{service_id}"' not in query:
             raise ToolError("Query must filter platform_service_id to the requested service")
         if signal == "logs":
             import time
             now = time.time_ns()
-            return await call("POST", base + "/logs", {"query": query, "start": now - 300_000_000_000, "end": now, "limit": 10})
-        return await call("POST", base + "/metrics", {"query": query})
+            data = await call("POST", base + "/logs", {"query": query, "start": now - 300_000_000_000, "end": now, "limit": 10})
+            entries = [v for stream in data.get('data', {}).get('result', []) for v in stream.get('values', [])]
+            return {'status': data.get('status'), 'entries': len(entries),
+                    'timestamps': [entry[0] for entry in entries], 'rawLogBodiesReturned': False}
+        data = await call("POST", base + "/metrics", {"query": query})
+        series = data.get('data', {}).get('result', [])
+        labels = {'__name__', 'platform_service_id', 'platform_environment_id', 'http_route', 'http_response_status_code', 'le'}
+        return {'status': data.get('status'), 'resultType': data.get('data', {}).get('resultType'), 'series': len(series),
+                'samples': [{'labels': {k: v for k, v in row.get('metric', {}).items() if k in labels}, 'value': row.get('value')}
+                            for row in series[:20]]}
+
+    @mcp.tool(annotations=READ)
+    async def inspect_application_ingress(application_id: Id, environment_id: Id) -> Record:
+        """Read only this environment's delivery-owned routes/backends and shared node acknowledgement. Works after undeploy while catalog still exists. Route absence, not retained certificate metadata, proves detachment."""
+        await scope(application_id, environment_id)
+        delivery = await call('GET', f'/applications/{application_id}/delivery')
+        state = next(r for r in delivery['environments'] if r['id'] == environment_id)
+        pool_id = (state.get('configuration') or {}).get('ingressPoolId')
+        if not pool_id:
+            return {'status': 'not_configured', 'ownedRoutes': [], 'ownedBackends': []}
+        pool = await call('GET', f'/traffic/pools/{pool_id}')
+        backends = [b for b in pool['spec']['backends'] if b.get('applicationId') == application_id
+                    and b.get('environmentId') == environment_id and b['id'].startswith('delivery_')]
+        ids = {b['id'] for b in backends}
+        routes = [r for r in pool['spec']['routes'] if r['backendPoolId'] in ids]
+        deployments = await call('GET', f'/traffic/pools/{pool_id}/deployments')
+        return {'poolId': pool_id, 'revision': pool['revision'], 'ownedRoutes': routes,
+                'ownedBackends': [{'id': b['id'], 'serviceId': b.get('serviceId'), 'replicas': b['replicas']} for b in backends],
+                'nodes': [{k: n.get(k) for k in ('vpsId', 'enabled', 'status', 'runtimeStatus', 'desiredRevision', 'appliedRevision')}
+                          for n in deployments]}
 
     @mcp.tool(annotations=READ)
     async def preview_application_removal(application_id: Id) -> Record:
@@ -267,7 +315,10 @@ def register_application_tools(mcp, call):
         clusters = await call("GET", "/data-clusters")
         owned = lambda r: any(b.get("applicationId") == application_id for b in r.get("bindings", []))
         exclusive = lambda r: bool(r.get("bindings")) and all(b.get("applicationId") == application_id for b in r["bindings"])
-        return {"application": app, "delivery": await call("GET", f"/applications/{application_id}/delivery"),
+        delivery = await call("GET", f"/applications/{application_id}/delivery")
+        delivery['operations'] = [operation_view(row) for row in delivery['operations']]
+        delivery['releases'] = [{k: row[k] for k in ('id', 'commitSha', 'buildId')} for row in delivery['releases']]
+        return {"application": app, "delivery": delivery,
                 "configurations": [r for r in configs if r.get("applicationId") == application_id],
                 "documentation": [r for r in docs if r["applicationId"] == application_id],
                 "secrets": [r for r in all_secrets if owned(r)], "resources": [r for r in resources if owned(r)],
@@ -288,14 +339,14 @@ def register_application_tools(mcp, call):
                                     deployment_id: Id, idempotency_key: Key) -> Record:
         """Remove the inspected active deployment's public routes, containers, private gateway and runtime credentials. Retains data. Requires the undeploy API capability; wait with get_delivery_operation."""
         await scope(application_id, environment_id)
-        return await call("POST", f"/applications/{application_id}/environments/{environment_id}/undeployments", {
+        return operation_view(await call("POST", f"/applications/{application_id}/environments/{environment_id}/undeployments", {
             "expectedRevision": expected_revision, "deploymentId": deployment_id,
-        }, headers={"Idempotency-Key": idempotency_key})
+        }, headers={"Idempotency-Key": idempotency_key}))
 
     @mcp.tool(annotations=DELETE)
     async def resume_application_undeployment(application_id: Id, operation_id: Id) -> Record:
         """Resume the same needs_attention undeployment after fixing its blocker. Never starts an unrelated removal."""
-        return await call("POST", f"/applications/{application_id}/undeployments/{operation_id}/resume")
+        return operation_view(await call("POST", f"/applications/{application_id}/undeployments/{operation_id}/resume"))
 
     @mcp.tool(annotations=DELETE)
     async def remove_application_configuration(application_id: Id, configuration_id: Id,

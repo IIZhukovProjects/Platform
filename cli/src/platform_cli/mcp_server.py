@@ -439,5 +439,5 @@ def create_server(credentials: Path) -> FastMCP:
 
     from .mcp_application import register_application_tools
 
-    register_application_tools(mcp, call)
+    register_application_tools(mcp, call, operation_view)
     return mcp
