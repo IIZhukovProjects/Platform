@@ -3,6 +3,10 @@ from types import SimpleNamespace
 from platform_backend.modules.delivery.repository import jobs
 from platform_backend.modules.delivery.worker import DeliveryWorker
 from .test_delivery import api
+from platform_backend.modules.identity.permissions import Principal, PERMISSIONS
+from platform_backend.modules.delivery.undeploy import enqueue, resume
+from platform_backend.common.errors import DomainError
+import pytest
 
 
 def active_environment(api):
@@ -107,3 +111,15 @@ def test_undeploy_failure_requires_resume_same_operation(api):
     assert worker.tick()
     assert client.get(path + '/delivery/operations/' + identity).json()['status'] == 'succeeded'
     assert client.get(path + '/delivery').json()['environments'][0]['active'] is None
+
+
+def test_undeploy_is_admin_only_even_with_all_delegated_permissions(api):
+    client, service, *_rest, path, env = api
+    app_id, env_id, active = active_environment(api)
+    delegated = Principal('non-admin', False, grants=(('platform', None, tuple(PERMISSIONS)),))
+    with pytest.raises(DomainError, match='administrator'):
+        enqueue(service, delegated, app_id, env_id, 1, active['deploymentId'], 'forbidden')
+    with pytest.raises(DomainError, match='administrator'):
+        resume(service, delegated, app_id, 'anything')
+    assert service.listing(delegated, app_id)['canUndeploy'] is False
+    assert client.get(path + '/delivery').json()['canUndeploy'] is True

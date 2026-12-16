@@ -111,7 +111,8 @@ def create_router(service):
 
     @root.get('/api/v1/application-workflow-capabilities')
     def workflow_capabilities(actor: Actor):
-        return {"contractVersion": 1, "undeployment": {"supported": True, "resumable": True, "retainsData": True},
+        return {"contractVersion": 1, "undeployment": {"supported": True, "resumable": True, "retainsData": True,
+                "adminOnly": True, "allowed": actor.admin},
                 "secretDeclaration": "environment.services.<service>.environment.<variable>.secretRef.id"}
 
     @root.get('/api/v1/deployments')

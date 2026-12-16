@@ -8,7 +8,13 @@ from .management import fingerprint
 from .repository import jobs
 
 
+def require_admin(actor):
+    if not actor.admin:
+        raise DomainError("forbidden", "Only a platform administrator may undeploy an application")
+
+
 def enqueue(service, actor, application, environment, expected_revision, deployment_id, key):
+    require_admin(actor)
     app, env = service.environment(actor, application, environment, "application.deploy")
     actor.require("project.update", [app.projectId])
     intent = fingerprint([actor.user_id, app.id, env.id, "undeploy", key])
@@ -37,6 +43,7 @@ def enqueue(service, actor, application, environment, expected_revision, deploym
 
 
 def resume(service, actor, application, identity):
+    require_admin(actor)
     service.app(actor, application, "application.deploy")
     with service.repository.transaction(write=True) as records:
         operation = records.one(jobs, identity)
@@ -53,6 +60,7 @@ def resume(service, actor, application, identity):
 
 
 def execute(rollout, actor, context):
+    require_admin(actor)
     service = rollout.delivery
     operation = context.operation
     app, env = service.environment(actor, operation["applicationId"], operation["environmentId"], "application.deploy")

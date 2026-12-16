@@ -58,6 +58,7 @@ class Delivery:
                 "environments": states,
                 "canDeploy": actor.allows("application.deploy", [app.projectId]),
                 "canConfigure": actor.allows("application.delivery.configure"),
+                "canUndeploy": actor.admin,
             }
 
     def overview(self, actor, project_id=None, application_id=None, vps_id=None):
