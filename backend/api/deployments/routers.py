@@ -31,6 +31,11 @@ class RelocationRequest(Model):
     expectedRevision: int = Field(ge=0)
 
 
+class UndeploymentRequest(Model):
+    expectedRevision: int = Field(ge=0)
+    deploymentId: str = Field(min_length=1, max_length=128)
+
+
 def create_router(service):
     router = APIRouter(prefix="/api/v1/applications/{application}", tags=["delivery"])
     Actor = Annotated[object, Depends(authenticated)]
@@ -80,6 +85,16 @@ def create_router(service):
     def reconcile(application: str, environment: str, actor: Actor, key: Key):
         return service.reconcile(actor, application, environment, key)
 
+    @router.post("/environments/{environment}/undeployments", status_code=202)
+    def undeploy(application: str, environment: str, body: UndeploymentRequest, actor: Actor, key: Key):
+        from platform_backend.modules.delivery.undeploy import enqueue
+        return enqueue(service, actor, application, environment, body.expectedRevision, body.deploymentId, key)
+
+    @router.post("/undeployments/{identity}/resume", status_code=202)
+    def resume_undeploy(application: str, identity: str, actor: Actor):
+        from platform_backend.modules.delivery.undeploy import resume
+        return resume(service, actor, application, identity)
+
     @router.post("/environments/{environment}/relocation-plans", status_code=201)
     def relocation_plan(application: str, environment: str, body: RelocationRequest, actor: Actor) -> Plan:
         return service.relocation_plan(actor, application, environment, body.hosts, body.expectedRevision)
@@ -93,6 +108,11 @@ def create_router(service):
         return service.confirm(actor, application, environment, body.planId, key, kind="relocate")
 
     root = APIRouter(tags=['delivery'])
+
+    @root.get('/api/v1/application-workflow-capabilities')
+    def workflow_capabilities(actor: Actor):
+        return {"contractVersion": 1, "undeployment": {"supported": True, "resumable": True, "retainsData": True},
+                "secretDeclaration": "environment.services.<service>.environment.<variable>.secretRef.id"}
 
     @root.get('/api/v1/deployments')
     def overview(actor: Actor, projectId: str | None = None,

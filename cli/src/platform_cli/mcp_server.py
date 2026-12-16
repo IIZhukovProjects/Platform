@@ -405,4 +405,7 @@ def create_server(credentials: Path) -> FastMCP:
             "GET", f"/applications/{application_id}/delivery/operations/{operation_id}"
         )
 
+    from .mcp_application import register_application_tools
+
+    register_application_tools(mcp, call)
     return mcp

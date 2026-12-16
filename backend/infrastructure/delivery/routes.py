@@ -147,6 +147,23 @@ class Routes:
             pool, self.replica_spec(pool.spec, env, endpoints), check
         )
 
+    def removal_pools(self, app, env):
+        return [pool.id for pool in self.traffic.repository.all() if any(
+            b.applicationId == app.id and b.environmentId == env.id and b.id.startswith("delivery_")
+            for b in pool.spec.backends)]
+
+    def remove_public(self, app, env, check, *, pool_ids=()):
+        """Remove only this environment's delivery-owned routes, preserving current shared state."""
+        for pool in self.traffic.repository.all():
+            owned = {b.id for b in pool.spec.backends if b.applicationId == app.id
+                     and b.environmentId == env.id and b.id.startswith("delivery_")}
+            if not owned and pool.id not in pool_ids:
+                continue
+            spec = pool.spec.model_copy(deep=True)
+            spec.routes = [r for r in spec.routes if r.backendPoolId not in owned]
+            spec.backends = [b for b in spec.backends if b.id not in owned]
+            self.apply_public(pool, PoolSpec.model_validate(spec.model_dump()), check)
+
     def reconcile_public(self, env, endpoints, check, *, apply=True):
         endpoints = {endpoint.id: endpoint for endpoint in endpoints}
         changed = False

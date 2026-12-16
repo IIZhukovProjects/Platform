@@ -131,7 +131,7 @@ class DeliveryWorker:
         if self.runner is not None:
             kinds.add("build")
         if self.rollout is not None:
-            kinds.update(("deploy", "rollback", "relocate", "recover"))
+            kinds.update(("deploy", "rollback", "relocate", "recover", "undeploy"))
         if self.reconciler is not None:
             kinds.add("reconcile")
         operation = repository.claim(self.owner, kinds)
@@ -173,6 +173,9 @@ class DeliveryWorker:
                     if factory is not None:
                         cache = factory(app.projectId, operation)
                     result = self.build(context, cache)
+                elif operation["kind"] == "undeploy":
+                    from .undeploy import execute
+                    result = execute(self.rollout, actor, context)
                 elif operation["kind"] == "recover":
                     result = self.rollout.recover(actor, context)
                 elif operation["kind"] == "reconcile":
