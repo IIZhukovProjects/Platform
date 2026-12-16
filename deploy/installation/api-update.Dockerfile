@@ -1,5 +1,7 @@
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
+# COPY merges directories, so discard the previous release's build sources first.
+RUN rm -rf -- /app/agent /app/backend
 COPY agent /app/agent
 COPY backend /app/backend
 COPY deploy/installation/runtime.py /app/platform-installation.py
