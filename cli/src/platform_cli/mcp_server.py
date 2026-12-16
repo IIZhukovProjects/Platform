@@ -35,6 +35,23 @@ ADD = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=T
 CHANGE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True)
 
 
+def operation_view(operation):
+    """Keep agent context bounded; shared ingress snapshots and worker requests stay server-side."""
+    value = {k: operation[k] for k in ('id', 'applicationId', 'environmentId', 'kind', 'status',
+             'createdAt', 'startedAt', 'finishedAt', 'error') if k in operation}
+    value['steps'] = [{k: step[k] for k in ('name', 'status', 'startedAt', 'finishedAt') if k in step}
+                      for step in operation.get('steps', [])]
+    result = operation.get('result')
+    value['result'] = ({k: result[k] for k in ('releaseId', 'snapshotId', 'undeployedDeploymentId',
+                       'dataRetained', 'finishedAt') if k in result} if result else None)
+    # This evidence is already a narrow identity/boolean projection from the agent.
+    proof = next((s.get('result') for s in reversed(operation.get('steps', []))
+                  if s['name'] == 'verify-runtime-removal' and s['status'] == 'succeeded'), None)
+    if proof:
+        value['runtimeRemovalProof'] = proof
+    return value
+
+
 def create_server(credentials: Path) -> FastMCP:
     mcp = FastMCP(
         "Platform",
@@ -324,6 +341,7 @@ def create_server(credentials: Path) -> FastMCP:
         value = await call("GET", f"/applications/{application_id}/delivery")
         return {
             **value,
+            "operations": [operation_view(row) for row in value["operations"]],
             "releases": [
                 {
                     key: release[key]
@@ -403,9 +421,21 @@ def create_server(credentials: Path) -> FastMCP:
     @mcp.tool(annotations=READ)
     async def get_delivery_operation(application_id: Id, operation_id: Id) -> Record:
         """Read build or rollout status, steps, errors and release ID when available."""
-        return await call(
+        return operation_view(await call(
             "GET", f"/applications/{application_id}/delivery/operations/{operation_id}"
-        )
+        ))
+
+    @mcp.tool(annotations=READ)
+    async def wait_delivery_operation(application_id: Id, operation_id: Id,
+                                      seconds: Annotated[int, Field(ge=1, le=60)] = 30) -> Record:
+        """Wait up to seconds for the SAME build/deploy/undeploy operation. Returns bounded status/steps. A running result means continue waiting, never start another operation."""
+        import time
+        deadline = time.monotonic() + seconds
+        while True:
+            result = await call('GET', f'/applications/{application_id}/delivery/operations/{operation_id}')
+            if result['status'] not in {'queued', 'running'} or time.monotonic() >= deadline:
+                return operation_view(result)
+            await anyio.sleep(min(2, max(0, deadline - time.monotonic())))
 
     from .mcp_application import register_application_tools
 

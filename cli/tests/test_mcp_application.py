@@ -1,6 +1,8 @@
 import json
 
 import anyio
+import pytest
+pytest.importorskip("mcp")
 from mcp.shared.memory import create_connected_server_and_client_session
 from platform_cli.mcp_server import create_server
 from platform_cli.client import Client, private_write
