@@ -278,7 +278,8 @@ class DockerRunner:
                     if (not IMAGE_TAG.fullmatch(item["image"]) or not context.is_dir()
                             or context.resolve() != context or Path(item["context"]) != context):
                         raise DomainError("invalid_input", "Invalid build context")
-                    run([*args, str(context)], root, env, "build image " + key, timeout=1800)
+                    with step("build/" + key):
+                        run([*args, str(context)], root, env, "build image " + key, timeout=1800)
             images = {}
             with step("publish"):
                 for item in build_result["services"]:
