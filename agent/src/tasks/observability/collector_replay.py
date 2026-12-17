@@ -226,8 +226,12 @@ def marker(root, writer):
     return struct.unpack(">Q", data[2:10])[0]
 
 
-def identities(runtime, root, selection=()):
-    ids = runtime.compose(root, "ps", "--quiet", *selection).decode().split()
+def identities(runtime, root, selection=(), ids=None):
+    ids = (
+        ids
+        if ids is not None
+        else runtime.compose(root, "ps", "--quiet", *selection).decode().split()
+    )
     if not ids or any(not re.fullmatch(r"[a-f0-9]{12,64}", item) for item in ids):
         raise ValueError("Collector replay process identity unavailable")
     value = runtime.run(
@@ -446,6 +450,8 @@ def proof(runtime, root, action, payload):
     if payload:
         raise ValueError("Collector retirement proof takes no input")
     state = json.loads(read_file(root, STATE))
+    if state["phase"] == "stopping":
+        return finish_stop(runtime, root, state)
     if state["phase"] == "drained":
         stopped_selection(runtime, root, state["selection"])
         restore_original(runtime, root)
@@ -529,9 +535,24 @@ def proof(runtime, root, action, payload):
     if identities(runtime, root, state["selection"]) != state["processIdentity"]:
         raise ValueError("Collector replay process changed before stopping")
     ids = runtime.compose(root, "ps", "--quiet", *state["selection"]).decode().split()
-    diagnostics(runtime, ids)
+    before_stop = diagnostics(runtime, ids)
+    state.update(phase="stopping", stoppingIds=ids, stoppingDiagnostics=before_stop)
+    runtime.write(root / STATE, json.dumps(state))
+    return finish_stop(runtime, root, state)
+
+
+def finish_stop(runtime, root, state):
+    ids = state["stoppingIds"]
+    if (
+        identities(runtime, root, state["selection"], ids=ids)
+        != state["processIdentity"]
+    ):
+        raise ValueError(
+            "Collector replay identity changed after drain acknowledgement"
+        )
     runtime.compose(root, "stop", *state["selection"])
-    diagnostics(runtime, ids)
+    stopped_selection(runtime, root, state["selection"])
+    diagnostics(runtime, ids, state["stoppingDiagnostics"], state["writers"])
     state["phase"] = "drained"
     runtime.write(root / STATE, json.dumps(state))
     restore_original(runtime, root)
@@ -544,7 +565,7 @@ def proof(runtime, root, action, payload):
     }
 
 
-def diagnostics(runtime, ids):
+def diagnostics(runtime, ids, baseline=None, frozen=None):
     """Validate complete fresh-process diagnostics; return no raw lines.
 
     This is required by the pinned Alloy watcher: some closed-segment read
@@ -552,6 +573,7 @@ def diagnostics(runtime, ids):
     """
     from pathlib import Path
 
+    receipts = {}
     for identity in ids:
         driver = (
             runtime.run(
@@ -587,8 +609,25 @@ def diagnostics(runtime, ids):
             content = stream.read(8 * 1024**2 + 1)
         if len(content) > 8 * 1024**2:
             raise ValueError("Replay diagnostic history exceeds proof bound")
-        for line in content.splitlines():
-            message = json.loads(line).get("log", "").lower()
+        previous = baseline.get(identity) if baseline is not None else None
+        if baseline is not None and (
+            not previous
+            or previous["bytes"] > len(content)
+            or hashlib.sha256(content[: previous["bytes"]]).hexdigest()
+            != previous["sha256"]
+        ):
+            raise ValueError("Replay clean diagnostic prefix changed during stop")
+        messages = [
+            (json.loads(line).get("log", "").lower(), offset)
+            for offset, line in positioned_lines(content)
+        ]
+        for index, (message, offset) in enumerate(messages):
+            if (
+                previous is not None
+                and offset >= previous["bytes"]
+                and shutdown_tail(messages, index, frozen or {})
+            ):
+                continue
             if any(
                 issue in message
                 for issue in (
@@ -603,6 +642,49 @@ def diagnostics(runtime, ids):
                 raise ValueError(
                     "Replay diagnostics reported unresolved WAL data; archive retained"
                 )
+        receipts[identity] = {
+            "bytes": len(content),
+            "sha256": hashlib.sha256(content).hexdigest(),
+        }
+    return receipts
+
+
+def positioned_lines(content):
+    offset = 0
+    for line in content.splitlines(keepends=True):
+        yield offset, line
+        offset += len(line)
+
+
+def shutdown_tail(messages, index, frozen):
+    message, _ = messages[index]
+    if (
+        index + 1 >= len(messages)
+        or 'msg="error tailing wal"' not in message
+        or "no such file or directory" not in message
+    ):
+        return False
+    component = re.search(
+        r"(?:^| )component_id=(loki\.write\.[a-z0-9_]+)(?: |$)", message
+    )
+    segment = re.search(r"/wal/([0-9]{8}): no such file or directory", message)
+    if (
+        not component
+        or not segment
+        or component[1] not in frozen
+        or int(segment[1]) <= frozen[component[1]]
+    ):
+        return False
+    following = messages[index + 1][0]
+    return (
+        'msg="reached non existing segment while draining, assuming end of wal"'
+        in following
+        and re.search(
+            r"(?:^| )component_id=" + re.escape(component[1]) + r"(?: |$)", following
+        )
+        is not None
+        and "level=info " in following
+    )
 
 
 def stopped_selection(runtime, root, selection):

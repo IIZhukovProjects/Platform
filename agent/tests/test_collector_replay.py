@@ -449,3 +449,84 @@ def test_embedded_replay_creates_only_selected_services_and_restores_original_af
     monkeypatch.setattr(replay, "diagnostics", lambda *args: None)
     assert replay.proof(runtime, root, "prove-observability-retirement", {})["drained"]
     assert (root / "compose.json").read_text() == original
+
+
+def test_only_new_post_stop_missing_segment_beyond_frozen_tail_is_benign(tmp_path):
+    folder = tmp_path / IDENTITY
+    folder.mkdir()
+    path = folder / (IDENTITY + "-json.log")
+    runtime = SimpleNamespace(
+        run=lambda args: b"json-file\n"
+        if "LogConfig" in args[3]
+        else str(path).encode()
+    )
+    healthy = (
+        json.dumps({"log": 'level=info component_id=loki.write.fixture msg="healthy"'})
+        + "\n"
+    )
+    error = 'level=error component_id=loki.write.fixture msg="error tailing WAL" err="open /data/loki.write.fixture/wal/00000002: no such file or directory"'
+    finish = 'level=info component_id=loki.write.fixture msg="reached non existing segment while draining, assuming end of WAL"'
+    path.write_text(healthy)
+    before = replay.diagnostics(runtime, [IDENTITY])
+    after = "".join(json.dumps({"log": line}) + "\n" for line in (error, finish))
+    path.write_text(healthy + after)
+    replay.diagnostics(runtime, [IDENTITY], before, {"loki.write.fixture": 0})
+    for checkpoint, frozen in (
+        (None, {"loki.write.fixture": 0}),
+        (before, {"loki.write.fixture": 2}),
+        (before, {"loki.write.foreign": 0}),
+    ):
+        with pytest.raises(ValueError, match="unresolved WAL"):
+            replay.diagnostics(runtime, [IDENTITY], checkpoint, frozen)
+    path.write_text(healthy + json.dumps({"log": error}) + "\n")
+    with pytest.raises(ValueError, match="unresolved WAL"):
+        replay.diagnostics(runtime, [IDENTITY], before, {"loki.write.fixture": 0})
+    path.write_text(healthy.replace("healthy", "altered") + after)
+    with pytest.raises(ValueError, match="prefix changed"):
+        replay.diagnostics(runtime, [IDENTITY], before, {"loki.write.fixture": 0})
+
+
+def test_crash_after_stop_reuses_saved_id_and_drain_ack_without_replay(
+    tmp_path, monkeypatch
+):
+    root, runtime = collector(tmp_path), Runtime(tmp_path)
+    replay.prepare(
+        runtime,
+        root,
+        "prepare-observability-retirement",
+        {"snapshotId": "original", "expectedImages": {"metrics": IMAGE}},
+    )
+    replay.start(runtime, root, "start-observability-retirement", {})
+    scans = []
+    monkeypatch.setattr(
+        replay,
+        "scrape",
+        lambda _: [
+            (
+                "otelcol_exporter_queue_size",
+                {"exporter": "otlphttp", "data_type": "metrics"},
+                0.0,
+            )
+        ],
+    )
+
+    def diagnostics(*args):
+        scans.append(1)
+        if len(scans) == 2:
+            raise OSError("fixture crash after stop")
+        return {}
+
+    monkeypatch.setattr(replay, "diagnostics", diagnostics)
+    with pytest.raises(OSError):
+        replay.proof(runtime, root, "prove-observability-retirement", {})
+    state = json.loads((root / replay.STATE).read_text())
+    assert state["phase"] == "stopping" and state["stoppingIds"] == [IDENTITY]
+    assert not runtime.running
+    monkeypatch.setattr(
+        replay,
+        "scrape",
+        lambda _: pytest.fail("A stopped process must not be scraped or restarted"),
+    )
+    assert replay.proof(runtime, root, "prove-observability-retirement", {})["drained"]
+    assert sum(command[0] == "create" for command in runtime.commands) == 1
+    assert (tmp_path / "exports" / "original.tar.gz").exists()
