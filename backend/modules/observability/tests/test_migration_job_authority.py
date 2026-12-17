@@ -62,3 +62,14 @@ def test_conflicting_context_and_missing_parent_binding_are_rejected(store, gran
     authority.current_migration = lambda: identity
     with store.engine.connect() as c, pytest.raises(DomainError):
         require_vps_migration_job(c, {**job, 'input': json.dumps({'zoneId': 'zone'})})
+
+
+def test_consumer_grant_is_exact_host_kind_and_zone(store, grant):
+    identity, authority, job = grant
+    plan = authority.require_parent()
+    plan['items'][0]['payload']['collectorProofs'] = [{'kind': 'observability.collector', 'vpsId': 'peer', 'meshIp': '10.77.0.3'}]
+    plan['items'][0]['payload']['peerProofs'] = []
+    with store.engine.connect() as c:
+        assert require_vps_migration_job(c, {**job, 'kind': 'observability.collector'}) == identity
+        with pytest.raises(DomainError):
+            require_vps_migration_job(c, {**job, 'kind': 'observability.monitoring-host'})

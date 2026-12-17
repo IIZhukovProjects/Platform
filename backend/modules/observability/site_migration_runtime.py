@@ -42,7 +42,10 @@ class SiteTransferRuntime:
     def policies(self, zone, source, target):
         from .site_migration_policies import MigrationPolicies
         record = self.record(zone, source, adopted=self.parent is not None)
-        value = MigrationPolicies(self.store, zone['id'], record['site'], source, target)
+        try:
+            value = MigrationPolicies(self.store, zone['id'], record['site'], source, target)
+        except (ValueError, TypeError, OSError):
+            raise DomainError('conflict', 'Scoped observability policy is unsupported or unreadable') from None
         expected = getattr(self, 'expected_policy_proof', None)
         if expected is not None and expected != value.proof:
             raise DomainError('revision_mismatch', 'Scoped observability policy changed after planning')
@@ -73,6 +76,10 @@ class SiteTransferRuntime:
         return {'sourceProofs': next(value for value in values if value['site'] == source_record['site']),
             'peerProofs': [value for value in values if value['site'] != source_record['site']]}
 
+    def consumer_plan(self, zone, source, target):
+        from .site_migration_consumers import plan
+        return {'collectorProofs': plan(self, zone, source, target)}
+
     def dns_plan(self, zone, source, target):
         from .site_migration_dns import SiteDNS
         return {'dnsPublication': SiteDNS(self).plan(zone, source, target)}
@@ -82,7 +89,7 @@ class SiteTransferRuntime:
         return SiteCollectors(self).plan(zone, source, target)
 
     def configure_migration(self, item, parent, step):
-        if 'dnsPublication' not in item['payload']:
+        if 'dnsPublication' not in item['payload'] or 'collectorProofs' not in item['payload']:
             raise DomainError('conflict', 'Observability DNS publication baseline is missing; replan')
         self.migration_payload = item['payload']
         self.migration_step = step
@@ -301,9 +308,7 @@ class SiteTransferRuntime:
         from .site_migration_publications import GrafanaPublications
         if not GrafanaPublications(self.store, self.check).reconcile(self.actor, parent, getattr(self, 'expected_publications', [])):
             return None
-        collectors = CollectorRepository(self.store)
-        with self.store.engine.begin() as c:
-            for row in collectors.list(zone['id']):
-                if row['enabled']:
-                    collectors.relay_handoff(row['host_id'], c)
+        from .site_migration_consumers import refresh
+        if not refresh(self, zone, parent, self.migration_step, transfer, self.migration_payload.get('collectorProofs', [])):
+            return None
         return {'published': True}

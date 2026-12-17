@@ -60,3 +60,8 @@ class MigrationPolicies:
                     MigrationPolicies(self.store, self.zone, self.site, self.source, self.target)
             finally:
                 os.unlink(path)
+                handle = os.open(directory, os.O_DIRECTORY)
+                try:
+                    os.fsync(handle)
+                finally:
+                    os.close(handle)

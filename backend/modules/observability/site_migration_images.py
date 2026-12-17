@@ -52,6 +52,9 @@ def owned_proof(store, job, zone_id, site):
             moved = payload.get('sourceProofs', {})
             if moved.get('site') == site and job['host_id'] == row['target']:
                 return validate(moved['imageProof'])
+            for peer in payload.get('collectorProofs', []):
+                if peer['vpsId'] == job['host_id'] and peer['kind'] == job['kind']:
+                    return validate(peer['imageProof'])
             for peer in payload.get('peerProofs', []):
                 if peer['site'] == site and peer['vpsId'] == job['host_id']:
                     host = store.host(job['host_id'])
@@ -93,3 +96,8 @@ def advance(runtime, zone, parent, step, transfer, proof):
     elif state['phase'] != 'complete':
         raise DomainError('conflict', 'Unknown observability engine transfer phase')
     return state['phase'] == 'complete'
+
+
+def host_bundle(store, job, zone_id, bundle):
+    proof = owned_proof(store, job, zone_id, None)
+    return pin(bundle, proof) if proof is not None else bundle

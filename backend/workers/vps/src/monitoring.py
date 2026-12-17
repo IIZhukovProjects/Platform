@@ -82,7 +82,9 @@ def schedule_monitoring(store):
         )
         host_key = f"{config.zoneId}:{host_generation}:{VERSION}:{digest}"
         key = f"{config.zoneId}:{config.generation}:{VERSION}:{digest}"
-        from platform_backend.modules.observability.collector_retirement import host_retiring
+        from platform_backend.modules.observability.collector_retirement import (
+            host_retiring,
+        )
         for host in catalog["hosts"]:
             if host_retiring(store, host["id"]):
                 continue
@@ -383,15 +385,17 @@ def apply_monitoring(store, job, *, host=False):
                 )
 
     context = SimpleNamespace(job={**job, "generation": generation}, check=check)
+    payload = {"files": files, "directories": list(directories), "groupWritableDirectories": list(directories)}
+    if host:
+        from platform_backend.modules.observability.site_migration_images import (
+            host_bundle,
+        )
+        payload = host_bundle(store, job, config.zoneId, payload)
     try:
         AgentTasks(store).call(
             SimpleNamespace(instanceId=instance, vpsId=node["id"]),
             action,
-            {
-                "files": files,
-                "directories": list(directories),
-                "groupWritableDirectories": list(directories),
-            },
+            payload,
             context,
             "apply-monitoring",
             feature="bundle-group-writable-directories",

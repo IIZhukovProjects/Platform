@@ -44,7 +44,7 @@ def test_actual_host_worker_without_registry_fails_before_agent_rpc(monkeypatch)
     monkeypatch.setattr(worker, 'active_host', lambda *_: ({'id': 'qa', 'mesh_ip': '10.77.0.1'}, None))
     monkeypatch.setattr(worker, 'AgentTasks', lambda _: pytest.fail('Unconfigured image must fail before RPC'))
     job = {'host_id': 'qa', 'input': json.dumps({'zoneId': config.zoneId, 'generation': 1, 'catalog': worker.catalog_digest(catalog)})}
-    with pytest.raises(DomainError): worker.apply_monitoring(SimpleNamespace(config=Settings()), job, host=True)
+    with pytest.raises(DomainError): worker.apply_monitoring.__wrapped__(SimpleNamespace(config=Settings()), job, host=True)
 
 
 def test_collector_tokens_cannot_read_or_change_tenant_or_signal():

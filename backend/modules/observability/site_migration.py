@@ -28,7 +28,7 @@ class ObservabilityMigrationProvider:
         for host in (source, target):
             if CAPABILITY not in runtime.capabilities(host['id']):
                 blockers.append('Upgrade VPS agent for lossless observability site transfer')
-        for hook in ('image_plan', 'collector_plan', 'dns_plan'):
+        for hook in ('image_plan', 'collector_plan', 'dns_plan', 'consumer_plan'):
             method = getattr(type(runtime), hook, None)
             if method is not None:
                 try:

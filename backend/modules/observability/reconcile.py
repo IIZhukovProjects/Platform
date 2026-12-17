@@ -23,7 +23,7 @@ def allows_host(store, host_id):
         if row is None:
             return False
         plan = require_parent(connection, identity, row['source'], row['target'])
-        approved_peer = any(peer.get('vpsId') == host_id for item in plan['items'] if item['kind'] == 'observability' for peer in item['payload'].get('peerProofs', []))
+        approved_peer = any(peer.get('vpsId') == host_id for item in plan['items'] if item['kind'] == 'observability' for peer in [*item['payload'].get('peerProofs', []), *item['payload'].get('collectorProofs', [])])
         if host_id not in (row['source'], row['target']) and not approved_peer:
             return False
         return plan['pipeline'] == 'infrastructure' and any(

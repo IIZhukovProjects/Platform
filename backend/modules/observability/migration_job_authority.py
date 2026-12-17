@@ -63,8 +63,10 @@ def require_vps_migration_job(connection, job):
     for item in items:
         if item['kind'] != 'observability':
             continue
-        for peer in item['payload'].get('peerProofs', []):
-            if peer['vpsId'] != host or (job['kind'] == 'observability.deploy' and request.get('site') != peer['site']):
+        for peer in [*item['payload'].get('peerProofs', []), *item['payload'].get('collectorProofs', [])]:
+            if peer.get('kind') and peer['kind'] != job['kind']:
+                continue
+            if peer['vpsId'] != host or (job['kind'] == 'observability.deploy' and request.get('site') != peer.get('site')):
                 continue
             node = connection.execute(select(hosts).where(hosts.c.id == host)).mappings().first()
             if node and node['status'] == 'ready' and node['mesh_ip'] == peer['meshIp'] and json.loads(node['public']).get('migrationId') in (None, identity):
