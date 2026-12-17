@@ -58,3 +58,96 @@ def transfer_volume(agents, source, destination, ctx, *, max_bytes):
         proof["imported"] = True
         ctx.save()
     return dict(proof)
+
+
+def relocate_single(provisioner, ctx, source, destination, authorize):
+    """Move one fenced single-node cluster, retaining all catalog identities.
+
+    ``authorize(records, cluster)`` must verify a durable coordinator-owned writer
+    fence, capacity reservation and source/target revisions, and refuse external
+    consumers. It runs under catalog authority before effects and before cutover.
+    No public request payload is accepted as evidence of quiescence.
+    """
+    import json
+    import time
+    from platform_backend.modules.data.repository import now
+
+    if destination.id != source.id or destination.clusterId != source.clusterId:
+        raise DomainError("conflict", "Cold migration must preserve node and cluster identity")
+    with ctx.transaction() as records:
+        cluster = records.catalog.one("clusters", source.clusterId)
+        authorize(records, cluster)
+        nodes = [node for node in records.all("nodes") if node.clusterId == cluster.id]
+        if (cluster.management != "managed" or cluster.profile != "single"
+                or len(nodes) != 1 or nodes[0] != source
+                or cluster.kind not in ("postgresql", "kv", "s3")):
+            raise DomainError("conflict", "Cold migration requires an unchanged managed single node")
+        connections = [row for row in records.catalog.all("connections")
+                       if row.clusterId == cluster.id]
+        admin = next((row for row in connections if row.id == cluster.adminConnectionId), None)
+        if admin is None or any(row.host != source.address or row.fallbackHosts
+                                or row.sentinelHosts for row in connections):
+            raise DomainError("conflict", "Cluster connections do not match a single source")
+        baseline = {"cluster": cluster.model_dump(mode="json"),
+                    "node": source.model_dump(mode="json"),
+                    "connections": {row.id: row.model_dump(mode="json") for row in connections}}
+    saved = ctx.request.setdefault("coldCatalog", baseline)
+    if saved != baseline:
+        raise DomainError("revision_mismatch", "Data catalog changed since cold migration")
+    ctx.save()
+    proof = transfer_volume(provisioner.agents, source, destination, ctx,
+                            max_bytes=destination.diskBytes)
+    credential = json.loads(provisioner.secret(admin.credentialRef))
+    bundle = provisioner.bundles.render(cluster, destination, [destination], credential)
+    provisioner.agents.call(destination, "apply", bundle, ctx, "cold-target-apply")
+    actual = provisioner.agents.call(destination, "cold-volume-images", {}, ctx,
+                                     "cold-target-images", feature="cold-data-volume-v1")
+    if sorted(actual["images"]) != sorted(proof["archive"]["images"]):
+        provisioner.agents.call(destination, "stop", {}, ctx, "cold-target-wrong-image-stop")
+        raise DomainError("conflict", "Cold destination engine image differs from source")
+    target_admin = admin.model_copy(update={
+        "host": destination.address,
+        "port": destination.port + (3 if cluster.kind == "s3" else 0),
+    })
+    deadline = time.monotonic() + 180
+    while True:
+        ctx.check()
+        health = provisioner.health.inspect(cluster, [destination], target_admin,
+                                            provisioner.secret(admin.credentialRef))
+        if health.get("healthy") is True:
+            break
+        if time.monotonic() >= deadline:
+            raise DomainError("unavailable", "Cold migration destination is not ready")
+        time.sleep(1)
+    # Paused clusters remain paused after verification. Source never restarts here.
+    stopped = cluster.phase == "stopped"
+    if stopped:
+        provisioner.agents.call(destination, "stop", {}, ctx, "cold-target-retain-stopped")
+    with ctx.transaction() as records:
+        current = records.catalog.one("clusters", cluster.id)
+        authorize(records, current)
+        current_nodes = [node for node in records.all("nodes") if node.clusterId == cluster.id]
+        current_connections = [row for row in records.catalog.all("connections")
+                               if row.clusterId == cluster.id]
+        current_proof = {"cluster": current.model_dump(mode="json"),
+                         "node": current_nodes[0].model_dump(mode="json") if len(current_nodes) == 1 else None,
+                         "connections": {row.id: row.model_dump(mode="json") for row in current_connections}}
+        if current_proof != saved:
+            raise DomainError("revision_mismatch", "Cold migration catalog cutover lost CAS")
+        records.save("nodes", destination.model_copy(update={
+            "revision": source.revision + 1, "updatedAt": now(),
+            "state": "stopped" if stopped else "running",
+        }))
+        for connection in connections:
+            records.catalog.save("connections", connection.model_copy(update={
+                "revision": connection.revision + 1, "updatedAt": now(),
+                "host": destination.address,
+                "port": destination.port + (connection.port - source.port),
+            }))
+        records.catalog.save("clusters", current.model_copy(update={
+            "revision": current.revision + 1, "updatedAt": now(),
+        }))
+    proof["catalogSwitched"] = True
+    ctx.request["coldTransfer"] = proof
+    ctx.save()
+    return proof

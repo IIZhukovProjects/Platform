@@ -1,0 +1,84 @@
+"""Offline relay never switches identities or publishes unverified bytes."""
+
+import hashlib
+from types import SimpleNamespace
+
+import pytest
+from platform_backend.common.errors import DomainError
+from platform_backend.infrastructure.data.cold_transfer import transfer_volume
+
+
+class Context:
+    def __init__(self):
+        self.request = {}
+        self.job = {"id": "migration"}
+        self.saves = 0
+
+    def save(self):
+        self.saves += 1
+
+    def check(self):
+        pass
+
+
+class Agents:
+    def __init__(self, *, corrupt=False):
+        self.calls = []
+        self.corrupt = corrupt
+
+    def call(self, node, action, payload, ctx, step, **kwargs):
+        self.calls.append((node.vpsId, action))
+        if action == "cold-volume-status":
+            return {"images": ["sha256:engine"]}
+        if action == "cold-volume-export":
+            return {"size": 7, "sha256": hashlib.sha256(b"archive").hexdigest(),
+                    "images": ["sha256:engine"]}
+        return {}
+
+    def export(self, node, snapshot):
+        yield b"corrupt" if self.corrupt else b"archive"
+
+    def upload(self, *args, **kwargs):
+        self.calls.append(("target", "upload"))
+
+    def publish(self, *args, **kwargs):
+        self.calls.append(("target", "publish"))
+
+
+@pytest.fixture
+def nodes():
+    return (SimpleNamespace(vpsId="source", instanceId="stable"),
+            SimpleNamespace(vpsId="target", instanceId="stable"))
+
+
+def test_verified_transfer_retries_without_restarting_source(nodes):
+    ctx, agents = Context(), Agents()
+    result = transfer_volume(agents, *nodes, ctx, max_bytes=1024)
+    assert result["imported"]
+    assert agents.calls == [
+        ("source", "stop"), ("source", "cold-volume-status"),
+        ("source", "cold-volume-export"), ("target", "upload"),
+        ("target", "publish"), ("target", "cold-volume-import"),
+    ]
+    calls = agents.calls.copy()
+    assert transfer_volume(agents, *nodes, ctx, max_bytes=1024) == result
+    assert agents.calls == calls
+
+
+def test_corrupt_stream_never_published_or_imported(nodes):
+    ctx, agents = Context(), Agents(corrupt=True)
+    with pytest.raises(DomainError, match="checksum"):
+        transfer_volume(agents, *nodes, ctx, max_bytes=1024)
+    assert ("target", "publish") not in agents.calls
+    assert ("target", "cold-volume-import") not in agents.calls
+    assert not ctx.request["coldTransfer"].get("uploaded")
+
+
+def test_reusing_context_for_another_target_is_refused(nodes):
+    ctx, agents = Context(), Agents()
+    transfer_volume(agents, *nodes, ctx, max_bytes=1024)
+    calls = agents.calls.copy()
+    with pytest.raises(DomainError, match="another placement"):
+        transfer_volume(agents, nodes[0], SimpleNamespace(
+            vpsId="another", instanceId="stable"), ctx, max_bytes=1024)
+    assert agents.calls == calls

@@ -29,6 +29,7 @@ from .proxy import tasks as proxy_tasks
 from .validation import SAFE, safe
 
 DATA_HANDLERS = {
+    "cold-volume-images": cold_archive.perform,
     "cold-volume-status": cold_archive.perform,
     "cold-volume-export": cold_archive.perform,
     "cold-volume-import": cold_archive.perform,
@@ -63,7 +64,7 @@ class DataTask(BaseModel):
     instanceId: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,90}$")
     fence: int = Field(ge=1)
     action: str = Field(
-        pattern=r"^(cold-volume-status|cold-volume-export|cold-volume-import|apply|inspect|stop|start|garage|snapshot|restore|remove-snapshot|postgres-sanitize|destroy|journal-status|snapshot-journal|restore-journal|snapshot-history|restore-history|public-proxy|public-certificate|delivery-start|delivery-stop|delivery-restore|delivery-command|delivery-gateway|delivery-repair|internet-wg|internet-control|internet-transport|internet-relay|internet-wg-forward|internet-wg-sessions)$"
+        pattern=r"^(cold-volume-images|cold-volume-status|cold-volume-export|cold-volume-import|apply|inspect|stop|start|garage|snapshot|restore|remove-snapshot|postgres-sanitize|destroy|journal-status|snapshot-journal|restore-journal|snapshot-history|restore-history|public-proxy|public-certificate|delivery-start|delivery-stop|delivery-restore|delivery-command|delivery-gateway|delivery-repair|internet-wg|internet-control|internet-transport|internet-relay|internet-wg-forward|internet-wg-sessions)$"
     )
     payload: SecretStr
 

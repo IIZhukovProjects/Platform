@@ -15,7 +15,7 @@ from pathlib import PurePosixPath
 from ..validation import safe
 
 
-def require_stopped(runtime, root):
+def require_stopped(runtime, root, *, stopped=True):
     identities = runtime.run([
         "docker", "ps", "-aq", "--filter",
         "label=platform.data.instance=" + root.name,
@@ -30,7 +30,7 @@ def require_stopped(runtime, root):
         raise ValueError("Incomplete stopped instance proof")
     for container in containers:
         state = container.get("State", {})
-        if (state.get("Running") is not False or state.get("Restarting") is not False
+        if stopped and (state.get("Running") is not False or state.get("Restarting") is not False
                 or state.get("Status") not in ("exited", "created")):
             raise ValueError("Cold archive requires stopped containers")
     return sorted(container["Image"] for container in containers)
@@ -118,6 +118,8 @@ def perform(runtime, root, action, payload):
     Source exports are deliberately retained. Import never starts the target.
     Caller imports into an uninstalled destination then applies the same pinned bundle.
     """
+    if action == "cold-volume-images":
+        return {"images": require_stopped(runtime, root, stopped=False)}
     if action == "cold-volume-status":
         return {"stopped": True, "images": require_stopped(runtime, root)}
     snapshot_id = safe(payload["snapshotId"])
