@@ -21,6 +21,10 @@ def create_infrastructure_router(service):
     from .postgres_ha import create_router as retained_ha_router
     router.include_router(retained_ha_router(service))
 
+    @router.post("/data-clusters/{id}/relocations", response_model=InfrastructureJob, status_code=202)
+    def relocate(id: str, body: inputs.RelocateData, request: Request, key: Key):
+        return service.request_relocation(request.state.principal, id, body.model_dump(), key)
+
     @router.post("/backup-targets", response_model=BackupTarget, status_code=201)
     def target(body: inputs.CreateBackupTarget, request: Request):
         return service.target(request.state.principal, body.model_dump())

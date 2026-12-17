@@ -46,6 +46,7 @@ class InfrastructureJob(Entity):
     clusterId: str
     actorId: str
     action: Literal[
+        "relocate",
         "apply",
         "provision-resource",
         "create-grant",

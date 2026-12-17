@@ -307,3 +307,11 @@ class BackupCopy(Model):
 
 class ResolveInfrastructure(Model):
     confirmName: Name
+
+
+class RelocateData(Model):
+    migrationId: Id
+    nodeId: Id
+    targetVpsId: Id
+    nodeHash: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    expectedRevision: Annotated[int, Field(ge=1)]

@@ -15,6 +15,7 @@ def archive(tmp_path, name="data/file", content=b"persistent", kind=tarfile.REGT
         if name.startswith("data/"):
             directory = tarfile.TarInfo("data")
             directory.type = tarfile.DIRTYPE
+            directory.mode = 0o700
             directory.uid, directory.gid = os.getuid(), os.getgid()
             output.addfile(directory)
         entry = tarfile.TarInfo(name)
@@ -31,6 +32,8 @@ def test_import_preserves_contents_and_refuses_overwrite(tmp_path):
     root.mkdir()
     assert import_volume(root, path, digest, max_bytes=1024)["restored"]
     assert (root / "data/file").read_bytes() == b"persistent"
+    assert (root / "data").stat().st_mode & 0o777 == 0o700
+    assert (root / "data/file").stat().st_uid == os.getuid()
     with pytest.raises(ValueError, match="empty"):
         import_volume(root, path, digest, max_bytes=1024)
 

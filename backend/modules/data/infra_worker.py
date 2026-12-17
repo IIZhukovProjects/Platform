@@ -70,7 +70,9 @@ class InfrastructureWorker:
         self.backups = backup_manager
         self.owner = owner or uuid4().hex
         self.last_cleanup = 0
+        from .relocation import execute as relocate
         self.handlers = {
+            "relocate": lambda ctx: relocate(provisioner, ctx),
             "apply": provisioner.apply,
             "restore": backup_manager.restore,
             "backup": backup_manager.backup,
@@ -125,6 +127,7 @@ class InfrastructureWorker:
             else:
                 actor = self.principal_for(job["actorId"])
             permission = {
+                "relocate": "data.placement.approve",
                 "apply": "data.placement.approve",
                 "restore": "data.restore",
                 "backup": "data.backup.request",

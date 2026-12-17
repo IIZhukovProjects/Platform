@@ -78,6 +78,11 @@ def relocate_single(provisioner, ctx, source, destination, authorize):
         cluster = records.catalog.one("clusters", source.clusterId)
         authorize(records, cluster)
         nodes = [node for node in records.all("nodes") if node.clusterId == cluster.id]
+        prior = ctx.request.get("coldCatalog")
+        if prior and cutover_matches(prior, cluster, nodes, [
+                row for row in records.catalog.all("connections") if row.clusterId == cluster.id
+        ], source, destination):
+            return {**ctx.request["coldTransfer"], "catalogSwitched": True, "reconciled": True}
         if (cluster.management != "managed" or cluster.profile != "single"
                 or len(nodes) != 1 or nodes[0] != source
                 or cluster.kind not in ("postgresql", "kv", "s3")):
@@ -151,3 +156,27 @@ def relocate_single(provisioner, ctx, source, destination, authorize):
     ctx.request["coldTransfer"] = proof
     ctx.save()
     return proof
+
+
+def cutover_matches(saved, cluster, nodes, connections, source, destination):
+    """Recover a committed CAS after crash without replaying source-side effects."""
+    def stable(value):
+        return {key: item for key, item in value.items() if key != "updatedAt"}
+    expected_cluster = dict(saved["cluster"])
+    expected_cluster["revision"] += 1
+    if stable(cluster.model_dump(mode="json")) != stable(expected_cluster):
+        return False
+    if len(nodes) != 1:
+        return False
+    expected_node = destination.model_dump(mode="json")
+    expected_node.update(revision=source.revision + 1,
+                         state="stopped" if saved["cluster"]["phase"] == "stopped" else "running")
+    if stable(nodes[0].model_dump(mode="json")) != stable(expected_node):
+        return False
+    expected_connections = {}
+    for identity, original in saved["connections"].items():
+        value = dict(original)
+        value.update(revision=value["revision"] + 1, host=destination.address,
+                     port=destination.port + (value["port"] - source.port))
+        expected_connections[identity] = stable(value)
+    return {row.id: stable(row.model_dump(mode="json")) for row in connections} == expected_connections

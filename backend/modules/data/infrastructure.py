@@ -49,6 +49,17 @@ class InfrastructureService:
     def __init__(self, repository, data, store):
         self.repository, self.data, self.store = repository, data, store
 
+    def relocation_preflight(self, principal, cluster_id, request, *, preview=True):
+        from .relocation import preflight, check_agent_capabilities
+        with self.repository.transaction() as records:
+            source, destination = preflight(self, principal, cluster_id, request, records, preview=preview)
+        check_agent_capabilities(self.store, source, destination)
+        return {"source": source.model_dump(mode="json"), "destination": destination.model_dump(mode="json")}
+
+    def request_relocation(self, principal, cluster_id, request, key):
+        from .relocation import request_relocation
+        return request_relocation(self, principal, cluster_id, request, key)
+
     def _visible(self, principal, records, cluster_id, action="data.cluster.read"):
         cluster = records.catalog.one("clusters", cluster_id)
         self.data._require(principal, action, cluster)
@@ -68,6 +79,12 @@ class InfrastructureService:
                     "conflict", "Idempotency-Key belongs to another operation"
                 )
             return public_job(old)
+        for node in records.all("nodes"):
+            if node.clusterId == cluster.id:
+                host = self.store.host(node.vpsId, connection=records.connection)
+                if host and json.loads(host["public"]).get("migrationId"):
+                    from platform_backend.modules.vps.migration_authority import require_scheduling_authority
+                    require_scheduling_authority(host)
         current = records.catalog.one("clusters", cluster.id)
         generation = current.generation + 1
         updated = current.model_copy(update={"generation": generation})
@@ -225,6 +242,9 @@ class InfrastructureService:
 
     def _capacity(self, host, nodes, request):
         public = json.loads(host["public"])
+        if public.get("migrationId"):
+            from platform_backend.modules.vps.migration_authority import require_scheduling_authority
+            require_scheduling_authority(host)
         observation = json.loads(host["observation"])
         if (
             host["status"] != "ready"
@@ -544,6 +564,13 @@ class InfrastructureService:
         }[action]
         with self.repository.transaction() as records:
             cluster = self._visible(principal, records, cluster_id, permission)
+            if action != "observe":
+                for node in records.all("nodes"):
+                    if node.clusterId == cluster_id:
+                        host = self.store.host(node.vpsId, connection=records.connection)
+                        if host and json.loads(host["public"]).get("migrationId"):
+                            from platform_backend.modules.vps.migration_authority import require_scheduling_authority
+                            require_scheduling_authority(host)
             if guard is not None:
                 guard(records, cluster)
             elif action in {"stop", "start", "decommission", "provision-resource", "create-grant", "revoke-grant"}:
@@ -718,7 +745,11 @@ class InfrastructureService:
         if not self.repository.schedule_pending():
             return
         with self.repository.transaction() as records:
+            migrating = {node.clusterId for node in records.all("nodes")
+                         if json.loads((self.store.host(node.vpsId, connection=records.connection) or {}).get("public", "{}")).get("migrationId")}
             for policy in records.all("policies"):
+                if policy.clusterId in migrating:
+                    continue
                 if not policy.enabled or policy.nextRunAt > now():
                     continue
                 cluster = records.catalog.one("clusters", policy.clusterId)
@@ -737,6 +768,8 @@ class InfrastructureService:
 
             active = records.jobs(statuses=("queued", "running", "outcome-unknown"))
             for cluster in records.catalog.all("clusters"):
+                if cluster.id in migrating:
+                    continue
                 if cluster.phase not in ("ready", "degraded", "registered"):
                     continue
                 if (

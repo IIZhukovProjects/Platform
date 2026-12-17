@@ -99,7 +99,7 @@ def import_volume(root, archive, expected_sha256, *, max_bytes):
                     checked = tarfile.data_filter(item, destination)
                     if checked is None:
                         raise ValueError("Unsafe archive entry")
-                    return checked.replace(uid=item.uid, gid=item.gid)
+                    return checked.replace(uid=item.uid, gid=item.gid, mode=item.mode & 0o777)
                 source.extract(member, stage, filter=preserve_owner)
         restored = stage / "data"
         if not restored.is_dir():

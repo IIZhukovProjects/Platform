@@ -82,3 +82,29 @@ def test_reusing_context_for_another_target_is_refused(nodes):
         transfer_volume(agents, nodes[0], SimpleNamespace(
             vpsId="another", instanceId="stable"), ctx, max_bytes=1024)
     assert agents.calls == calls
+
+
+def test_catalog_cas_recovery_requires_all_original_identities_and_credentials():
+    from platform_backend.infrastructure.data.cold_transfer import cutover_matches
+    class Entity(SimpleNamespace):
+        def model_dump(self, **kwargs):
+            return dict(vars(self))
+    source = Entity(id="node", revision=2, vpsId="source", address="10.0.0.1", port=28000,
+                    state="running", updatedAt="before")
+    destination = Entity(**{**vars(source), "vpsId": "target", "address": "10.0.0.2"})
+    cluster = Entity(id="cluster", revision=5, phase="ready", generation=2, updatedAt="after")
+    node = Entity(**{**vars(destination), "revision": 3, "updatedAt": "after"})
+    connection = Entity(id="conn", revision=2, host="10.0.0.2", port=28000,
+                        credentialRef="same-secret", updatedAt="after")
+    saved = {"cluster": {**vars(cluster), "revision": 4, "updatedAt": "before"},
+             "connections": {"conn": {**vars(connection), "revision": 1,
+                 "host": "10.0.0.1", "updatedAt": "before"}}}
+    assert cutover_matches(saved, cluster, [node], [connection], source, destination)
+    connection.credentialRef = "changed-secret"
+    assert not cutover_matches(saved, cluster, [node], [connection], source, destination)
+    connection.credentialRef = "same-secret"
+    connection.id = "new-identity"
+    assert not cutover_matches(saved, cluster, [node], [connection], source, destination)
+    connection.id = "conn"
+    node.vpsId = "other"
+    assert not cutover_matches(saved, cluster, [node], [connection], source, destination)
