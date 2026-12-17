@@ -104,11 +104,16 @@ def create_app(
     from .tasks.runtime import install_data_routes
 
     install_data_routes(app, auth, settings)
-    from .tasks.platform_handover import (
-        install_routes as install_platform_handover_routes,
-    )
-
-    install_platform_handover_routes(app, auth, app.state.data_runtime, identity.identity)
+    # Source-only upgrades can retain an older venv. Keep normal agent APIs
+    # available while withholding the optional guardian capability.
+    try:
+        from .tasks.platform_handover import (
+            install_routes as install_platform_handover_routes,
+        )
+    except ImportError:
+        install_platform_handover_routes = None
+    if install_platform_handover_routes is not None:
+        install_platform_handover_routes(app, auth, app.state.data_runtime, identity.identity)
     from .api.public_proxy import install_routes as install_public_proxy_routes
 
     install_public_proxy_routes(app, auth, app.state.data_runtime)

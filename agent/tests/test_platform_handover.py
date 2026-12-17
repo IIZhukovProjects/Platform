@@ -412,3 +412,19 @@ def test_metadata_alias_or_other_local_interface_is_blocked(tmp_path, monkeypatc
     monkeypatch.setattr(module.socket, "getaddrinfo", lambda *args, **kwargs: [(module.socket.AF_INET6 if host == "::1" else module.socket.AF_INET, 1, 6, "", (resolved, 5432))])
     monkeypatch.setattr(module.psutil, "net_if_addrs", lambda: {"eth0": [SimpleNamespace(family=module.socket.AF_INET, address="198.51.100.8")]})
     assert any("Metadata database requires" in value for value in installation(runtime, RUNTIME)["blockers"])
+
+
+def test_source_only_upgrade_without_crypto_keeps_normal_agent_available(tmp_path, monkeypatch):
+    import builtins
+
+    from agent.src.app import create_app
+    original = builtins.__import__
+    def importer(name, *args, **kwargs):
+        if "platform_handover" in name:
+            raise ImportError("optional crypto prerequisite missing")
+        return original(name, *args, **kwargs)
+    monkeypatch.setattr(builtins, "__import__", importer)
+    app = create_app(tmp_path, "fixture-agent-token-long-enough")
+    assert hasattr(app.state, "data_runtime")
+    assert not hasattr(app.state, "platform_guardian")
+    app.state.data_runtime.close()
