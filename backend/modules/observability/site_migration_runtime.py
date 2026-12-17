@@ -60,7 +60,7 @@ class SiteTransferRuntime:
 
     def image_plan(self, zone, source, target):
         from .site_migration_images import validate
-        from .site_migration_capacity import reservation
+        from .site_migration_capacity import reservation, require_new_fence, target_fence
         source_record = self.record(zone, source)
         for host in {source, target, *(row['host_id'] for row in self.repository.deployment_records(zone['id']))}:
             if 'observability-image-transfer-v1' not in self.capabilities(host):
@@ -71,8 +71,10 @@ class SiteTransferRuntime:
             if host is None or host['status'] != 'ready' or host['mesh_ip'] != row['mesh_ip']:
                 raise DomainError('conflict', 'Observability site image proof requires its ready mesh identity')
             estimate = reservation(self.store, SimpleNamespace(instanceId=zone['id'] + '-' + row['site'], vpsId=row['host_id']))
-            values.append({'site': row['site'], 'vpsId': row['host_id'], 'meshIp': row['mesh_ip'],
+            require_new_fence(estimate['currentFence'], row['generation'] + 1)
+            values.append({'currentFence': estimate['currentFence'], 'site': row['site'], 'vpsId': row['host_id'], 'meshIp': row['mesh_ip'],
                 'configGeneration': row['generation'], 'imageProof': validate(estimate['imageProof'])})
+        target_fence(self.store, SimpleNamespace(instanceId=zone['id'] + '-' + source_record['site'], vpsId=target), source_record['generation'] + 1)
         return {'sourceProofs': next(value for value in values if value['site'] == source_record['site']),
             'peerProofs': [value for value in values if value['site'] != source_record['site']]}
 
@@ -91,6 +93,11 @@ class SiteTransferRuntime:
     def configure_migration(self, item, parent, step):
         if 'dnsPublication' not in item['payload'] or 'collectorProofs' not in item['payload']:
             raise DomainError('conflict', 'Observability DNS publication baseline is missing; replan')
+        from .site_migration_capacity import require_new_fence
+        for proof in item['payload']['collectorProofs']:
+            if type(proof.get('nativeGeneration')) is not int:
+                raise DomainError('conflict', 'Consumer native fence plan is missing; replan')
+            require_new_fence(proof.get('currentFence'), proof['nativeGeneration'])
         self.migration_payload = item['payload']
         self.migration_step = step
         from .site_migration_images import validate

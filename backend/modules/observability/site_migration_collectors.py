@@ -28,6 +28,8 @@ class SiteCollectors:
                 raise DomainError('conflict', 'Destination collector requires a settled native operation')
             identity = 'obs-host-' + hashlib.sha256((zone['id'] + ':' + target).encode()).hexdigest()[:24]
             estimate = reservation(self.store, SimpleNamespace(instanceId=identity, vpsId=target))
+            from .site_migration_capacity import require_new_fence
+            require_new_fence(estimate['currentFence'], row['generation'] + 1)
             if not estimate['replaySupported']:
                 raise DomainError('conflict', 'Destination collector needs a supported same-zone replay profile')
             result['targetCollectorConsolidation'] = {**row, 'instanceId': identity,

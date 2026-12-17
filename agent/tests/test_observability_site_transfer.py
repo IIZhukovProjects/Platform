@@ -355,3 +355,15 @@ def test_data_and_directory_persistence_precede_success_marker(tmp_path, monkeyp
 def snapshot_source_identity(monkeypatch):
     monkeypatch.setattr("agent.src.tasks.observability.site_transfer.source_containers",
         lambda runtime, root: {"sourceInstanceId": root.name, "sourceContainers": [{"id": "a" * 64, "image": "sha256:" + "b" * 64}]})
+def test_native_fence_probe_never_creates_or_follows_unsafe_state(tmp_path):
+    from agent.src.tasks.observability.footprint import current_fence
+
+    missing = tmp_path / "not-installed"
+    assert current_fence(missing) == 0 and not missing.exists()
+    root = site(tmp_path / "source")
+    (root / "fence").write_text("17000001")
+    assert current_fence(root) == 17000001
+    (root / "fence").unlink()
+    (root / "fence").symlink_to(tmp_path / "secret")
+    with pytest.raises(ValueError, match="Unsafe"):
+        current_fence(root)

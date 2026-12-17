@@ -51,6 +51,9 @@ class MonitoringMigrationProvider:
         runtime = self.runtime(item)
         try:
             estimate = runtime.reservation(value['payload']['zone'], source['id'])
+            from .site_migration_capacity import require_new_fence, target_fence
+            require_new_fence(estimate['currentFence'], runtime.expected.generation + 1)
+            target_fence(self.store, runtime.node(value['payload']['zone'], target['id']), runtime.expected.generation + 1)
         except DomainError as exc:
             return [str(exc)]
         item['payload']['sourceProofs'] = {'imageProof': estimate['imageProof']}

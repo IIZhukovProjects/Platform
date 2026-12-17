@@ -60,7 +60,7 @@ class _CollectorRetirementExecution:
     def preflight(self, actor, item, source, target):
         actor.require('observability.zone.manage')
         actor.require('vps.command')
-        node, _ = self.node(item, source['id'])
+        node, planned_generation = self.node(item, source['id'])
         self.native.check = lambda: None
         try:
             source_features = self.native.capabilities(source['id'])
@@ -68,6 +68,8 @@ class _CollectorRetirementExecution:
                 if CAPABILITY not in self.native.capabilities(host['id']):
                     return ['Upgrade VPS agents for collector retirement']
             estimate = reservation(self.store, node)
+            from .site_migration_capacity import require_new_fence
+            require_new_fence(estimate['currentFence'], planned_generation)
         except DomainError as exc:
             return [str(exc)]
         finally:

@@ -15,7 +15,7 @@ def test_known_consumer_refresh_is_stable_and_waits_for_outcome(store, monkeypat
     with store.engine.begin() as c:
         c.execute(insert(collectors).values(host_id='vps_two', zone_id=zone.id, generation=4, enabled=1, job_id=job['id']))
     runtime = SimpleNamespace(store=store, parent_authority=lambda *args: None)
-    monkeypatch.setattr(consumers, 'reservation', lambda *args: {'imageProof': {'services': {'host-collector': 'sha256:' + 'b' * 64}, 'imageBytes': 100, 'archiveMaxBytes': 1000}})
+    monkeypatch.setattr(consumers, 'reservation', lambda *args: {'currentFence': 0, 'imageProof': {'services': {'host-collector': 'sha256:' + 'b' * 64}, 'imageBytes': 100, 'archiveMaxBytes': 1000}})
     proofs = consumers.plan(runtime, zone.model_dump(mode='json'), 'vps_one', 'vps_legacy')
     assert len(proofs) == 1 and proofs[0]['jobId'] == job['id']
     parent = {'id': 'parent', 'sourceVpsId': 'vps_one', 'targetVpsId': 'vps_legacy'}

@@ -52,6 +52,7 @@ def footprint(root):
             if size > MAX_BYTES or count > MAX_MEMBERS:
                 raise ValueError("Observability storage exceeds transfer bounds")
     return {
+        "currentFence": current_fence(root),
         "cpu": cpu,
         "memory": memory,
         "dataBytes": size,
@@ -60,3 +61,19 @@ def footprint(root):
         "entries": count,
         "embeddedCollectorPresent": "host-collector" in services,
     }
+
+
+def current_fence(root):
+    if root.is_symlink():
+        raise ValueError("Unsafe observability root")
+    path = root / "fence"
+    if path.is_symlink():
+        raise ValueError("Unsafe observability fence")
+    if not path.exists():
+        return 0
+    if not path.is_file() or path.stat().st_size > 32:
+        raise ValueError("Invalid observability fence")
+    value = path.read_text()
+    if not re.fullmatch(r"[0-9]{1,19}", value) or not 0 <= int(value) < 2**63:
+        raise ValueError("Invalid observability fence")
+    return int(value)

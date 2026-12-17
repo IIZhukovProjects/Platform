@@ -54,7 +54,7 @@ def owned_proof(store, job, zone_id, site):
                 return validate(moved['imageProof'])
             for peer in payload.get('collectorProofs', []):
                 if peer['vpsId'] == job['host_id'] and peer['kind'] == job['kind']:
-                    return validate(peer['imageProof'])
+                    return {**validate(peer['imageProof']), 'nativeGeneration': peer['nativeGeneration']}
             for peer in payload.get('peerProofs', []):
                 if peer['site'] == site and peer['vpsId'] == job['host_id']:
                     host = store.host(job['host_id'])
@@ -100,4 +100,4 @@ def advance(runtime, zone, parent, step, transfer, proof):
 
 def host_bundle(store, job, zone_id, bundle):
     proof = owned_proof(store, job, zone_id, None)
-    return pin(bundle, proof) if proof is not None else bundle
+    return {**pin(bundle, proof), '_nativeGeneration': proof['nativeGeneration']} if proof is not None else bundle

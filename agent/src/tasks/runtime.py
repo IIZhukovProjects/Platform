@@ -479,6 +479,23 @@ def install_data_routes(app, auth, settings):
     def status(id: str):
         return runtime.status(id)
 
+    @router.get("/instances/{id}/observability-fence")
+    def observability_fence(id: str):
+        from .observability.footprint import current_fence
+
+        if not SAFE.fullmatch(id):
+            raise HTTPException(422, "Invalid observability instance")
+        root = runtime.root / "instances" / id
+        try:
+            return {
+                "currentFence": current_fence(root),
+                "installed": (root / "compose.json").exists(),
+            }
+        except (ValueError, OSError):
+            raise HTTPException(
+                409, "Observability native fence is unavailable"
+            ) from None
+
     @router.get("/instances/{id}/observability-footprint")
     def observability_footprint(id: str):
         from .observability.footprint import footprint

@@ -412,17 +412,21 @@ def configure_host_collector(store, job):
         },
     }
     from platform_backend.modules.observability.site_migration_images import host_bundle
-    agents.call(
-        node,
-        "apply",
-        host_bundle(store, job, record['zone_id'], {
+    payload = host_bundle(store, job, record['zone_id'], {
             "files": {
                 "compose.json": json.dumps(bundle),
                 "collector.json": json.dumps(settings),
             },
             "directories": [VOLUME],
             "groupWritableDirectories": [VOLUME],
-        }),
+        })
+    if '_nativeGeneration' in payload:
+        context.job['generation'] = payload.pop('_nativeGeneration')
+    agents.call(
+        node,
+        "apply",
+        payload,
+
         context,
         "install-collector",
         feature="bundle-group-writable-directories",

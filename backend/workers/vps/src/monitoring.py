@@ -391,6 +391,8 @@ def apply_monitoring(store, job, *, host=False):
             host_bundle,
         )
         payload = host_bundle(store, job, config.zoneId, payload)
+        if '_nativeGeneration' in payload:
+            context.job['generation'] = payload.pop('_nativeGeneration')
     try:
         AgentTasks(store).call(
             SimpleNamespace(instanceId=instance, vpsId=node["id"]),

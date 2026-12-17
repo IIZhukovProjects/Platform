@@ -7,7 +7,7 @@ from platform_backend.common.errors import DomainError
 from platform_backend.modules.vps.repository import jobs
 from .repository import collectors
 from .monitoring_repository import MonitoringRepository
-from .site_migration_capacity import reservation
+from .site_migration_capacity import reservation, require_new_fence
 
 
 def plan(runtime, zone, source, target):
@@ -27,6 +27,7 @@ def plan(runtime, zone, source, target):
             if request.get('zoneId') == zone['id'] and not result.get('superseded') and job['host_id'] != source and key not in found:
                 found[key] = {'generation': request.get('generation'), 'job_id': job['id']}
     result = []
+    config = MonitoringRepository(runtime.store).get(zone['id'])
     for (kind, host_id), record in found.items():
         host, job = runtime.store.host(host_id), runtime.store.get_job(record['job_id'])
         if not host or host['status'] != 'ready' or not host['mesh_ip'] or not job or job['status'] != 'succeeded':
@@ -34,7 +35,9 @@ def plan(runtime, zone, source, target):
         prefix, seed = ('obs-host-', zone['id'] + ':' + host_id) if kind == 'observability.collector' else ('obs-mon-host-', zone['id'] + host_id)
         instance = prefix + hashlib.sha256(seed.encode()).hexdigest()[:24]
         measured = reservation(runtime.store, SimpleNamespace(vpsId=host_id, instanceId=instance))
-        result.append({'kind': kind, 'vpsId': host_id, 'meshIp': host['mesh_ip'], 'instanceId': instance,
+        generation = record['generation'] + 1 if kind == 'observability.collector' else (config.hostCollectorGeneration or config.generation) + 1
+        require_new_fence(measured.get('currentFence'), generation)
+        result.append({'currentFence': measured['currentFence'], 'nativeGeneration': generation, 'kind': kind, 'vpsId': host_id, 'meshIp': host['mesh_ip'], 'instanceId': instance,
             'generation': record['generation'], 'jobId': record['job_id'], 'imageProof': measured['imageProof']})
     return result
 
