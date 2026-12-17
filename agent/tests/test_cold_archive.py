@@ -1,0 +1,75 @@
+"""Host-independent adversarial tests of offline volume transfer primitives."""
+
+import hashlib
+import io
+import os
+import tarfile
+
+import pytest
+from agent.src.tasks.data.cold_archive import import_volume, require_stopped
+
+
+def archive(tmp_path, name="data/file", content=b"persistent", kind=tarfile.REGTYPE):
+    path = tmp_path / "archive.tar.gz"
+    with tarfile.open(path, "w:gz") as output:
+        if name.startswith("data/"):
+            directory = tarfile.TarInfo("data")
+            directory.type = tarfile.DIRTYPE
+            directory.uid, directory.gid = os.getuid(), os.getgid()
+            output.addfile(directory)
+        entry = tarfile.TarInfo(name)
+        entry.type = kind
+        entry.uid, entry.gid = os.getuid(), os.getgid()
+        entry.size = len(content) if kind == tarfile.REGTYPE else 0
+        output.addfile(entry, io.BytesIO(content) if entry.size else None)
+    return path, hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_import_preserves_contents_and_refuses_overwrite(tmp_path):
+    path, digest = archive(tmp_path)
+    root = tmp_path / "instance"
+    root.mkdir()
+    assert import_volume(root, path, digest, max_bytes=1024)["restored"]
+    assert (root / "data/file").read_bytes() == b"persistent"
+    with pytest.raises(ValueError, match="empty"):
+        import_volume(root, path, digest, max_bytes=1024)
+
+
+@pytest.mark.parametrize("name,kind", [
+    ("data/../../escape", tarfile.REGTYPE),
+    ("/escape", tarfile.REGTYPE),
+    ("data/link", tarfile.SYMTYPE),
+    ("data/hard", tarfile.LNKTYPE),
+    ("data/device", tarfile.CHRTYPE),
+])
+def test_malicious_archives_do_not_publish_volume(tmp_path, name, kind):
+    path, digest = archive(tmp_path, name, kind=kind)
+    root = tmp_path / "instance"
+    root.mkdir()
+    with pytest.raises(ValueError):
+        import_volume(root, path, digest, max_bytes=1024)
+    assert not (root / "data").exists()
+    assert not (root / ".cold-import").exists()
+
+
+def test_size_and_digest_guards(tmp_path):
+    path, digest = archive(tmp_path)
+    root = tmp_path / "instance"
+    root.mkdir()
+    with pytest.raises(ValueError, match="checksum"):
+        import_volume(root, path, "0" * 64, max_bytes=1024)
+    with pytest.raises(ValueError, match="reservation"):
+        import_volume(root, path, digest, max_bytes=1)
+    assert not (root / "data").exists()
+
+
+def test_running_source_is_rejected():
+    from types import SimpleNamespace
+    import json
+    responses = iter([b"a" * 64, json.dumps([{
+        "State": {"Running": True, "Restarting": False, "Status": "running"},
+        "Image": "sha256:abc",
+    }]).encode()])
+    runtime = SimpleNamespace(run=lambda _: next(responses))
+    with pytest.raises(ValueError, match="stopped"):
+        require_stopped(runtime, SimpleNamespace(name="instance"))
