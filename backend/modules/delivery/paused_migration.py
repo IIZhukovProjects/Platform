@@ -43,11 +43,12 @@ class PausedMigration:
             for endpoint in endpoints:
                 row = observed[endpoint["id"]]
                 proof = frozen["proofs"][endpoint["id"]]
-                if row.running or row.containerId != proof["expectedContainerId"] or not row.relocation or not row.relocation.safe or row.relocation.imageId != proof["expectedImageId"]:
+                if row.running or row.containerId != proof["expectedContainerId"] or not row.relocation or (not row.relocation.safe and row.relocation.reasons != ["runtime_changed"]) or row.relocation.imageId != proof["expectedImageId"]:
                     raise DomainError("conflict", "Paused application has stale proofs or unsupported local mounts")
             identities = [p["id"] for p in endpoints]
             if identities and any(row.containerId for row in native.observe(target["id"], identities).values()):
                 raise DomainError("conflict", "Paused destination identity is already occupied")
+            self.capacity(actor, item, state, target["id"])
             gateway = state["suspended"]["active"]["gateway"]
             if gateway["vpsId"] == source["id"]:
                 from platform_backend.infrastructure.delivery.agents import Agents
@@ -61,6 +62,25 @@ class PausedMigration:
         except DomainError as error:
             return [str(error)]
 
+    def capacity(self, actor, item, state, target):
+        from .contracts import Manifest, WorkloadResources
+        from .repository import releases
+        from .planning import ZERO, add, amount, fits, workload_resources
+        app, env = authorize(self.delivery, actor, item["payload"]["applicationId"], item["payload"]["environmentId"])
+        with self.delivery.repository.transaction() as records:
+            release = records.one(releases, state["suspended"]["releaseId"])
+            manifest = Manifest.model_validate(release["manifest"])
+            declared = manifest.environments[env.kind]
+            guard = self.delivery.dependencies.relocation_guard(app, env, [target], records.connection)
+            capacity, _ = self.delivery.reserved_capacity(records, guard["capacity"], env.id, None)
+            host = next((h for h in capacity if h.id == target), None)
+            demand = ZERO
+            for endpoint in state["suspended"]["active"]["instances"]:
+                resources = WorkloadResources.model_validate(endpoint["resources"]) if endpoint.get("resources") else workload_resources(manifest.components[endpoint["component"]], declared.workloads[endpoint["component"]])
+                demand = add(demand, amount(resources))
+            if host is None or not fits(demand, (host.cpu, host.memory, host.disk)):
+                raise DomainError("conflict", "Paused destination lacks current reserved capacity")
+
     def advance(self, actor, item, operation, step):
         from platform_backend.modules.vps.migration_authority import require_parent
         state = self.read(actor, item)
@@ -73,9 +93,12 @@ class PausedMigration:
         check()
         marker = operation["id"] + ":" + item["id"]
         if state["suspended"].get("migrationReceipt", {}).get("id") == marker:
-            return True
+            return self.retire(actor, item, operation, state["suspended"]["migrationReceipt"], check)
         if state["revision"] != item["payload"]["revision"]:
             raise DomainError("revision_mismatch", "Suspension changed after migration approval")
+        from platform_backend.modules.vps.migration_authority import migration_scope
+        with migration_scope(operation["id"]):
+            self.capacity(actor, item, state, target)
         baseline = fingerprint(state)
         if step.setdefault("pausedBaseline", baseline) != baseline:
             raise DomainError("revision_mismatch", "Frozen suspension changed during transfer")
@@ -97,6 +120,8 @@ class PausedMigration:
         receipts = step.setdefault("pausedTransfers", {})
         for identity, endpoint, proof in moved:
             checkpoint = receipts.setdefault(identity, {})
+            checkpoint.setdefault("sourceProof", deepcopy(proof))
+            checkpoint.setdefault("snapshotId", "paused-" + hashlib.sha256((marker + identity).encode()).hexdigest())
             node = SimpleNamespace(instanceId=identity, vpsId=source)
             destination = SimpleNamespace(instanceId=identity, vpsId=target)
             sid = "paused-" + hashlib.sha256((marker + identity).encode()).hexdigest()
@@ -143,5 +168,27 @@ class PausedMigration:
             if fingerprint(current) != baseline:
                 raise DomainError("revision_mismatch", "Suspension adoption lost CAS")
             current.update(suspended=snapshot, configuration=configuration, configurationRevision=snapshot["configurationRevision"], revision=current["revision"] + 1)
+            records.save_environment(current)
+        return self.retire(actor, item, operation, snapshot["migrationReceipt"], check)
+
+    def retire(self, actor, item, operation, receipt, check):
+        """Only a committed destination receipt authorizes source container cleanup."""
+        if not receipt.get("sourceRetained"):
+            return True
+        ctx = SimpleNamespace(job={"id": operation["id"], "generation": operation.get("sequence", 1), "fence": 1}, check=check)
+        for identity, transfer in receipt["transfers"].items():
+            check()
+            destination = SimpleNamespace(instanceId=identity, vpsId=operation["targetVpsId"])
+            result = transfer["destination"]
+            self.agents.call(destination, "delivery-paused-proof", {"snapshotId": transfer["snapshotId"], "expectedContainerId": result["containerId"], "expectedImageId": result["imageId"]}, ctx, "retire-destination-proof-" + identity, feature=FEATURE)
+            source = SimpleNamespace(instanceId=identity, vpsId=operation["sourceVpsId"])
+            self.agents.call(source, "delivery-paused-retire", {"snapshotId": transfer["snapshotId"], **transfer["sourceProof"]}, ctx, "retire-source-" + identity, feature=FEATURE)
+        check()
+        with self.delivery.repository.transaction(write=True) as records:
+            current = records.environment(item["payload"]["environmentId"])
+            saved = current.get("suspended", {}).get("migrationReceipt", {})
+            if saved.get("id") != receipt["id"]:
+                raise DomainError("revision_mismatch", "Suspension cleanup lost adoption proof")
+            saved["sourceRetained"] = False
             records.save_environment(current)
         return True

@@ -72,3 +72,27 @@ def test_export_preserves_frozen_user_config_and_never_starts(tmp_path):
     assert (deployment.runtime.root / "exports/frozen.tar.gz").stat().st_mode & 0o777 == 0o600
     with pytest.raises(ValueError, match="exists"):
         perform(deployment, "delivery-paused-export", {**proof, "snapshotId": "frozen"})
+
+
+def test_import_checksum_refusal_has_no_docker_action(tmp_path):
+    from agent.src.tasks.delivery.paused import perform
+    deployment, _, _ = fixture(tmp_path / "instance")
+    deployment.root.mkdir()
+    commands = []
+    deployment.runtime = SimpleNamespace(root=tmp_path, export_info=lambda *a: {"sha256": "a" * 64, "size": 1}, run=lambda *a, **k: commands.append(a))
+    with pytest.raises(ValueError, match="checksum"):
+        perform(deployment, "delivery-paused-import", {"snapshotId": "fixture", "sha256": "b" * 64})
+    assert commands == []
+
+
+def test_retire_rejects_replaced_source_and_is_idempotent_when_missing(tmp_path):
+    from agent.src.tasks.delivery.paused import perform
+    deployment, _, proof = fixture(tmp_path)
+    commands = []
+    deployment.runtime = SimpleNamespace(root=tmp_path, run=lambda *a, **k: commands.append(a))
+    with pytest.raises(ValueError, match="identity"):
+        perform(deployment, "delivery-paused-retire", {**proof, "expectedContainerId": "f" * 64, "snapshotId": "fixture"})
+    assert commands == []
+    deployment.inspect = lambda: None
+    assert perform(deployment, "delivery-paused-retire", {**proof, "snapshotId": "fixture"})["containerRemoved"]
+    assert commands == []

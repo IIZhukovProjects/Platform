@@ -43,6 +43,8 @@ def perform(deployment, action, payload):
     if archive.is_symlink():
         raise ValueError("Unsafe paused archive")
     if action == "delivery-paused-retire":
+        if deployment.inspect() is None:
+            return {"containerRemoved": True, "archiveRetained": True}
         info = stopped(deployment, payload)
         runtime.run(["docker", "rm", info["Id"]], timeout=35)
         return {"containerRemoved": True, "archiveRetained": True}
@@ -112,7 +114,7 @@ def perform(deployment, action, payload):
                 binding["HostIp"] = deployment.ip
         host["RestartPolicy"] = {"Name": "no", "MaximumRetryCount": 0}
         if "nginx.conf" in seen:
-            runtime.write(root / "nginx.conf", (folder / "nginx.conf").read_text().replace(source_ip, deployment.ip))
+            runtime.write(root / "nginx.conf", re.sub(r"(?<![0-9.])" + re.escape(source_ip) + r"(?![0-9.])", deployment.ip, (folder / "nginx.conf").read_text()))
             host["Binds"] = [str(root / "nginx.conf") + ":/platform/nginx.conf:ro"]
             host.pop("Mounts", None)
         elif host.get("Binds") or host.get("Mounts") or config["Config"].get("Volumes"):
