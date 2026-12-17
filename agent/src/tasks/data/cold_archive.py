@@ -118,6 +118,8 @@ def perform(runtime, root, action, payload):
     Source exports are deliberately retained. Import never starts the target.
     Caller imports into an uninstalled destination then applies the same pinned bundle.
     """
+    if action == "cold-volume-status":
+        return {"stopped": True, "images": require_stopped(runtime, root)}
     snapshot_id = safe(payload["snapshotId"])
     if action == "cold-volume-export":
         expected = payload["expectedImages"]
