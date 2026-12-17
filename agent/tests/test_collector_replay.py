@@ -27,6 +27,14 @@ def source_images(monkeypatch):
 def process_validation(monkeypatch):
     monkeypatch.setattr(
         replay,
+        "source_receipt",
+        lambda *args: {
+            "sourceInstanceId": "source",
+            "sourceContainers": [{"id": IDENTITY, "image": IMAGE}],
+        },
+    )
+    monkeypatch.setattr(
+        replay,
         "validate_processes",
         lambda runtime, root, state, ids, **kwargs: [
             {

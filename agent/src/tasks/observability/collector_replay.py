@@ -308,6 +308,7 @@ def prepare(runtime, root, action, payload):
     runtime.write(root / "collector-retirement-original.json", json.dumps(original))
     state = {
         "phase": "preparing",
+        "embedded": embedded,
         "requestHash": request_hash,
         "replayFiles": files,
         "snapshot": snapshot,
@@ -461,6 +462,7 @@ def proof(runtime, root, action, payload):
             "otelQueueEmpty": True,
             "alloyWalEmpty": True,
             "proof": "pinned-replay-v1",
+            **source_receipt(runtime, root, state),
         }
     if any(
         name not in ("collector.json", "logs.alloy", "compose.json")
@@ -562,6 +564,7 @@ def finish_stop(runtime, root, state):
         "otelQueueEmpty": True,
         "alloyWalEmpty": True,
         "proof": "pinned-replay-v1",
+        **source_receipt(runtime, root, state),
     }
 
 
@@ -832,3 +835,11 @@ def restore_original(runtime, root):
         raise ValueError("Unknown original collector configuration")
     for name, value in original.items():
         runtime.write(root / name, value)
+
+
+def source_receipt(runtime, root, state):
+    if state.get("embedded") is True:
+        return {}
+    from .site_transfer import source_containers
+
+    return source_containers(runtime, root)

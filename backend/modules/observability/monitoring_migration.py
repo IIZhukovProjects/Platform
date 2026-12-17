@@ -229,7 +229,6 @@ class MonitoringTransferRuntime:
             receipt = self.task(zone, parent['targetVpsId'], 'stop', {}, transfer + ':disabled')
             if receipt is None:
                 return None
-            self.finish(zone, parent)
             return {'published': True}
         receipt = self.task(zone, parent['targetVpsId'], 'apply', self.bundle(zone, parent['targetVpsId']), transfer)
         if receipt is None:
@@ -240,7 +239,6 @@ class MonitoringTransferRuntime:
             return None
         if any(r.get('health') not in (None, '', 'healthy') for r in rows):
             return None
-        self.finish(zone, parent)
         return {'published': True}
 
     def finish(self, zone, parent):
@@ -256,3 +254,12 @@ class MonitoringTransferRuntime:
                 c.execute(update(settings).where(settings.c.key == key).values(value=json.dumps(value)))
             else:
                 c.execute(insert(settings).values(key=key, value=json.dumps(value)))
+
+    def retire_source(self, zone, parent, transfer, snapshot):
+        node = self.node(zone, parent['sourceVpsId'])
+        if snapshot['sourceInstanceId'] != node.instanceId:
+            raise DomainError('conflict', 'Source evaluator retirement proof belongs to another instance')
+        return self.task(zone, parent['sourceVpsId'], 'retire-observability-source', {'containers': snapshot['sourceContainers']}, transfer + ':source-retire')
+
+    def finish_migration(self, zone, parent, step):
+        self.finish(zone, parent)

@@ -5,6 +5,7 @@ from platform_backend.modules.vps.tests.support import store as store
 from platform_backend.modules.observability.site_migration_ownership import SiteOwnership, held
 from platform_backend.modules.observability.repository import deployments
 from .test_storage_recovery import setup_zone
+from .test_migration_job_authority import grant as grant
 
 
 def test_site_cas_preserves_credentials_and_signing_identity(store):
@@ -55,3 +56,17 @@ def test_non_owner_and_early_release_fail_closed(store):
         ownership.release(parent, zone.id)
     with pytest.raises(DomainError):
         ownership.acquire({**parent, 'id': 'other'}, zone.model_dump(mode='json'))
+
+
+def test_held_owner_scope_can_reconcile_without_releasing_parent_hold(store, grant):
+    _, authority, _ = grant
+    _, zone, _, _ = setup_zone(store)
+    owner = SiteOwnership(store, lambda *args: None)
+    parent = {'id': 'parent', 'sourceVpsId': 'vps_one', 'targetVpsId': 'vps_legacy'}
+    owner.acquire(parent, zone.model_dump(mode='json'))
+    with store.engine.connect() as c:
+        assert held(c, zone.id)
+        authority.current_migration = lambda: 'parent'
+        assert not held(c, zone.id)
+        authority.current_migration = lambda: 'foreign'
+        assert held(c, zone.id)

@@ -67,6 +67,8 @@ class _CollectorRetirementExecution:
             for host in (source, target):
                 if CAPABILITY not in self.native.capabilities(host['id']):
                     return ['Upgrade VPS agents for collector retirement']
+            if 'observability-source-retirement-v1' not in source_features:
+                return ['Upgrade source VPS agent for exact stopped-container retirement']
             estimate = reservation(self.store, node)
             from .site_migration_capacity import require_new_fence
             require_new_fence(estimate['currentFence'], planned_generation)
@@ -143,7 +145,7 @@ class _CollectorRetirementExecution:
                 return False
             if proof['sha256'] != step['snapshot']['sha256']:
                 raise DomainError('conflict', 'Collector archive checksum mismatch')
-            step['retirementPhase'] = 'start-replay' if item['payload'].get('replay') else 'retire'
+            step['retirementPhase'] = 'start-replay' if item['payload'].get('replay') else 'remove-containers'
         elif phase == 'start-replay':
             receipt = self.native.task(node, 'start-observability-retirement', {}, transfer, generation)
             if receipt is None:
@@ -157,7 +159,20 @@ class _CollectorRetirementExecution:
                 return False
             if not all(proof.get(key) is True for key in ('drained', 'stopped', 'otelQueueEmpty', 'alloyWalEmpty')):
                 raise DomainError('conflict', 'Collector replay has no verified drain proof')
-            step.update(retirementPhase='retire', drainProof=proof['proof'])
+            if not isinstance(proof.get('sourceContainers'), list) or not proof['sourceContainers'] or proof.get('sourceInstanceId') != node.instanceId:
+                raise DomainError('conflict', 'Drained collector source identity proof is missing')
+            step['snapshot'].update(sourceInstanceId=proof['sourceInstanceId'], sourceContainers=proof['sourceContainers'])
+            step.update(retirementPhase='remove-containers', drainProof=proof['proof'])
+        elif phase == 'remove-containers':
+            snapshot = step['snapshot']
+            if snapshot.get('sourceInstanceId') != node.instanceId or not snapshot.get('sourceContainers'):
+                raise DomainError('conflict', 'Exact stopped source container proof is missing')
+            receipt = self.native.task(node, 'retire-observability-source', {'containers': snapshot['sourceContainers']}, transfer + ':source-retire', generation)
+            if receipt is None:
+                return False
+            if receipt.get('retired') is not True:
+                raise DomainError('conflict', 'Exact stopped source collector containers were not retired')
+            step.update(retirementPhase='retire', sourceContainersRetired=True)
         elif phase == 'retire':
             with self.store.engine.begin() as c:
                 recovery_staging.lock_placement(c)

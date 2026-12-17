@@ -4,6 +4,7 @@ A runtime supplies placement-specific bundle rendering and atomic ownership
 adoption. This class deliberately never starts the source after a failure.
 """
 import hashlib
+import re
 from platform_backend.common.errors import DomainError
 
 CAPABILITY = 'observability-site-transfer-v1'
@@ -28,6 +29,8 @@ class ObservabilityMigrationProvider:
         for host in (source, target):
             if CAPABILITY not in runtime.capabilities(host['id']):
                 blockers.append('Upgrade VPS agent for lossless observability site transfer')
+        if 'observability-source-retirement-v1' not in runtime.capabilities(source['id']):
+            blockers.append('Upgrade source VPS agent for exact stopped-container retirement')
         for hook in ('image_plan', 'collector_plan', 'dns_plan', 'consumer_plan'):
             method = getattr(type(runtime), hook, None)
             if method is not None:
@@ -115,7 +118,10 @@ class ObservabilityMigrationProvider:
             require(receipt.get('snapshotId') == transfer and type(receipt.get('size')) is int
                     and receipt['size'] > 0 and len(digest) == 64
                     and all(c in '0123456789abcdef' for c in digest), 'Invalid snapshot receipt')
-            step.update(snapshot={'snapshotId': transfer, 'size': receipt['size'], 'sha256': digest}, transferPhase='relay')
+            require(isinstance(receipt.get('sourceInstanceId'), str) and bool(receipt['sourceInstanceId']) and isinstance(receipt.get('sourceContainers'), list) and 1 <= len(receipt['sourceContainers']) <= 16, 'Source container ownership proof is missing')
+            require(all(isinstance(row, dict) and set(row) == {'id', 'image'} and isinstance(row['id'], str) and re.fullmatch(r'[a-f0-9]{64}', row['id']) and isinstance(row['image'], str) and re.fullmatch(r'sha256:[a-f0-9]{64}', row['image']) for row in receipt['sourceContainers']), 'Source container ownership proof is malformed')
+            require(len({row['id'] for row in receipt['sourceContainers']}) == len(receipt['sourceContainers']), 'Duplicate source container proof')
+            step.update(snapshot={key: receipt[key] for key in ('snapshotId', 'size', 'sha256', 'sourceInstanceId', 'sourceContainers')}, transferPhase='relay')
         elif phase == 'relay':
             receipt = runtime.relay(zone, source, target, step['snapshot'], step)
             if receipt is None:
@@ -147,7 +153,16 @@ class ObservabilityMigrationProvider:
             if receipt is None:
                 return False
             require(receipt.get('published') is True, 'Destination routes have not converged')
-            step.update(transferPhase='complete', sourceArchiveRetained=True)
+            step.update(transferPhase='retire-source', sourceArchiveRetained=True)
+        elif phase == 'retire-source':
+            receipt = runtime.retire_source(zone, parent, transfer, step['snapshot'])
+            if receipt is None:
+                return False
+            require(receipt.get('retired') is True, 'Exact stopped source containers have not been retired')
+            finish = getattr(type(runtime), 'finish_migration', None)
+            if finish is not None:
+                finish(runtime, zone, parent, step)
+            step.update(transferPhase='complete', sourceContainersRetired=True)
         else:
             require(phase == 'complete', 'Unknown observability transfer phase')
         return step['transferPhase'] == 'complete'

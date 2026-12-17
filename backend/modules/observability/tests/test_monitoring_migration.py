@@ -32,7 +32,10 @@ def test_central_evaluator_success_preserves_credential_and_pause(store, monkeyp
         if action == 'import-observability-images':
             return {'loaded': True, 'images': payload['expectedImages']}
         if action == 'snapshot-observability-site':
-            return {'snapshotId': payload['snapshotId'], 'size': 7, 'sha256': 'a' * 64}
+            return {'snapshotId': payload['snapshotId'], 'size': 7, 'sha256': 'a' * 64, 'sourceInstanceId': node.instanceId, 'sourceContainers': [{'id': 'c' * 64, 'image': 'sha256:' + 'd' * 64}]}
+        if action == 'retire-observability-source':
+            assert payload['containers'] == [{'id': 'c' * 64, 'image': 'sha256:' + 'd' * 64}]
+            return {'retired': True}
         if action == 'restore-observability-site':
             return {'restored': True, 'sha256': 'a' * 64}
         if action == 'probe-observability-site':

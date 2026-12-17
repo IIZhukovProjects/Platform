@@ -30,7 +30,10 @@ def test_concrete_runtime_success_preserves_site_and_retains_source_archive(stor
         if action == 'import-observability-images':
             return {'loaded': True, 'images': payload['expectedImages']}
         if action == 'snapshot-observability-site':
-            return {'snapshotId': payload['snapshotId'], 'size': 7, 'sha256': 'a' * 64}
+            return {'snapshotId': payload['snapshotId'], 'size': 7, 'sha256': 'a' * 64, 'sourceInstanceId': node.instanceId, 'sourceContainers': [{'id': 'c' * 64, 'image': 'sha256:' + 'd' * 64}]}
+        if action == 'retire-observability-source':
+            assert payload['containers'] == [{'id': 'c' * 64, 'image': 'sha256:' + 'd' * 64}]
+            return {'retired': True}
         if action == 'restore-observability-site':
             return {'restored': True, 'sha256': 'a' * 64}
         if action == 'probe-observability-site':
@@ -47,15 +50,25 @@ def test_concrete_runtime_success_preserves_site_and_retains_source_archive(stor
     item = {'id': 'site', 'payload': {'zone': zone.model_dump(mode='json'), 'dnsPublication': None, 'collectorProofs': [], 'sourceProofs': {'imageProof': {'services': {name: 'sha256:' + 'b' * 64 for name in SERVICES | {'host-collector'}}, 'imageBytes': 100, 'archiveMaxBytes': 1000}}}}
     parent = {'id': 'parent', 'sourceVpsId': 'vps_one', 'targetVpsId': LEGACY_HOST}
     step = {}
+    restarted = False
     for _ in range(25):
         done = provider.advance(actor, item, parent, step)
+        if step.get('transferPhase') == 'publish' and not restarted:
+            restarted = True
+            fresh = SiteTransferRuntime(store, lambda *args: None)
+            fresh.transport.task = task
+            fresh.transport.relay = runtime.transport.relay
+            provider = ObservabilityMigrationProvider(fresh)
         # Execute the standard deployment readiness receipt in this fixture.
         for job in store.list_jobs():
             if job['status'] == 'queued':
                 succeeded(store, job['id'], bundleVersion=26, ingestionMode=zone.ingestionMode)
         if done:
             break
-    assert done
+    assert done and restarted
+    assert step['sourceContainersRetired']
+    assert calls.count(('vps_one', 'stop')) == 1
+    assert calls[-1] == ('vps_one', 'retire-observability-source')
     assert repo.one(zone.id).primary.vpsId == LEGACY_HOST
     assert step['sourceArchiveRetained']
     assert ('vps_one', 'stop') in calls

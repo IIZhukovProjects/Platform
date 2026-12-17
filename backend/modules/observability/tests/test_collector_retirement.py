@@ -20,7 +20,9 @@ def setup_retirement(store, monkeypatch):
         calls.append(action)
         if action == 'retire-observability-collector':
             return {'drained': True, 'stopped': True, 'otelQueueEmpty': True, 'alloyWalEmpty': True, 'proof': 'stopped-empty-v1'}
-        return {'snapshotId': payload['snapshotId'], 'size': 7, 'sha256': 'a' * 64}
+        if action == 'retire-observability-source':
+            return {'retired': True}
+        return {'snapshotId': payload['snapshotId'], 'size': 7, 'sha256': 'a' * 64, 'sourceInstanceId': node.instanceId, 'sourceContainers': [{'id': 'c' * 64, 'image': 'sha256:' + 'd' * 64}]}
     provider.native.task = task
     provider.native.relay = lambda *args: {'size': 7, 'sha256': 'a' * 64}
     item = {'id': 'collector', 'payload': {'consumer': {'kind': 'observability-collector'}, 'zoneId': zone.id,
@@ -37,7 +39,7 @@ def test_idle_retirement_retains_archive_and_does_not_restart_source_or_target_i
             break
     assert step['retirementPhase'] == 'complete'
     assert step['sourceArchiveRetained'] and step['targetArchiveRetained']
-    assert calls == ['retire-observability-collector', 'snapshot-observability-site']
+    assert calls == ['retire-observability-collector', 'snapshot-observability-site', 'retire-observability-source']
     assert CollectorRepository(store).get(LEGACY_HOST) is None
     assert host_retiring(store, LEGACY_HOST)
     assert CollectorRepository(store).ensure_enabled(item['payload']['zoneId'], LEGACY_HOST) is None
@@ -69,7 +71,10 @@ def test_populated_replay_archives_before_start_and_waits_for_native_drain(store
         if action == 'start-observability-retirement':
             assert 'archive-retained' in calls
             return {'replaying': True}
-        return {'drained': ready[0], 'stopped': ready[0], 'otelQueueEmpty': True, 'alloyWalEmpty': True, 'proof': 'pinned-replay-v1'}
+        if action == 'retire-observability-source':
+            assert payload['containers'] == [{'id': 'e' * 64, 'image': 'sha256:' + 'd' * 64}]
+            return {'retired': True}
+        return {'sourceInstanceId': node.instanceId, 'sourceContainers': [{'id': 'e' * 64, 'image': 'sha256:' + 'd' * 64}], 'drained': ready[0], 'stopped': ready[0], 'otelQueueEmpty': True, 'alloyWalEmpty': True, 'proof': 'pinned-replay-v1'}
     provider.native.task = task
     def relay(*args):
         calls.append('archive-retained')
@@ -82,6 +87,9 @@ def test_populated_replay_archives_before_start_and_waits_for_native_drain(store
     assert CollectorRepository(store).get(LEGACY_HOST)['enabled'] == 1
     ready[0] = True
     assert not provider.advance(actor, item, parent, step)
+    assert not provider.advance(actor, item, parent, step)
+    assert CollectorRepository(store).get(LEGACY_HOST)['enabled'] == 1
     assert provider.advance(actor, item, parent, step)
+    assert step['sourceContainersRetired']
     assert step['drainProof'] == 'pinned-replay-v1'
     assert CollectorRepository(store).get(LEGACY_HOST) is None

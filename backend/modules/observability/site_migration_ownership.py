@@ -18,8 +18,23 @@ def held(connection, zone=None):
     from .migration_fence import zone_frozen
     if zone_frozen(connection, zone):
         return True
-    query = select(settings.c.key).where(settings.c.key == PREFIX + zone) if zone else select(settings.c.key).where(settings.c.key.startswith(PREFIX, autoescape=True))
-    return connection.scalar(query.limit(1)) is not None
+    query = select(settings.c.key, settings.c.value).where(settings.c.key == PREFIX + zone) if zone else select(settings.c.key, settings.c.value).where(settings.c.key.startswith(PREFIX, autoescape=True))
+    rows = list(connection.execute(query).mappings())
+    if not rows:
+        return False
+    from importlib.util import find_spec
+    owner = None
+    if find_spec('platform_backend.modules.vps.migration_authority') is not None:
+        from platform_backend.modules.vps.migration_authority import current_migration
+        owner = current_migration()
+    for row in rows:
+        try:
+            parent = json.loads(row['value'])['parent']
+        except (ValueError, KeyError, TypeError):
+            return True
+        if owner is None or parent != owner:
+            return True
+    return False
 
 
 def reject(connection, zone=None):

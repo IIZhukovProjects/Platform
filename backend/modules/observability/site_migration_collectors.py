@@ -30,6 +30,8 @@ class SiteCollectors:
             estimate = reservation(self.store, SimpleNamespace(instanceId=identity, vpsId=target))
             from .site_migration_capacity import require_new_fence
             require_new_fence(estimate['currentFence'], row['generation'] + 1)
+            if 'observability-source-retirement-v1' not in self.runtime.capabilities(target):
+                raise DomainError('unavailable', 'Upgrade destination agent for exact collector consolidation retirement')
             if not estimate['replaySupported']:
                 raise DomainError('conflict', 'Destination collector needs a supported same-zone replay profile')
             result['targetCollectorConsolidation'] = {**row, 'instanceId': identity,
@@ -109,7 +111,16 @@ class SiteCollectors:
                 return False
             if not all(result.get(k) is True for k in ('drained', 'stopped', 'otelQueueEmpty', 'alloyWalEmpty')):
                 raise DomainError('conflict', 'Destination collector queue is not drained')
-            state['phase'] = 'remove'
+            if result.get('sourceInstanceId') != node.instanceId or not result.get('sourceContainers'):
+                raise DomainError('conflict', 'Drained target collector ownership proof is missing')
+            state.update(sourceContainers=result['sourceContainers'], phase='remove-containers')
+        elif state['phase'] == 'remove-containers':
+            result = native.task(node, 'retire-observability-source', {'containers': state['sourceContainers']}, ident + ':retire', generation)
+            if result is None:
+                return False
+            if result.get('retired') is not True:
+                raise DomainError('conflict', 'Destination collector stopped containers were not retired')
+            state.update(phase='remove', sourceContainersRetired=True)
         elif state['phase'] == 'remove':
             with self.store.engine.begin() as c:
                 recovery_staging.lock_placement(c)

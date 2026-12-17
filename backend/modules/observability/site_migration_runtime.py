@@ -288,7 +288,6 @@ class SiteTransferRuntime:
             from .site_migration_dns import SiteDNS
             if not SiteDNS(self).advance(self.migration_payload['dnsPublication'], parent, self.migration_step, transfer):
                 return None
-            self.ownership.release(parent, zone['id'])
         # Re-render BOTH sites: the remaining site's peer and fanout endpoints
         # must follow the moved site. Stable enqueue keys recover a crash before
         # the parent can checkpoint this phase without increasing generations.
@@ -319,3 +318,12 @@ class SiteTransferRuntime:
         if not refresh(self, zone, parent, self.migration_step, transfer, self.migration_payload.get('collectorProofs', [])):
             return None
         return {'published': True}
+
+    def retire_source(self, zone, parent, transfer, snapshot):
+        node = self.node(zone, parent['sourceVpsId'])
+        if snapshot['sourceInstanceId'] != node.instanceId:
+            raise DomainError('conflict', 'Source retirement proof belongs to another instance')
+        return self.transport.task(node, 'retire-observability-source', {'containers': snapshot['sourceContainers']}, transfer + ':source-retire', self.generation(zone))
+
+    def finish_migration(self, zone, parent, step):
+        self.ownership.release(parent, zone['id'])
