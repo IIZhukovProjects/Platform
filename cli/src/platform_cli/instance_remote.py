@@ -805,23 +805,11 @@ def main():
         except subprocess.TimeoutExpired:
             return recover_pending_compose(plan, journal)
         if p.returncode != 0:
-            try:
-                observed = rows()
-                assert protected(observed) == plan['protected'], 'Unselected service changed'
-                selected_guard(plan, observed, owned=True)
-                for role, origin in journal['pendingCompose']['origin'].items():
-                    value = observed[role]
-                    assert (value['Id'], value['Image'], value['State']['StartedAt'],
-                            signature(value, plan['before']['services'][role])) == (
-                            origin['id'], origin['image'], origin['started'], origin['signature']), 'Selected service changed'
-            except Exception:
-                write(root / 'state.json', {**journal, 'state': 'needs_attention'})
-                raise
-            # A returned failure with the entire original placement observed
-            # permits the existing compensation. A timeout never reaches here.
+            # A failed client can lose its daemon connection after an accepted
+            # request. Even unchanged placement does not prove no mutation.
+            return recover_pending_compose(plan, journal)
         journal.pop('pendingCompose')
         write(root / 'state.json', journal)
-        assert p.returncode == 0, 'Compose failed; inspect private rollout log'
         if strict_selected:
             observed = rows()
             expected_signatures = plan['candidateSignatures'] if new else plan['signatures']
