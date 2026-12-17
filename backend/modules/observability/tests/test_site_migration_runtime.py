@@ -2,7 +2,7 @@ import json
 from sqlalchemy import update
 from dataclasses import replace
 from types import SimpleNamespace
-from platform_backend.modules.vps.tests.support import store
+from platform_backend.modules.vps.tests.support import store as store
 from platform_backend.modules.vps.repository import hosts
 from platform_backend.modules.observability.site_migration import ObservabilityMigrationProvider
 from platform_backend.modules.observability.site_migration_runtime import SiteTransferRuntime

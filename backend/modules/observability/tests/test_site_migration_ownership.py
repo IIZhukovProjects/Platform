@@ -1,7 +1,7 @@
 from sqlalchemy import update
 import pytest
 from platform_backend.common.errors import DomainError
-from platform_backend.modules.vps.tests.support import store
+from platform_backend.modules.vps.tests.support import store as store
 from platform_backend.modules.observability.site_migration_ownership import SiteOwnership, held
 from platform_backend.modules.observability.repository import deployments
 from .test_storage_recovery import setup_zone

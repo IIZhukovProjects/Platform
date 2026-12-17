@@ -7,7 +7,7 @@ from platform_backend.common.errors import DomainError
 from platform_backend.modules.vps.repository import settings
 from . import recovery_staging
 from .repository import ZoneRepository, ingestion_port
-from .monitoring_repository import MonitoringRepository, monitoring, monitoring_payload
+from .monitoring_repository import MonitoringRepository, monitoring, monitoring_payload, telegram_pause_confirmed
 from .models import MonitoringConfiguration
 from .site_migration import ObservabilityMigrationProvider
 from .site_migration_native import NativeSiteTransfer
@@ -79,6 +79,8 @@ class MonitoringTransferRuntime:
         if any(s['vpsId'] == target['id'] for s in catalog.get('centralSites', [])):
             blockers.append('Destination already owns a monitoring evaluator site')
         with self.store.engine.connect() as c:
+            if not telegram_pause_confirmed(c, self.expected):
+                blockers.append('Monitoring Telegram pause requires committed native acknowledgements')
             if recovery_staging.admission_blockers(c):
                 blockers.append('Settle existing monitoring native operations before migration')
         return blockers

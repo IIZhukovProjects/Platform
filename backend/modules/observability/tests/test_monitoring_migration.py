@@ -2,7 +2,7 @@ import json
 from sqlalchemy import select
 from types import SimpleNamespace
 from dataclasses import replace
-from platform_backend.modules.vps.tests.support import store
+from platform_backend.modules.vps.tests.support import store as store
 from platform_backend.modules.observability.monitoring_repository import monitoring
 from platform_backend.modules.observability.monitoring_migration import MonitoringMigrationProvider
 from .test_storage_recovery import setup_zone, LEGACY_HOST
