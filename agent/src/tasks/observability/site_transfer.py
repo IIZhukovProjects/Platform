@@ -34,7 +34,16 @@ def stopped(runtime, root):
     ):
         raise ValueError("Not an observability instance")
     running = runtime.compose(root, "ps", "--status", "running", "--quiet").strip()
-    if running:
+    orphan_running = runtime.run(
+        [
+            "docker",
+            "ps",
+            "--quiet",
+            "--filter",
+            "label=com.docker.compose.project=pd-" + root.name,
+        ]
+    ).strip()
+    if running or orphan_running:
         raise ValueError("Observability transfer requires all services stopped")
 
 
@@ -54,6 +63,8 @@ def transfer(runtime, root, action, payload):
     snapshot = safe(payload["snapshotId"])
     archive = runtime.root / "exports" / (snapshot + ".tar.gz")
     archive.parent.mkdir(mode=0o700, exist_ok=True)
+    if archive.is_symlink():
+        raise ValueError("Unsafe observability snapshot path")
     if action == "snapshot-observability-site":
         stopped(runtime, root)
         names = volume_names(root)
@@ -138,6 +149,9 @@ def transfer(runtime, root, action, payload):
                     or count > MAX_MEMBERS
                     or not (member.isfile() or member.isdir())
                     or member.mode & 0o7000
+                    or member.size < 0
+                    or member.uid >= 2**32 - 1
+                    or member.gid >= 2**32 - 1
                     or member.uid < 0
                     or member.gid < 0
                 ):

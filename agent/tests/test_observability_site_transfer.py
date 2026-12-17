@@ -19,6 +19,9 @@ class Runtime:
         self.commands.append(args)
         return b"container" if self.running and args[0] == "ps" else b""
 
+    def run(self, args):
+        return b"container" if self.running else b""
+
     def write(self, path, content):
         path.write_text(content)
 
