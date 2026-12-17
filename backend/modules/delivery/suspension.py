@@ -87,15 +87,27 @@ def plan(service, actor, application, environment, expected_revision):
     manifest, _, config, _, _, versions = inspect_bindings(
         service, actor, app, env, state, active, release
     )
+    resolved_resources = sorted(
+        {
+            value[0]
+            for key, value in versions.items()
+            if key.startswith("existing-data:")
+        }
+    )
+    recorded_resources = original.get("dependencies", {}).get("resources", [])
+    if recorded_resources and set(recorded_resources) != set(resolved_resources):
+        raise DomainError(
+            "conflict", "Current resources differ from the active deployment receipt"
+        )
     data = service.dependencies.suspension.inspect(
         actor,
         app,
         env,
         manifest,
         config,
-        resource_ids=original.get("dependencies", {}).get("resources", []),
+        resource_ids=resolved_resources,
     )
-    data["resourceIds"] = original.get("dependencies", {}).get("resources", [])
+    data["resourceIds"] = resolved_resources
     value = dict(
         id=identifier("suspension_plan"),
         applicationId=app.id,
@@ -612,6 +624,13 @@ def data_referenced(connection, kind, identity, *, exclusive=False):
             return True
         if kind == "resources" and identity in data.get("resourceIds", []):
             return True
+        if kind == "connections":
+            for key, value in snapshot.get("versions", {}).items():
+                if key.startswith("existing-data:") and any(
+                    isinstance(item, dict) and item.get("id") == identity
+                    for item in value[2:]
+                ):
+                    return True
     return False
 
 

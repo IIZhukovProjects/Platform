@@ -479,3 +479,38 @@ def test_failed_read_only_preflight_leaves_running_app_available_for_new_plan(sc
     assert not s.events
     result = s.client.get(s.path + "/delivery/operations/" + operation["id"]).json()
     assert result["status"] == "failed"
+
+
+def test_legacy_deployment_without_resource_receipts_still_pins_resolved_resources_and_connections(
+    scenario,
+):
+    s = scenario
+    inspect = s.service.dependencies.inspect
+
+    def resolved(*args, **kwargs):
+        hosts, versions = inspect(*args, **kwargs)
+        versions["existing-data:frontend/postgres"] = [
+            "dr_actual",
+            1,
+            {"id": "conn_actual"},
+        ]
+        return hosts, versions
+
+    s.service.dependencies.inspect = resolved
+    candidate = preview(s)
+    assert candidate["data"]["resourceIds"] == ["dr_actual"]
+    response = s.client.post(
+        s.env_path + "/suspensions",
+        json={"planId": candidate["id"]},
+        headers={"Idempotency-Key": "pin-legacy"},
+    )
+    assert response.status_code == 202, response.text
+    from platform_backend.modules.delivery.suspension import require_mutable_data
+
+    with s.service.repository.transaction() as records:
+        for kind, identity in [
+            ("resources", "dr_actual"),
+            ("connections", "conn_actual"),
+        ]:
+            with pytest.raises(DomainError, match="suspended application"):
+                require_mutable_data(records.connection, kind, identity)
