@@ -83,9 +83,9 @@ class BackupStorage:
                 and hashlib.sha256(destination.read_bytes()).hexdigest() == body.sha256
             ):
                 with destination.open("rb") as stream:
-                os.fsync(stream.fileno())
-            self.durable_parents(path)
-            return {"sha256": body.sha256, "published": True}
+                    os.fsync(stream.fileno())
+                self.durable_parents(path)
+                return {"sha256": body.sha256, "published": True}
             raise HTTPException(409, "Published artifacts are immutable")
         if destination.exists():
             if hashlib.sha256(destination.read_bytes()).hexdigest() != body.sha256:

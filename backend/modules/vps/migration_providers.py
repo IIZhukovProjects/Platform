@@ -27,10 +27,13 @@ class MigrationProviders:
         if explicit is not None:
             return explicit
         from .migration_authority import require_parent
-        if kind == "paused-application":
+        if kind in ("paused-application", "paused-consumer"):
             from platform_backend.modules.delivery.paused_migration import PausedMigration
             from platform_backend.infrastructure.data.agent import AgentTasks
             return PausedMigration(self.app.state.delivery, AgentTasks(self.store), self.checkpoint)
+        if kind == "platform-installation":
+            from .migration_platform import PlatformInstallationMigrationProvider
+            return PlatformInstallationMigrationProvider(self.app, self.store, self.checkpoint)
         if kind == "observability":
             from platform_backend.modules.observability.site_migration import ObservabilityMigrationProvider
             from platform_backend.modules.observability.site_migration_runtime import SiteTransferRuntime
@@ -58,8 +61,6 @@ class MigrationProviders:
                 except DomainError as error:
                     return [str(error)]
                 payload["childPlanId"] = plan.id
-            return []
-        if kind == "paused-consumer":
             return []
         if kind == "refresh":
             service = self.app.state.delivery
@@ -100,14 +101,6 @@ class MigrationProviders:
         kind = item["kind"]
         if kind == "application":
             return self.application(actor, item, operation, step)
-        if kind == "paused-consumer":
-            with self.app.state.delivery.repository.transaction() as records:
-                current = records.environment(item["payload"]["environmentId"])
-            paused = current.get("suspended") or {}
-            receipts = {receipt["clusterId"] for receipt in paused.get("migrationDataReceipts", []) if receipt["parentId"] == operation["id"]}
-            if paused.get("phase") != "suspended" or not set(item["payload"]["clusterIds"]).issubset(receipts):
-                raise DomainError("conflict", "Paused data consumer proof has not been adopted")
-            return True
         if kind == "refresh":
             return self.refresh(actor, item, operation, step)
         if kind == "data":

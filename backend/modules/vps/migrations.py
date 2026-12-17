@@ -126,10 +126,10 @@ class Migrations:
                         totals["cpu"] += request["cpuCores"]
                         totals["memory"] += request["memoryMiB"] * 1024**2
                         totals["disk"] += request["diskMiB"] * 1024**2
-                elif part["payload"].get("reservation"):
+                elif part["kind"] != "paused-consumer" and part["payload"].get("reservation"):
                     quota = part["payload"]["reservation"]
                     for key in totals:
-                        if type(quota.get(key)) not in (int, float) or quota[key] < 0:
+                        if type(quota.get(key)) not in (int, float) or not math.isfinite(quota[key]) or quota[key] < 0:
                             raise DomainError("conflict", "Migration provider returned invalid capacity proof")
                         totals[key] += quota[key]
                 elif part["kind"] == "data":
