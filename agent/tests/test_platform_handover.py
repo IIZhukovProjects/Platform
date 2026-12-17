@@ -483,7 +483,7 @@ def test_recovery_with_published_compose_zero_containers_low_ram_never_calls_up(
     assert guardian.runtime.rows == []
 
 
-@pytest.mark.parametrize("phase", ["before-fence", "after-fence-restart", "retire-long-dns"])
+@pytest.mark.parametrize("phase", ["before-fence", "after-fence-restart", "retire-long-dns", "partial-fence-before-update", "partial-fence-after-update"])
 def test_expired_peer_grant_renews_without_changing_capsule_or_source_lifecycle(tmp_path, monkeypatch, phase):
     import time
 
@@ -492,13 +492,18 @@ def test_expired_peer_grant_renews_without_changing_capsule_or_source_lifecycle(
     source_runtime = Runtime(tmp_path / "source-agent")
     source_runtime.settings.private_ip = BINDING["sourceMesh"]
     root = native(source_runtime)
+    if phase.startswith("partial-fence"):
+        source_runtime.rows[0]["HostConfig"]["RestartPolicy"] = {"Name": "unless-stopped", "MaximumRetryCount": 0}
+        spec = json.loads((root / "compose.json").read_text())
+        spec["services"]["api"]["restart"] = "unless-stopped"
+        (root / "compose.json").write_text(json.dumps(spec))
     proof = installation(source_runtime, RUNTIME)
     binding = {**BINDING, "proofHash": proof["proofHash"]}
     source = Guardian(source_runtime, "agent_source")
     target = Guardian(Runtime(tmp_path / "target-agent"), "agent_target")
     key = target.key(binding)["publicKey"]
     signer = Ed25519PrivateKey.generate()
-    capture = {"binding": binding, "grant": "expired-fixture", "expiresAt": time.time() - 10,
+    capture = {"binding": binding, "compose": json.loads((root / "compose.json").read_text()), "grant": "expired-fixture", "expiresAt": time.time() - 10,
         "sourceComponents": proof["components"], "sourceFence": 2, "renewalPublicKey": encoded(signer.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw))}
     with source.journal(binding) as directory:
         source.write(directory / "source.json", capture)
@@ -508,7 +513,11 @@ def test_expired_peer_grant_renews_without_changing_capsule_or_source_lifecycle(
     target.write(target.directory(binding) / "state.json", {"state": "private-ready" if phase == "retire-long-dns" else "prepared"})
     original_target = (target.directory(binding) / "target.json").read_bytes()
     original_hash = target.capsule_hash(capture)
-    if phase != "before-fence":
+    if phase.startswith("partial-fence"):
+        source.write(root / "platform-handover.json", {"migrationId": binding["migrationId"], "state": "fencing"})
+        if phase.endswith("after-update"):
+            source_runtime.rows[0]["HostConfig"]["RestartPolicy"] = {"Name": "no", "MaximumRetryCount": 0}
+    elif phase != "before-fence":
         source_runtime.rows[0]["State"]["Running"] = False
         source_runtime.rows[0]["HostConfig"]["RestartPolicy"] = {"Name": "no"}
         source.write(root / "platform-handover.json", {"migrationId": binding["migrationId"], "state": "fenced"})
@@ -540,3 +549,24 @@ def test_expired_peer_grant_renews_without_changing_capsule_or_source_lifecycle(
     with pytest.raises(Exception):
         target.accept_grant(binding, envelope)
     assert target.grant(capture) == grant
+
+
+@pytest.mark.parametrize("change", ["container", "runtime", "private-state"])
+def test_partial_fence_renewal_refuses_foreign_or_changed_source(tmp_path, change):
+    runtime = Runtime(tmp_path)
+    runtime.settings.private_ip = BINDING["sourceMesh"]
+    root = native(runtime)
+    proof = installation(runtime, RUNTIME)
+    binding = {**BINDING, "proofHash": proof["proofHash"]}
+    capture = {"binding": binding, "sourceComponents": proof["components"],
+               "compose": json.loads((root / "compose.json").read_text())}
+    if change == "container":
+        runtime.rows[0]["Id"] = "c" * 64
+    elif change == "runtime":
+        runtime.rows[0]["Config"]["Env"] = ["UNAPPROVED=value"]
+    else:
+        (runtime.root / "installation/state/keyring").write_bytes(b"changed-key")
+    rows = {"api": runtime.rows[0]}
+    with pytest.raises(ValueError):
+        Guardian(runtime, "agent_source").verify_partial_fence(capture, rows)
+    assert all(call[1] not in ("stop", "start", "update") for call in runtime.calls)

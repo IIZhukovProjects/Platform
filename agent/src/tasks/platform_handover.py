@@ -319,9 +319,12 @@ class Guardian:
                 marker = json.loads(private_file(marker_path))
                 rows = containers(self.runtime, binding["runtimeId"])
                 if (marker.get("migrationId") != binding["migrationId"] or marker.get("state") not in ("fencing", "fenced", "retired")
-                        or {row["Id"] for row in rows.values()} != {row["containerId"] for row in capture["sourceComponents"]}
-                        or any(row["State"].get("Running") or row["State"].get("Restarting")
-                               or row.get("HostConfig", {}).get("RestartPolicy", {}).get("Name") != "no" for row in rows.values())):
+                        or {row["Id"] for row in rows.values()} != {row["containerId"] for row in capture["sourceComponents"]}):
+                    raise ValueError("Renewal cannot prove retained source ownership")
+                if marker["state"] == "fencing":
+                    self.verify_partial_fence(capture, rows)
+                elif any(row["State"].get("Running") or row["State"].get("Restarting")
+                         or row.get("HostConfig", {}).get("RestartPolicy", {}).get("Name") != "no" for row in rows.values()):
                     raise ValueError("Renewal cannot prove retained source ownership")
             elif installation(self.runtime, binding["runtimeId"])["proofHash"] != binding["proofHash"]:
                 raise ValueError("Unfenced source changed before renewal")
@@ -336,6 +339,35 @@ class Guardian:
             nonce = os.urandom(12)
             cipher = AESGCM(key_material(key, target_key, binding)).encrypt(nonce, json.dumps(payload, sort_keys=True).encode(), json.dumps(binding, sort_keys=True).encode())
             return {"envelope": json.dumps({"publicKey": encoded(key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)), "nonce": encoded(nonce), "ciphertext": encoded(cipher)})}
+
+    def verify_partial_fence(self, capture, rows):
+        """Renew only the captured runtime, allowing its own partial stop policy."""
+        approved = {item["role"]: item for item in capture["sourceComponents"]}
+        if set(rows) != set(approved):
+            raise ValueError("Partial source fence component set changed")
+        for role, row in rows.items():
+            expected = approved[role]
+            if row["Id"] != expected["containerId"] or row["Image"] != expected["imageId"]:
+                raise ValueError("Partial source fence identity changed")
+            raw = {key: deepcopy(row.get(key)) for key in ("Config", "HostConfig", "Mounts")}
+            runtime_hash = lambda value: hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            if runtime_hash(raw) == expected["runtimeHash"]:
+                continue
+            # docker update --restart=no changes only this policy. Reconstruct
+            # the original policy and compare the entire approved runtime hash.
+            policy = raw["HostConfig"].get("RestartPolicy", {})
+            if policy.get("Name") != "no" or policy.get("MaximumRetryCount", 0) != 0:
+                raise ValueError("Partial source restart policy changed")
+            original = capture["compose"]["services"][role].get("restart", "no")
+            raw["HostConfig"]["RestartPolicy"] = {"Name": original, "MaximumRetryCount": 0}
+            if runtime_hash(raw) != expected["runtimeHash"]:
+                raise ValueError("Partial source runtime changed")
+        current = installation(self.runtime, capture["binding"]["runtimeId"])
+        current.pop("proofHash", None)
+        current.pop("handover", None)
+        current["components"] = capture["sourceComponents"]
+        if hashlib.sha256(json.dumps(current, sort_keys=True, separators=(",", ":")).encode()).hexdigest() != capture["binding"]["proofHash"]:
+            raise ValueError("Partial source configuration or private state changed")
 
     def accept_grant(self, binding, envelope):
         self.checked(binding, target=True)
