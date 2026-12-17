@@ -88,6 +88,33 @@ class PausedMigration:
             if host is None or not fits(demand, (host.cpu, host.memory, host.disk)):
                 raise DomainError("conflict", "Paused destination lacks current reserved capacity")
 
+    def environment_rebase(self, snapshot, endpoint, operation):
+        from .contracts import Manifest
+        from .repository import releases
+        with self.delivery.repository.transaction() as records:
+            release = records.one(releases, snapshot["releaseId"])
+        manifest = Manifest.model_validate(release["manifest"])
+        variables = {}
+        names = {"postgres": "DATABASE_URL", "kv": "KV_URL", "s3": "S3_ENDPOINT_URL"}
+        component = endpoint.get("component")
+        if component:
+            for kind in manifest.components[component].resources:
+                versions = snapshot.get("versions", {}).get("existing-data:" + component + "/" + kind, [])
+                connections = {row["id"]: row for row in versions[2:] if isinstance(row, dict) and row.get("id")}
+                for receipt in snapshot.get("migrationDataReceipts", []):
+                    if receipt["parentId"] != operation["id"]:
+                        continue
+                    if any(row.get("clusterId") == receipt["clusterId"] for row in connections.values()) and not receipt.get("connectionEndpoints"):
+                        raise DomainError("conflict", "Paused data receipt lacks frozen endpoint migration proof")
+                    for mapping in receipt.get("connectionEndpoints", []):
+                        original = connections.get(mapping["connectionId"])
+                        if original is None or original.get("clusterId") != receipt["clusterId"]:
+                            continue
+                        if (original["host"], original["port"]) != (mapping["old"]["host"], mapping["old"]["port"]):
+                            raise DomainError("revision_mismatch", "Frozen connection differs from migration receipt")
+                        variables.setdefault(names[kind], []).append({"old": mapping["old"], "new": mapping["new"]})
+        return {"variables": variables, "sourceVpsId": operation["sourceVpsId"], "targetVpsId": operation["targetVpsId"], "sourceIp": endpoint["ip"], "targetIp": self.agents.store.host(operation["targetVpsId"])["mesh_ip"]}
+
     def advance(self, actor, item, operation, step):
         from platform_backend.modules.vps.migration_authority import require_parent
         state = self.read(actor, item)
@@ -153,7 +180,7 @@ class PausedMigration:
                 checkpoint["uploaded"] = True
                 self.checkpoint(operation)
             if "destination" not in checkpoint:
-                checkpoint["destination"] = call(destination, "delivery-paused-import", {"snapshotId": sid, "sha256": archive["sha256"], "rootfsImageId": archive["rootfsImageId"]})
+                checkpoint["destination"] = call(destination, "delivery-paused-import", {"snapshotId": sid, "sha256": archive["sha256"], "rootfsImageId": archive["rootfsImageId"], "environmentRebase": self.environment_rebase(snapshot, endpoint, operation)})
                 self.checkpoint(operation)
             result = checkpoint["destination"]
             call(destination, "delivery-paused-proof", {"snapshotId": sid, "expectedContainerId": result["containerId"], "expectedImageId": result["imageId"]})

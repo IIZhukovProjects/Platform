@@ -26,6 +26,7 @@ def migrated(scenario, monkeypatch):
     calls = []
     content = b"private fixture archive"
     class Agents:
+        store = SimpleNamespace(host=lambda identity: {"mesh_ip": "10.77.0.2"})
         fail_retire = False
         def call(self, node, action, payload, ctx, suffix, **kwargs):
             ctx.check()
@@ -93,3 +94,52 @@ def test_stale_suspension_refused_before_any_native_effect(migrated):
     with pytest.raises(DomainError, match="changed"):
         m.provider.advance(m.actor, m.item, m.operation, {})
     assert m.calls == []
+
+
+def test_data_endpoint_rebase_survives_explicit_ordinary_resume(migrated):
+    from platform_backend.modules.delivery.repository import releases
+    from platform_backend.modules.delivery.planning import Capacity
+    from platform_backend.modules.delivery.contracts import Gateway
+    from agent.src.tasks.delivery.paused_environment import rebase
+    m = migrated
+    old = {"id": "connection", "clusterId": "cluster", "host": "10.77.0.1", "port": 5432}
+    with m.s.service.repository.transaction(write=True) as records:
+        release = records.one(releases, m.before["suspended"]["releaseId"])
+        release["manifest"]["components"]["frontend"]["resources"] = {"postgres": {"resource": "database", "access": "read-write", "environment": ["DATABASE_URL"]}}
+        records.save(releases, release["id"], release)
+        current = records.environment(m.s.env)
+        current["suspended"]["versions"]["existing-data:frontend/postgres"] = ["resource", 1, old]
+        current["suspended"]["migrationDataReceipts"] = [{"parentId": m.operation["id"], "clusterId": "cluster", "nodeHash": "hash", "connectionEndpoints": [{"connectionId": "connection", "old": {"host": old["host"], "port": old["port"]}, "new": {"host": "10.77.0.2", "port": 15432}}]}]
+        records.save_environment(current)
+    frozen = ["DATABASE_URL=postgresql://u:p%40ss@10.77.0.1:5432/db?sslmode=disable", "OTEL_RESOURCE_ATTRIBUTES=platform.vps.id=one"]
+    actual = []
+    original_call = m.agents.call
+    def importing(node, action, payload, *a, **k):
+        if action.endswith("import") and payload["environmentRebase"]["variables"]:
+            actual[:] = rebase(frozen, payload["environmentRebase"])
+        return original_call(node, action, payload, *a, **k)
+    m.agents.call = importing
+    assert m.provider.advance(m.actor, m.item, m.operation, {})
+    assert actual == ["DATABASE_URL=postgresql://u:p%40ss@10.77.0.2:15432/db?sslmode=disable", "OTEL_RESOURCE_ATTRIBUTES=platform.vps.id=two"]
+    with m.s.service.repository.transaction() as records:
+        adopted = records.environment(m.s.env)
+    assert adopted["suspended"]["versions"]["secret:test"] == m.before["suspended"]["versions"]["secret:test"]
+    m.s.service.dependencies.inspect = lambda *a, **k: ([Capacity("two", "dc", "amd64", 2, 2**30)], {"network": ["hub"], "secret:test": ["sec", 1]})
+    m.s.service.dependencies.relocation_guard = lambda *a, **k: {"capacity": [Capacity("two", "dc", "amd64", 2, 2**30)]}
+    started = []
+    def restore(operation, identity, host, action, payload, check, **kwargs):
+        check()
+        assert action == "restore" and host == "two"
+        assert payload["expectedImageId"] == "sha256:" + "f" * 64
+        started.append(identity)
+        return {"ip": "10.77.0.2", "port": 19000}
+    m.s.agents.call = restore
+    m.s.worker.rollout.routes.gateway = lambda *a: Gateway(vpsId="two", ip="10.77.0.2", port=18080)
+    response = m.s.client.post(m.s.env_path + "/resumptions", json={"expectedRevision": adopted["revision"], "suspensionId": adopted["suspended"]["id"]}, headers={"Idempotency-Key": "ordinary-resume-after-migration"})
+    assert response.status_code == 202, response.text
+    assert m.s.worker.tick()
+    with m.s.service.repository.transaction() as records:
+        restored = records.environment(m.s.env)
+    assert restored["suspended"] is None
+    assert restored["active"]["instances"][0]["vpsId"] == "two"
+    assert started == ["di_original"]

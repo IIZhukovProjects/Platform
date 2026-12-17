@@ -121,6 +121,9 @@ def perform(deployment, action, payload):
             raise ValueError("Unsupported paused mounts")
         runtime.run(["docker", "image", "load", "--input", str(folder / "image.tar")], timeout=900)
         create = {**config["Config"], "Image": config["rootfsImage"], "HostConfig": host}
+        if payload.get("environmentRebase"):
+            from .paused_environment import rebase
+            create["Env"] = rebase(create.get("Env", []), payload["environmentRebase"])
         runtime.write(folder / "create.json", json.dumps(create))
         from .ports import docker_request
         response = docker_request("POST", "/containers/create?name=" + deployment.name, create)
