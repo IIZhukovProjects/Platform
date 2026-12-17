@@ -1,0 +1,72 @@
+"""Exercise the real HTTP contract and durable parent recovery, without VPS I/O."""
+
+import json
+from types import SimpleNamespace
+
+from fastapi.testclient import TestClient
+from sqlalchemy import select, update
+
+from platform_backend.app import create_app
+from platform_backend.modules.vps import migration_state
+from platform_backend.modules.vps.migration_worker import MigrationWorker
+from platform_backend.modules.vps.repository import hosts
+from .test_migrations import ADMIN, migrations, store
+
+
+def test_http_plan_confirmation_history_and_idempotency(migrations, store):
+    app = create_app(store, "migration-api-test-controller")
+    app.state.vps_migrations.native_reader = migrations.native_reader
+    with TestClient(app, headers={"Authorization": "Bearer migration-api-test-controller"}) as api:
+        path = "/api/v1/vps/vps_one"
+        denied = api.post(path + "/migration-plans", json={"targetVpsId": "vps_two", "pipeline": "workloads"}, headers={"Authorization": "invalid"})
+        assert denied.status_code == 401
+        invalid = api.post(path + "/migration-plans", json={"targetVpsId": "vps_two", "pipeline": "anything"})
+        assert invalid.status_code == 422
+        response = api.post(path + "/migration-plans", json={"targetVpsId": "vps_two", "pipeline": "workloads"})
+        assert response.status_code == 201, response.text
+        plan = response.json()
+        assert plan["canExecute"] and "nativeHash" not in plan
+        missing_key = api.post(path + "/migrations", json={"planId": plan["id"]})
+        assert missing_key.status_code == 422
+        response = api.post(path + "/migrations", json={"planId": plan["id"]}, headers={"Idempotency-Key": "approve-once"})
+        assert response.status_code == 202, response.text
+        operation = response.json()
+        assert api.post(path + "/migrations", json={"planId": plan["id"]}, headers={"Idempotency-Key": "approve-once"}).json() == operation
+        assert api.get(path + "/migrations").json() == [operation]
+        assert api.get("/api/v1/vps/vps_two/migrations/" + operation["id"]).status_code == 404
+        assert "sourceProof" not in response.text and "checkpoint" not in response.text
+
+
+def test_capacity_drop_after_preview_prevents_any_drain(migrations, store):
+    plan = migrations.prepare(ADMIN, "vps_one", "vps_two", "workloads")
+    saved = migrations.records.get_plan(plan["id"])
+    saved["reservation"]["memory"] = 2 * 1024**3
+    with store.engine.begin() as connection:
+        connection.execute(update(migration_state.plans).where(migration_state.plans.c.id == plan["id"]).values(payload=json.dumps(saved)))
+        observation = json.loads(store.host("vps_two")["observation"])
+        observation["memory"]["availableBytes"] = 1024**2
+        connection.execute(update(hosts).where(hosts.c.id == "vps_two").values(observation=json.dumps(observation)))
+    import pytest
+    from platform_backend.common.errors import DomainError
+    with pytest.raises(DomainError, match="capacity changed"):
+        migrations.start(ADMIN, "vps_one", plan["id"], "stale-capacity")
+    with store.engine.connect() as connection:
+        assert not connection.execute(select(migration_state.locks)).first()
+    assert "migrationId" not in json.loads(store.host("vps_one")["public"])
+
+
+def test_crashed_coordinator_is_reclaimed_and_public_projection_hides_capsule(migrations, store):
+    from platform_backend.modules.vps.migrations import public_operation
+    plan = migrations.prepare(ADMIN, "vps_one", "vps_two", "workloads")
+    parent = migrations.start(ADMIN, "vps_one", plan["id"], "reclaim")
+    records = migrations.records
+    assert records.claim("old-process")["id"] == parent["id"]
+    saved = records.get(parent["id"])
+    saved["steps"] = [{"id": "fixture", "label": "Fixture", "status": "running", "platformCapsule": "private-test-material"}]
+    records.persist(parent["id"], "old-process", saved)
+    with store.engine.begin() as connection:
+        connection.execute(update(migration_state.operations).where(migration_state.operations.c.id == parent["id"]).values(lease=0))
+    assert records.claim("replacement-process")["id"] == parent["id"]
+    assert records.get(parent["id"])["steps"][0]["platformCapsule"] == "private-test-material"
+    assert "private-test-material" not in json.dumps(public_operation(records.get(parent["id"])))
+    assert records.claim("another-process") is None

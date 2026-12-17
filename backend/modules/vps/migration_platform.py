@@ -7,7 +7,6 @@ CAS/deployment proofs, monitor references and source-retirement ACK are required
 
 import hashlib
 import json
-import socket
 import time
 from ipaddress import IPv4Address
 import httpx
@@ -120,7 +119,12 @@ class PlatformInstallationMigrationProvider:
         if not matches or any(node.get("vpsId") == source["id"] for node in matches):
             blockers.append("Metadata endpoint needs positive managed external cluster placement proof")
         try:
-            self.capture_cutover(actor, source["id"], evidence, item["payload"].get("deferredGrafanaPublications", []))
+            approved = self.capture_cutover(actor, source["id"], evidence, item["payload"].get("deferredGrafanaPublications", []))
+            from .migration_dns import public_records
+            for pool in approved["pools"]:
+                if any(node["vpsId"] == source["id"] for node in pool["before"]["nodes"]):
+                    pool["dnsBaseline"] = {hostname: public_records(hostname) for hostname in sorted({route["hostname"] for route in pool["before"]["routes"]})}
+            item["payload"]["approvedCutover"] = approved
             item["payload"]["privateRelayProof"] = self.capture_private_relay(source, target, evidence, item["payload"].get("privateRelayHubId"))
         except DomainError as error:
             blockers.append(str(error))
@@ -141,7 +145,9 @@ class PlatformInstallationMigrationProvider:
                 "sourceAgentId": origin["identity"], "targetAgentId": destination["identity"],
                 "sourceMesh": source["mesh_ip"], "targetMesh": target["mesh_ip"], "proofHash": evidence["proofHash"]}
             step["platformBinding"] = binding
-            step["platformCutover"] = self.capture_cutover(actor, source["id"], evidence, item["payload"].get("deferredGrafanaPublications", []))
+            if "approvedCutover" not in item["payload"]:
+                raise DomainError("conflict", "Approved Platform publication snapshot is missing")
+            step["platformCutover"] = deepcopy(item["payload"]["approvedCutover"])
             step["privateRelayProof"] = item["payload"].get("privateRelayProof")
             if "api" in {component["role"] for component in evidence["components"]} and not step["privateRelayProof"]:
                 raise DomainError("conflict", "Approved private API relay closure is missing")
@@ -294,6 +300,15 @@ class PlatformInstallationMigrationProvider:
             # Real HTTPS checks after native route deployments and DNS cutover.
             for route in actual["routes"]:
                 backend = next(backend for backend in actual["backends"] if backend["id"] == route["backendPoolId"])
+                if backend["projectId"] in cutover["projects"] and backend["id"] == "platform-public-s3":
+                    scheme = "https" if route["tls"] == "automatic" else "http"
+                    url = scheme + "://" + route["hostname"] + route["pathPrefix"].rstrip("/") + "/__platform_migration_origin_probe__"
+                    try:
+                        response = httpx.get(url, timeout=5, follow_redirects=False, trust_env=False)
+                    except httpx.HTTPError:
+                        raise DomainError("upstream_unavailable", "Public object origin probe is unavailable") from None
+                    if response.status_code != 404 or response.headers.get("cache-control") != "no-store":
+                        raise DomainError("upstream_unavailable", "Public object origin isolation probe failed")
                 if backend["projectId"] in cutover["projects"] and backend["id"] == "platform-ui":
                     scheme = "https" if route["tls"] == "automatic" else "http"
                     for path in ("/", "/readyz"):
@@ -329,20 +344,27 @@ class PlatformInstallationMigrationProvider:
 
     def edge_dns_drained(self, parent, step, saved, desired, previous):
         target = next(node for node in desired["nodes"] if node["vpsId"] == parent["targetVpsId"])
-        for hostname in sorted({route["hostname"] for route in desired["routes"]}):
-            try:
-                addresses = {row[4][0] for row in socket.getaddrinfo(hostname, None, family=socket.AF_INET)}
-            except OSError:
-                addresses = set()
-            if target["bindAddress"] not in addresses or previous["bindAddress"] in addresses:
-                saved.pop("dnsVerifiedAt", None)
-                step["message"] = "Update Platform ingress DNS to the prepared target; old edge retained"
-                return False
+        from .migration_dns import public_records
+        delay = 300
+        try:
+            for hostname in sorted({route["hostname"] for route in desired["routes"]}):
+                current = public_records(hostname)
+                original = saved.get("dnsBaseline", {}).get(hostname)
+                if original is None:
+                    raise DomainError("conflict", "Original Platform DNS TTL proof is missing")
+                delay = max(delay, original["ttl"], current["ttl"])
+                if target["bindAddress"] not in current["addresses"] or previous["bindAddress"] in current["addresses"]:
+                    saved.pop("dnsVerifiedAt", None)
+                    step["message"] = "Update Platform ingress DNS to the prepared target; old edge retained"
+                    return False
+        except DomainError:
+            saved.pop("dnsVerifiedAt", None)
+            raise
         if not saved.get("dnsVerifiedAt"):
             saved["dnsVerifiedAt"] = time.time()
             self.checkpoint(parent)
-        if time.time() - saved["dnsVerifiedAt"] < 300:
-            step["message"] = "Waiting five minutes for Platform ingress DNS drain"
+        if time.time() - saved["dnsVerifiedAt"] < delay:
+            step["message"] = "Waiting for the original Platform DNS cache interval to drain"
             return False
         return True
 
