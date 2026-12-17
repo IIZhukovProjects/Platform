@@ -19,6 +19,8 @@ DIRECTORIES = frozenset(
         "volume-otlp-journal",
         "volume-host-collector",
         "volume-alertmanager",
+        "volume-logs",
+        "volume-metrics",
     }
 )
 MAX_BYTES = 64 * 1024**3
@@ -30,7 +32,16 @@ def stopped(runtime, root):
     config = json.loads((root / "compose.json").read_text())
     services = config.get("services", {})
     if not services or not any(
-        name in services for name in ("grafana", "alertmanager", "alloy")
+        name in services
+        for name in (
+            "grafana",
+            "alertmanager",
+            "alloy",
+            "host-collector",
+            "collector",
+            "metrics",
+            "logs",
+        )
     ):
         raise ValueError("Not an observability instance")
     running = runtime.compose(root, "ps", "--status", "running", "--quiet").strip()
@@ -112,7 +123,7 @@ def transfer(runtime, root, action, payload):
     expected = {"snapshotId": snapshot, "sha256": digest}
     if marker.is_file():
         if json.loads(marker.read_text()) == expected:
-            return {"restored": True, "unchanged": True}
+            return {"restored": True, "unchanged": True, "sha256": digest}
         raise ValueError("Another observability snapshot was restored")
     names = volume_names(root)
     if any(any((root / name).iterdir()) for name in names):
@@ -192,6 +203,16 @@ def probe(runtime, root, action, payload):
     config = json.loads((root / "compose.json").read_text())
     services = sorted(set(config["services"]) & {"grafana", "loki", "tempo", "mimir"})
     if not services:
+        names = set(config.get("services", {}))
+        if names == {"prometheus", "alertmanager", "blackbox"}:
+            stopped(runtime, root)
+            runtime.compose(root, "config", "--quiet")
+            return {
+                "ready": True,
+                "services": [],
+                "ingestionStarted": False,
+                "configurationValidated": True,
+            }
         raise ValueError("No isolated storage readers available")
     # No dependencies: starting a reader may not start OTLP, collection or rules.
     runtime.compose(

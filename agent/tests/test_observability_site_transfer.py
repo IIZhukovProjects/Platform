@@ -205,3 +205,43 @@ def test_native_wire_actions_have_handlers():
             taskId="one", instanceId="obs-primary", fence=1, action=action, payload="{}"
         )
         assert callable(DATA_HANDLERS[request.action])
+
+
+def test_monitoring_probe_validates_only_and_never_starts_evaluator(tmp_path):
+    root = site(tmp_path / "monitor")
+    (root / "compose.json").write_text(
+        json.dumps(
+            {
+                "services": {
+                    name: {} for name in ("prometheus", "alertmanager", "blackbox")
+                }
+            }
+        )
+    )
+    (root / "site-restore.json").write_text(
+        json.dumps({"snapshotId": "test", "sha256": "a" * 64})
+    )
+    runtime = Runtime(tmp_path)
+    result = probe(runtime, root, "probe-observability-site", {})
+    assert result["configurationValidated"] and not result["ingestionStarted"]
+    assert ("config", "--quiet") in runtime.commands
+    assert not any(command[0] in ("up", "start") for command in runtime.commands)
+
+
+def test_idle_collector_retirement_requires_empty_stopped_storage(tmp_path):
+    from agent.src.tasks.observability.collector_retirement import retire
+
+    root = tmp_path / "collector"
+    root.mkdir()
+    (root / "compose.json").write_text(json.dumps({"services": {"host-collector": {}}}))
+    (root / "volume-host-collector").mkdir()
+    runtime = Runtime(tmp_path)
+    assert retire(runtime, root, "retire-observability-collector", {})["drained"]
+    # Even a zero-byte WAL/cursor is not a proof of successful delivery.
+    (root / "volume-host-collector" / "queue.db").touch()
+    with pytest.raises(ValueError, match="WAL/cursors"):
+        retire(runtime, root, "retire-observability-collector", {})
+    (root / "volume-host-collector" / "queue.db").unlink()
+    runtime.running = True
+    with pytest.raises(ValueError, match="stopped"):
+        retire(runtime, root, "retire-observability-collector", {})
