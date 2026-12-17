@@ -5,8 +5,11 @@ Publication baselines and source engine bytes are captured later in preflight.
 """
 import hashlib
 import json
+import re
+import math
+from datetime import datetime
 from sqlalchemy import select
-from platform_backend.modules.vps.repository import jobs
+from platform_backend.modules.vps.repository import jobs, settings
 from platform_backend.modules.traffic.repository import pools
 from .repository import zones, deployments, collectors, grafana_port
 from .monitoring_repository import monitoring, telegram_sites
@@ -16,6 +19,50 @@ from .models import MonitoringConfiguration
 def entry(kind, key, label, payload):
     return {'id': kind + ':' + key, 'kind': kind, 'label': label,
         'method': 'dedicated-infrastructure', 'blockers': [], 'payload': payload}
+
+
+def parsed(value):
+    try:
+        result = json.loads(value or '{}')
+        return result if isinstance(result, dict) else None
+    except (ValueError, TypeError):
+        return None
+
+
+def retired(connection, source, instance, job, *, evaluator=None):
+    if evaluator is None:
+        raw = connection.scalar(select(settings.c.value).where(settings.c.key == 'observability-retired-collector:' + source))
+        marker = parsed(raw)
+        archives = (marker or {}).get('archives', {})
+        archive = archives.get(instance) if isinstance(archives, dict) else None
+        if not marker or marker.get('status') != 'retired' or not isinstance(archive, dict) or archive.get('drainProof') not in ('stopped-empty-v1', 'pinned-replay-v1'):
+            return False
+    else:
+        zone, site = evaluator
+        raw = connection.scalar(select(settings.c.value).where(settings.c.key == 'observability-retired-evaluator:' + zone + ':' + site + ':' + source))
+        marker = parsed(raw)
+        if not marker or marker.get('sourceStopped') is not True or marker.get('targetReady') is not True or marker.get('instanceId') != instance:
+            return False
+        archive = marker.get('archive')
+        if not isinstance(archive, dict):
+            return False
+    if (not isinstance(archive.get('targetVpsId'), str) or archive.get('targetVpsId') in ('', source) or archive.get('instanceId') != instance
+            or type(archive.get('size')) is not int or archive['size'] <= 0
+            or not isinstance(archive.get('sha256'), str) or not re.fullmatch(r'[a-f0-9]{64}', archive['sha256'])
+            or type(archive.get('retiredAt')) not in (int, float)):
+        return False
+    try:
+        created = job['created_at']
+        if isinstance(created, (int, float)):
+            stamp = float(created)
+        else:
+            when = datetime.fromisoformat(created)
+            if when.tzinfo is None:
+                return False
+            stamp = when.timestamp()
+    except (ValueError, TypeError):
+        return False
+    return math.isfinite(stamp) and math.isfinite(archive['retiredAt']) and 0 < stamp <= archive['retiredAt']
 
 
 def append_host_inventory(snapshot, connection, source):
@@ -53,13 +100,23 @@ def append_host_inventory(snapshot, connection, source):
         jobs.c.kind == 'observability.monitoring-host', jobs.c.fence > 0)
         .order_by(jobs.c.created_at.desc(), jobs.c.id.desc())).mappings()
     for job in history:
-        request = json.loads(job['input'] or '{}')
-        result = json.loads(job['result'] or '{}')
+        request, result = parsed(job['input']), parsed(job['result'])
+        if request is None or result is None:
+            infrastructure.append(entry('observability-history', job['id'], 'Malformed native observability history', {'hostId': source, 'operationId': job['id']}))
+            infrastructure[-1]['blockers'].append('Claimed observability history is malformed; inspect its native outcome before migration')
+            continue
         zone_id = request.get('zoneId')
-        if not isinstance(zone_id, str) or zone_id not in zone_rows or zone_id in found or result.get('superseded'):
+        if not isinstance(zone_id, str) or zone_id not in zone_rows:
+            part = entry('observability-history', job['id'], 'Unowned claimed observability history', {'hostId': source, 'operationId': job['id']})
+            part['blockers'].append('Claimed host monitoring has no known zone; inspect native state')
+            infrastructure.append(part)
+            continue
+        if zone_id in found or result.get('superseded'):
             continue
         found.add(zone_id)
         native = 'obs-mon-host-' + hashlib.sha256((zone_id + source).encode()).hexdigest()[:24]
+        if retired(connection, source, native, job):
+            continue
         identity = 'observability-host-monitoring:' + zone_id + ':' + source
         if identity not in existing:
             consumer = {'kind': 'observability-host-monitoring', 'zoneId': zone_id, 'hostId': source,
@@ -71,14 +128,26 @@ def append_host_inventory(snapshot, connection, source):
     historical = {}
     for job in connection.execute(select(jobs).where(jobs.c.host_id == source,
             jobs.c.kind == 'observability.monitoring', jobs.c.fence > 0)).mappings():
-        request, result = json.loads(job['input'] or '{}'), json.loads(job['result'] or '{}')
+        request, result = parsed(job['input']), parsed(job['result'])
+        if request is None or result is None:
+            part = entry('observability-history', job['id'], 'Malformed native evaluator history', {'hostId': source, 'operationId': job['id']})
+            part['blockers'].append('Claimed evaluator history is malformed; inspect native state')
+            infrastructure.append(part)
+            continue
         zone_id = request.get('zoneId')
-        if zone_id in monitors and not result.get('superseded'):
+        if not isinstance(zone_id, str) or zone_id not in monitors:
+            part = entry('observability-history', job['id'], 'Unowned claimed evaluator history', {'hostId': source, 'operationId': job['id']})
+            part['blockers'].append('Claimed evaluator has no known zone; inspect native state')
+            infrastructure.append(part)
+            continue
+        if not result.get('superseded'):
             instance = result.get('instanceId')
             if instance == 'obs-mon-' + zone_id:
-                historical.setdefault(zone_id, set()).add('primary')
+                if not retired(connection, source, instance, job, evaluator=(zone_id, 'primary')):
+                    historical.setdefault(zone_id, set()).add('primary')
             elif instance == 'obs-mon-' + zone_id + '-recovery':
-                historical.setdefault(zone_id, set()).add('recovery')
+                if not retired(connection, source, instance, job, evaluator=(zone_id, 'recovery')):
+                    historical.setdefault(zone_id, set()).add('recovery')
     for zone_id, config in monitors.items():
         declared = telegram_sites(connection, config)
         candidates = {(host, site) for host, site in declared.items() if host == source}
