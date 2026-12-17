@@ -349,3 +349,9 @@ def test_data_and_directory_persistence_precede_success_marker(tmp_path, monkeyp
     assert proof["generation"] == 7
     assert proof["instanceId"] == source.name
     assert set(proof["volumes"]) == {"volume-grafana", "volume-host-collector", "volume-otlp-journal"}
+
+
+@pytest.fixture(autouse=True)
+def snapshot_source_identity(monkeypatch):
+    monkeypatch.setattr("agent.src.tasks.observability.site_transfer.source_containers",
+        lambda runtime, root: {"sourceInstanceId": root.name, "sourceContainers": [{"id": "a" * 64, "image": "sha256:" + "b" * 64}]})

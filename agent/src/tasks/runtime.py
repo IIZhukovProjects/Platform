@@ -35,6 +35,7 @@ from .proxy import tasks as proxy_tasks
 from .validation import SAFE, safe
 
 DATA_HANDLERS = {
+    "retire-observability-source": cold_retire.perform,
     "cold-volume-retire": cold_retire.perform,
     "cold-image-export": cold_images.perform,
     "cold-image-import": cold_images.perform,
@@ -84,7 +85,7 @@ class DataTask(BaseModel):
     instanceId: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,90}$")
     fence: int = Field(ge=1)
     action: str = Field(
-        pattern=r"^(cold-volume-images|cold-volume-status|cold-volume-export|cold-volume-import|apply|inspect|stop|start|garage|snapshot|restore|remove-snapshot|postgres-sanitize|destroy|journal-status|snapshot-journal|restore-journal|snapshot-history|restore-history|snapshot-observability-site|restore-observability-site|stage-observability-site|probe-observability-site|retire-observability-collector|public-proxy|public-certificate|delivery-start|delivery-stop|delivery-restore|delivery-command|delivery-gateway|delivery-repair|internet-wg|internet-control|internet-transport|internet-relay|internet-wg-forward|internet-wg-sessions|delivery-paused-reconfigure|delivery-paused-reconfigure-finish|delivery-paused-retire|delivery-paused-proof|delivery-paused-export|delivery-paused-import|cold-image-export|cold-image-import|cold-volume-retire|prepare-observability-retirement|start-observability-retirement|prove-observability-retirement|export-observability-images|import-observability-images|patch-observability-dns)$"
+        pattern=r"^(cold-volume-images|cold-volume-status|cold-volume-export|cold-volume-import|apply|inspect|stop|start|garage|snapshot|restore|remove-snapshot|postgres-sanitize|destroy|journal-status|snapshot-journal|restore-journal|snapshot-history|restore-history|snapshot-observability-site|restore-observability-site|stage-observability-site|probe-observability-site|retire-observability-collector|public-proxy|public-certificate|delivery-start|delivery-stop|delivery-restore|delivery-command|delivery-gateway|delivery-repair|internet-wg|internet-control|internet-transport|internet-relay|internet-wg-forward|internet-wg-sessions|delivery-paused-reconfigure|delivery-paused-reconfigure-finish|delivery-paused-retire|delivery-paused-proof|delivery-paused-export|delivery-paused-import|cold-image-export|cold-image-import|cold-volume-retire|prepare-observability-retirement|start-observability-retirement|prove-observability-retirement|export-observability-images|import-observability-images|patch-observability-dns|retire-observability-source)$"
     )
     payload: SecretStr
 
@@ -431,6 +432,7 @@ def install_data_routes(app, auth, settings):
                 "data-task-wait-v1",
                 "cold-data-volume-v1",
                 "cold-data-target-v1",
+                "observability-source-retirement-v1",
                 "bundles",
                 "bundle-volume-directories",
                 "bundle-group-writable-directories",
