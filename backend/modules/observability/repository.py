@@ -652,6 +652,9 @@ class CollectorRepository:
         if not allows_host(self.store, host_id):
             return
         recovery_staging.lock_placement(connection, in_sqlite_write=True)
+        from .collector_retirement import retiring
+        if retiring(connection, host_id):
+            return
         row = connection.execute(select(collectors).where(collectors.c.host_id == host_id)
                                  .with_for_update()).mappings().first()
         if row is None or not row['enabled']:
@@ -670,6 +673,11 @@ class CollectorRepository:
         with self.store.engine.begin() as connection:
             recovery_staging.lock_placement(connection)
             automatic = revision is None
+            from .collector_retirement import retiring
+            if retiring(connection, host_id):
+                if automatic:
+                    return None
+                raise DomainError('conflict', 'Source host collector is retired by a VPS migration')
             row = connection.execute(
                 select(collectors).where(collectors.c.host_id == host_id)
             ).mappings().one_or_none()

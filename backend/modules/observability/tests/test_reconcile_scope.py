@@ -73,6 +73,7 @@ def test_monitoring_scheduler_filters_host_central_and_handoff_jobs(monkeypatch)
     monkeypatch.setattr(worker, 'is_staged', lambda *args: False)
     value = SimpleNamespace(config=SimpleNamespace(observability_reconcile_vps_ids=frozenset({'allowed'})),
         has_pending_job=lambda *args: False, enqueue=lambda *args: jobs.append(args))
+    monkeypatch.setattr('platform_backend.modules.observability.collector_retirement.host_retiring', lambda *args: False)
     worker.schedule_monitoring(value)
     assert handoffs == ['allowed']
     assert [(job[0], job[1]) for job in jobs] == [

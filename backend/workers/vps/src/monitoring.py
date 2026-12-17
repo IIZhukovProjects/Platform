@@ -82,7 +82,10 @@ def schedule_monitoring(store):
         )
         host_key = f"{config.zoneId}:{host_generation}:{VERSION}:{digest}"
         key = f"{config.zoneId}:{config.generation}:{VERSION}:{digest}"
+        from platform_backend.modules.observability.collector_retirement import host_retiring
         for host in catalog["hosts"]:
+            if host_retiring(store, host["id"]):
+                continue
             if not allows_host(store, host["id"]):
                 continue
             if not store.has_pending_job(host["id"], HOST_KIND):

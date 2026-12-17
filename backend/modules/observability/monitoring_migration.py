@@ -56,7 +56,8 @@ class MonitoringTransferRuntime:
         if planned is None:
             raise DomainError('conflict', 'Monitoring migration reservation is missing; replan')
         current = self.reservation(zone, parent['sourceVpsId'])
-        if any(current[k] > planned[k] for k in ('cpu', 'memory', 'disk', 'dataBytes')):
+        if (any(current[k] > planned[k] for k in ('cpu', 'memory'))
+                or current['dataBytes'] * 3 + 64 * 1024**2 > planned['disk']):
             raise DomainError('revision_mismatch', 'Monitoring footprint grew; replan')
         check_capacity(self.store, parent['targetVpsId'], planned)
 

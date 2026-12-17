@@ -55,7 +55,7 @@ def footprint(root):
         "cpu": cpu,
         "memory": memory,
         "dataBytes": size,
-        "disk": max(1024**3, size * 3 + 64 * 1024**2),
+        "disk": max(1024**3, size * 3 + 1024**3),
         "estimate": True,
         "entries": count,
     }

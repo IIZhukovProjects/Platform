@@ -15,6 +15,9 @@ PREFIX = 'observability-site-migration:'
 
 
 def held(connection, zone=None):
+    from .migration_fence import zone_frozen
+    if zone_frozen(connection, zone):
+        return True
     query = select(settings.c.key).where(settings.c.key == PREFIX + zone) if zone else select(settings.c.key).where(settings.c.key.startswith(PREFIX, autoescape=True))
     return connection.scalar(query.limit(1)) is not None
 

@@ -34,7 +34,7 @@ def test_missing_or_growing_source_reservation_fails_closed():
     runtime = object.__new__(SiteTransferRuntime)
     runtime.store = SimpleNamespace(host=lambda _: host())
     planned = {'cpu': 1, 'memory': 1024**3, 'disk': 4 * 1024**3, 'dataBytes': 100}
-    runtime.reservation = lambda *args: {**planned, 'dataBytes': 101}
+    runtime.reservation = lambda *args: {**planned, 'dataBytes': 4 * 1024**3}
     with pytest.raises(DomainError):
         runtime.capacity({}, {'sourceVpsId': 'source', 'targetVpsId': 'target'}, planned)
     with pytest.raises(DomainError):
