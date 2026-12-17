@@ -58,4 +58,5 @@ def footprint(root):
         "disk": max(1024**3, size * 3 + 1024**3),
         "estimate": True,
         "entries": count,
+        "embeddedCollectorPresent": "host-collector" in services,
     }

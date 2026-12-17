@@ -24,6 +24,8 @@ from ..infrastructure.software_gate import CAPABILITY as SOFTWARE_UPGRADE_GATE
 from ..infrastructure.tracing import span, trace_call
 from .data import bundles, services, snapshots, cold_archive, cold_images, cold_retire, cold_target
 from .network import tasks as network_tasks
+from .observability import collector_replay
+from .observability import images as observability_images
 from .observability import tasks as observability_tasks
 from .observability.collector_retirement import retire as observability_retire
 from .observability.site_transfer import probe as observability_probe
@@ -63,6 +65,11 @@ DATA_HANDLERS = {
     "restore-observability-site": observability_transfer,
     "probe-observability-site": observability_probe,
     "retire-observability-collector": observability_retire,
+    "export-observability-images": observability_images.perform,
+    "import-observability-images": observability_images.perform,
+    "prepare-observability-retirement": collector_replay.prepare,
+    "start-observability-retirement": collector_replay.start,
+    "prove-observability-retirement": collector_replay.proof,
     "restore-history": observability_tasks.history,
     "journal-status": observability_tasks.journal_status,
     "snapshot-journal": observability_tasks.journal_snapshot,
@@ -75,7 +82,7 @@ class DataTask(BaseModel):
     instanceId: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,90}$")
     fence: int = Field(ge=1)
     action: str = Field(
-        pattern=r"^(cold-volume-images|cold-volume-status|cold-volume-export|cold-volume-import|apply|inspect|stop|start|garage|snapshot|restore|remove-snapshot|postgres-sanitize|destroy|journal-status|snapshot-journal|restore-journal|snapshot-history|restore-history|snapshot-observability-site|restore-observability-site|stage-observability-site|probe-observability-site|retire-observability-collector|public-proxy|public-certificate|delivery-start|delivery-stop|delivery-restore|delivery-command|delivery-gateway|delivery-repair|internet-wg|internet-control|internet-transport|internet-relay|internet-wg-forward|internet-wg-sessions|delivery-paused-reconfigure|delivery-paused-reconfigure-finish|delivery-paused-retire|delivery-paused-proof|delivery-paused-export|delivery-paused-import|cold-image-export|cold-image-import|cold-volume-retire)$"
+        pattern=r"^(cold-volume-images|cold-volume-status|cold-volume-export|cold-volume-import|apply|inspect|stop|start|garage|snapshot|restore|remove-snapshot|postgres-sanitize|destroy|journal-status|snapshot-journal|restore-journal|snapshot-history|restore-history|snapshot-observability-site|restore-observability-site|stage-observability-site|probe-observability-site|retire-observability-collector|public-proxy|public-certificate|delivery-start|delivery-stop|delivery-restore|delivery-command|delivery-gateway|delivery-repair|internet-wg|internet-control|internet-transport|internet-relay|internet-wg-forward|internet-wg-sessions|delivery-paused-reconfigure|delivery-paused-reconfigure-finish|delivery-paused-retire|delivery-paused-proof|delivery-paused-export|delivery-paused-import|cold-image-export|cold-image-import|cold-volume-retire|prepare-observability-retirement|start-observability-retirement|prove-observability-retirement|export-observability-images|import-observability-images)$"
     )
     payload: SecretStr
 
@@ -392,7 +399,9 @@ def install_data_routes(app, auth, settings):
             "version": 1,
             "features": [
                 "observability-site-transfer-v1",
+                "observability-image-transfer-v1",
                 "observability-collector-retirement-v1",
+                "observability-collector-replay-v1",
                 "observability-footprint-v1",
                 "platform-installation-inventory-v1",
                 "platform-private-api-relay-v1",
@@ -458,10 +467,28 @@ def install_data_routes(app, auth, settings):
     @router.get("/instances/{id}/observability-footprint")
     def observability_footprint(id: str):
         from .observability.footprint import footprint
+
         if not SAFE.fullmatch(id):
             raise HTTPException(422, "Invalid observability instance")
         try:
-            return footprint(runtime.root / "instances" / id)
+            root = runtime.root / "instances" / id
+            result = footprint(root)
+            result["imageProof"] = observability_images.describe(runtime, root)
+            result["disk"] += 3 * result["imageProof"]["archiveMaxBytes"]
+            result["running"] = bool(
+                runtime.compose(root, "ps", "--status", "running", "--quiet").strip()
+            )
+            try:
+                collector_replay.configs(root)
+                result["collectorReplaySupported"] = True
+            except (ValueError, KeyError, OSError):
+                result["collectorReplaySupported"] = False
+            try:
+                collector_replay.configs(root, embedded=True)
+                result["embeddedCollectorReplaySupported"] = True
+            except (ValueError, KeyError, OSError):
+                result["embeddedCollectorReplaySupported"] = False
+            return result
         except (ValueError, KeyError, OSError):
             raise HTTPException(409, "Observability resource estimate is unavailable") from None
     @router.get("/instances/{id}/cold-target")

@@ -20,6 +20,8 @@ class Runtime:
         return b"container" if self.running and args[0] == "ps" else b""
 
     def run(self, args):
+        if args[:3] == ["docker", "image", "inspect"]:
+            return json.dumps([{"Id": item} for item in args[3:]]).encode()
         return b"container" if self.running else b""
 
     def write(self, path, content):
@@ -134,6 +136,7 @@ def test_isolated_probe_excludes_writers(tmp_path):
         json.dumps({"snapshotId": "one", "sha256": "x"})
     )
     runtime = Runtime(tmp_path)
+    pin_fixture(root)
     result = probe(runtime, root, "probe-observability-site", {})
     assert result["services"] == ["grafana", "loki"]
     command = runtime.commands[-1]
@@ -222,6 +225,7 @@ def test_monitoring_probe_validates_only_and_never_starts_evaluator(tmp_path):
         json.dumps({"snapshotId": "test", "sha256": "a" * 64})
     )
     runtime = Runtime(tmp_path)
+    pin_fixture(root)
     result = probe(runtime, root, "probe-observability-site", {})
     assert result["configurationValidated"] and not result["ingestionStarted"]
     assert ("config", "--quiet") in runtime.commands
@@ -249,12 +253,26 @@ def test_idle_collector_retirement_requires_empty_stopped_storage(tmp_path):
 
 def test_footprint_estimate_accounts_for_restore_archive_and_service_limits(tmp_path):
     from agent.src.tasks.observability.footprint import footprint
-    root = site(tmp_path / 'source')
-    (root / 'compose.json').write_text(json.dumps({'services': {'grafana': {'mem_limit': '384m'}}}))
-    (root / 'volume-grafana' / 'db').write_bytes(b'1234567')
+
+    root = site(tmp_path / "source")
+    (root / "compose.json").write_text(
+        json.dumps({"services": {"grafana": {"mem_limit": "384m"}}})
+    )
+    (root / "volume-grafana" / "db").write_bytes(b"1234567")
     result = footprint(root)
-    assert result['dataBytes'] == 7 and result['memory'] == 384 * 1024**2
-    assert result['disk'] >= 3 * result['dataBytes'] and result['cpu'] > 0
-    (root / 'volume-grafana' / 'link').symlink_to(tmp_path)
-    with pytest.raises(ValueError, match='Unsafe'):
+    assert result["dataBytes"] == 7 and result["memory"] == 384 * 1024**2
+    assert result["disk"] >= 3 * result["dataBytes"] and result["cpu"] > 0
+    (root / "volume-grafana" / "link").symlink_to(tmp_path)
+    with pytest.raises(ValueError, match="Unsafe"):
         footprint(root)
+
+
+def pin_fixture(root):
+    value = json.loads((root / "compose.json").read_text())
+    images = {name: "sha256:" + "a" * 64 for name in value["services"]}
+    for name, service in value["services"].items():
+        service.update(image=images[name], pull_policy="never")
+    (root / "compose.json").write_text(json.dumps(value))
+    (root / "observability-image-pins.json").write_text(
+        json.dumps({"services": images, "allowedRefs": images})
+    )

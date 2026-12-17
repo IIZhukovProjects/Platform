@@ -22,6 +22,10 @@ def apply_bundle(runtime, root, action, payload):
         for path in root.glob("volume-*"):
             if path.is_symlink() or not path.is_dir() or any(path.iterdir()):
                 raise ValueError("Staging requires empty new volumes")
+    from ..observability.images import pin_apply
+
+    payload = pin_apply(runtime, root, payload, loaded=not staging)
+    bundle = payload["files"]
     from ..observability.journal import guard_journal_apply
 
     guard_journal_apply(root, bundle)
@@ -149,6 +153,13 @@ def inspect_bundle(runtime, root, action, payload):
 def control_bundle(runtime, root, action, payload):
     if action == "stop" and not (root / "compose.json").is_file():
         return {"changed": False, "notInstalled": True}
+    if action == "start" and (
+        (root / "site-restore.json").exists()
+        or (root / "observability-image-pins.json").exists()
+    ):
+        from ..observability.images import verify_probe
+
+        verify_probe(runtime, root)
     runtime.compose(root, action)
     return {"changed": True}
 

@@ -200,6 +200,9 @@ def probe(runtime, root, action, payload):
     marker = json.loads((root / "site-restore.json").read_text())
     if set(marker) != {"snapshotId", "sha256"}:
         raise ValueError("Site restore did not complete")
+    from .images import verify_probe
+
+    verify_probe(runtime, root)
     config = json.loads((root / "compose.json").read_text())
     services = sorted(set(config["services"]) & {"grafana", "loki", "tempo", "mimir"})
     if not services:
