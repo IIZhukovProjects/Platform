@@ -12,6 +12,7 @@ from .test_storage_recovery import setup_zone, LEGACY_HOST, succeeded
 
 def test_concrete_runtime_success_preserves_site_and_retains_source_archive(store, monkeypatch):
     repo, zone, _, _ = setup_zone(store)
+    repo.signing_key(zone.id)
     store.config = replace(store.config, observability_reconcile_vps_ids=None)
     with store.engine.begin() as c:
         host = store.host(LEGACY_HOST)

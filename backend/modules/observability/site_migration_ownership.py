@@ -9,7 +9,7 @@ from sqlalchemy import select, insert, update, delete, and_, or_, not_
 from platform_backend.common.errors import DomainError
 from platform_backend.modules.vps.repository import settings
 from . import recovery_staging
-from .repository import zones, deployments
+from .repository import zones, deployments, signing_keys
 
 PREFIX = 'observability-site-migration:'
 
@@ -124,3 +124,18 @@ class SiteOwnership:
                 if hold['parent'] != parent['id'] or not hold['adopted']:
                     raise DomainError('conflict', 'Only adopted migration ownership can be released')
                 c.execute(delete(settings).where(settings.c.key == PREFIX + zone))
+
+
+def existing_signing_key(store, zone):
+    with store.engine.connect() as c:
+        encrypted = c.scalar(select(signing_keys.c.credential).where(signing_keys.c.zone_id == zone))
+    if encrypted is None:
+        raise DomainError('conflict', 'Existing observability signing identity is required before migration')
+    try:
+        import re
+        key = store.decrypt(encrypted)['key']
+        if not isinstance(key, str) or not re.fullmatch(r'[a-f0-9]{64}', key):
+            raise ValueError()
+    except Exception:
+        raise DomainError('conflict', 'Existing observability signing identity is invalid') from None
+    return key

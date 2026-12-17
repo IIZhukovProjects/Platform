@@ -10,6 +10,8 @@ from .test_storage_recovery import setup_zone, LEGACY_HOST
 
 def test_central_evaluator_success_preserves_credential_and_pause(store, monkeypatch):
     _, zone, _, monitor = setup_zone(store)
+    from platform_backend.modules.observability.repository import ZoneRepository
+    ZoneRepository(store).signing_key(zone.id)
     store.config = replace(store.config, observability_reconcile_vps_ids=None)
     expected = monitor.get(zone.id)
     item = {'id': 'monitor', 'payload': {'configuration': expected.model_dump(mode='json'), 'sourceProofs': {'imageProof': {'services': {name: 'sha256:' + 'b' * 64 for name in ('prometheus', 'alertmanager', 'blackbox')}, 'imageBytes': 100, 'archiveMaxBytes': 1000}}}}

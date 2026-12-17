@@ -11,7 +11,7 @@ from .monitoring_repository import MonitoringRepository, monitoring, monitoring_
 from .models import MonitoringConfiguration
 from .site_migration import ObservabilityMigrationProvider
 from .site_migration_native import NativeSiteTransfer
-from .site_migration_ownership import SiteOwnership, PREFIX
+from .site_migration_ownership import SiteOwnership, PREFIX, existing_signing_key
 
 
 class MonitoringMigrationProvider:
@@ -136,6 +136,10 @@ class MonitoringTransferRuntime:
 
     def preflight(self, zone, source, target):
         blockers = []
+        try:
+            existing_signing_key(self.store, zone['id'])
+        except DomainError as exc:
+            blockers.append(str(exc))
         placement = self.expected.vpsId if self.site == 'primary' else (zone.get('recovery') or {}).get('vpsId')
         if placement != source['id']:
             blockers.append('Monitoring host collector transfer is required separately from central evaluator')
@@ -172,7 +176,7 @@ class MonitoringTransferRuntime:
         # active. Existing encrypted backend credentials remain unchanged.
         credentials['token'] = ''
         files = render_monitoring(host['mesh_ip'], f"http://{primary['mesh_ip']}:{ingestion_port(primary['id'])}",
-            self.zones.signing_key(zone['id']), self.adopted_config(self.parent), credentials,
+            existing_signing_key(self.store, zone['id']), self.adopted_config(self.parent), credentials,
             catalog, site=self.site, host_id=target, telegram_enabled=False)
         bundle = {'files': files, 'directories': list(DIRECTORIES), 'groupWritableDirectories': list(DIRECTORIES)}
         if getattr(self, 'source_image_proof', None) is not None:

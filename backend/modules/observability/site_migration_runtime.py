@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from platform_backend.common.errors import DomainError
 from .repository import ZoneRepository, CollectorRepository, grafana_port, ingestion_port
 from .site_migration_native import NativeSiteTransfer
-from .site_migration_ownership import SiteOwnership
+from .site_migration_ownership import SiteOwnership, existing_signing_key
 from . import recovery_staging
 
 
@@ -145,6 +145,10 @@ class SiteTransferRuntime:
     def preflight(self, zone, source, target):
         blockers = []
         try:
+            existing_signing_key(self.store, zone['id'])
+        except DomainError as exc:
+            blockers.append(str(exc))
+        try:
             self.record(zone, source['id'])
         except DomainError as exc:
             return [str(exc)]
@@ -205,7 +209,7 @@ class SiteTransferRuntime:
                 direct = scoped_sidecars(self.store, zone['id'], target, prospective, endpoints, embedded_primary=True)
 
         files = render_bundle(host['mesh_ip'], grafana_port(r['id']), self.store.decrypt(r['credential'])['password'],
-            ingestion_port(r['id']), self.repository.signing_key(zone['id']), peer=peer,
+            ingestion_port(r['id']), existing_signing_key(self.store, zone['id']), peer=peer,
             host_id=None if getattr(self, 'suppress_target_collector', False) else target, grafana_url=self.store.config.grafana_url if zone['name'] == self.store.config.grafana_zone_name else None,
             ingestion_mode=zone['ingestionMode'], endpoints=endpoints, resource_profile=r['site'],
             signal_limits=policies.journal, collector_profile=None if getattr(self, 'suppress_target_collector', False) else policies.collector, direct_metrics=() if getattr(self, 'suppress_target_collector', False) else direct, primary_pilot=policies.metrics is not None and not getattr(self, 'suppress_target_collector', False))

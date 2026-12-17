@@ -70,3 +70,16 @@ def test_held_owner_scope_can_reconcile_without_releasing_parent_hold(store, gra
         assert not held(c, zone.id)
         authority.current_migration = lambda: 'foreign'
         assert held(c, zone.id)
+
+
+def test_migration_missing_identity_does_not_generate_replacement(store):
+    from sqlalchemy import select
+    from platform_backend.modules.observability.repository import signing_keys
+    from platform_backend.modules.observability.site_migration_ownership import existing_signing_key
+    repo, zone, _, _ = setup_zone(store)
+    with pytest.raises(DomainError, match='required'):
+        existing_signing_key(store, zone.id)
+    with store.engine.connect() as c:
+        assert c.scalar(select(signing_keys.c.zone_id).where(signing_keys.c.zone_id == zone.id)) is None
+    original = repo.signing_key(zone.id)
+    assert existing_signing_key(store, zone.id) == original
