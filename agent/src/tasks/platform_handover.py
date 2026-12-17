@@ -117,10 +117,12 @@ def require_runtime_configuration(runtime, compose, rows):
             ports.setdefault(container + "/tcp", []).append({"HostIp": address, "HostPort": number})
         if (host.get("PortBindings") or {}) != ports:
             raise ValueError("Control runtime port drift")
-        if host.get("Privileged") or any(host.get(key) for key in ("CapAdd", "CapDrop", "Devices", "Tmpfs", "ExtraHosts", "Dns", "GroupAdd")):
+        if host.get("Privileged") or any(host.get(key) for key in ("CapAdd", "CapDrop", "Devices", "Tmpfs", "ExtraHosts", "Dns", "GroupAdd", "ReadonlyRootfs", "CpuQuota", "CpuPeriod", "CpuShares", "CpusetCpus", "CpusetMems")):
             raise ValueError("Unsupported control runtime privileges")
         expected_security = spec.get("security_opt", [])
-        if sorted(host.get("SecurityOpt") or []) != sorted(expected_security):
+        def normalized_security(values):
+            return sorted("no-new-privileges=true" if value in ("no-new-privileges", "no-new-privileges:true", "no-new-privileges=true") else value for value in values or [])
+        if normalized_security(host.get("SecurityOpt")) != normalized_security(expected_security):
             raise ValueError("Control runtime security policy drift")
         if host.get("Memory", 0) != spec.get("mem_limit", 0) or host.get("NanoCpus", 0) != int(float(spec.get("cpus", 0)) * 1000000000):
             raise ValueError("Control runtime resource limits drift")

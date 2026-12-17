@@ -95,6 +95,8 @@ class PlatformInstallationMigrationProvider:
                 if "platform-control-runtime-handover-v1" not in capabilities.get("features", ()):
                     blockers.append("Upgrade both VPS agents for native Platform control handover")
             current = self.call(source, "GET", "/v1/platform/installation")
+            if len(current["installations"]) != 1:
+                blockers.append("This migration supports one native control installation per source VPS")
             native = next((value for value in current["installations"] if value["runtimeId"] == evidence["runtimeId"]), None)
             if current.get("blockers") or native is None or native.get("proofHash") != evidence["proofHash"]:
                 blockers.append("Native control installation changed after inventory")

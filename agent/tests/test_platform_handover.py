@@ -332,3 +332,16 @@ def test_confirmed_target_releases_only_own_migration_marker(tmp_path):
     with pytest.raises(ValueError, match="ownership"):
         guardian.confirm(BINDING["migrationId"])
     assert marker.exists()
+
+
+def test_runtime_baseline_accepts_docker_security_normalization_but_refuses_cpu_drift(tmp_path):
+    from agent.src.tasks.platform_handover import require_runtime_configuration
+    runtime = Runtime(tmp_path)
+    runtime.run = lambda *args, **kwargs: json.dumps([{"Id": IMAGE, "Config": {"Env": ["PATH=/fixture"], "Cmd": ["python"]}}]).encode()
+    spec = {"services": {"vps": {"image": IMAGE, "environment": {}, "network_mode": "host", "security_opt": ["no-new-privileges:true"]}}}
+    rows = {"vps": {"Image": IMAGE, "Config": {"Env": ["PATH=/fixture"], "Cmd": ["python"], "Labels": {"com.docker.compose.project": "pd-" + RUNTIME}},
+        "HostConfig": {"NetworkMode": "host", "SecurityOpt": ["no-new-privileges"]}, "Mounts": []}}
+    require_runtime_configuration(runtime, spec, rows)
+    rows["vps"]["HostConfig"]["CpuQuota"] = 10000
+    with pytest.raises(ValueError, match="privileges"):
+        require_runtime_configuration(runtime, spec, rows)
