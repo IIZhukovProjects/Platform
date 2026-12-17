@@ -171,6 +171,8 @@ def placement(manifest, environment, hosts, previous=(), *, include_reservations
 def available(host, assigned):
     if not host or host["status"] != "ready" or not host["mesh_ip"]:
         raise DomainError("conflict", "Selected VPS is not ready on WireGuard")
+    from platform_backend.modules.vps.migration_authority import require_scheduling_authority
+    require_scheduling_authority(host)
     public, observed = json.loads(host["public"]), json.loads(host["observation"])
     if public.get("maintenance") or not public.get("schedulingEnabled", True):
         raise DomainError("conflict", "Selected VPS is unavailable for scheduling")

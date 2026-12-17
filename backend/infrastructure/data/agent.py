@@ -136,7 +136,13 @@ class AgentTasks:
             follow_redirects=False,
         )
 
+    def require_write_authority(self, target):
+        from platform_backend.modules.vps.migration_authority import require_scheduling_authority
+        host = require_host(self.store, target.vpsId)
+        require_scheduling_authority(host)
+
     def upload(self, target, backup, index, data, restore=False):
+        self.require_write_authority(target)
         prefix = (
             "/v1/data/restore-inputs/" + backup
             if restore
@@ -153,6 +159,7 @@ class AgentTasks:
             response.raise_for_status()
 
     def publish(self, target, backup, chunks, restore=False):
+        self.require_write_authority(target)
         path = (
             "/v1/data/restore-inputs/" + backup
             if restore
@@ -161,6 +168,16 @@ class AgentTasks:
         with self._http(target.vpsId) as client:
             response = client.post(path + "/publish", json={"chunks": chunks})
             response.raise_for_status()
+
+    def repository_inventory(self, target):
+        client = self.client(target.vpsId)
+        try:
+            value = client.request("GET", "/v1/data/artifacts/" + target.directory)
+            if value.get("version") != 1 or not isinstance(value.get("artifacts"), list) or not isinstance(value.get("incomplete"), list):
+                raise DomainError("unavailable", "Incomplete backup repository inventory")
+            return value
+        finally:
+            client.close()
 
     def read(self, target, backup, index):
         with self._http(target.vpsId) as client:
@@ -173,6 +190,7 @@ class AgentTasks:
             return response.content
 
     def remove(self, target, backup):
+        self.require_write_authority(target)
         with self._http(target.vpsId) as client:
             response = client.delete(f"/v1/data/artifacts/{target.directory}/{backup}")
             response.raise_for_status()

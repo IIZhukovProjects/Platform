@@ -74,6 +74,21 @@ def main():
                     logger.warning("Delivery port observation failed")
                 stopped.wait(15)
 
+    def migrate_hosts():
+        from platform_backend.modules.vps.migration_worker import MigrationWorker
+        migrations = MigrationWorker(app, store)
+        with resolver_scope(app.state.agent_resolver):
+            while not stopped.is_set():
+                try:
+                    migrations.tick()
+                except Exception:
+                    logger.error("VPS migration coordinator iteration failed")
+                stopped.wait(2)
+
+    migration_thread = (threading.Thread(target=migrate_hosts, daemon=True) if role != "build" else None)
+    if migration_thread:
+        migration_thread.start()
+
     observer = (
         threading.Thread(target=observe_ports, daemon=True) if reconciler else None
     )

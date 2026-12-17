@@ -31,6 +31,21 @@ class BackupStorage:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
 
+    def durable_parents(self, path):
+        boundary = self.root.parent
+        current = Path(path)
+        while True:
+            fd = os.open(current, os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            if current == boundary:
+                break
+            if boundary not in current.parents:
+                raise ValueError("Backup path exceeds storage boundary")
+            current = current.parent
+
     def path(self, target, backup):
         return self.root / safe(target) / safe(backup)
 
@@ -67,11 +82,17 @@ class BackupStorage:
                 destination.is_file()
                 and hashlib.sha256(destination.read_bytes()).hexdigest() == body.sha256
             ):
-                return {"sha256": body.sha256, "published": True}
+                with destination.open("rb") as stream:
+                os.fsync(stream.fileno())
+            self.durable_parents(path)
+            return {"sha256": body.sha256, "published": True}
             raise HTTPException(409, "Published artifacts are immutable")
         if destination.exists():
             if hashlib.sha256(destination.read_bytes()).hexdigest() != body.sha256:
                 raise HTTPException(409, "Chunk index has another payload")
+            with destination.open("rb") as stream:
+                os.fsync(stream.fileno())
+            self.durable_parents(path)
             return {"sha256": body.sha256}
         fd, tmp = tempfile.mkstemp(dir=path)
         try:
@@ -81,6 +102,7 @@ class BackupStorage:
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(tmp, destination)
+            self.durable_parents(path)
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
@@ -118,12 +140,47 @@ class BackupStorage:
             os.fsync(fd)
         finally:
             os.close(fd)
+        self.durable_parents(root)
         return {"verified": True, "chunks": len(manifest.chunks)}
 
 
 def install_backup_routes(app, auth, runtime):
     storage = BackupStorage(runtime.root / "backups")
     router = APIRouter(prefix="/v1/data", dependencies=[Depends(auth)])
+
+    @router.get("/artifacts/{target}")
+    def repository_inventory(target: str):
+        root = storage.root / safe(target)
+        if root.is_symlink():
+            raise HTTPException(409, "Unsafe backup repository")
+        if not root.exists():
+            return {"version": 1, "artifacts": [], "incomplete": []}
+        published, incomplete, size = [], [], 0
+        for directory in sorted(root.iterdir()):
+            if len(published) + len(incomplete) >= 1024 or not directory.is_dir() or directory.is_symlink():
+                raise HTTPException(409, "Unsupported backup repository layout or object count")
+            safe(directory.name)
+            manifest = directory / "manifest.json"
+            if not manifest.is_file():
+                incomplete.append(directory.name)
+                continue
+            if manifest.is_symlink() or manifest.stat().st_size > 4 * 1024**2:
+                raise HTTPException(409, "Invalid backup repository manifest")
+            raw = manifest.read_bytes()
+            size += len(raw)
+            if size > 8 * 1024**2:
+                raise HTTPException(409, "Backup repository metadata exceeds migration limit")
+            try:
+                chunks = Manifest.model_validate_json(raw).chunks
+                if not chunks or any(entry.get("index") != index or type(entry.get("size")) is not int
+                    or not 0 < entry["size"] <= 4 * 1024**2 + 64
+                    or not isinstance(entry.get("sha256"), str) or len(entry["sha256"]) != 64
+                    for index, entry in enumerate(chunks)):
+                    raise ValueError("Invalid chunks")
+            except (ValueError, KeyError, TypeError):
+                raise HTTPException(409, "Invalid backup repository manifest") from None
+            published.append({"storageId": directory.name, "chunks": chunks})
+        return {"version": 1, "artifacts": published, "incomplete": incomplete}
 
     @router.put("/artifacts/{target}/{backup}/chunks/{index}")
     def upload(target: str, backup: str, index: int, body: Chunk):
@@ -174,6 +231,12 @@ def install_backup_routes(app, auth, runtime):
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temp, dest)
+        for directory in (dest.parent, runtime.root):
+            fd = os.open(directory, os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
         shutil.rmtree(root)
         return {"ready": True}
 

@@ -482,7 +482,9 @@ class Delivery:
                 if not fits((quota["cpu"], quota["memory"], quota["disk"]), (host.cpu, host.memory, host.disk)):
                     raise DomainError("conflict", "Destination lacks capacity for the private gateway")
             from .relocation import projections
+            from platform_backend.modules.vps.migration_authority import current_migration
             plan = Plan(id=identifier("plan"), applicationId=app.id, environmentId=env.id,
+                migrationId=current_migration(),
                 releaseId=release["id"], baseRevision=state["revision"],
                 configurationRevision=state["configurationRevision"], fingerprint=signature,
                 previous=previous, placement=assignments, services=services, reservations=reservations,
@@ -573,7 +575,9 @@ class Delivery:
                 )
             except DomainError as exc:
                 errors.append(str(exc))
+            from platform_backend.modules.vps.migration_authority import current_migration
             plan = Plan(
+                migrationId=current_migration(),
                 id=identifier("plan"),
                 applicationId=app.id,
                 environmentId=env.id,

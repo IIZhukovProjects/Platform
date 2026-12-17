@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useResource } from '../../shared/api/model'
 import { values, type Envelope, type Vps } from '../../shared/api/types'
@@ -47,6 +47,11 @@ export function VpsMigration({ host }: { host: Vps }) {
     operationId ? root + '/migrations/' + encodeURIComponent(operationId) : null,
     3000,
   )
+  const history = useResource<MigrationOperation[]>(operationId ? null : root + '/migrations', 5000)
+  useEffect(() => {
+    const pending = history.data?.find((item) => ['queued', 'running', 'failed'].includes(item.status))
+    if (!operationId && pending) setParams({ operation: pending.id })
+  }, [history.data, operationId, setParams])
   const current = operation.data
   const active = !!operationId && (!current || ['queued', 'running'].includes(current.status))
   function showOperation(result: MigrationOperation) {

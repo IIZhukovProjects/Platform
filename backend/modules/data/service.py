@@ -347,6 +347,8 @@ class DataService:
 
     def authorize_job(self, principal, job, records, *, job_row=None):
         resource = records.one("resources", job.resourceId)
+        from platform_backend.modules.vps.migration_authority import require_cluster_authority
+        require_cluster_authority(records.connection, resource.clusterId)
         cluster = records.one("clusters", resource.clusterId)
         if resource.status == "archived" or cluster.phase == "archived":
             raise DomainError("conflict", "Data resource is archived")

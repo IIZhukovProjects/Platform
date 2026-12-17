@@ -217,6 +217,12 @@ def create_app(
         app.state.observability_workloads, app.state.traffic,
     )
     app.router.routes.extend(delivery_router(app.state.delivery).routes)
+    from .modules.vps.migration_providers import MigrationProviders
+    from .modules.vps.migrations import Migrations
+    from .api.vps.migrations import install as install_migrations
+
+    app.state.vps_migrations = Migrations(database, MigrationProviders(app, database))
+    install_migrations(app, app.state.vps_migrations, authenticated)
     if settings.public_s3_host:
         from .api.data.public_s3 import install as install_public_objects
         from .infrastructure.data.public_s3 import PublicObjects

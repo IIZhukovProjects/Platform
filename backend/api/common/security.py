@@ -72,6 +72,8 @@ POLICIES = {
 for path in ("connection-checks", "host-key-confirmations"):
     POLICIES[("POST", "/vps/{id}/" + path)] = "vps.connection.update"
 POLICIES[("PATCH", "/vps/{id}/connection")] = "vps.connection.update"
+for method, path in (("POST", "migration-plans"), ("GET", "migration-plans/{identity}"), ("POST", "migrations"), ("GET", "migrations"), ("GET", "migrations/{identity}"), ("POST", "migrations/{identity}/retry")):
+    POLICIES[(method, "/vps/{source}/" + path)] = "vps.migrate"
 for path in ("detach-plans", "detach"):
     POLICIES[("POST", "/vps/{id}/" + path)] = "vps.detach"
 for path in (

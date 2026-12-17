@@ -45,6 +45,7 @@ PLATFORM_ACTIONS = {
     "vps.command",
     "vps.service-action",
     "vps.detach",
+    "vps.migrate",
     "vps.connection.update",
     "vps.agent.manage",
     "vps.assign",

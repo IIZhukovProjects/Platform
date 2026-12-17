@@ -1,6 +1,7 @@
 """Queue leasing, retries and execution lanes for VPS operations."""
 
 import threading
+import json
 from contextlib import contextmanager
 from uuid import uuid4
 
@@ -39,8 +40,18 @@ from .jobs import AgentCommandFailure, read_observation
 
 
 def run_job(store, job):
+    from platform_backend.modules.vps.migration_authority import migration_scope, require_parent
+    from platform_backend.modules.vps.migration_state import operations as migrations
+    from sqlalchemy import select
+    migration_id = json.loads(job["input"]).get("_migrationId")
+    if migration_id:
+        with store.engine.connect() as connection:
+            parent = connection.execute(select(migrations).where(migrations.c.id == migration_id)).mappings().first()
+            if parent is None:
+                raise DomainError("forbidden", "Migration job parent is missing")
+            require_parent(connection, migration_id, parent["source"], parent["target"])
     state.authorize_queued_command(store, job)
-    with agent_authority_scope(lambda: state.authorize_queued_command(store, job)):
+    with migration_scope(migration_id), agent_authority_scope(lambda: state.authorize_queued_command(store, job)):
         return create_dispatcher(AgentClient).execute(store, job)
 
 

@@ -287,6 +287,12 @@ class Store:
             return c.execute(query).first() is not None
 
     def enqueue(self, host_id, kind, payload, idem, connection=None, actor=None):
+        from .migration_authority import current_migration
+        migration_id = current_migration()
+        if "_migrationId" in payload and payload["_migrationId"] != migration_id:
+            raise DomainError("forbidden", "Reserved migration job authority")
+        if migration_id:
+            payload = {**payload, "_migrationId": migration_id}
         digest = hashlib.sha256(
             json.dumps(payload, sort_keys=True).encode()
         ).hexdigest()

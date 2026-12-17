@@ -162,6 +162,8 @@ class VpsPresenter:
                 and public.get("agentUrl")
             ):
                 value["allowedActions"].append("vps.command")
+                if principal is not None and principal.admin:
+                    value["allowedActions"].append("vps.migrate")
                 terminal_enabled = context["terminal"].get(row["id"], True)
                 if terminal_enabled:
                     value["allowedActions"].append("terminal.create")

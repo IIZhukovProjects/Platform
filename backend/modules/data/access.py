@@ -145,7 +145,8 @@ class AccessWorker:
 
                 with self.repository.transaction() as records:
                     current = records.one("connections", connection.id)
-                    if current.revision == connection.revision:
+                    from platform_backend.modules.vps.migration_authority import cluster_reserved
+                    if current.revision == connection.revision and not cluster_reserved(records.connection, resource.clusterId):
                         records.save(
                             "connections",
                             current.model_copy(

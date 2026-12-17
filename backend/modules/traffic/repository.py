@@ -96,6 +96,8 @@ class TrafficRepository:
             else:
                 c.exec_driver_sql("SELECT pg_advisory_xact_lock(721411)")
                 c.exec_driver_sql("SELECT pg_advisory_xact_lock(721450)")
+            from platform_backend.infrastructure.execution import checkpoint
+            checkpoint(c)
             yield c
 
     def _one(self, c, identity):
@@ -216,12 +218,24 @@ class TrafficRepository:
         with self.transaction() as c:
             if validate:
                 validate(spec)
+            from platform_backend.modules.vps.migration_authority import require_scheduling_authority
+            for host_id in sorted({node.vpsId for node in spec.nodes} | {replica.vpsId for backend in spec.backends for replica in backend.replicas}):
+                host = self.store.host(host_id, connection=c)
+                if host:
+                    require_scheduling_authority(host)
             if identity:
                 previous = self._one(c, identity)
                 if previous.revision != revision:
                     raise DomainError(
                         "revision_mismatch", "Proxy configuration has changed"
                     )
+                from platform_backend.modules.vps.migration_authority import require_scheduling_authority
+                involved_hosts = {node.vpsId for value in (previous.spec, spec) for node in value.nodes}
+                involved_hosts.update(replica.vpsId for value in (previous.spec, spec) for backend in value.backends for replica in backend.replicas)
+                for host_id in sorted(involved_hosts):
+                    host = self.store.host(host_id, connection=c)
+                    if host:
+                        require_scheduling_authority(host)
                 generation = revision + 1
             else:
                 identity = "edge_" + uuid4().hex

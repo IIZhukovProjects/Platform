@@ -204,7 +204,7 @@ def relocate_single(provisioner, ctx, source, destination, authorize):
                 "port": destination.port + (connection.port - source.port),
             }))
         next_cluster = current.model_copy(update={"revision": current.revision + 1, "updatedAt": now()})
-        rebase_paused_consumers(records, current, next_cluster, ctx)
+        rebase_paused_consumers(records, current, next_cluster, ctx, source, destination)
         records.catalog.save("clusters", next_cluster)
     proof["catalogSwitched"] = True
     ctx.request["coldTransfer"] = proof
@@ -236,7 +236,7 @@ def cutover_matches(saved, cluster, nodes, connections, source, destination):
     return {row.id: stable(row.model_dump(mode="json")) for row in connections} == expected_connections
 
 
-def rebase_paused_consumers(records, old_cluster, new_cluster, ctx):
+def rebase_paused_consumers(records, old_cluster, new_cluster, ctx, source, destination):
     """Change only paused data ownership proofs under the same catalog CAS."""
     from sqlalchemy import select
     from platform_backend.modules.delivery.repository import environments, Records
@@ -267,6 +267,13 @@ def rebase_paused_consumers(records, old_cluster, new_cluster, ctx):
             "parentId": ctx.request["migrationInput"]["migrationId"],
             "nodeHash": ctx.request["migrationInput"]["nodeHash"],
             "clusterId": old_cluster.id,
+            "connectionEndpoints": [
+                {"connectionId": connection_id,
+                 "old": {"host": connection["host"], "port": connection["port"]},
+                 "new": {"host": destination.address,
+                         "port": destination.port + connection["port"] - source.port}}
+                for connection_id, connection in sorted(ctx.request["coldCatalog"]["connections"].items())
+            ],
         })
         changes.append(environment)
     for environment in changes:

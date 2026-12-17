@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from platform_backend.infrastructure.trace_jobs import remember
 from platform_backend.common.errors import DomainError
+from platform_backend.modules.vps.migration_authority import require_environment_authority
 from platform_backend.infrastructure.database import metadata
 from platform_backend.infrastructure.execution import LeaseLost
 from sqlalchemy import (
@@ -160,6 +161,7 @@ class Records:
         ]
 
     def save_environment(self, state):
+        require_environment_authority(self.connection, state)
         ident = state["id"]
         if self.one(environments, ident, required=False) is None:
             self.add(environments, ident, state)
@@ -250,6 +252,8 @@ class DeliveryRepository:
                     connection.exec_driver_sql("BEGIN IMMEDIATE")
                 else:
                     connection.exec_driver_sql("SELECT pg_advisory_xact_lock(721413)")
+            from platform_backend.infrastructure.execution import checkpoint
+            checkpoint(connection)
             yield Records(connection)
 
     def claim(self, owner, kinds=None):

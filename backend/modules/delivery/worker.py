@@ -24,6 +24,12 @@ class OperationContext:
         self.repository = service.repository
 
     def check(self, connection=None):
+        migration_id = getattr(self, "migration_id", None)
+        if migration_id:
+            from platform_backend.modules.vps.migration_authority import require_delivery_child
+            from contextlib import nullcontext
+            with (nullcontext(connection) if connection is not None else self.repository.engine.connect()) as authority:
+                require_delivery_child(authority, migration_id, self.operation["applicationId"], self.operation["environmentId"])
         if connection is not None:
             from .repository import Records
 
@@ -219,7 +225,14 @@ class DeliveryWorker:
         thread.start()
         cache = generation = None
         try:
-            with guarded(context):
+            from platform_backend.modules.vps.migration_authority import migration_scope
+            migration_id = None
+            if operation["kind"] in ("relocate", "deploy", "rollback"):
+                from .repository import plans
+                with self.service.repository.transaction() as records:
+                    migration_id = records.one(plans, operation["request"]["planId"]).get("migrationId")
+            context.migration_id = migration_id
+            with guarded(context), migration_scope(migration_id):
                 actor = (
                     Principal("service:control", True)
                     if operation["actorId"] == "service:control"

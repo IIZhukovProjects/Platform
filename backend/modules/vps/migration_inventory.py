@@ -1,0 +1,156 @@
+"""Authoritative migration inventory, including stopped and retained workloads."""
+
+import hashlib
+import json
+from sqlalchemy import select
+
+from platform_backend.modules.delivery.repository import environments, jobs as delivery_jobs
+from platform_backend.modules.data.infra_repository import nodes, targets
+from platform_backend.modules.data.repository import resources, clusters
+from platform_backend.modules.observability.repository import (
+    zones, deployments, delivery_safety_configurations,
+)
+from platform_backend.modules.network.repository import delivery_safety_configuration
+from platform_backend.modules.traffic.repository import pools
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def item(kind, identity, label, payload, blockers=()):
+    return {
+        "id": kind + ":" + identity, "kind": kind, "label": label,
+        "method": {"application": "rolling-with-gateway", "data": "cold-preserve",
+                   "ingress": "prepare-cutover-drain", "configuration": "replace-host-reference", "refresh": "refresh-data-connections"}.get(kind, "dedicated-infrastructure"),
+        "blockers": list(blockers), "payload": payload,
+    }
+
+
+def inventory(store, source, connection):
+    workloads, infrastructure, excluded = [], [], []
+    monitors = delivery_safety_configurations(connection)
+    platform_projects = {m.platformProjectId for m in monitors if m.platformProjectId}
+    _, network = delivery_safety_configuration(connection)
+    controller = network.controller.applicationId if network and network.controller else None
+    from platform_backend.modules.projects.repository import applications, environments as catalog_environments
+    app_rows = {row["id"]: json.loads(row["payload"]) for row in connection.execute(select(applications)).mappings()}
+    env_apps = dict(connection.execute(select(catalog_environments.c.id, catalog_environments.c.application_id)).tuples().all())
+    for raw in connection.scalars(select(environments.c.payload)):
+        state = json.loads(raw)
+        active = state.get("active") or (state.get("suspended") or {}).get("active")
+        config = state.get("configuration") or {}
+        involved = bool(active and (active["gateway"]["vpsId"] == source or any(
+            endpoint["vpsId"] == source for endpoint in active["instances"])))
+        configured = source in config.get("hosts", [])
+        reserved = source in state.get("pendingReservations", {})
+        if not (involved or configured or reserved):
+            continue
+        app_id = env_apps.get(state["id"])
+        app = app_rows.get(app_id, {})
+        payload = {"applicationId": app_id, "environmentId": state["id"],
+                   "revision": state["revision"], "stateHash": digest(state)}
+        label = app.get("name", app_id or state["id"]) + " / " + state["id"]
+        blockers = []
+        if state.get("operationId") or state.get("needsAttention"):
+            blockers.append("Environment has an active or unresolved operation")
+        if app_id == controller:
+            excluded.append(item("vpn", app_id, label, payload))
+        elif app.get("projectId") in platform_projects or any(
+            app.get("labels", {}).get(key) in ("true", "platform", "system", "control")
+            for key in ("system", "platform", "type", "role")
+        ):
+            infrastructure.append(item("platform", state["id"], label, payload, blockers))
+        else:
+            workloads.append(item("paused-application" if state.get("suspended") and involved else "application" if involved else "configuration", state["id"], label, payload, blockers))
+    data_resources = [json.loads(raw) for raw in connection.scalars(select(resources.c.payload))]
+    cluster_rows = {row["id"]: json.loads(row["payload"]) for row in connection.execute(select(clusters)).mappings()}
+    source_clusters = set()
+    for raw in connection.scalars(select(nodes.c.payload).where(nodes.c.vps_id == source)):
+        node = json.loads(raw)
+        cluster = cluster_rows.get(node["clusterId"], {})
+        owned_resources = [resource for resource in data_resources if resource["clusterId"] == node["clusterId"]]
+        internal = any(resource.get("platformInternal") for resource in owned_resources)
+        internal = internal or any(binding.get("projectId") in platform_projects for binding in cluster.get("bindings", []))
+        entry = item("platform-data" if internal else "data", node["id"], cluster.get("name", node["clusterId"]), {
+            "node": node, "nodeHash": digest(node), "clusterId": node["clusterId"], "clusterRevision": cluster.get("revision"),
+        })
+        (infrastructure if internal else workloads).append(entry)
+        if not internal:
+            source_clusters.add(node["clusterId"])
+    selected_resources = {resource["id"]: resource["clusterId"] for resource in data_resources}
+    for raw in connection.scalars(select(environments.c.payload)):
+        state = json.loads(raw)
+        selected = set(((state.get("configuration") or {}).get("resources") or {}).values())
+        active = state.get("active") or (state.get("suspended") or {}).get("active")
+        if active:
+            raw_job = connection.scalar(select(delivery_jobs.c.payload).where(delivery_jobs.c.id == active["deploymentId"]))
+            if raw_job:
+                selected.update((json.loads(raw_job).get("dependencies") or {}).get("resources", []))
+        dependencies = source_clusters.intersection(selected | {selected_resources.get(identity) for identity in selected})
+        if not dependencies:
+            continue
+        if state.get("suspended"):
+            if not any(entry["kind"] == "paused-application" and entry["payload"]["environmentId"] == state["id"] for entry in workloads):
+                app_id = env_apps.get(state["id"])
+                workloads.append(item("paused-consumer", state["id"], app_rows.get(app_id, {}).get("name", state["id"]), {
+                    "applicationId": app_id, "environmentId": state["id"], "revision": state["revision"], "clusterIds": sorted(dependencies),
+                }))
+        elif active and not any(entry["kind"] == "application" and entry["payload"]["environmentId"] == state["id"] for entry in workloads):
+            app_id = env_apps.get(state["id"])
+            if app_rows.get(app_id, {}).get("projectId") in platform_projects:
+                for entry in workloads:
+                    if entry["kind"] == "data" and entry["payload"]["clusterId"] in dependencies:
+                        entry["blockers"].append("Platform consumes this cluster; use its dedicated infrastructure pipeline")
+            else:
+                blockers = ["Consumer has an unresolved operation"] if state.get("operationId") or state.get("needsAttention") else []
+                workloads.append(item("refresh", state["id"], app_rows.get(app_id, {}).get("name", state["id"]), {
+                    "applicationId": app_id, "environmentId": state["id"], "revision": state["revision"],
+                    "releaseId": active["releaseId"], "stateHash": digest(state),
+                }, blockers))
+    for raw in connection.scalars(select(targets.c.payload).where(targets.c.vps_id == source)):
+        target = json.loads(raw)
+        if target.get("status") == "active":
+            workloads.append(item("backup-target", target["id"], target.get("name", target["id"]),
+                                  {"target": target}))
+    for row in connection.execute(select(pools)).mappings():
+        pool = json.loads(row["payload"])
+        spec = pool.get("spec", pool)
+        if any(node["vpsId"] == source for node in spec["nodes"]):
+            workloads.append(item("ingress", row["id"], spec["name"], {
+                "poolId": row["id"], "revision": row["revision"], "spec": spec,
+            }))
+        unmanaged = [b["id"] for b in spec["backends"] if any(
+            r["vpsId"] == source for r in b["replicas"])]
+        # Application rollout owns its public backend changes. The final gate
+        # still rejects any remaining replica references after workload cutover.
+        if unmanaged and not any(i["kind"] == "application" for i in workloads):
+            workloads.append(item("traffic-backend", row["id"], spec["name"],
+                                  {"poolId": row["id"]}, ["Public backend references require an owning application migration"]))
+    for row in connection.execute(select(zones)).mappings():
+        zone = json.loads(row["payload"])
+        placements = [zone.get("primary"), zone.get("recovery")]
+        native = connection.execute(select(deployments.c.id).where(
+            deployments.c.zone_id == row["id"], deployments.c.host_id == source,
+        )).first()
+        if native or any(p and p["vpsId"] == source for p in placements):
+            infrastructure.append(item("observability", row["id"], row["name"], {"zone": zone}))
+    for monitor in monitors:
+        if source == monitor.vpsId or source in monitor.platformApiVpsIds:
+            infrastructure.append(item("monitoring", monitor.zoneId, monitor.zoneId, {
+                "configuration": monitor.model_dump(mode="json"),
+            }))
+    mesh = store.network(connection=connection)
+    vpn_hosts = set()
+    if mesh.get("hub_host"):
+        vpn_hosts.add(mesh["hub_host"]["id"])
+    if network:
+        vpn_hosts.update(p.vpsId for p in (*network.proxies, *network.ingresses, *network.topology.gateways))
+        vpn_hosts.update(h for pool in network.topology.pools for h in pool.exits)
+        if network.controller:
+            vpn_hosts.add(network.controller.vpsId)
+    if source in vpn_hosts:
+        excluded.append(item("network", source, "VPN / shared network", {}))
+    return {"workloads": sorted(workloads, key=lambda x: x["id"]),
+            "infrastructure": sorted(infrastructure, key=lambda x: x["id"]),
+            "excluded": sorted(excluded, key=lambda x: x["id"])}

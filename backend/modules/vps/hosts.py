@@ -15,6 +15,8 @@ from .repository import identifier
 def change_host(store, id: str, body: HostChange, if_match: str):
     row = require_host(store, id)
     public = json.loads(row["public"])
+    if public.get("migrationId"):
+        raise DomainError("conflict", "VPS configuration is locked by an unresolved migration")
     revision = public.get("revision", 1)
     if if_match != f'"{revision}"':
         raise DomainError("revision_mismatch", "VPS revision mismatch")

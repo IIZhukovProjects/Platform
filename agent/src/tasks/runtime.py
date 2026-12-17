@@ -306,6 +306,9 @@ class DataRuntime:
                 observe=request.action == "journal-status",
             ) as root:
                 result = self.perform(root, request.action, payload)
+                if request.action.startswith("cold-"):
+                    cold_archive.sync_path(root.parent, directory=True)
+                    cold_archive.sync_path(self.root, directory=True)
             status = "succeeded"
         except Exception as exc:
             result = {"error": "Data runtime task failed; inspect before retry"}

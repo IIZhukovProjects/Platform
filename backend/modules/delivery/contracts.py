@@ -235,6 +235,7 @@ class HostDecision(Model):
 
 
 class Plan(Model):
+    migrationId: str | None = None
     id: str
     applicationId: str
     environmentId: str
