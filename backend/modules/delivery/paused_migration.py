@@ -1,0 +1,134 @@
+"""Paused native transfer owned by the VPS migration coordinator."""
+from copy import deepcopy
+import hashlib
+from types import SimpleNamespace
+from platform_backend.common.errors import DomainError
+from .suspension import authorize
+from .management import fingerprint
+
+FEATURE = "delivery-paused-transfer-v1"
+
+
+class PausedMigration:
+    def __init__(self, delivery, agents, checkpoint):
+        self.delivery, self.agents, self.checkpoint = delivery, agents, checkpoint
+
+    def read(self, actor, item):
+        payload = item["payload"]
+        _, env = authorize(self.delivery, actor, payload["applicationId"], payload["environmentId"])
+        with self.delivery.repository.transaction() as records:
+            state = deepcopy(records.environment(env.id))
+        snap = state.get("suspended")
+        if not snap or snap["phase"] != "suspended" or state["active"] or state["operationId"] or state["needsAttention"]:
+            raise DomainError("conflict", "An idle fully suspended environment is required")
+        return state
+
+    def preflight(self, actor, item, source, target):
+        try:
+            state = self.read(actor, item)
+            if state["revision"] != item["payload"]["revision"]:
+                raise DomainError("revision_mismatch", "Suspension revision changed")
+            for host in (source["id"], target["id"]):
+                client = self.agents.client(host)
+                try:
+                    if FEATURE not in client.request("GET", "/v1/data/capabilities").get("features", ()):
+                        raise DomainError("conflict", "Upgrade both paused migration agents")
+                finally:
+                    client.close()
+            gateway = state["suspended"]["active"]["gateway"]
+            if gateway["vpsId"] == source["id"]:
+                from platform_backend.infrastructure.delivery.agents import Agents
+                from platform_backend.infrastructure.delivery.routes import gateway_identity
+                identity = gateway_identity(SimpleNamespace(id=item["payload"]["environmentId"]))
+                row = Agents(self.agents.store).observe(source["id"], [identity], relocation=True)[identity]
+                if row.running or not row.containerId or not row.relocation:
+                    raise DomainError("conflict", "Stopped gateway proof is unavailable")
+                item["payload"]["pausedGatewayProof"] = {"expectedContainerId": row.containerId, "expectedImageId": row.relocation.imageId}
+            return []
+        except DomainError as error:
+            return [str(error)]
+
+    def advance(self, actor, item, operation, step):
+        from platform_backend.modules.vps.migration_authority import require_parent
+        state = self.read(actor, item)
+        source, target = operation["sourceVpsId"], operation["targetVpsId"]
+        def check():
+            with self.delivery.repository.transaction() as records:
+                plan = require_parent(records.connection, operation["id"], source, target)
+                if not any(row["id"] == item["id"] and row["kind"] == "paused-application" and row["payload"] == item["payload"] for row in plan["items"]):
+                    raise DomainError("forbidden", "Suspension is outside the approved migration")
+        check()
+        marker = operation["id"] + ":" + item["id"]
+        if state["suspended"].get("migrationReceipt", {}).get("id") == marker:
+            return True
+        if state["revision"] != item["payload"]["revision"]:
+            raise DomainError("revision_mismatch", "Suspension changed after migration approval")
+        baseline = fingerprint(state)
+        if step.setdefault("pausedBaseline", baseline) != baseline:
+            raise DomainError("revision_mismatch", "Frozen suspension changed during transfer")
+        self.checkpoint(operation)
+        snapshot = deepcopy(state["suspended"])
+        moved = []
+        for endpoint in snapshot["active"]["instances"]:
+            if endpoint["vpsId"] == source:
+                moved.append((endpoint["id"], endpoint, snapshot["proofs"][endpoint["id"]]))
+        gateway = snapshot["active"]["gateway"]
+        if gateway["vpsId"] == source:
+            from platform_backend.infrastructure.delivery.routes import gateway_identity
+            identity = gateway_identity(SimpleNamespace(id=item["payload"]["environmentId"]))
+            proof = item["payload"].get("pausedGatewayProof")
+            if not proof:
+                raise DomainError("conflict", "Paused gateway requires an immutable approved proof")
+            moved.append((identity, gateway, proof))
+        ctx = SimpleNamespace(job={"id": operation["id"], "generation": operation.get("sequence", 1), "fence": 1}, check=check)
+        receipts = step.setdefault("pausedTransfers", {})
+        for identity, endpoint, proof in moved:
+            checkpoint = receipts.setdefault(identity, {})
+            node = SimpleNamespace(instanceId=identity, vpsId=source)
+            destination = SimpleNamespace(instanceId=identity, vpsId=target)
+            sid = "paused-" + hashlib.sha256((marker + identity).encode()).hexdigest()
+            def call(where, action, payload):
+                check()
+                return self.agents.call(where, action, payload, ctx, action + "-" + identity, feature=FEATURE)
+            call(node, "delivery-paused-proof", {**proof, "snapshotId": sid})
+            if "archive" not in checkpoint:
+                checkpoint["archive"] = call(node, "delivery-paused-export", {**proof, "snapshotId": sid})
+                self.checkpoint(operation)
+            archive = checkpoint["archive"]
+            if not checkpoint.get("uploaded"):
+                upload = SimpleNamespace(vpsId=target, directory="restore")
+                chunks, digest, size = [], hashlib.sha256(), 0
+                for index, block in enumerate(self.agents.export(node, sid)):
+                    check(); digest.update(block); size += len(block)
+                    self.agents.upload(upload, sid, index, block, restore=True)
+                    chunks.append({"index": index, "size": len(block), "sha256": hashlib.sha256(block).hexdigest()})
+                if (size, digest.hexdigest()) != (archive["size"], archive["sha256"]):
+                    raise DomainError("conflict", "Paused archive checksum changed")
+                self.agents.publish(upload, sid, chunks, restore=True)
+                checkpoint["uploaded"] = True
+                self.checkpoint(operation)
+            if "destination" not in checkpoint:
+                checkpoint["destination"] = call(destination, "delivery-paused-import", {"snapshotId": sid, "sha256": archive["sha256"], "rootfsImageId": archive["rootfsImageId"]})
+                self.checkpoint(operation)
+            result = checkpoint["destination"]
+            call(destination, "delivery-paused-proof", {"snapshotId": sid, "expectedContainerId": result["containerId"], "expectedImageId": result["imageId"]})
+            endpoint.update(vpsId=target, ip=result["ip"])
+            new_proof = {"expectedContainerId": result["containerId"], "expectedImageId": result["imageId"]}
+            if endpoint is gateway:
+                snapshot["gatewayProof"] = new_proof
+            else:
+                snapshot["proofs"][identity] = new_proof
+        snapshot["migrationReceipt"] = {"id": marker, "sourceRetained": True, "transfers": deepcopy(receipts)}
+        configuration = deepcopy(state["configuration"])
+        configuration["hosts"] = list(dict.fromkeys(target if h == source else h for h in configuration["hosts"]))
+        snapshot["configuration"] = configuration
+        snapshot["configurationRevision"] = state["configurationRevision"] + 1
+        snapshot["active"]["configurationRevision"] = snapshot["configurationRevision"]
+        with self.delivery.repository.transaction(write=True) as records:
+            require_parent(records.connection, operation["id"], source, target)
+            current = records.environment(state["environmentId"] if "environmentId" in state else item["payload"]["environmentId"])
+            if fingerprint(current) != baseline:
+                raise DomainError("revision_mismatch", "Suspension adoption lost CAS")
+            current.update(suspended=snapshot, configuration=configuration, configurationRevision=snapshot["configurationRevision"], revision=current["revision"] + 1)
+            records.save_environment(current)
+        return True

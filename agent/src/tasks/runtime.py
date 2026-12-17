@@ -72,7 +72,7 @@ class DataTask(BaseModel):
     instanceId: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,90}$")
     fence: int = Field(ge=1)
     action: str = Field(
-        pattern=r"^(cold-volume-images|cold-volume-status|cold-volume-export|cold-volume-import|apply|inspect|stop|start|garage|snapshot|restore|remove-snapshot|postgres-sanitize|destroy|journal-status|snapshot-journal|restore-journal|snapshot-history|restore-history|snapshot-observability-site|restore-observability-site|stage-observability-site|probe-observability-site|retire-observability-collector|public-proxy|public-certificate|delivery-start|delivery-stop|delivery-restore|delivery-command|delivery-gateway|delivery-repair|internet-wg|internet-control|internet-transport|internet-relay|internet-wg-forward|internet-wg-sessions)$"
+        pattern=r"^(cold-volume-images|cold-volume-status|cold-volume-export|cold-volume-import|apply|inspect|stop|start|garage|snapshot|restore|remove-snapshot|postgres-sanitize|destroy|journal-status|snapshot-journal|restore-journal|snapshot-history|restore-history|snapshot-observability-site|restore-observability-site|stage-observability-site|probe-observability-site|retire-observability-collector|public-proxy|public-certificate|delivery-start|delivery-stop|delivery-restore|delivery-command|delivery-gateway|delivery-repair|internet-wg|internet-control|internet-transport|internet-relay|internet-wg-forward|internet-wg-sessions|delivery-paused-retire|delivery-paused-proof|delivery-paused-export|delivery-paused-import)$"
     )
     payload: SecretStr
 
@@ -396,6 +396,7 @@ def install_data_routes(app, auth, settings):
                 "public-proxy-route-options-v1",
                 "public-proxy-failover-v1",
                 "public-proxy-page-v1",
+                "delivery-paused-transfer-v1",
                 "delivery-v1",
                 "delivery-command-logs-v1",
                 "delivery-inventory-v1",

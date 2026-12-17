@@ -448,6 +448,9 @@ class DeploymentRuntime:
             raise
 
     def perform(self, action, payload):
+        if action.startswith("delivery-paused-"):
+            from .paused import perform
+            return perform(self, action, payload)
         if action == "delivery-start":
             return self.start(payload)
         if action == "delivery-command":
