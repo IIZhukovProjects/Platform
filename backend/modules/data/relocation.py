@@ -17,6 +17,8 @@ def require_parent(connection, request, source):
     from platform_backend.modules.vps.migration_authority import require_data_migration
     require_data_migration(connection, request["migrationId"], source.vpsId,
                            request["targetVpsId"], source.id, request["nodeHash"])
+    from platform_backend.modules.vps.migration_authority import require_parent as parent
+    return parent(connection, request["migrationId"], source.vpsId, request["targetVpsId"])
 
 
 def preflight(service, principal, cluster_id, request, records, *, preview=False):
@@ -88,18 +90,23 @@ def request_relocation(service, principal, cluster_id, request, key):
         source, destination = preflight(service, principal, cluster_id, request, records)
     # Native I/O outside the catalog transaction. All authority inputs are
     # checked again afterwards, so this read cannot authorize a stale write.
-    check_agent_capabilities(service.store, source, destination)
+    measured = check_agent_capabilities(service.store, source, destination)
     with service.repository.transaction() as records:
         old = previous(records)
         if old:
             return old
         source, destination = preflight(service, principal, cluster_id, request, records)
         cluster = records.catalog.one("clusters", cluster_id)
+        parent = require_parent(records.connection, request, source)
+        approved = next(item["payload"].get("footprint") for item in parent["items"] if item["kind"] == "data" and item["payload"]["node"]["id"] == source.id)
+        if approved is None:
+            raise DomainError("conflict", "Create a measured data migration plan")
+        validate_footprint(measured, approved)
         from platform_backend.modules.vps.migration_authority import migration_scope
         with migration_scope(request["migrationId"]):
             return service._enqueue(records, principal.user_id, cluster, "relocate", {
                 "migrationInput": request, "sourceNode": source.model_dump(mode="json"),
-                "destinationNode": destination.model_dump(mode="json"),
+                "destinationNode": destination.model_dump(mode="json"), "footprint": approved,
             }, key)
 
 
@@ -122,11 +129,29 @@ def execute(provisioner, ctx):
 def check_agent_capabilities(store, source, destination):
     from platform_backend.infrastructure.data.agent import AgentTasks
     clients = AgentTasks(store)
+    measured = None
     for node in (source, destination):
         client = clients.client(node.vpsId)
         try:
             features = client.request("GET", "/v1/data/capabilities").get("features", ())
             if "cold-data-volume-v1" not in features:
                 raise DomainError("conflict", "Upgrade both data migration agents for cold-data-volume-v1")
+            if node is source:
+                measured = client.request("GET", "/v1/data/instances/" + source.instanceId + "/cold-footprint")
         finally:
             client.close()
+
+    if measured.get("sourceFreeBytes", 0) < measured["sourceStagingMaxBytes"]:
+        raise DomainError("conflict", "Source lacks free space for measured migration staging")
+    host = store.host(destination.vpsId)
+    disk_free = json.loads(host["observation"]).get("disk", {}).get("freeBytes", 0)
+    if disk_free < max(source.diskBytes, measured["targetStagingMaxBytes"]):
+        raise DomainError("conflict", "Destination lacks measured migration staging space")
+    return measured
+
+def validate_footprint(actual, planned):
+    for key in ("dataBytes", "entries", "imageBytes", "volumeArchiveMaxBytes", "imageArchiveMaxBytes", "sourceStagingMaxBytes", "targetStagingMaxBytes"):
+        if type(actual.get(key)) is not int or actual[key] < 0 or actual[key] > planned.get(key, -1):
+            raise DomainError("revision_mismatch", "Data footprint exceeds the approved migration reservation")
+    if sorted(actual["images"]) != sorted(planned["images"]):
+        raise DomainError("revision_mismatch", "Source engine image identities changed")

@@ -53,8 +53,9 @@ class InfrastructureService:
         from .relocation import preflight, check_agent_capabilities
         with self.repository.transaction() as records:
             source, destination = preflight(self, principal, cluster_id, request, records, preview=preview)
-        check_agent_capabilities(self.store, source, destination)
-        return {"source": source.model_dump(mode="json"), "destination": destination.model_dump(mode="json")}
+        footprint = check_agent_capabilities(self.store, source, destination)
+        return {"source": source.model_dump(mode="json"), "destination": destination.model_dump(mode="json"), "footprint": footprint,
+                "reservation": {"disk": max(source.diskBytes, footprint["targetStagingMaxBytes"])}}
 
     def request_relocation(self, principal, cluster_id, request, key):
         from .relocation import request_relocation

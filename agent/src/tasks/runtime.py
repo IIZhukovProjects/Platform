@@ -449,6 +449,13 @@ def install_data_routes(app, auth, settings):
         except (ValueError, KeyError, OSError):
             raise HTTPException(409, "Observability resource estimate is unavailable") from None
 
+    @router.get("/instances/{id}/cold-footprint")
+    def cold_footprint(id: str):
+        root = runtime.root / "instances" / safe(id)
+        if not (root / "compose.json").is_file():
+            raise HTTPException(404, "Data instance not found")
+        return cold_archive.footprint(runtime, root)
+
     @router.get("/instances/{id}/usage")
     def usage(id: str):
         from ..modules.container_metrics import usage as container_usage

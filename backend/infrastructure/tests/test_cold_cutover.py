@@ -12,7 +12,8 @@ from platform_backend.common.errors import DomainError
 
 @pytest.mark.parametrize("kind,engine", [("postgresql", "postgresql"), ("kv", "valkey"), ("s3", "garage")])
 @pytest.mark.parametrize("phase", ["ready", "stopped"])
-def test_cutover_preserves_sql_identity_and_recovers_committed_result(store, monkeypatch, kind, engine, phase):
+@pytest.mark.parametrize("paused", [False, True])
+def test_cutover_preserves_sql_identity_and_recovers_committed_result(store, monkeypatch, kind, engine, phase, paused):
     repo = infrastructure_repository(store.engine)
     timestamp = now()
     cluster = Cluster(id="cluster", revision=1, createdAt=timestamp, updatedAt=timestamp,
@@ -38,7 +39,7 @@ def test_cutover_preserves_sql_identity_and_recovers_committed_result(store, mon
         records.catalog.save("connections", connection, new=True)
         records.save("nodes", source, new=True)
     class Context:
-        request = {}
+        request = {"migrationInput": {"migrationId": "parent", "nodeHash": "hash"}}
         job = {"id": "fixture", "generation": 2}
         @contextmanager
         def transaction(self):
@@ -49,6 +50,20 @@ def test_cutover_preserves_sql_identity_and_recovers_committed_result(store, mon
         def check(self):
             pass
     ctx = Context()
+    if paused:
+        import json
+        from sqlalchemy import insert
+        from platform_backend.modules.delivery.repository import environments
+        from platform_backend.infrastructure.delivery.suspension_data import SuspensionData
+        checker = SuspensionData.__new__(SuspensionData)
+        with repo.transaction() as records:
+            entry = checker._entry(records, cluster, SimpleNamespace(id="app", projectId="project"),
+                                   SimpleNamespace(id="paused-env"), require_backup=False)
+            environment = {"id": "paused-env", "revision": 17, "operationId": None,
+                "configuration": {"resources": {"db": cluster.id}}, "active": None,
+                "suspended": {"frozen": "keep", "data": {"applicationId": "app", "projectId": "project",
+                    "environmentId": "paused-env", "clusters": [{**entry, "revision": cluster.revision}]}}}
+            records.connection.execute(insert(environments).values(id="paused-env", payload=json.dumps(environment)))
     calls = []
     def transfer(*args, **kwargs):
         proof = {"archive": {"images": ["image"]}, "imported": True, "serviceImages": {"db": "image"}}
@@ -77,6 +92,18 @@ def test_cutover_preserves_sql_identity_and_recovers_committed_result(store, mon
         assert final.credentialRef == connection.credentialRef
         assert final.port == destination.port + (3 if kind == "s3" else 0)
         assert records.catalog.one("clusters", cluster.id).phase == phase
+        if paused:
+            from sqlalchemy import select
+            from platform_backend.modules.delivery.repository import environments
+            snapshot = json.loads(records.connection.scalar(select(environments.c.payload).where(environments.c.id == "paused-env")))
+            assert snapshot["revision"] == 17
+            assert snapshot["suspended"]["frozen"] == "keep"
+            recipe = snapshot["suspended"]["data"]["clusters"][0]
+            current_cluster = records.catalog.one("clusters", cluster.id)
+            expected = checker._entry(records, current_cluster, SimpleNamespace(id="app", projectId="project"),
+                                      SimpleNamespace(id="paused-env"), require_backup=False)
+            assert recipe["ownership"] == expected["ownership"]
+            assert recipe["revision"] == current_cluster.revision
     previous_calls = calls.copy()
     assert relocate_single(provisioner, ctx, source, destination, authorize)["reconciled"]
     assert calls == previous_calls

@@ -67,8 +67,10 @@ def export_volume(runtime, root, snapshot_id, *, max_bytes):
     descriptor, temporary = tempfile.mkstemp(dir=archive.parent)
     os.close(descriptor)
     try:
-        with tarfile.open(temporary, "w:gz") as output:
-            output.add(volume, arcname="data", recursive=True)
+        with open(temporary, "wb") as stream:
+            bounded = BoundedOutput(stream, max_bytes, time.monotonic() + 7200)
+            with tarfile.open(fileobj=bounded, mode="w:gz") as output:
+                output.add(volume, arcname="data", recursive=True)
         if images != require_stopped(runtime, root):
             raise ValueError("Source image identity changed during archive")
         os.chmod(temporary, 0o600)
@@ -215,3 +217,52 @@ def tree_proof(root, max_bytes):
             with path.open("rb") as stream:
                 digest.update(hashlib.file_digest(stream, "sha256").digest())
     return digest.hexdigest()
+
+
+class BoundedOutput:
+    """Keep compression inside the approved staging/time budget."""
+    def __init__(self, stream, limit, deadline):
+        self.stream, self.limit, self.deadline = stream, limit, deadline
+        self.count = 0
+
+    def write(self, data):
+        self.count += len(data)
+        if self.count > self.limit or time.monotonic() > self.deadline:
+            raise ValueError("Cold archive output budget exceeded")
+        return self.stream.write(data)
+
+    def flush(self):
+        return self.stream.flush()
+
+    def tell(self):
+        return self.stream.tell()
+
+
+def footprint(runtime, root):
+    """Bounded metadata-only sizing while source may still be serving."""
+    images = require_stopped(runtime, root, stopped=False)
+    metadata = json.loads(runtime.run(["docker", "image", "inspect", *sorted(set(images))]))
+    image_bytes = sum(row["Size"] for row in metadata)
+    data_bytes, entries, padded, started = 0, 0, 0, time.monotonic()
+    volume = root / "data"
+    if volume.is_symlink() or not volume.is_dir():
+        raise ValueError("Invalid source volume")
+    for path in volume.rglob("*"):
+        entries += 1
+        if entries > 100000 or len(str(path.relative_to(volume))) > 1024 or time.monotonic() - started > 60:
+            raise ValueError("Cold footprint processing limit exceeded")
+        if path.is_symlink() or not (path.is_dir() or path.is_file()):
+            raise ValueError("Unsupported source volume entry")
+        if path.is_file():
+            size = path.stat().st_size
+            data_bytes += size
+            padded += ((size + 511) // 512) * 512
+    archive_bound = padded + (entries + 1) * 4096 + 1024**2
+    archive_bound += archive_bound // 100 + 1024**2
+    image_bound = image_bytes + 16 * 1024**2
+    return {"dataBytes": data_bytes, "entries": entries, "images": images,
+            "imageBytes": image_bytes, "volumeArchiveMaxBytes": archive_bound,
+            "imageArchiveMaxBytes": image_bound,
+            "sourceStagingMaxBytes": archive_bound + image_bound,
+            "sourceFreeBytes": shutil.disk_usage(runtime.root).free,
+            "targetStagingMaxBytes": archive_bound * 2 + image_bound * 2 + image_bytes + data_bytes}

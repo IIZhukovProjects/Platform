@@ -6,6 +6,7 @@ containers. Archives on source remain available for recovery.
 """
 
 import hashlib
+import json
 from types import SimpleNamespace
 
 from platform_backend.common.errors import DomainError
@@ -23,6 +24,16 @@ def transfer_volume(agents, source, destination, ctx, *, max_bytes):
             source.vpsId, destination.vpsId, source.instanceId):
         raise DomainError("conflict", "Cold migration checkpoint belongs to another placement")
     snapshot = proof["snapshotId"]
+    bounds = ctx.request.get("footprint")
+    image_limit = bounds["imageArchiveMaxBytes"] if bounds else max_bytes
+    if bounds:
+        max_bytes = bounds["volumeArchiveMaxBytes"]
+        from platform_backend.modules.data.relocation import validate_footprint
+        client = agents.client(source.vpsId)
+        try:
+            validate_footprint(client.request("GET", "/v1/data/instances/" + source.instanceId + "/cold-footprint"), bounds)
+        finally:
+            client.close()
     if "archive" not in proof:
         agents.call(source, "stop", {}, ctx, "cold-source-stop")
         status = agents.call(source, "cold-volume-status", {}, ctx, "cold-source-proof",
@@ -36,7 +47,7 @@ def transfer_volume(agents, source, destination, ctx, *, max_bytes):
     if "engineArchive" not in proof:
         proof["engineArchive"] = agents.call(source, "cold-image-export", {
             "snapshotId": snapshot + "-images", "expectedImages": proof["archive"]["images"],
-            "maxBytes": max_bytes,
+            "maxBytes": image_limit,
         }, ctx, "cold-engine-export", feature="cold-data-volume-v1")
         ctx.save()
     if not proof.get("engineLoaded"):
@@ -47,7 +58,7 @@ def transfer_volume(agents, source, destination, ctx, *, max_bytes):
             ctx.check()
             digest.update(block)
             size += len(block)
-            if size > max_bytes:
+            if size > image_limit:
                 raise DomainError("conflict", "Engine archive exceeds reserved staging space")
             agents.upload(target, snapshot + "-images", index, block, restore=True)
             chunks.append({"index": index, "size": len(block), "sha256": hashlib.sha256(block).hexdigest()})
@@ -56,7 +67,7 @@ def transfer_volume(agents, source, destination, ctx, *, max_bytes):
         agents.publish(target, snapshot + "-images", chunks, restore=True)
         agents.call(destination, "cold-image-import", {
             "snapshotId": snapshot + "-images", "expectedImages": proof["archive"]["images"],
-            "maxBytes": max_bytes, "sha256": engine["sha256"],
+            "maxBytes": image_limit, "sha256": engine["sha256"],
         }, ctx, "cold-engine-import", feature="cold-data-volume-v1")
         proof["engineLoaded"] = True
         ctx.save()
@@ -186,9 +197,9 @@ def relocate_single(provisioner, ctx, source, destination, authorize):
                 "host": destination.address,
                 "port": destination.port + (connection.port - source.port),
             }))
-        records.catalog.save("clusters", current.model_copy(update={
-            "revision": current.revision + 1, "updatedAt": now(),
-        }))
+        next_cluster = current.model_copy(update={"revision": current.revision + 1, "updatedAt": now()})
+        rebase_paused_consumers(records, current, next_cluster, ctx)
+        records.catalog.save("clusters", next_cluster)
     proof["catalogSwitched"] = True
     ctx.request["coldTransfer"] = proof
     ctx.save()
@@ -217,3 +228,42 @@ def cutover_matches(saved, cluster, nodes, connections, source, destination):
                      port=destination.port + (value["port"] - source.port))
         expected_connections[identity] = stable(value)
     return {row.id: stable(row.model_dump(mode="json")) for row in connections} == expected_connections
+
+
+def rebase_paused_consumers(records, old_cluster, new_cluster, ctx):
+    """Change only paused data ownership proofs under the same catalog CAS."""
+    from sqlalchemy import select
+    from platform_backend.modules.delivery.repository import environments, Records
+    from platform_backend.infrastructure.delivery.suspension_data import SuspensionData
+    from types import SimpleNamespace
+    checker = SuspensionData.__new__(SuspensionData)
+    changes = []
+    for raw in records.connection.scalars(select(environments.c.payload)):
+        environment = json.loads(raw)
+        paused = environment.get("suspended")
+        if not paused:
+            continue
+        recipe = paused.get("data", {})
+        entries = [item for item in recipe.get("clusters", []) if item["id"] == old_cluster.id]
+        if not entries:
+            continue
+        if len(entries) != 1 or environment.get("operationId"):
+            raise DomainError("conflict", "Paused consumer has an unresolved operation")
+        app = SimpleNamespace(id=recipe["applicationId"], projectId=recipe["projectId"])
+        env = SimpleNamespace(id=environment["id"])
+        current = checker._entry(records, old_cluster, app, env, require_backup=False)
+        entry = entries[0]
+        if current["ownership"] != entry["ownership"] or current["stop"] != entry["stop"]:
+            raise DomainError("revision_mismatch", "Paused consumer ownership changed before migration")
+        replacement = checker._entry(records, new_cluster, app, env, require_backup=False)
+        entry.update(revision=new_cluster.revision, ownership=replacement["ownership"])
+        paused.setdefault("migrationDataReceipts", []).append({
+            "parentId": ctx.request["migrationInput"]["migrationId"],
+            "nodeHash": ctx.request["migrationInput"]["nodeHash"],
+            "clusterId": old_cluster.id,
+        })
+        changes.append(environment)
+    for environment in changes:
+        Records(records.connection).save_environment(environment)
+        records.catalog.event(ctx.job.get("actorId", "service:control"), environment["id"],
+                              "migration.paused-data-proof", ctx.job["id"])
