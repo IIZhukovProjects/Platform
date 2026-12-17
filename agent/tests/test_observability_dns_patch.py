@@ -34,6 +34,33 @@ def fixture(tmp_path):
     manager.apply(spec)
     system.units.add("platform-dns")
     system.commands.clear()
+    properties = dict.fromkeys(patch.EMPTY_UNIT_PROPERTIES, "")
+    properties.update(
+        LoadState="loaded",
+        ActiveState="active",
+        NeedDaemonReload="no",
+        FragmentPath=patch.DNS_UNIT,
+        Type="simple",
+        Restart="on-failure",
+        ExecStart="{ path=/usr/sbin/dnsmasq ; argv[]="
+        + patch.DNS_ARGV
+        + " ; ignore_errors=no ; pid=12 ; code=(null) ; status=0/0 }",
+        Requires="sysinit.target wg-quick@wg-platform.service",
+        After="basic.target sysinit.target wg-quick@wg-platform.service",
+        Before="shutdown.target",
+        Conflicts="shutdown.target",
+    )
+    system.loaded_dns_properties = properties
+    original_run = system.run
+
+    def run(argv, **kwargs):
+        if argv[:3] == ["systemctl", "show", "platform-dns.service"]:
+            return "\n".join(
+                key + "=" + value for key, value in system.loaded_dns_properties.items()
+            )
+        return original_run(argv, **kwargs)
+
+    system.run = run
     runtime = SimpleNamespace(
         write=lambda path, value: DataRuntime.write(None, path, value)
     )
@@ -152,3 +179,43 @@ def test_process_loss_after_dns_publication_resumes_without_network_apply(fixtur
         command[0] in ("wg", "ip", "iptables", "apt-get", "resolvectl")
         for command in system.commands
     )
+
+
+@pytest.mark.parametrize(
+    "drift",
+    [
+        "unit-file",
+        "ExecStartPre",
+        "ExecStop",
+        "ExecStopPost",
+        "ExecStart",
+        "Requires",
+        "After",
+        "PartOf",
+        "DropInPaths",
+        "NeedDaemonReload",
+        "EnvironmentFiles",
+        "ConsistsOf",
+        "RequiredBy",
+        "FailureAction",
+    ],
+)
+def test_changed_dns_unit_or_loaded_hook_refuses_before_dns_write(fixture, drift):
+    runtime, manager, system, request, before, desired = fixture
+    if drift == "unit-file":
+        system.write(
+            patch.DNS_UNIT, patch.DNS_UNIT_TEXT + "ExecStartPre=/bin/sh /foreign-hook\n"
+        )
+    elif drift == "NeedDaemonReload":
+        system.loaded_dns_properties[drift] = "yes"
+    else:
+        system.loaded_dns_properties[drift] = "foreign-network-hook.service"
+    previous_dns = system.read(patch.DNS_FILE)
+    previous_spec = (manager.state / "desired.json").read_bytes()
+    with pytest.raises(ValueError):
+        patch.perform(
+            runtime, None, "patch-observability-dns", request, manager=manager
+        )
+    assert system.read(patch.DNS_FILE) == previous_dns
+    assert (manager.state / "desired.json").read_bytes() == previous_spec
+    assert system.commands == []

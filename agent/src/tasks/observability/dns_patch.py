@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import re
 import sqlite3
 from contextlib import closing
 from copy import deepcopy
@@ -15,6 +16,133 @@ from ...modules.configuration import HostConfiguration, HostConfigurator
 from ...modules.identity import TokenState
 
 DNS_FILE = "/etc/platform-agent/dnsmasq.conf"
+
+DNS_UNIT = "/etc/systemd/system/platform-dns.service"
+DNS_UNIT_TEXT = "[Unit]\nAfter=wg-quick@wg-platform.service\nRequires=wg-quick@wg-platform.service\n[Service]\nExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/etc/platform-agent/dnsmasq.conf --pid-file=/run/platform-dns.pid\nRestart=on-failure\n[Install]\nWantedBy=multi-user.target\n"
+DNS_ARGV = "/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/etc/platform-agent/dnsmasq.conf --pid-file=/run/platform-dns.pid"
+EMPTY_UNIT_PROPERTIES = (
+    "DropInPaths",
+    "ExecCondition",
+    "ExecStartPre",
+    "ExecStartPost",
+    "ExecStop",
+    "ExecStopPost",
+    "ExecReload",
+    "Wants",
+    "Requisite",
+    "BindsTo",
+    "PartOf",
+    "OnFailure",
+    "OnSuccess",
+    "Upholds",
+    "PropagatesStopTo",
+    "PropagatesReloadTo",
+    "RootDirectory",
+    "RootImage",
+    "User",
+    "Group",
+    "Environment",
+    "EnvironmentFiles",
+    "PIDFile",
+    "ConsistsOf",
+    "BoundBy",
+    "RequiredBy",
+    "UpheldBy",
+    "RequisiteOf",
+    "JoinsNamespaceOf",
+    "NetworkNamespacePath",
+    "PassEnvironment",
+    "BusName",
+)
+ACTION_PROPERTIES = (
+    "FailureAction",
+    "SuccessAction",
+    "StartLimitAction",
+    "JobTimeoutAction",
+)
+CORE_UNIT_PROPERTIES = (
+    "LoadState",
+    "ActiveState",
+    "NeedDaemonReload",
+    "FragmentPath",
+    "Type",
+    "Restart",
+    "ExecStart",
+    "Requires",
+    "After",
+    "Before",
+    "Conflicts",
+)
+
+
+def trusted_dns_service(manager):
+    if manager.system.read(DNS_UNIT) != DNS_UNIT_TEXT:
+        raise ValueError("DNS unit differs from canonical generated service")
+    names = (*CORE_UNIT_PROPERTIES, *EMPTY_UNIT_PROPERTIES, *ACTION_PROPERTIES)
+    raw = manager.system.run(
+        [
+            "systemctl",
+            "show",
+            "platform-dns.service",
+            "--no-pager",
+            "--property=" + ",".join(names),
+        ]
+    )
+    values = {}
+    for line in raw.splitlines():
+        key, separator, value = line.partition("=")
+        if not separator or key in values or key not in names:
+            raise ValueError("DNS loaded service proof is ambiguous")
+        values[key] = value
+    if not set(CORE_UNIT_PROPERTIES).issubset(values):
+        raise ValueError("DNS loaded service proof is incomplete")
+    expected = {
+        "LoadState": "loaded",
+        "ActiveState": "active",
+        "NeedDaemonReload": "no",
+        "FragmentPath": DNS_UNIT,
+        "Type": "simple",
+        "Restart": "on-failure",
+    }
+    if any(values[key] != value for key, value in expected.items()) or any(
+        values.get(key, "") for key in EMPTY_UNIT_PROPERTIES
+    ):
+        raise ValueError(
+            "DNS service contains changed execution, hooks or dependencies"
+        )
+    if any(values.get(key, "none") != "none" for key in ACTION_PROPERTIES):
+        raise ValueError("DNS service contains host-level failure actions")
+    command = values["ExecStart"]
+    if (
+        command.count("{") != 1
+        or command.count("}") != 1
+        or re.findall(r"(?:^|[;{]\s*)path=([^;]+?)\s*;", command)
+        != ["/usr/sbin/dnsmasq"]
+        or re.findall(r"argv\[\]=([^;]+?)\s*;", command) != [DNS_ARGV]
+        or "ignore_errors=no" not in command
+    ):
+        raise ValueError("DNS loaded executable differs from canonical daemon")
+    dependencies = {
+        "Requires": {"wg-quick@wg-platform.service", "sysinit.target", "system.slice"},
+        "After": {
+            "wg-quick@wg-platform.service",
+            "sysinit.target",
+            "basic.target",
+            "system.slice",
+            "systemd-journald.socket",
+        },
+        "Before": {"shutdown.target"},
+        "Conflicts": {"shutdown.target"},
+    }
+    for key, allowed in dependencies.items():
+        selected = set(values[key].split())
+        if not selected.issubset(allowed) or (
+            key in ("Requires", "After")
+            and "wg-quick@wg-platform.service" not in selected
+        ):
+            raise ValueError(
+                "DNS loaded dependency graph is outside the canonical profile"
+            )
 
 
 def canonical(value):
@@ -99,6 +227,7 @@ def identity(manager, spec):
 
 
 def current(manager):
+    trusted_dns_service(manager)
     spec = HostConfiguration.model_validate_json(
         (manager.state / "desired.json").read_text()
     )
@@ -147,6 +276,7 @@ def perform(runtime, root, action, payload, *, manager=None):
     journal = manager.state / ("observability-dns-" + key + ".json")
     with (manager.state / "apply.lock").open("rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        trusted_dns_service(manager)
         if journal.exists():
             intent = json.loads(journal.read_text())
             if intent["request"] != request.model_dump():
@@ -255,9 +385,11 @@ def perform(runtime, root, action, payload, *, manager=None):
         candidate = manager.state / ("observability-dns-" + key + ".conf")
         runtime.write(candidate, render(desired))
         manager.system.run(["dnsmasq", "--test", "--conf-file=" + str(candidate)])
+        trusted_dns_service(manager)
         runtime.write(manager.state / "desired.json", canonical(intent["desiredSpec"]))
         runtime.write(manager.journal, canonical(intent["applyingStatus"]))
         runtime.write(manager.system.path(DNS_FILE), render(desired))
+        trusted_dns_service(manager)
         manager.system.run(["systemctl", "restart", "platform-dns"])
         token.set_config_generation(desired.generation)
         runtime.write(manager.journal, canonical(intent["afterStatus"]))
