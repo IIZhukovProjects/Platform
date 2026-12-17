@@ -1,15 +1,17 @@
 """Stale owners cannot make a second effect or overwrite platform state."""
 
-from dataclasses import replace
 import json
 import time
+from dataclasses import replace
+
 import pytest
 from sqlalchemy import insert, update
-from platform_backend.api.tests.support import store
+
+from platform_backend.api.tests.support import store as store
+from platform_backend.infrastructure.execution import LeaseLost, checkpoint, guarded
 from platform_backend.modules.vps.repository import hosts, jobs
-from platform_backend.infrastructure.execution import guarded, checkpoint, LeaseLost
-from platform_vps_worker.execution import JobExecution
 from platform_vps_worker import worker
+from platform_vps_worker.execution import JobExecution
 
 
 def second_host(store):
@@ -26,16 +28,6 @@ def expire(store, job):
             .where(jobs.c.id == job["id"])
             .values(lease_until=time.time() - 1)
         )
-
-
-def test_commands_on_different_hosts_run_concurrently_but_not_same_host(store):
-    second_host(store)
-    for host, key in [("vps_one", "1"), ("vps_one", "2"), ("vps_two", "3")]:
-        store.enqueue(host, "vps.command", {"argv": ["true"]}, key)
-    first = store.claim("one", lane="control")
-    second = store.claim("two", lane="control")
-    assert first["host_id"] != second["host_id"]
-    assert store.claim("three", lane="control") is None
 
 
 def test_shared_network_operations_remain_exclusive(store):

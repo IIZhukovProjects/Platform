@@ -1,4 +1,3 @@
-# ruff: noqa: F401, F811
 """Opt-in local Docker E2E. Uses isolated IPs/ports, never touches a real VPS.
 
 PLATFORM_TEST_PUBLIC_PROXY_DOCKER=1 pytest .../test_public_proxy_e2e.py
@@ -14,9 +13,8 @@ import subprocess
 import time
 from contextlib import ExitStack
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from ipaddress import ip_network
-from pathlib import Path
 from uuid import uuid4
 
 import httpx
@@ -26,6 +24,11 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 from fastapi.testclient import TestClient
+from sqlalchemy import insert
+
+from agent.src.app import create_app as agent_app
+from agent.src.modules.public_proxy import CERTBOT_IMAGE, NGINX_IMAGE
+from agent.src.settings import Settings as AgentSettings
 from platform_backend.app import create_app
 from platform_backend.infrastructure.vps.client import agent_connection_scope
 from platform_backend.modules.identity.service import Principal
@@ -33,13 +36,9 @@ from platform_backend.modules.projects.repository import ProjectRepository
 from platform_backend.modules.projects.service import ProjectService
 from platform_backend.modules.traffic.repository import TrafficRepository
 from platform_backend.modules.vps.repository import hosts
-from platform_backend.modules.vps.tests.support import AGENT_TOKEN, TOKEN, store
+from platform_backend.modules.vps.tests.support import AGENT_TOKEN, TOKEN
+from platform_backend.modules.vps.tests.support import store as store
 from platform_vps_worker import worker
-from sqlalchemy import insert
-
-from agent.src.app import create_app as agent_app
-from agent.src.modules.public_proxy import CERTBOT_IMAGE, NGINX_IMAGE
-from agent.src.settings import Settings as AgentSettings
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("PLATFORM_TEST_PUBLIC_PROXY_DOCKER") != "1",

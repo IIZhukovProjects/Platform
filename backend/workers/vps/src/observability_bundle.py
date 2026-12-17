@@ -28,10 +28,15 @@ SERVICE_MEMORY = {
     "tempo": 2048,
     "mimir": 640,
 }
-RECOVERY_MEMORY = {**SERVICE_MEMORY, 'grafana': 384, 'prometheus': 320,
-                   'tempo': 1536, 'mimir': 768}
+RECOVERY_MEMORY = {
+    **SERVICE_MEMORY,
+    "grafana": 384,
+    "prometheus": 320,
+    "tempo": 1536,
+    "mimir": 768,
+}
 # Keep the prior Go limits to leave more room for the SQLite, TSDB and Tempo file caches.
-RECOVERY_GO_MEMORY = {'grafana': 153, 'prometheus': 102, 'tempo': 768}
+RECOVERY_GO_MEMORY = {"grafana": 153, "prometheus": 102, "tempo": 768}
 
 
 def _unique_pairs(pairs):
@@ -43,8 +48,11 @@ def _unique_pairs(pairs):
 
 def journal_policy(state_dir, zone, site, host):
     """Only opt in one exact placement. The agent refuses implicit downgrades."""
-    if not (re.fullmatch(r"obs_[a-f0-9]{32}", zone) and site in ("primary", "recovery")
-            and re.fullmatch(r"vps_[a-f0-9]{32}", host)):
+    if not (
+        re.fullmatch(r"obs_[a-f0-9]{32}", zone)
+        and site in ("primary", "recovery")
+        and re.fullmatch(r"vps_[a-f0-9]{32}", host)
+    ):
         return None
     path = Path(state_dir) / f"observability-journal-{zone}-{site}-{host}.json"
     try:
@@ -53,19 +61,45 @@ def journal_policy(state_dir, zone, site, host):
         return None
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid()
-                or stat.S_IMODE(info.st_mode) not in (0o400, 0o600) or not 0 < info.st_size <= 4096):
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) not in (0o400, 0o600)
+            or not 0 < info.st_size <= 4096
+        ):
             raise ValueError("Invalid journal policy file")
         policy = json.loads(stream.read(4097), object_pairs_hook=_unique_pairs)
-    if (not isinstance(policy, dict) or set(policy) != {"zoneId", "site", "vpsId", "limitsMiB"}
-            or (policy["zoneId"], policy["site"], policy["vpsId"]) != (zone, site, host)):
+    if (
+        not isinstance(policy, dict)
+        or set(policy) != {"zoneId", "site", "vpsId", "limitsMiB"}
+        or (policy["zoneId"], policy["site"], policy["vpsId"]) != (zone, site, host)
+    ):
         raise ValueError("Journal policy does not match the placement")
     return otlp_journal.validate_signal_limits(policy["limitsMiB"])
 
 
-def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id=None, grafana_url=None, ingestion_mode='two-receipt', endpoints=(), resource_profile='primary', signal_limits=None, collector_profile=None, direct_metrics=(), primary_pilot=False):
-    if resource_profile not in ('primary', 'recovery'):
-        raise ValueError('Unknown observability resource profile')
+def render_bundle(
+    address,
+    port,
+    password,
+    otlp_port,
+    key,
+    *,
+    peer=None,
+    host_id=None,
+    grafana_url=None,
+    ingestion_mode="two-receipt",
+    endpoints=(),
+    resource_profile="primary",
+    signal_limits=None,
+    collector_profile=None,
+    direct_metrics=(),
+    primary_pilot=False,
+):
+    if resource_profile not in ("primary", "recovery"):
+        raise ValueError("Unknown observability resource profile")
+
     def mounted(name, path):
         return f"./{name}:{path}:ro"
 
@@ -183,12 +217,21 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
             OTLP_JOURNAL_PATH="/journal/receipts.sqlite",
         )
     if signal_limits is not None:
-        if ingestion_mode != "available-site" or peer is None or len(set(endpoints)) != 2 or len(endpoints) != 2:
+        if (
+            ingestion_mode != "available-site"
+            or peer is None
+            or len(set(endpoints)) != 2
+            or len(endpoints) != 2
+        ):
             raise ValueError("Signal journals require an applied available-site pair")
         limits = otlp_journal.validate_signal_limits(signal_limits)
-        services["otlp"]["environment"]["OTLP_JOURNAL_SIGNAL_LIMITS"] = json.dumps(limits, sort_keys=True)
+        services["otlp"]["environment"]["OTLP_JOURNAL_SIGNAL_LIMITS"] = json.dumps(
+            limits, sort_keys=True
+        )
         memory = 3072 if resource_profile == "primary" else 2304
-        services["otlp"].update(mem_limit=f"{memory}m", memswap_limit=f"{memory + 384}m")
+        services["otlp"].update(
+            mem_limit=f"{memory}m", memswap_limit=f"{memory + 384}m"
+        )
     for name, service in services.items():
         service["restart"] = "unless-stopped"
         # The agent installs bundle files as UID 999 with mode 0600.
@@ -197,36 +240,56 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
         service["cap_drop"] = ["ALL"]
         service["logging"] = {"driver": "local"}
         if name in SERVICE_MEMORY:
-            memory = (RECOVERY_MEMORY if resource_profile == 'recovery' else SERVICE_MEMORY)[name]
+            memory = (
+                RECOVERY_MEMORY if resource_profile == "recovery" else SERVICE_MEMORY
+            )[name]
             service["mem_limit"] = f"{memory}m"
-            soft_limit = memory * 3 // 4 if name == 'tempo' else memory * 4 // 5
-            if resource_profile == 'recovery':
+            soft_limit = memory * 3 // 4 if name == "tempo" else memory * 4 // 5
+            if resource_profile == "recovery":
                 soft_limit = RECOVERY_GO_MEMORY.get(name, soft_limit)
             service.setdefault("environment", {})["GOMEMLIMIT"] = f"{soft_limit}MiB"
-    if resource_profile == 'recovery':
-        services['readiness']['mem_limit'] = '32m'
-    if (direct_metrics or primary_pilot) and (resource_profile != "primary" or ingestion_mode != "available-site"
-                           or not host_id or not collector_profile or len(endpoints) != 2 or not peer
-                           or direct_metrics and (len(direct_metrics) != 2 or len(set(direct_metrics)) != 2)):
-        raise ValueError("Direct host metrics require a scoped primary and both receivers")
+    if resource_profile == "recovery":
+        services["readiness"]["mem_limit"] = "32m"
+    if (direct_metrics or primary_pilot) and (
+        resource_profile != "primary"
+        or ingestion_mode != "available-site"
+        or not host_id
+        or not collector_profile
+        or len(endpoints) != 2
+        or not peer
+        or direct_metrics
+        and (len(direct_metrics) != 2 or len(set(direct_metrics)) != 2)
+    ):
+        raise ValueError(
+            "Direct host metrics require a scoped primary and both receivers"
+        )
     collector_config = None
     if host_id is not None:
         from .observability_collector import render_collector
 
         services["host-collector"], collector_config = render_collector(
-            key, host_id, address, otlp_port, port + 22000, collector_profile=collector_profile
+            key,
+            host_id,
+            address,
+            otlp_port,
+            port + 22000,
+            collector_profile=collector_profile,
         )
         if endpoints:
             from .observability_collector import fanout
+
             # The local producer owns two persistent queues. On force-recreate,
             # start it after the replacement available-site gateway, so it
             # cannot send a fanout marker to the previous strict gateway.
-            services['host-collector']['depends_on'] = {'otlp': {'condition': 'service_started'}}
+            services["host-collector"]["depends_on"] = {
+                "otlp": {"condition": "service_started"}
+            }
             settings = json.loads(collector_config)
             fanout(settings, endpoints)
             if direct_metrics or primary_pilot:
                 from .observability_collector import metrics_pilot
                 from .observability_profile import INTERVAL
+
                 metrics_pilot(settings, key, host_id, INTERVAL, direct_metrics)
             collector_config = json.dumps(settings)
         services["readiness"]["healthcheck"]["test"][1] += (
@@ -272,19 +335,23 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
         },
         "prometheus.json": {
             "global": {"scrape_interval": "60s"},
-            "remote_write": [{
-                "url": "http://mimir:9009/api/v1/push",
-                "headers": {"X-Scope-OrgID": infrastructure_tenant},
-            }],
+            "remote_write": [
+                {
+                    "url": "http://mimir:9009/api/v1/push",
+                    "headers": {"X-Scope-OrgID": infrastructure_tenant},
+                }
+            ],
             "scrape_configs": [
                 {
                     "job_name": service,
                     "static_configs": [{"targets": [target]}],
-                    "metric_relabel_configs": [{
-                        "source_labels": ["__name__"],
-                        "regex": "process_cpu_seconds_total|process_resident_memory_bytes",
-                        "action": "keep",
-                    }],
+                    "metric_relabel_configs": [
+                        {
+                            "source_labels": ["__name__"],
+                            "regex": "process_cpu_seconds_total|process_resident_memory_bytes",
+                            "action": "keep",
+                        }
+                    ],
                 }
                 for service, target in (
                     ("prometheus", "prometheus:9090"),
@@ -297,7 +364,12 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
         },
         "mimir.json": {
             "multitenancy_enabled": True,
-            "distributor": {"ha_tracker": {"enable_ha_tracker": True, "kvstore": {"store": "inmemory"}}},
+            "distributor": {
+                "ha_tracker": {
+                    "enable_ha_tracker": True,
+                    "kvstore": {"store": "inmemory"},
+                }
+            },
             "ingest_storage": {"enabled": False},
             "server": {"http_listen_port": 9009},
             "blocks_storage": {
@@ -323,11 +395,13 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
                 "compactor_blocks_retention_period": "720h",
                 "out_of_order_time_window": "2h",
                 "promote_otel_resource_attributes": "service.name,platform.vps.id,platform.project.id,platform.application.id,platform.environment.id,platform.service.id,deployment.environment.name",
-                "metric_relabel_configs": [{
-                    "source_labels": ["__name__"],
-                    "regex": "(service_operation_duration(_seconds)?|storage_s3_object_size(_bytes)?)_(bucket|count|sum)",
-                    "action": "drop",
-                }],
+                "metric_relabel_configs": [
+                    {
+                        "source_labels": ["__name__"],
+                        "regex": "(service_operation_duration(_seconds)?|storage_s3_object_size(_bytes)?)_(bucket|count|sum)",
+                        "action": "drop",
+                    }
+                ],
             },
             "usage_stats": {"enabled": False},
         },
@@ -370,8 +444,11 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
             "multitenancy_enabled": True,
             "server": {"http_listen_port": 3200},
             "querier": {"max_concurrent_queries": 4},
-            "query_frontend": {"search": {"concurrent_jobs": 4}, "metrics": {"concurrent_jobs": 4},
-                               "trace_by_id": {"concurrent_shards": 4}},
+            "query_frontend": {
+                "search": {"concurrent_jobs": 4},
+                "metrics": {"concurrent_jobs": 4},
+                "trace_by_id": {"concurrent_shards": 4},
+            },
             "distributor": {
                 "receivers": {
                     "otlp": {"protocols": {"http": {"endpoint": "0.0.0.0:4318"}}}
@@ -389,13 +466,15 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
         },
     }
     if grafana_url:
-        services["grafana"]["environment"].update({
-            "GF_SERVER_ROOT_URL": grafana_url + "/",
-            "GF_SECURITY_COOKIE_SECURE": "true",
-            "GF_AUTH_DISABLE_LOGIN_FORM": "true",
-            # Viewer can run Explore queries and still cannot save dashboards.
-            "GF_USERS_VIEWERS_CAN_EDIT": "true",
-        })
+        services["grafana"]["environment"].update(
+            {
+                "GF_SERVER_ROOT_URL": grafana_url + "/",
+                "GF_SECURITY_COOKIE_SECURE": "true",
+                "GF_AUTH_DISABLE_LOGIN_FORM": "true",
+                # Viewer can run Explore queries and still cannot save dashboards.
+                "GF_USERS_VIEWERS_CAN_EDIT": "true",
+            }
+        )
         configs["grafana.json"] = {
             "apiVersion": 1,
             "deleteDatasources": [
@@ -403,28 +482,48 @@ def render_bundle(address, port, password, otlp_port, key, *, peer=None, host_id
                 for name in ("Prometheus", "VPS metrics", "Loki", "Tempo")
             ],
         }
-    from platform_backend.modules.observability.dashboards import INFRASTRUCTURE_DASHBOARDS
+    from platform_backend.modules.observability.dashboards import (
+        INFRASTRUCTURE_DASHBOARDS,
+    )
 
     grafana_volumes = services["grafana"]["volumes"]
-    grafana_volumes.append(mounted("dashboard-provider.json", "/etc/grafana/provisioning/dashboards/platform.yaml"))
+    grafana_volumes.append(
+        mounted(
+            "dashboard-provider.json",
+            "/etc/grafana/provisioning/dashboards/platform.yaml",
+        )
+    )
     configs["dashboard-provider.json"] = {
         "apiVersion": 1,
-        "providers": [{
-            "name": "Platform", "type": "file", "folder": "Платформа",
-            "allowUiUpdates": False, "options": {"path": "/platform-dashboards"},
-        }],
+        "providers": [
+            {
+                "name": "Platform",
+                "type": "file",
+                "folder": "Платформа",
+                "allowUiUpdates": False,
+                "options": {"path": "/platform-dashboards"},
+            }
+        ],
     }
     for dashboard in INFRASTRUCTURE_DASHBOARDS:
         filename = dashboard["uid"] + ".json"
-        datasource = {"type": "prometheus", "uid": "platform-prometheus" if grafana_url else "infrastructure-mimir"}
-        configs[filename] = {**dashboard, "panels": [
-            {**panel, "datasource": datasource}
-            for panel in dashboard["panels"]
-        ]}
+        datasource = {
+            "type": "prometheus",
+            "uid": "platform-prometheus" if grafana_url else "infrastructure-mimir",
+        }
+        configs[filename] = {
+            **dashboard,
+            "panels": [
+                {**panel, "datasource": datasource} for panel in dashboard["panels"]
+            ],
+        }
         if "templating" in dashboard:
-            configs[filename]["templating"] = {"list": [
-                {**variable, "datasource": datasource} for variable in dashboard["templating"]["list"]
-            ]}
+            configs[filename]["templating"] = {
+                "list": [
+                    {**variable, "datasource": datasource}
+                    for variable in dashboard["templating"]["list"]
+                ]
+            }
         grafana_volumes.append(mounted(filename, "/platform-dashboards/" + filename))
     return {
         **{name: json.dumps(config) for name, config in configs.items()},

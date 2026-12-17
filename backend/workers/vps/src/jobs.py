@@ -3,22 +3,26 @@
 import json
 import logging
 import time
-
-import httpx
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable, Protocol
-import agent
-from platform_backend.modules.data.placement_ports import valid_snapshot
-from platform_backend.infrastructure.vps.client import AgentClient, AgentHTTPError
-from platform_backend.modules.vps import repository, service as state
-from .readiness import await_identity
-from platform_backend.infrastructure.execution import checkpoint, ReceiptWaitExpired
-from platform_backend.modules.observability.collectors import ensure_default_collector
-from platform_backend.modules.observability.recovery_staging import trace_configuration_paused
-from platform_backend.modules.observability.service import allows_host
+
+import httpx
 from sqlalchemy.exc import SQLAlchemyError
 
+import agent
+from platform_backend.infrastructure.execution import ReceiptWaitExpired, checkpoint
+from platform_backend.infrastructure.vps.client import AgentClient, AgentHTTPError
+from platform_backend.modules.data.placement_ports import valid_snapshot
+from platform_backend.modules.observability.collectors import ensure_default_collector
+from platform_backend.modules.observability.recovery_staging import (
+    trace_configuration_paused,
+)
+from platform_backend.modules.observability.service import allows_host
+from platform_backend.modules.vps import repository
+from platform_backend.modules.vps import service as state
+
+from .readiness import await_identity
 
 logger = logging.getLogger(__name__)
 
@@ -44,13 +48,21 @@ def read_observation(store, host, client_factory, trace_targets=None):
                 raise
             sample = client.request("GET", "/v1/system")
         expires = sample.get("traceExpiresAt")
-        if (allows_host(store, host['id']) and trace_targets is not None
-                and type(expires) is int and expires < time.time() + 600
-                and not trace_configuration_paused(store, host['id'])):
+        if (
+            allows_host(store, host["id"])
+            and trace_targets is not None
+            and type(expires) is int
+            and expires < time.time() + 600
+            and not trace_configuration_paused(store, host["id"])
+        ):
             targets = trace_targets()
             if targets:
                 try:
-                    client.request("PUT", "/v1/telemetry/traces", [asdict(target) for target in targets])
+                    client.request(
+                        "PUT",
+                        "/v1/telemetry/traces",
+                        [asdict(target) for target in targets],
+                    )
                 except (AgentHTTPError, httpx.TransportError, OSError, TimeoutError):
                     # A telemetry configuration failure cannot hide agent health.
                     pass
@@ -168,8 +180,9 @@ def configure(store, job):
     host = store.host(job["host_id"])
     credentials = store.decrypt(host["credential"])
     payload = json.loads(job["input"])
-    from .bootstrap import _http_apply
     from platform_backend.modules.vps.repository import latest_config
+
+    from .bootstrap import _http_apply
 
     current = latest_config(store, host["id"])
     if current is None:
@@ -208,6 +221,7 @@ def publish_dns(store, job):
 
 def publish_delivery_dns(store, job):
     import re
+
     from .bootstrap import publish_project_dns
 
     request = json.loads(job["input"])
@@ -291,8 +305,6 @@ class CommandJob:
             return result
         finally:
             client.close()
-
-
 
 
 @dataclass(frozen=True)

@@ -1,12 +1,14 @@
 """Behavioral boundaries for extensible worker dispatch and client ownership."""
 
 import json
+
 import pytest
-from platform_backend.api.tests.support import store
+
+from platform_backend.api.tests.support import store as store
 from platform_backend.modules.vps.repository import update_agent
+from platform_vps_worker import worker
 from platform_vps_worker.dispatch import JobDefinition, JobDispatcher, create_dispatcher
 from platform_vps_worker.jobs import AgentCommandFailure
-from platform_vps_worker import worker
 
 
 class Connection:

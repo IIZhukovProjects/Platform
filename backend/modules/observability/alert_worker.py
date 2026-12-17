@@ -213,16 +213,19 @@ class AlertWorker:
         next_cleanup = next_alerts = 0
         while not stop.is_set():
             from . import personal_notifications as personal
+
             try:
                 config = self.service.native()
             except Exception as exc:
-                logger.warning("Cannot read notification settings: %s", type(exc).__name__)
+                logger.warning(
+                    "Cannot read notification settings: %s", type(exc).__name__
+                )
                 stop.wait(10)
                 continue
             if self.clock() >= next_cleanup:
                 try:
                     self.repository.prune(self.clock())
-                except Exception as exc:  # noqa: BLE001 - isolate alert failures from the VPS worker
+                except Exception as exc:
                     logger.warning("Alert cleanup failed: %s", type(exc).__name__)
                 next_cleanup = self.clock() + 3600
             if config:
@@ -241,7 +244,11 @@ class AlertWorker:
                     try:
                         action(self, config)
                     except Exception as exc:
-                        logger.warning("Private notification %s failed: %s", action.__name__, type(exc).__name__)
+                        logger.warning(
+                            "Private notification %s failed: %s",
+                            action.__name__,
+                            type(exc).__name__,
+                        )
                 stop.wait(5)
                 continue
             for step in (self.evaluate, self.poll_bot, self.notify):
@@ -249,7 +256,7 @@ class AlertWorker:
                     return
                 try:
                     step()
-                except Exception as exc:  # noqa: BLE001 - isolate alert failures from the VPS worker
+                except Exception as exc:
                     logger.warning(
                         "Alert worker %s failed: %s", step.__name__, type(exc).__name__
                     )

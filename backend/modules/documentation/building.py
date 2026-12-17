@@ -3,8 +3,8 @@
 import threading
 from uuid import uuid4
 
-from platform_backend.infrastructure.trace_jobs import consume
 from platform_backend.common.errors import DomainError
+from platform_backend.infrastructure.trace_jobs import consume
 
 from .rendering import DocumentationRenderer
 
@@ -25,7 +25,7 @@ class DocumentationBuilder:
         claim = self.repository.claim(self.owner)
         if claim is None:
             return False
-        with consume(self.repository.engine, 'documentation.build', claim[0].id):
+        with consume(self.repository.engine, "documentation.build", claim[0].id):
             return self._execute(claim)
 
     def _execute(self, claim):

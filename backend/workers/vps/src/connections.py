@@ -1,8 +1,10 @@
 from __future__ import annotations
+
 import json
 import time
-from platform_backend.modules.vps import repository
+
 from platform_backend.infrastructure.ssh import inspect_host_key as inspect_key
+from platform_backend.modules.vps import repository
 from platform_backend.modules.vps.repository import identifier
 
 

@@ -1,12 +1,12 @@
-# ruff: noqa: F401, F811
 import json
 import time
-from types import SimpleNamespace
 
 import pytest
+
 from platform_backend.infrastructure.data.agent import AgentTasks
-from platform_backend.modules.traffic.repository import TrafficRepository
-from platform_backend.modules.traffic.tests.test_control import ADMIN, setup, store
+from platform_backend.modules.traffic.tests.test_control import ADMIN
+from platform_backend.modules.traffic.tests.test_control import setup as setup
+from platform_backend.modules.traffic.tests.test_control import store as store
 from platform_vps_worker import worker
 from platform_vps_worker.traffic import schedule_certificates
 
@@ -46,9 +46,10 @@ def test_automatic_certificate_job_encrypts_and_distributes(setup, monkeypatch):
     schedule_certificates(store)
     assert service.repository.certificate_operation(pool.id)["id"] == operation["id"]
     # Advance the renewal conditions without changing the host/system clock.
+    from sqlalchemy import update
+
     from platform_backend.modules.traffic.repository import certificates
     from platform_backend.modules.vps.repository import jobs
-    from sqlalchemy import update
 
     cert, _expiry = certificate()
     with store.engine.begin() as connection:
@@ -138,35 +139,55 @@ def test_runtime_observation_is_separate_from_deployment(setup, monkeypatch):
 
 
 def test_split_transfers_nodes_routes_and_existing_tls(setup, monkeypatch):
+    from sqlalchemy import insert
+
     from platform_backend.modules.traffic.models import ProxyNode
     from platform_backend.modules.vps.repository import hosts
-    from sqlalchemy import insert
 
     service, spec = setup
     repo = service.repository
     store = repo.store
     with store.engine.begin() as connection:
-        copy = {**store.host("vps_one"), "id": "vps_two", "name": "two", "mesh_ip": "10.77.0.2"}
+        copy = {
+            **store.host("vps_one"),
+            "id": "vps_two",
+            "name": "two",
+            "mesh_ip": "10.77.0.2",
+        }
         connection.execute(insert(hosts).values(copy))
     spec.nodes.append(ProxyNode(vpsId="vps_two", bindAddress="192.0.2.2"))
-    spec.routes.append(spec.routes[0].model_copy(update={
-        "id": "app", "hostname": "app.example.com", "tls": "disabled"
-    }))
+    spec.routes.append(
+        spec.routes[0].model_copy(
+            update={"id": "app", "hostname": "app.example.com", "tls": "disabled"}
+        )
+    )
     original = service.create(ADMIN, spec)
     tls, _ = certificate()
     repo.save_certificate(original.id, "api.example.com", tls, time.time() + 86400)
     calls = []
 
     def call(self, node, action, payload, context, step, **kw):
-        calls.append((node.vpsId, payload["poolId"], payload["enabled"], payload.get("certificates")))
+        calls.append(
+            (
+                node.vpsId,
+                payload["poolId"],
+                payload["enabled"],
+                payload.get("certificates"),
+            )
+        )
         return {"revision": payload["revision"], "ready": True}
 
     monkeypatch.setattr(AgentTasks, "call", call)
     for _ in range(2):
         assert worker.once(store, "test", lane="control")
     result = service.split(
-        ADMIN, original.id, original.revision, "Apps", "Platform",
-        ["vps_two"], ["api.example.com"],
+        ADMIN,
+        original.id,
+        original.revision,
+        "Apps",
+        "Platform",
+        ["vps_two"],
+        ["api.example.com"],
     )
     source, target = result["source"], result["target"]
     assert source.id == original.id
@@ -180,4 +201,7 @@ def test_split_transfers_nodes_routes_and_existing_tls(setup, monkeypatch):
         ("vps_two", source.id, False, None),
         ("vps_two", target.id, True, {"api.example.com": tls}),
     ]
-    assert all(service.deployments(ADMIN, pool.id)[0].status == "succeeded" for pool in (source, target))
+    assert all(
+        service.deployments(ADMIN, pool.id)[0].status == "succeeded"
+        for pool in (source, target)
+    )

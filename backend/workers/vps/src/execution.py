@@ -1,6 +1,7 @@
 """Lease checks before each new external effect and database mutation."""
 
 import threading
+
 from platform_backend.infrastructure.execution import LeaseLost
 
 

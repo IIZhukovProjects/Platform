@@ -1,27 +1,42 @@
 """SSH onboarding for Debian/Ubuntu VPS. Secrets travel via private SFTP files."""
 
 from __future__ import annotations
-from platform_backend.modules.vps.service import host_dns_label
-from platform_backend.infrastructure.ssh import (
-    SSHError as BootstrapError,
-    connect_ssh as _connect,
-    run_ssh as _run,
-    upload_file as _upload,
-)
+
 import base64
-from copy import deepcopy
 import hashlib
 import ipaddress
 import json
 import os
-from pathlib import Path
 import shlex
 import time
+from copy import deepcopy
+from pathlib import Path
+
 import httpx
-from platform_backend.infrastructure.vps.enrollment import agent_archive as _agent_archive, remote_installer as _installer
+
 from platform_backend.infrastructure.execution import checkpoint
-from .mesh import keypair, wg_config, dns_config
+from platform_backend.infrastructure.ssh import (
+    SSHError as BootstrapError,
+)
+from platform_backend.infrastructure.ssh import (
+    connect_ssh as _connect,
+)
+from platform_backend.infrastructure.ssh import (
+    run_ssh as _run,
+)
+from platform_backend.infrastructure.ssh import (
+    upload_file as _upload,
+)
 from platform_backend.infrastructure.vps.client import AgentClient, AgentHTTPError
+from platform_backend.infrastructure.vps.enrollment import (
+    agent_archive as _agent_archive,
+)
+from platform_backend.infrastructure.vps.enrollment import (
+    remote_installer as _installer,
+)
+from platform_backend.modules.vps.service import host_dns_label
+
+from .mesh import dns_config, keypair, wg_config
 
 
 def _private_write(path: Path, value: str):
@@ -31,8 +46,6 @@ def _private_write(path: Path, value: str):
     os.fchmod(fd, 384)
     with os.fdopen(fd, "w") as stream:
         stream.write(value)
-
-
 
 
 def _pair(state, name, preferred=None):
@@ -48,8 +61,6 @@ def _pair(state, name, preferred=None):
     ).decode()
     _private_write(file, private)
     return (private, public)
-
-
 
 
 def _save_spec(config, host_id, spec):
@@ -73,11 +84,12 @@ def _save_spec(config, host_id, spec):
 
 def _http_apply(config, host_id, spec, store=None):
     from copy import deepcopy
+
     from agent.src.modules.configuration import HostConfiguration
 
     spec = deepcopy(spec)
     if store:
-        from platform_backend.modules.vps.service import persist_spec, audit
+        from platform_backend.modules.vps.service import audit, persist_spec
 
         current = store.host(host_id)
         spec["agent"]["token"] = store.decrypt(current["credential"])["agent_token"]
@@ -296,9 +308,9 @@ def prepare_host(host, config, *, initial_settings=None):
         spec["agent"]["terminalEnabled"] = old["agent"]["terminalEnabled"]
         spec["policies"] = deepcopy(old.get("policies", {}))
     if initial_settings is not None:
-        spec['packages']=deepcopy(initial_settings['packages'])
-        spec['ingress']=deepcopy(initial_settings['ingress'])
-        spec['agent']['terminalEnabled']=initial_settings['terminalEnabled']
+        spec["packages"] = deepcopy(initial_settings["packages"])
+        spec["ingress"] = deepcopy(initial_settings["ingress"])
+        spec["agent"]["terminalEnabled"] = initial_settings["terminalEnabled"]
     spec = _save_spec(config, host["id"], spec)
     controller = wg_config(
         cprivate,
@@ -312,16 +324,23 @@ def prepare_host(host, config, *, initial_settings=None):
         ],
     )
     _private_write(state / "network" / "wg0.conf", controller)
-    return {"network":config,"configuration":spec,"address":address,"public_key":public,"hub":hub}
+    return {
+        "network": config,
+        "configuration": spec,
+        "address": address,
+        "public_key": public,
+        "hub": hub,
+    }
 
 
 def bootstrap_host(host, config):
     archive = _agent_archive(config["agent_source_dir"])
-    prepared=prepare_host(host,config)
-    config,spec=prepared["network"],prepared["configuration"]
-    address,public,hub=prepared["address"],prepared["public_key"],prepared["hub"]
-    state=Path(config["state_dir"])
-    peers=config.setdefault("peers",[]);records=config.setdefault("dns_records",{})
+    prepared = prepare_host(host, config)
+    config, spec = prepared["network"], prepared["configuration"]
+    address, public, hub = prepared["address"], prepared["public_key"], prepared["hub"]
+    state = Path(config["state_dir"])
+    peers = config.setdefault("peers", [])
+    records = config.setdefault("dns_records", {})
     client, fingerprint = _connect(host, state)
     bundle = "/tmp/platform-agent-" + os.urandom(12).hex()
     try:
@@ -357,7 +376,8 @@ def bootstrap_host(host, config):
         desired = json.dumps(spec, sort_keys=True, separators=(",", ":"))
         if (
             result.get("phase") != "applied"
-            or recovered and (
+            or recovered
+            and (
                 result.get("hostId") != host["id"]
                 or result.get("appliedGeneration") != spec["generation"]
                 or result.get("digest") != hashlib.sha256(desired.encode()).hexdigest()

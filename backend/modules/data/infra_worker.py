@@ -4,8 +4,9 @@ import threading
 import time
 from contextlib import contextmanager
 from uuid import uuid4
-from platform_backend.infrastructure.trace_jobs import consume
+
 from platform_backend.common.errors import AgentApplyFailed, DomainError
+from platform_backend.infrastructure.trace_jobs import consume
 from platform_backend.modules.identity.permissions import Principal
 
 
@@ -92,7 +93,7 @@ class InfrastructureWorker:
         job = self.repository.claim(self.owner)
         if not job:
             return False
-        with consume(self.repository.engine, 'data.infrastructure', job["id"]):
+        with consume(self.repository.engine, "data.infrastructure", job["id"]):
             return self._execute(job)
 
     def _execute(self, job):
@@ -149,8 +150,11 @@ class InfrastructureWorker:
                 job,
                 "outcome-unknown"
                 if attempted
-                and not (job["action"] == "apply" and isinstance(exc, AgentApplyFailed)
-                         and cluster.profile == "single")
+                and not (
+                    job["action"] == "apply"
+                    and isinstance(exc, AgentApplyFailed)
+                    and cluster.profile == "single"
+                )
                 and job["action"] not in ("backup", "copy-backup", "observe")
                 else "failed",
                 str(exc)

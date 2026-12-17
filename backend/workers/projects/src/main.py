@@ -4,12 +4,15 @@ import logging
 import signal
 import threading
 
-from platform_backend.infrastructure.tracing import start_worker_tracing, stop_worker_tracing
-from platform_backend.settings import Settings
-from platform_backend.modules.vps.repository import Store
+from platform_backend.infrastructure.github import GitHubProvider
+from platform_backend.infrastructure.tracing import (
+    start_worker_tracing,
+    stop_worker_tracing,
+)
 from platform_backend.modules.projects.repository import ProjectRepository
 from platform_backend.modules.projects.service import ProjectSynchronizer
-from platform_backend.infrastructure.github import GitHubProvider
+from platform_backend.modules.vps.repository import Store
+from platform_backend.settings import Settings
 
 
 def main():

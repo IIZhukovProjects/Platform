@@ -4,8 +4,9 @@ import logging
 import threading
 from uuid import uuid4
 
-from platform_backend.infrastructure.trace_jobs import consume
 from platform_backend.common.errors import DomainError
+from platform_backend.infrastructure.trace_jobs import consume
+
 from .manifests import ManifestScanner
 from .providers import ProviderRegistry
 
@@ -25,7 +26,7 @@ class ProjectSynchronizer:
         claim = self.repository.claim(self.owner)
         if claim is None:
             return False
-        with consume(self.repository.engine, 'projects.sync', claim["job"].id):
+        with consume(self.repository.engine, "projects.sync", claim["job"].id):
             return self._execute(claim)
 
     def _execute(self, claim):

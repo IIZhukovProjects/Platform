@@ -1,36 +1,46 @@
 """Queue leasing, retries and execution lanes for VPS operations."""
 
-from platform_backend.infrastructure.vps.control import AgentControlRoutes
-
 import threading
 from contextlib import contextmanager
 from uuid import uuid4
+
 from platform_backend.common.errors import DomainError
-from platform_backend.modules.vps.repository import Store
-from platform_backend.infrastructure.vps.client import AgentClient,agent_authority_scope
-from platform_backend.modules.vps import service as state
-from .dispatch import create_dispatcher
-from platform_backend.infrastructure.trace_jobs import consume
-from platform_backend.infrastructure.tracing import PlatformTraceTargets, start_worker_tracing, stop_worker_tracing
 from platform_backend.infrastructure.data.agent import AgentTaskFailure
-from .jobs import AgentCommandFailure, read_observation
 from platform_backend.infrastructure.execution import (
     LeaseLost,
     ReceiptWaitExpired,
     guarded,
 )
-from platform_backend.modules.observability.recovery_staging import INSPECT_RECEIPT_UNAVAILABLE, INSPECT_WITNESS_KIND
-from .execution import JobExecution
+from platform_backend.infrastructure.trace_jobs import consume
+from platform_backend.infrastructure.tracing import (
+    PlatformTraceTargets,
+    start_worker_tracing,
+    stop_worker_tracing,
+)
+from platform_backend.infrastructure.vps.client import (
+    AgentClient,
+    agent_authority_scope,
+)
+from platform_backend.infrastructure.vps.control import AgentControlRoutes
 from platform_backend.infrastructure.vps.endpoints import (
     AgentEndpointResolver,
     resolver_scope,
 )
-from platform_backend.modules.vps.repository import agent_relay_credentials
+from platform_backend.modules.observability.recovery_staging import (
+    INSPECT_RECEIPT_UNAVAILABLE,
+    INSPECT_WITNESS_KIND,
+)
+from platform_backend.modules.vps import service as state
+from platform_backend.modules.vps.repository import Store, agent_relay_credentials
+
+from .dispatch import create_dispatcher
+from .execution import JobExecution
+from .jobs import AgentCommandFailure, read_observation
 
 
 def run_job(store, job):
     state.authorize_queued_command(store, job)
-    with agent_authority_scope(lambda:state.authorize_queued_command(store,job)):
+    with agent_authority_scope(lambda: state.authorize_queued_command(store, job)):
         return create_dispatcher(AgentClient).execute(store, job)
 
 
@@ -86,16 +96,20 @@ def once(store, owner, lane=None, *, resolver=None):
 
 
 def prepare_agent_for_job(store, job):
-    if job['kind'] == 'internet.reconcile':
+    if job["kind"] == "internet.reconcile":
         return
-    if job['kind'] in ('internet.transport.dispatch', 'internet.relay.dispatch',
-                       'internet.wg-forward.dispatch', INSPECT_WITNESS_KIND):
+    if job["kind"] in (
+        "internet.transport.dispatch",
+        "internet.relay.dispatch",
+        "internet.wg-forward.dispatch",
+        INSPECT_WITNESS_KIND,
+    ):
         # Typed deliveries require an already enrolled agent. They cannot
         # create one, even for configure/withdraw. The dispatcher reads the
         # existing row; the typed handler takes ordered authority locks and
         # revalidates exact stored input at each I/O boundary and final ACK.
         return
-    state.ensure_agent(store, job['host_id'])
+    state.ensure_agent(store, job["host_id"])
 
 
 def _execute(store, job, resolver):
@@ -113,9 +127,10 @@ def _execute(store, job, resolver):
             return True
         except ReceiptWaitExpired as exc:
             from .control import control_retry_delay
-            delay=control_retry_delay(store,job,exc)
+
+            delay = control_retry_delay(store, job, exc)
             if delay is not None:
-                store.retry(job,delay,'CONTROL_RECEIPT_RETRY')
+                store.retry(job, delay, "CONTROL_RECEIPT_RETRY")
             else:
                 store.finish(
                     job,
@@ -130,11 +145,12 @@ def _execute(store, job, resolver):
                 job, exc.status, exc.result, error="AGENT_COMMAND_" + exc.status.upper()
             )
         except Exception as exc:
-            import paramiko
             import httpx
+            import paramiko
+
             from .control import control_retry_delay
 
-            delay=control_retry_delay(store,job,exc)
+            delay = control_retry_delay(store, job, exc)
             retryable = isinstance(
                 exc,
                 (
@@ -144,11 +160,18 @@ def _execute(store, job, resolver):
                     httpx.ConnectError,
                 ),
             )
-            inspection_unavailable = (job['kind'] == INSPECT_WITNESS_KIND
-                                      and isinstance(exc, DomainError) and exc.code == 'unavailable')
-            error = INSPECT_RECEIPT_UNAVAILABLE if inspection_unavailable else type(exc).__name__
+            inspection_unavailable = (
+                job["kind"] == INSPECT_WITNESS_KIND
+                and isinstance(exc, DomainError)
+                and exc.code == "unavailable"
+            )
+            error = (
+                INSPECT_RECEIPT_UNAVAILABLE
+                if inspection_unavailable
+                else type(exc).__name__
+            )
             if delay is not None:
-                store.retry(job,delay,'CONTROL_CHANNEL_RETRY')
+                store.retry(job, delay, "CONTROL_CHANNEL_RETRY")
             elif (retryable or inspection_unavailable) and job["fence"] < 3:
                 store.retry(job, min(30, 2 ** job["fence"]), error)
             else:
@@ -194,7 +217,11 @@ def _execute(store, job, resolver):
                 job["kind"] + ".finished",
                 actor="worker",
                 operation_id=job["id"],
-                details={"status": final["status"], "error": final["error"], "actorUserId": job.get("actor_user_id")},
+                details={
+                    "status": final["status"],
+                    "error": final["error"],
+                    "actorUserId": job.get("actor_user_id"),
+                },
             )
     return True
 
@@ -203,10 +230,11 @@ def main():
     import signal
     import time
 
-    from .observability_dns import schedule_dns
-    from .monitoring import schedule_monitoring
-    from .traffic import schedule_certificates
     from platform_backend.modules.traffic.repository import TrafficRepository
+
+    from .monitoring import schedule_monitoring
+    from .observability_dns import schedule_dns
+    from .traffic import schedule_certificates
 
     store = Store()
     tracing = start_worker_tracing(store, "platform-vps-worker")
@@ -231,15 +259,24 @@ def main():
     from platform_backend.modules.projects.repository import ProjectRepository
 
     zones = ZoneService(
-        ZoneRepository(store), ProjectRepository(store.engine), store.host, store.get_job, store.decrypt,
+        ZoneRepository(store),
+        ProjectRepository(store.engine),
+        store.host,
+        store.get_job,
+        store.decrypt,
     )
     alerts = AlertWorker(store, zones)
     alert_thread = threading.Thread(target=alerts.run, args=(stop,), daemon=True)
     alert_thread.start()
     from .host_metrics import HostMetricsRelay
+
     # Separate bounded readers keep slow telemetry off health/control lanes.
-    metric_threads = [threading.Thread(target=HostMetricsRelay(store, resolver).run,
-        args=(stop,), daemon=True) for _ in range(2)]
+    metric_threads = [
+        threading.Thread(
+            target=HostMetricsRelay(store, resolver).run, args=(stop,), daemon=True
+        )
+        for _ in range(2)
+    ]
     for thread in metric_threads:
         thread.start()
 
@@ -250,7 +287,10 @@ def main():
             try:
                 if time.monotonic() >= next_control_check:
                     next_control_check = time.monotonic() + 15
-                    from platform_backend.modules.vps.control_delivery import service_for_store as control_service
+                    from platform_backend.modules.vps.control_delivery import (
+                        service_for_store as control_service,
+                    )
+
                     control_service(store).renew_due()
                 if time.monotonic() >= next_inventory_check:
                     next_inventory_check = time.monotonic() + 60
@@ -272,7 +312,9 @@ def main():
     def journal_jobs():
         while not stop.is_set():
             try:
-                if not once(store, owner + "_backup", lane="obs-backup", resolver=resolver):
+                if not once(
+                    store, owner + "_backup", lane="obs-backup", resolver=resolver
+                ):
                     stop.wait(store.config.worker_poll_seconds)
             except Exception as exc:
                 print("Journal backup worker error: " + type(exc).__name__, flush=True)
@@ -281,10 +323,14 @@ def main():
     def internet_jobs():
         while not stop.is_set():
             try:
-                if not once(store, owner + "_internet", lane="internet", resolver=resolver):
+                if not once(
+                    store, owner + "_internet", lane="internet", resolver=resolver
+                ):
                     stop.wait(store.config.worker_poll_seconds)
             except Exception as exc:
-                print("Internet receipt worker error: " + type(exc).__name__, flush=True)
+                print(
+                    "Internet receipt worker error: " + type(exc).__name__, flush=True
+                )
                 stop.wait(2)
 
     internet_worker = threading.Thread(target=internet_jobs, daemon=True)
@@ -293,6 +339,7 @@ def main():
     journal_worker = threading.Thread(target=journal_jobs, daemon=True)
     journal_worker.start()
     observer.start()
+
     def controls(index):
         identity = owner if index == 0 else owner + "_control_" + str(index)
         while not stop.is_set():
@@ -305,8 +352,10 @@ def main():
                 print("Control worker error: " + type(exc).__name__, flush=True)
                 stop.wait(2)
 
-    control_threads = [threading.Thread(target=controls, args=(index,), daemon=True)
-        for index in range(1, store.config.control_workers)]
+    control_threads = [
+        threading.Thread(target=controls, args=(index,), daemon=True)
+        for index in range(1, store.config.control_workers)
+    ]
     for thread in control_threads:
         thread.start()
     try:

@@ -2,13 +2,16 @@ import hashlib
 import json
 from pathlib import Path
 
-import agent
 import pytest
 
+import agent
 from agent.src.infrastructure.software_installer import GATE_FEATURE, REGISTRY_FEATURE
-from platform_backend.api.tests.agent_support import api, bridge, store
+from platform_backend.api.tests.agent_support import api as api
+from platform_backend.api.tests.agent_support import bridge as bridge
+from platform_backend.api.tests.agent_support import store as store
 from platform_backend.infrastructure.vps.enrollment import agent_archive
-from platform_backend.modules.vps import repository, service as state
+from platform_backend.modules.vps import repository
+from platform_backend.modules.vps import service as state
 from platform_vps_worker import agents, software_upgrade
 
 
@@ -21,7 +24,11 @@ def test_legacy_and_software_idempotency_payloads_cannot_alias(api, store):
         {"mode": "software-only"},
         {"mode": "software-only", "sourceSha256": digest.upper()},
         {"mode": "software-only", "sourceSha256": digest, "version": "0.2.6"},
-        {"mode": "software-only", "sourceSha256": digest, "url": "https://example.invalid/bundle"},
+        {
+            "mode": "software-only",
+            "sourceSha256": digest,
+            "url": "https://example.invalid/bundle",
+        },
         {"sourceSha256": digest},
     ):
         assert api.post(path, headers=headers, json=invalid).status_code == 422
@@ -35,9 +42,14 @@ def test_legacy_and_software_idempotency_payloads_cannot_alias(api, store):
     assert api.post(path, headers=headers, json={}).status_code == 409
     operation = store.claim("fixture")
     assert json.loads(operation["input"]) == {**body, "version": "0.2.8"}
-    assert operation["actor_user_id"] is None  # The trusted control actor has no human session.
+    assert (
+        operation["actor_user_id"] is None
+    )  # The trusted control actor has no human session.
     audit = repository.audit_records(store, "vps_one", 20)
-    assert any(json.loads(row["details"]).get("actorUserId") == "service:control" for row in audit)
+    assert any(
+        json.loads(row["details"]).get("actorUserId") == "service:control"
+        for row in audit
+    )
 
 
 def test_lost_ssh_submit_reply_only_polls_original_receipt(store, bridge, monkeypatch):
@@ -48,11 +60,17 @@ def test_lost_ssh_submit_reply_only_polls_original_receipt(store, bridge, monkey
     store.save_host(host["id"], public=json.dumps(public), status="ready")
     current = state.ensure_agent(store, host["id"])
     token = store.decrypt(host["credential"])["agent_token"]
-    identity = client.get("/v1/identity", headers={"Authorization": "Bearer " + token}).json()
+    identity = client.get(
+        "/v1/identity", headers={"Authorization": "Bearer " + token}
+    ).json()
     state.observe_agent(store, host["id"], identity)
-    digest = hashlib.sha256(agent_archive(Path(agent.__file__).resolve().parent)).hexdigest()
+    digest = hashlib.sha256(
+        agent_archive(Path(agent.__file__).resolve().parent)
+    ).hexdigest()
     operation = store.enqueue(
-        host["id"], "agent.upgrade", {"mode": "software-only", "version": "0.2.8", "sourceSha256": digest},
+        host["id"],
+        "agent.upgrade",
+        {"mode": "software-only", "version": "0.2.8", "sourceSha256": digest},
         "software-fixture",
     )
     job = store.claim("worker")
@@ -68,8 +86,13 @@ def test_lost_ssh_submit_reply_only_polls_original_receipt(store, bridge, monkey
 
     installed = {**identity, "bootId": "new boot"}
     winner = {
-        "hostId": host["id"], "jobId": job["id"], "sourceSha256": digest,
-        "version": "0.2.8", "status": "succeeded", "sourceMatches": True, "installed": installed,
+        "hostId": host["id"],
+        "jobId": job["id"],
+        "sourceSha256": digest,
+        "version": "0.2.8",
+        "status": "succeeded",
+        "sourceMatches": True,
+        "installed": installed,
     }
     invocations = []
 
@@ -81,7 +104,10 @@ def test_lost_ssh_submit_reply_only_polls_original_receipt(store, bridge, monkey
         if action == "submit":
             assert body["sourceSha256"] == digest
             assert token not in json.dumps(body)
-            assert any(row["key"] == "software-submission" for row in state.operation_steps(store, job["id"]))
+            assert any(
+                row["key"] == "software-submission"
+                for row in state.operation_steps(store, job["id"])
+            )
             raise OSError("fixture reply lost")
         return winner
 
@@ -113,6 +139,9 @@ def test_lost_ssh_submit_reply_only_polls_original_receipt(store, bridge, monkey
     assert result["sourceSha256"] == digest
     assert result["remoteIdentity"] == identity["identity"]
     assert store.host(host["id"])["credential"] == host["credential"]
-    assert state.get_agent(store, host["id"])["credential_generation"] == current["credential_generation"]
+    assert (
+        state.get_agent(store, host["id"])["credential_generation"]
+        == current["credential_generation"]
+    )
     assert agents.run_agent_job(store, job)["softwareStatus"] == "succeeded"
     assert invocations == ["status", "submit", "status", "status"]

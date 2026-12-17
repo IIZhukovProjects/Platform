@@ -61,14 +61,14 @@ def main():
                     raise RuntimeError("VPN DNS process stopped")
                 gateway.sync(service.active_peers())
                 health.touch()
-            except Exception:  # noqa: BLE001 -- fail closed on any refresh failure
+            except Exception:
                 # Do not log keys, SQL bind values, credentials, or request bodies.
                 log.error("VPN refresh failed; removing access")
                 health.unlink(missing_ok=True)
                 gateway.command("ipset", "flush", gateway.peers_set, check=False)
                 try:
                     gateway.sync([])
-                except Exception:  # noqa: BLE001 -- fail closed on any refresh failure
+                except Exception:
                     log.error(
                         "Could not clear peers; firewall lease expires within ten seconds"
                     )

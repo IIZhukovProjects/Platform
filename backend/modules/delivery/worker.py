@@ -6,11 +6,12 @@ import time
 from contextlib import contextmanager
 from uuid import uuid4
 
-from platform_backend.infrastructure.trace_jobs import consume
+from sqlalchemy.exc import SQLAlchemyError
+
 from platform_backend.common.errors import DomainError
 from platform_backend.infrastructure.execution import LeaseLost, guarded
+from platform_backend.infrastructure.trace_jobs import consume
 from platform_backend.modules.identity.permissions import Principal
-from sqlalchemy.exc import SQLAlchemyError
 
 from .repository import jobs, releases, snapshots
 
@@ -44,6 +45,7 @@ class OperationContext:
         self.operation["steps"].append(record)
         self.persist()
         from .step_logs import StepLog, active_log
+
         record["stepId"] = "step_" + uuid4().hex
         sink = StepLog(self, record)
         token = active_log.set(sink)
@@ -54,9 +56,20 @@ class OperationContext:
             yield result
         except Exception as exc:
             from .step_logs import redact
-            message = redact(str(exc), sink.secrets)[:1024] if isinstance(exc, DomainError) else "Delivery step failed; see diagnostics"
-            record.update(status="failed", finishedAt=time.time(), result=result,
-                          error=dict(code="DELIVERY_STEP_FAILED", message=message, retryable=False))
+
+            message = (
+                redact(str(exc), sink.secrets)[:1024]
+                if isinstance(exc, DomainError)
+                else "Delivery step failed; see diagnostics"
+            )
+            record.update(
+                status="failed",
+                finishedAt=time.time(),
+                result=result,
+                error=dict(
+                    code="DELIVERY_STEP_FAILED", message=message, retryable=False
+                ),
+            )
             raise
         else:
             record.update(status="succeeded", finishedAt=time.time(), result=result)
@@ -83,7 +96,14 @@ class OperationContext:
         self.operation["attention"] = reason
         self.persist()
 
-    def activate(self, active, *, clients_need_refresh=None, target_hosts=None, placement_mode=None):
+    def activate(
+        self,
+        active,
+        *,
+        clients_need_refresh=None,
+        target_hosts=None,
+        placement_mode=None,
+    ):
         with self.repository.transaction(write=True) as records:
             self.repository.check(records, self.operation["id"], self.owner)
             state = records.environment(self.operation["environmentId"])
@@ -98,7 +118,9 @@ class OperationContext:
                     state["configuration"] = configuration
                     state["configurationRevision"] += 1
             if active.deploymentId == self.operation["id"]:
-                state["active"]["configurationRevision"] = state["configurationRevision"]
+                state["active"]["configurationRevision"] = state[
+                    "configurationRevision"
+                ]
             if clients_need_refresh is not None:
                 state["clientsNeedRefresh"] = clients_need_refresh
             elif active.deploymentId == self.operation["id"]:
@@ -110,7 +132,9 @@ class OperationContext:
             self.repository.check(records, self.operation["id"], self.owner)
             if self.operation["kind"] == "build" and status == "succeeded":
                 # The delivery write lock serializes successful commits across replicas.
-                previous, _ = records.latest_cache_release(self.operation["applicationId"])
+                previous, _ = records.latest_cache_release(
+                    self.operation["applicationId"]
+                )
                 self.operation["cacheGeneration"] = previous + 1
             self.operation.update(
                 status=status, result=result, error=error, finishedAt=time.time()
@@ -122,7 +146,9 @@ class OperationContext:
                 )
                 state["needsAttention"] = status == "needs_attention"
                 if self.operation["kind"] == "reconcile":
-                    state["reconcileRetryAfter"] = time.time() + 300 if status == "failed" else 0
+                    state["reconcileRetryAfter"] = (
+                        time.time() + 300 if status == "failed" else 0
+                    )
                 if not state["needsAttention"]:
                     state["pendingReservations"] = {}
                 records.save_environment(state)
@@ -159,7 +185,9 @@ class DeliveryWorker:
         operation = repository.claim(self.owner, kinds)
         if not operation:
             return False
-        with consume(repository.engine, f"delivery.{operation['kind']}", operation["id"]):
+        with consume(
+            repository.engine, f"delivery.{operation['kind']}", operation["id"]
+        ):
             return self._execute(repository, operation)
 
     def _execute(self, repository, operation):
@@ -197,6 +225,7 @@ class DeliveryWorker:
                     result = self.build(context, cache)
                 elif operation["kind"] == "undeploy":
                     from .undeploy import execute
+
                     result = execute(self.rollout, actor, context)
                 elif operation["kind"] == "recover":
                     result = self.rollout.recover(actor, context)
@@ -231,7 +260,9 @@ class DeliveryWorker:
                 try:
                     cache.close(generation)
                 except Exception:
-                    logger.warning("Local build cache maintenance failed for %s", operation["id"])
+                    logger.warning(
+                        "Local build cache maintenance failed for %s", operation["id"]
+                    )
         return True
 
     def build(self, context, cache=None):
@@ -250,7 +281,9 @@ class DeliveryWorker:
         if cache is not None:
             cache.restore(*previous)
         options = {"cache": cache} if cache is not None else {}
-        manifest, toolchain = self.runner.build(operation, snapshot, context.step, **options)
+        manifest, toolchain = self.runner.build(
+            operation, snapshot, context.step, **options
+        )
         context.check()
         with context.step("release"):
             self.service.register_components(operation["applicationId"], manifest)

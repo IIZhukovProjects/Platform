@@ -1,14 +1,17 @@
 """Small deterministic WireGuard / private DNS configuration renderers."""
+
 from __future__ import annotations
+
 import base64
 import ipaddress
 import re
+
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from cryptography.hazmat.primitives.serialization import (
     Encoding,
+    NoEncryption,
     PrivateFormat,
     PublicFormat,
-    NoEncryption,
 )
 
 
@@ -48,7 +51,7 @@ def wg_config(private_key, address, peers, listen_port=51820, forwarding_cidr=No
             "PostDown = /usr/local/lib/platform-mesh-forward down",
         ]
     for peer in peers:
-        lines += ["", "[Peer]", f"""PublicKey = {safe_key(peer['public_key'])}"""]
+        lines += ["", "[Peer]", f"""PublicKey = {safe_key(peer["public_key"])}"""]
         allowed = peer["allowed_ips"]
         for cidr in allowed:
             network = ipaddress.ip_network(cidr, strict=False)

@@ -3,13 +3,14 @@
 import logging
 import signal
 import threading
-from platform_backend.infrastructure.tracing import start_worker_tracing, stop_worker_tracing
-from platform_backend.settings import Settings
-from platform_backend.modules.vps.repository import Store
-from platform_backend.modules.identity.repository import IdentityRepository
-from platform_backend.modules.secrets.repository import SecretRepository
-from platform_backend.modules.secrets.service import SecretService
-from platform_backend.modules.projects.repository import ProjectRepository
+
+from platform_backend.infrastructure.data.backups import BackupManager
+from platform_backend.infrastructure.data.provisioning import ClusterProvisioner
+from platform_backend.infrastructure.secret_storage import EncryptedSecretStorage
+from platform_backend.infrastructure.tracing import (
+    start_worker_tracing,
+    stop_worker_tracing,
+)
 from platform_backend.modules.data.repository import (
     DataRepository,
     infrastructure_repository,
@@ -19,10 +20,15 @@ from platform_backend.modules.data.service import (
     InfrastructureService,
     InfrastructureWorker,
 )
-from platform_backend.infrastructure.secret_storage import EncryptedSecretStorage
-from platform_backend.infrastructure.data.provisioning import ClusterProvisioner
-from platform_backend.infrastructure.data.backups import BackupManager
-from platform_backend.modules.observability.infrastructure_metrics import InfrastructureMetrics
+from platform_backend.modules.identity.repository import IdentityRepository
+from platform_backend.modules.observability.infrastructure_metrics import (
+    InfrastructureMetrics,
+)
+from platform_backend.modules.projects.repository import ProjectRepository
+from platform_backend.modules.secrets.repository import SecretRepository
+from platform_backend.modules.secrets.service import SecretService
+from platform_backend.modules.vps.repository import Store
+from platform_backend.settings import Settings
 
 
 def main():
@@ -45,7 +51,10 @@ def main():
         infrastructure_repository(store.engine), data, store
     )
     provisioner = ClusterProvisioner(
-        infrastructure, secrets, config.data_allowed_networks, metrics=InfrastructureMetrics(store)
+        infrastructure,
+        secrets,
+        config.data_allowed_networks,
+        metrics=InfrastructureMetrics(store),
     )
     worker = InfrastructureWorker(
         infrastructure,

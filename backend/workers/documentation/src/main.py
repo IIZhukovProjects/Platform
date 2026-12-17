@@ -4,10 +4,13 @@ import logging
 import signal
 import threading
 
-from platform_backend.infrastructure.tracing import start_worker_tracing, stop_worker_tracing
 from platform_backend.infrastructure.documentation import (
     DocumentationGitHub,
     DocumentationS3,
+)
+from platform_backend.infrastructure.tracing import (
+    start_worker_tracing,
+    stop_worker_tracing,
 )
 from platform_backend.modules.documentation.repository import DocumentationRepository
 from platform_backend.modules.documentation.service import DocumentationBuilder

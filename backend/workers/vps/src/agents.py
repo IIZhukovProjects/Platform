@@ -1,12 +1,15 @@
 from __future__ import annotations
+
 import json
 import secrets
 import time
-from platform_backend.modules.vps import service as state
+
 from platform_backend.infrastructure.vps.client import AgentClient
-from .readiness import await_identity
-from .jobs import bootstrap_configuration
+from platform_backend.modules.vps import service as state
 from platform_backend.modules.vps.repository import update_agent
+
+from .jobs import bootstrap_configuration
+from .readiness import await_identity
 
 
 def _run_agent_job(store, job):
@@ -41,7 +44,9 @@ def _run_agent_job(store, job):
             raise ValueError("Unsupported software upgrade mode")
         from .software_upgrade import install_software
 
-        result, software = install_software(store, job, host, public, credentials, current_agent, request)
+        result, software = install_software(
+            store, job, host, public, credentials, current_agent, request
+        )
     elif action in ("upgrade", "re-enroll"):
         from .bootstrap import bootstrap_host
 
@@ -173,7 +178,10 @@ def _run_agent_job(store, job):
         operation_id=job["id"],
         details={"version": result.get("version"), **(software or {})},
     )
-    return {**state.public_agent(state.ensure_agent(store, host["id"])), **(software or {})}
+    return {
+        **state.public_agent(state.ensure_agent(store, host["id"])),
+        **(software or {}),
+    }
 
 
 def run_agent_job(store, job):

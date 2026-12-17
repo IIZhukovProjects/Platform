@@ -1,6 +1,8 @@
 from datetime import UTC, datetime
 
-from platform_backend.api.tests.support import store as store  # noqa: PLC0414 - pytest fixture
+from sqlalchemy import insert
+
+from platform_backend.api.tests.support import store as store
 from platform_backend.modules.observability.models import (
     ObservabilityZone,
     ZonePlacement,
@@ -9,10 +11,9 @@ from platform_backend.modules.observability.repository import ZoneRepository
 from platform_backend.modules.vps.repository import hosts
 from platform_vps_worker import bootstrap, worker
 from platform_vps_worker.observability_dns import KIND, schedule_dns
-from sqlalchemy import insert
 
-from .test_control_dns import network as network  # noqa: PLC0414 - pytest fixtures
-from .test_control_dns import publication as publication  # noqa: PLC0414 - pytest fixture
+from .test_control_dns import network as network
+from .test_control_dns import publication as publication
 
 
 def test_dns_publishes_only_ready_placements_and_preserves_other_records(

@@ -1,5 +1,7 @@
 """Readiness polling for VPS installation and upgrade jobs."""
+
 import httpx
+
 from platform_backend.modules.vps.models import AGENT_VERSION
 
 

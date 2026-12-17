@@ -1,0 +1,23 @@
+target-version = "py312"
+line-length = 88
+
+[lint]
+select = ["E", "W", "F", "I"]
+# Embedded shell commands and generated configuration keep their original lines.
+ignore = ["E501"]
+
+[lint.isort]
+known-first-party = [
+    "agent",
+    "platform_backend",
+    "platform_data_access_worker",
+    "platform_data_infra_worker",
+    "platform_documentation_worker",
+    "platform_projects_worker",
+    "platform_vpn_gateway",
+    "platform_vps_worker",
+]
+
+[lint.per-file-ignores]
+# Pytest injects fixtures through arguments with the same names as their imports.
+"**/tests/*.py" = ["F811"]

@@ -1,15 +1,16 @@
 """Claim, re-authorize, execute once and publish encrypted bounded results."""
 
 import threading
-from uuid import uuid4
 from time import time
+from uuid import uuid4
 
 from opentelemetry.trace import get_current_span
 
 from agent.src.infrastructure.tracing import span
-from platform_backend.infrastructure.trace_jobs import consume
 from platform_backend.common.errors import DomainError
+from platform_backend.infrastructure.trace_jobs import consume
 from platform_backend.modules.identity.service import Principal
+
 from .models import AccessJob
 from .ports import DataBrowser
 
@@ -30,14 +31,16 @@ class AccessWorker:
         claim = self.repository.claim(self.owner)
         if not claim:
             return False
-        with consume(self.repository.engine, 'data.access', claim["id"]):
+        with consume(self.repository.engine, "data.access", claim["id"]):
             return self._execute(claim)
 
     def _execute(self, claim):
         job = AccessJob.model_validate_json(claim["payload"])
         current = get_current_span()
         if current.is_recording():
-            current.set_attribute("platform.data.queue_ms", max(0.0, (time() - claim["requested"]) * 1000))
+            current.set_attribute(
+                "platform.data.queue_ms", max(0.0, (time() - claim["requested"]) * 1000)
+            )
             current.set_attribute("platform.data.action", job.action)
         stop, cancelled = threading.Event(), threading.Event()
 
@@ -55,16 +58,25 @@ class AccessWorker:
         thread.start()
         attempted = False
         try:
-            principal = (Principal("service:control", True) if job.actorId == "service:control"
-                else self.principal_for(job.actorId))
+            principal = (
+                Principal("service:control", True)
+                if job.actorId == "service:control"
+                else self.principal_for(job.actorId)
+            )
             request = self.service.decrypt(claim["input"])
             if request.pop("jobId", None) != job.id:
                 raise DomainError("unavailable", "Invalid request context")
-            if job.action == 'keys.mutate' and job.requiredPermission is not None:
-                permission = ('data.content.delete' if request['request'].get('operation') == 'delete'
-                    else 'data.content.write')
+            if job.action == "keys.mutate" and job.requiredPermission is not None:
+                permission = (
+                    "data.content.delete"
+                    if request["request"].get("operation") == "delete"
+                    else "data.content.write"
+                )
                 if job.requiredPermission != permission:
-                    raise DomainError('unavailable', 'KV mutation permission differs from immutable request')
+                    raise DomainError(
+                        "unavailable",
+                        "KV mutation permission differs from immutable request",
+                    )
             with self.repository.transaction() as records:
                 resource = self.service.authorize_job(principal, job, records)
                 if job.action == "mutations" and any(
@@ -91,7 +103,10 @@ class AccessWorker:
             attempted = True
             with span(
                 "data provider",
-                attributes={"platform.data.action": job.action, "platform.data.kind": resource.kind},
+                attributes={
+                    "platform.data.action": job.action,
+                    "platform.data.kind": resource.kind,
+                },
             ):
                 result = self.browser.execute(
                     connection,
@@ -117,8 +132,9 @@ class AccessWorker:
                         # Nested in an existing private field: an older API
                         # already removes _connection before validating output.
                         **(
-                            {'rows': request['rowsContext']}
-                            if job.action == 'rows' and 'rowsContext' in request else {}
+                            {"rows": request["rowsContext"]}
+                            if job.action == "rows" and "rowsContext" in request
+                            else {}
                         ),
                     },
                     **result,

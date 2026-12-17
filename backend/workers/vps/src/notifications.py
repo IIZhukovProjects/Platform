@@ -3,16 +3,19 @@
 import json
 
 from platform_backend.infrastructure.execution import checkpoint
-from platform_backend.modules.observability.repository import MonitoringRepository
 from platform_backend.modules.observability.monitoring_repository import telegram_sites
+from platform_backend.modules.observability.recovery_staging import (
+    is_staged,
+    staged_operation,
+)
+from platform_backend.modules.observability.repository import MonitoringRepository
 from platform_backend.modules.observability.service import scoped_job
-from platform_backend.modules.observability.recovery_staging import is_staged, staged_operation
 from platform_backend.modules.vps.service import authorize_queued_command
+
 from .jobs import CommandJob
 from .monitoring_bundle import telegram_config
 
-
-PROGRAM = r'''
+PROGRAM = r"""
 import base64,json,os,pathlib,re,subprocess,sys,time,urllib.request
 zone,site,enabled,template=sys.argv[1:]
 assert re.fullmatch(r'obs_[a-f0-9]{32}',zone)
@@ -76,43 +79,58 @@ except BaseException:
     raise
 print(json.dumps({'telegramEnabled':enabled=='true','otherIntegrationsUnchanged':True,
     'metricsAndAlertEvaluationUnchanged':True,'containerRestarted':False}))
-'''
+"""
 
 
 @scoped_job
 def set_telegram_delivery(store, job, *, client_factory):
-    request = json.loads(job['input'])
-    if is_staged(store, request['zoneId'], before_execution=True):
-        return staged_operation(request['zoneId'])
+    request = json.loads(job["input"])
+    if is_staged(store, request["zoneId"], before_execution=True):
+        return staged_operation(request["zoneId"])
     repository = MonitoringRepository(store)
-    config = repository.get(request['zoneId'])
-    if config is None or config.telegramRevision != request['revision']:
-        return {'superseded': True}
+    config = repository.get(request["zoneId"])
+    if config is None or config.telegramRevision != request["revision"]:
+        return {"superseded": True}
     with store.engine.connect() as connection:
         targets = telegram_sites(connection, config)
-    if targets.get(job['host_id']) != request.get('site', 'primary'):
-        raise ValueError('Notification operation targets another monitoring VPS')
+    if targets.get(job["host_id"]) != request.get("site", "primary"):
+        raise ValueError("Notification operation targets another monitoring VPS")
     if config.telegramEnabled and config.telegramTokenSecretRef:
         # Send no credential via the generic command API. After the queued
         # actor passes live authorization, reconcile the private native bundle.
         checkpoint()
         authorize_queued_command(store, job)
-        if not repository.authorize_telegram_enable(config.zoneId, request['revision']):
-            return {'superseded': True}
-        return {'authorized': True, 'revision': request['revision']}
+        if not repository.authorize_telegram_enable(config.zoneId, request["revision"]):
+            return {"superseded": True}
+        return {"authorized": True, "revision": request["revision"]}
     payload = {
-        'argv': ['python3', '-c', PROGRAM, config.zoneId, request.get('site', 'primary'),
-                 'true' if config.telegramEnabled else 'false',
-                 json.dumps(telegram_config()['receivers'][0]['telegram_configs'])],
-        'timeoutSeconds': 180,
-        'maxOutputBytes': 4096,
+        "argv": [
+            "python3",
+            "-c",
+            PROGRAM,
+            config.zoneId,
+            request.get("site", "primary"),
+            "true" if config.telegramEnabled else "false",
+            json.dumps(telegram_config()["receivers"][0]["telegram_configs"]),
+        ],
+        "timeoutSeconds": 180,
+        "maxOutputBytes": 4096,
     }
     try:
-        result = CommandJob(client_factory, '/v1/commands')(
-            store, {**job, 'input': json.dumps(payload)})
+        result = CommandJob(client_factory, "/v1/commands")(
+            store, {**job, "input": json.dumps(payload)}
+        )
     except Exception as error:
-        repository.telegram_result(config.zoneId, request['revision'], type(error).__name__, host=job['host_id'])
+        repository.telegram_result(
+            config.zoneId,
+            request["revision"],
+            type(error).__name__,
+            host=job["host_id"],
+        )
         raise
-    repository.telegram_result(config.zoneId, request['revision'], host=job['host_id'])
-    return {'telegramEnabled': config.telegramEnabled, 'revision': request['revision'],
-            'commandId': result.get('id', job['id'])}
+    repository.telegram_result(config.zoneId, request["revision"], host=job["host_id"])
+    return {
+        "telegramEnabled": config.telegramEnabled,
+        "revision": request["revision"],
+        "commandId": result.get("id", job["id"]),
+    }

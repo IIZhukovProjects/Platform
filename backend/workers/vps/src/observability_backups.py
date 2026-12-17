@@ -10,16 +10,24 @@ from types import SimpleNamespace
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from httpx import HTTPError
+
 from platform_backend.common.errors import DomainError
 from platform_backend.infrastructure.data.agent import AgentTasks
 from platform_backend.infrastructure.execution import checkpoint
 from platform_backend.infrastructure.vps.client import AgentHTTPError
 from platform_backend.modules.observability import otlp_journal
 from platform_backend.modules.observability.journal_backups import JournalBackups
-from platform_backend.modules.observability.recovery_staging import require_journal_maintenance
+from platform_backend.modules.observability.recovery_staging import (
+    require_journal_maintenance,
+)
 from platform_backend.modules.observability.repository import ZoneRepository
+from platform_backend.modules.observability.service import (
+    allows_host,
+    scoped_job,
+    superseded_scope,
+)
 from platform_backend.modules.vps.service import active_host
-from platform_backend.modules.observability.service import allows_host, scoped_job, superseded_scope
+
 from .observability_bundle import journal_policy
 
 logger = logging.getLogger(__name__)
@@ -38,7 +46,9 @@ def journal_limits(value):
         try:
             return otlp_journal.validate_signal_limits(value)
         except ValueError:
-            raise DomainError("conflict", "Invalid observability journal partition profile") from None
+            raise DomainError(
+                "conflict", "Invalid observability journal partition profile"
+            ) from None
     return None
 
 
@@ -46,11 +56,18 @@ def applied_limits(store, repository, record):
     result = repository.applied_result(record, store.get_job(record["job_id"]))
     limits = journal_limits(result.get("signalLimitsMiB"))
     try:
-        configured = journal_policy(store.state_dir, record["zone_id"], record["site"], record["host_id"])
+        configured = journal_policy(
+            store.state_dir, record["zone_id"], record["site"], record["host_id"]
+        )
     except (OSError, ValueError, RecursionError):
-        raise DomainError("conflict", "Invalid observability journal placement policy") from None
+        raise DomainError(
+            "conflict", "Invalid observability journal placement policy"
+        ) from None
     if configured is not None and configured != limits:
-        raise DomainError("conflict", "The configured signal journal profile does not match the applied deployment")
+        raise DomainError(
+            "conflict",
+            "The configured signal journal profile does not match the applied deployment",
+        )
     return limits
 
 
@@ -75,21 +92,38 @@ def check_restore_archive(archived, scope, limits):
     if scope == "journal":
         version = archived.get("journalFormat")
         saved = journal_limits(archived.get("signalLimitsMiB"))
-        if ((version is not None and type(version) is not int) or version not in (None, 1, 2, 3, 4)
-                or (version == 4) != (limits is not None)
-                or saved != limits):
-            raise DomainError("conflict", "Journal backup and target must have the same partition profile")
+        if (
+            (version is not None and type(version) is not int)
+            or version not in (None, 1, 2, 3, 4)
+            or (version == 4) != (limits is not None)
+            or saved != limits
+        ):
+            raise DomainError(
+                "conflict",
+                "Journal backup and target must have the same partition profile",
+            )
     size = archived.get("sizeBytes")
     if type(size) is not int or not 0 < size <= archive_limit(scope, limits):
         raise DomainError("unavailable", "Journal archive exceeds size limit")
 
 
 def require_offline_journal(agents, node, context, ident, limits):
-    status = agents.call(node, "journal-status", {}, context, "status-" + ident, feature=SPLIT_JOURNAL)
-    if not isinstance(status, dict) or journal_limits(status.get("signalLimitsMiB")) != limits:
-        raise DomainError("conflict", "Native journal partition profile differs from the restore target")
+    status = agents.call(
+        node, "journal-status", {}, context, "status-" + ident, feature=SPLIT_JOURNAL
+    )
+    if (
+        not isinstance(status, dict)
+        or journal_limits(status.get("signalLimitsMiB")) != limits
+    ):
+        raise DomainError(
+            "conflict",
+            "Native journal partition profile differs from the restore target",
+        )
     if status.get("offline") is not True:
-        raise DomainError("conflict", "Stop the partitioned observability gateway before restoring its journal backup")
+        raise DomainError(
+            "conflict",
+            "Stop the partitioned observability gateway before restoring its journal backup",
+        )
 
 
 def chunk_info(index, data):
@@ -110,7 +144,7 @@ def encryption(repository, zone, artifact):
 @scoped_job
 def prune_journal_backup(store, job):
     request = json.loads(job["input"])
-    require_journal_maintenance(store, request['zoneId'])
+    require_journal_maintenance(store, request["zoneId"])
     active_host(store, job["host_id"])
     target = SimpleNamespace(vpsId=job["host_id"], directory=request["zoneId"])
     checkpoint()
@@ -141,20 +175,20 @@ def run_journal_job(store, job):
     # pre-rollout backup or restore must not reach a foreign host indirectly.
     backing_up = job["kind"] == "observability.journal-backup"
     if backing_up:
-        target = SimpleNamespace(vpsId=request['target']['vpsId'], directory=zone_id)
+        target = SimpleNamespace(vpsId=request["target"]["vpsId"], directory=zone_id)
         if not allows_host(store, target.vpsId):
             return superseded_scope(target.vpsId)
         active_host(store, target.vpsId)
     else:
-        source_job = backups.backup_job(zone_id, request['backupId'])
-        if source_job['status'] != 'succeeded':
-            raise DomainError('conflict', 'Journal backup did not complete')
-        archived = json.loads(source_job['result'])
-        if not allows_host(store, archived['targetVpsId']):
-            return superseded_scope(archived['targetVpsId'])
-        if archived.get('scope') == 'history' and not request.get('replaceHistory'):
-            raise DomainError('conflict', 'Historical restore was not authorized')
-        active_host(store, archived['targetVpsId'])
+        source_job = backups.backup_job(zone_id, request["backupId"])
+        if source_job["status"] != "succeeded":
+            raise DomainError("conflict", "Journal backup did not complete")
+        archived = json.loads(source_job["result"])
+        if not allows_host(store, archived["targetVpsId"]):
+            return superseded_scope(archived["targetVpsId"])
+        if archived.get("scope") == "history" and not request.get("replaceHistory"):
+            raise DomainError("conflict", "Historical restore was not authorized")
+        active_host(store, archived["targetVpsId"])
     agents = AgentTasks(store)
     scope = (request if backing_up else archived).get("scope", "journal")
     if scope not in MAX_ARCHIVE:
@@ -166,25 +200,48 @@ def run_journal_job(store, job):
     # obligations. Reject before snapshot/upload/publish or any data mutation.
     client = agents.client(node.vpsId)
     try:
-        capability = client.request('GET', '/v1/data/capabilities')
+        capability = client.request("GET", "/v1/data/capabilities")
         features = capability.get("features", ())
         if capability.get("version") != 1 or JOURNAL_OUTBOX not in features:
-            raise DomainError('unavailable', 'Upgrade the VPS agent to preserve observability peer outbox')
+            raise DomainError(
+                "unavailable",
+                "Upgrade the VPS agent to preserve observability peer outbox",
+            )
         if scope == "journal" and JOURNAL_AGE not in features:
-            raise DomainError('unavailable', 'Upgrade the VPS agent to preserve virtual journal acceptance ages')
+            raise DomainError(
+                "unavailable",
+                "Upgrade the VPS agent to preserve virtual journal acceptance ages",
+            )
         if limits is not None and SPLIT_JOURNAL not in features:
-            raise DomainError("unavailable", "Upgrade the VPS agent to preserve the signal journal partitions")
+            raise DomainError(
+                "unavailable",
+                "Upgrade the VPS agent to preserve the signal journal partitions",
+            )
     finally:
         client.close()
     ident = f"oj_{job['id']}_{job['fence']}"
     if backing_up:
-        return backup(agents, node, context, target, ident, repository, zone_id, scope, limits=limits)
+        return backup(
+            agents,
+            node,
+            context,
+            target,
+            ident,
+            repository,
+            zone_id,
+            scope,
+            limits=limits,
+        )
     if scope == "journal" and limits is not None:
         require_offline_journal(agents, node, context, ident, limits)
-    return restore(agents, node, context, ident, repository, zone_id, archived, limits=limits)
+    return restore(
+        agents, node, context, ident, repository, zone_id, archived, limits=limits
+    )
 
 
-def backup(agents, node, context, target, ident, repository, zone, scope, *, limits=None):
+def backup(
+    agents, node, context, target, ident, repository, zone, scope, *, limits=None
+):
     started = time.time()
     snapshot = agents.call(
         node,
@@ -195,8 +252,13 @@ def backup(agents, node, context, target, ident, repository, zone, scope, *, lim
         feature=snapshot_features(scope, limits),
     )
     if scope == "journal" and journal_limits(snapshot.get("signalLimitsMiB")) != limits:
-        raise DomainError("conflict", "Snapshot journal partition profile differs from the applied deployment")
-    if type(snapshot.get("size")) is not int or not 0 < snapshot["size"] <= archive_limit(scope, limits):
+        raise DomainError(
+            "conflict",
+            "Snapshot journal partition profile differs from the applied deployment",
+        )
+    if type(snapshot.get("size")) is not int or not 0 < snapshot[
+        "size"
+    ] <= archive_limit(scope, limits):
         raise DomainError("unavailable", "Journal archive exceeds size limit")
     cipher = encryption(repository, zone, ident)
     digest, total, chunks = hashlib.sha256(), 0, []

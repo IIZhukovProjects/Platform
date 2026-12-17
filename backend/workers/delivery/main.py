@@ -6,14 +6,17 @@ import signal
 import threading
 
 from platform_backend.app import create_app
-from platform_backend.infrastructure.tracing import start_worker_tracing, stop_worker_tracing
 from platform_backend.infrastructure.delivery.agents import Agents
 from platform_backend.infrastructure.delivery.routes import Routes
 from platform_backend.infrastructure.delivery.runner import CodegenWheel, DockerRunner
+from platform_backend.infrastructure.tracing import (
+    start_worker_tracing,
+    stop_worker_tracing,
+)
 from platform_backend.infrastructure.vps.endpoints import resolver_scope
+from platform_backend.modules.delivery.reconciliation import PortReconciler
 from platform_backend.modules.delivery.rollout import Rollout
 from platform_backend.modules.delivery.worker import DeliveryWorker
-from platform_backend.modules.delivery.reconciliation import PortReconciler
 from platform_backend.modules.vps.repository import Store
 
 logger = logging.getLogger(__name__)
@@ -46,7 +49,11 @@ def main():
     )
     agents = Agents(store)
     rollout = Rollout(service, agents, Routes(store, app.state.traffic, agents))
-    reconciler = PortReconciler(service, agents, rollout.routes, rollout) if role != "build" else None
+    reconciler = (
+        PortReconciler(service, agents, rollout.routes, rollout)
+        if role != "build"
+        else None
+    )
     worker = DeliveryWorker(
         service,
         app.state.identity.repository,
@@ -57,16 +64,19 @@ def main():
     stopped = threading.Event()
     for signum in (signal.SIGINT, signal.SIGTERM):
         signal.signal(signum, lambda *_: stopped.set())
+
     def observe_ports():
         with resolver_scope(app.state.agent_resolver):
             while not stopped.is_set():
                 try:
                     reconciler.schedule()
-                except Exception:  # noqa: BLE001 - scheduler survives unavailable dependencies
+                except Exception:
                     logger.warning("Delivery port observation failed")
                 stopped.wait(15)
 
-    observer = threading.Thread(target=observe_ports, daemon=True) if reconciler else None
+    observer = (
+        threading.Thread(target=observe_ports, daemon=True) if reconciler else None
+    )
     if observer:
         observer.start()
     try:
@@ -74,7 +84,7 @@ def main():
             while not stopped.is_set():
                 try:
                     busy = worker.tick()
-                except Exception:  # noqa: BLE001 - worker boundary
+                except Exception:
                     logger.error("Delivery worker iteration failed")
                     busy = False
                 if not busy:

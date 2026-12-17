@@ -174,10 +174,17 @@ class DeploymentRuntime:
                         from .logs import capture
 
                         try:
-                            diagnostics = capture(self.name, tuple(payload["env"].values()))
+                            diagnostics = capture(
+                                self.name, tuple(payload["env"].values())
+                            )
                         except (OSError, RuntimeError):
-                            diagnostics = dict(available=False, text="", truncated=False,
-                                               redacted=True, unavailableReason="capture_failed")
+                            diagnostics = dict(
+                                available=False,
+                                text="",
+                                truncated=False,
+                                redacted=True,
+                                unavailableReason="capture_failed",
+                            )
                         if code == b"-1":
                             diagnostics["waitFailed"] = True
                         return {"exitCode": int(code), "diagnostics": diagnostics}
