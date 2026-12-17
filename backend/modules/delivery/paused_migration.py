@@ -28,7 +28,11 @@ class PausedMigration:
             state = self.read(actor, item)
             if state["revision"] != item["payload"]["revision"]:
                 raise DomainError("revision_mismatch", "Suspension revision changed")
-            for host in (source["id"], target["id"]):
+            remote = item["kind"] == "paused-consumer"
+            hosts = sorted({p["vpsId"] for p in state["suspended"]["active"]["instances"]}) if remote else (source["id"], target["id"])
+            if remote:
+                item["payload"]["pausedRuntimeProof"] = fingerprint([state["suspended"]["active"], state["suspended"]["proofs"]])
+            for host in hosts:
                 client = self.agents.client(host)
                 try:
                     if FEATURE not in client.request("GET", "/v1/data/capabilities").get("features", ()):
@@ -38,6 +42,17 @@ class PausedMigration:
             from platform_backend.infrastructure.delivery.agents import Agents
             native = Agents(self.agents.store)
             frozen = state["suspended"]
+            if remote:
+                for host in hosts:
+                    endpoints = [p for p in frozen["active"]["instances"] if p["vpsId"] == host]
+                    rows = native.observe(host, [p["id"] for p in endpoints], relocation=True)
+                    for endpoint in endpoints:
+                        row = rows[endpoint["id"]]
+                        proof = frozen["proofs"][endpoint["id"]]
+                        if row.running or row.containerId != proof["expectedContainerId"] or not row.relocation or row.relocation.imageId != proof["expectedImageId"] or (not row.relocation.safe and row.relocation.reasons != ["runtime_changed"]):
+                            raise DomainError("conflict", "Remote paused consumer has unsupported or stale runtime")
+                self.measure_quota(actor, item, state)
+                return []
             endpoints = [p for p in frozen["active"]["instances"] if p["vpsId"] == source["id"]]
             observed = native.observe(source["id"], [p["id"] for p in endpoints], relocation=True) if endpoints else {}
             for endpoint in endpoints:
@@ -65,9 +80,44 @@ class PausedMigration:
                 if any(r.containerId for r in native.observe(target["id"], [identity]).values()):
                     raise DomainError("conflict", "Paused destination gateway identity is occupied")
                 item["payload"]["pausedGatewayProof"] = {"expectedContainerId": row["containerId"], "expectedImageId": row["relocation"]["imageId"]}
+            self.measure_quota(actor, item, state)
             return []
         except DomainError as error:
             return [str(error)]
+
+    def measure_quota(self, actor, item, state):
+        from .contracts import Manifest, WorkloadResources
+        from .repository import releases
+        from .planning import workload_resources, amount, add, ZERO
+        from urllib.parse import urlencode
+        snapshot = state["suspended"]
+        with self.delivery.repository.transaction() as records:
+            release = records.one(releases, snapshot["releaseId"])
+        manifest = Manifest.model_validate(release["manifest"])
+        _, env = authorize(self.delivery, actor, item["payload"]["applicationId"], item["payload"]["environmentId"])
+        demand, footprints = ZERO, {}
+        instances = list(snapshot["active"]["instances"])
+        if item["kind"] == "paused-application":
+            from platform_backend.infrastructure.delivery.routes import gateway_identity
+            gateway = snapshot["active"]["gateway"]
+            instances.append({**gateway, "id": gateway_identity(SimpleNamespace(id=env.id))})
+        for endpoint in instances:
+            client = self.agents.client(endpoint["vpsId"])
+            try:
+                rows = client.request("GET", "/v1/delivery/instances?" + urlencode({"ids": endpoint["id"], "paused": "true"}))["instances"]
+            finally:
+                client.close()
+            if len(rows) != 1 or rows[0].get("id") != endpoint["id"] or rows[0].get("pausedTransferSafe") is not True:
+                raise DomainError("conflict", "Measured paused runtime footprint unavailable")
+            footprint = rows[0].get("pausedFootprint", {})
+            if any(type(footprint.get(k)) is not int or footprint[k] <= 0 for k in ("archiveBound", "peakDiskBytes")):
+                raise DomainError("conflict", "Measured paused runtime disk bound unavailable")
+            footprints[endpoint["id"]] = {"host": endpoint["vpsId"], **footprint}
+            if endpoint.get("component"):
+                resources = WorkloadResources.model_validate(endpoint["resources"]) if endpoint.get("resources") else workload_resources(manifest.components[endpoint["component"]], manifest.environments[env.kind].workloads[endpoint["component"]])
+                demand = add(demand, amount(resources))
+        item["payload"]["pausedFootprints"] = footprints
+        item["payload"]["reservation"] = {"cpu": demand[0], "memory": demand[1], "disk": demand[2] + sum(p["peakDiskBytes"] for p in footprints.values())}
 
     def capacity(self, actor, item, state, target):
         from .contracts import Manifest, WorkloadResources
@@ -115,7 +165,35 @@ class PausedMigration:
                         variables.setdefault(names[kind], []).append({"old": mapping["old"], "new": mapping["new"]})
         return {"variables": variables, "sourceVpsId": operation["sourceVpsId"], "targetVpsId": operation["targetVpsId"], "sourceIp": endpoint["ip"], "targetIp": self.agents.store.host(operation["targetVpsId"])["mesh_ip"]}
 
+    def reserve_native_generation(self, item, operation, step, state):
+        """The environment sequence fences both old and future resume tasks.
+
+        CAS precedes the parent checkpoint; no native action is allowed until
+        checkpoint succeeds. A crash in that gap may safely reserve again.
+        """
+        from platform_backend.modules.vps.migration_authority import require_parent
+        saved = step.get("nativeGeneration")
+        if saved is not None:
+            if state.get("sequence", 0) != saved:
+                raise DomainError("revision_mismatch", "Paused native generation was superseded")
+            return state
+        baseline = fingerprint(state)
+        with self.delivery.repository.transaction(write=True) as records:
+            require_parent(records.connection, operation["id"], operation["sourceVpsId"], operation["targetVpsId"])
+            current = records.environment(item["payload"]["environmentId"])
+            if fingerprint(current) != baseline or current["operationId"]:
+                raise DomainError("revision_mismatch", "Paused generation reservation lost CAS")
+            current["sequence"] = current.get("sequence", 0) + 1
+            records.save_environment(current)
+            state = deepcopy(current)
+        step["nativeGeneration"] = state["sequence"]
+        step["pausedBaseline"] = fingerprint(state)
+        self.checkpoint(operation)
+        return state
+
     def advance(self, actor, item, operation, step):
+        if item["kind"] == "paused-consumer":
+            return self.remote(actor, item, operation, step)
         from platform_backend.modules.vps.migration_authority import require_parent
         state = self.read(actor, item)
         source, target = operation["sourceVpsId"], operation["targetVpsId"]
@@ -130,6 +208,7 @@ class PausedMigration:
             return self.retire(actor, item, operation, state["suspended"]["migrationReceipt"], check)
         if state["revision"] != item["payload"]["revision"]:
             raise DomainError("revision_mismatch", "Suspension changed after migration approval")
+        state = self.reserve_native_generation(item, operation, step, state)
         from platform_backend.modules.vps.migration_authority import migration_scope
         with migration_scope(operation["id"]):
             self.capacity(actor, item, state, target)
@@ -150,7 +229,7 @@ class PausedMigration:
             if not proof:
                 raise DomainError("conflict", "Paused gateway requires an immutable approved proof")
             moved.append((identity, gateway, proof))
-        ctx = SimpleNamespace(job={"id": operation["id"], "generation": operation.get("sequence", 1), "fence": 1}, check=check)
+        ctx = SimpleNamespace(job={"id": operation["id"], "generation": step["nativeGeneration"], "fence": 1}, check=check)
         receipts = step.setdefault("pausedTransfers", {})
         for identity, endpoint, proof in moved:
             checkpoint = receipts.setdefault(identity, {})
@@ -162,9 +241,9 @@ class PausedMigration:
             def call(where, action, payload):
                 check()
                 return self.agents.call(where, action, payload, ctx, action + "-" + identity, feature=FEATURE)
-            call(node, "delivery-paused-proof", {**proof, "snapshotId": sid})
+            call(node, "delivery-paused-proof", {**proof, "snapshotId": sid, "archiveBound": item["payload"]["pausedFootprints"][identity]["archiveBound"]})
             if "archive" not in checkpoint:
-                checkpoint["archive"] = call(node, "delivery-paused-export", {**proof, "snapshotId": sid})
+                checkpoint["archive"] = call(node, "delivery-paused-export", {**proof, "snapshotId": sid, "archiveBound": item["payload"]["pausedFootprints"][identity]["archiveBound"]})
                 self.checkpoint(operation)
             archive = checkpoint["archive"]
             if not checkpoint.get("uploaded"):
@@ -180,7 +259,7 @@ class PausedMigration:
                 checkpoint["uploaded"] = True
                 self.checkpoint(operation)
             if "destination" not in checkpoint:
-                checkpoint["destination"] = call(destination, "delivery-paused-import", {"snapshotId": sid, "sha256": archive["sha256"], "rootfsImageId": archive["rootfsImageId"], "environmentRebase": self.environment_rebase(snapshot, endpoint, operation)})
+                checkpoint["destination"] = call(destination, "delivery-paused-import", {"snapshotId": sid, "sha256": archive["sha256"], "rootfsImageId": archive["rootfsImageId"], "archiveBound": item["payload"]["pausedFootprints"][identity]["archiveBound"], "environmentRebase": self.environment_rebase(snapshot, endpoint, operation)})
                 self.checkpoint(operation)
             result = checkpoint["destination"]
             call(destination, "delivery-paused-proof", {"snapshotId": sid, "expectedContainerId": result["containerId"], "expectedImageId": result["imageId"]})
@@ -190,7 +269,7 @@ class PausedMigration:
                 snapshot["gatewayProof"] = new_proof
             else:
                 snapshot["proofs"][identity] = new_proof
-        snapshot["migrationReceipt"] = {"id": marker, "sourceRetained": True, "transfers": deepcopy(receipts)}
+        snapshot["migrationReceipt"] = {"id": marker, "nativeGeneration": step["nativeGeneration"], "sourceRetained": True, "transfers": deepcopy(receipts)}
         configuration = deepcopy(state["configuration"])
         configuration["hosts"] = list(dict.fromkeys(target if h == source else h for h in configuration["hosts"]))
         snapshot["configuration"] = configuration
@@ -209,7 +288,7 @@ class PausedMigration:
         """Only a committed destination receipt authorizes source container cleanup."""
         if not receipt.get("sourceRetained"):
             return True
-        ctx = SimpleNamespace(job={"id": operation["id"], "generation": operation.get("sequence", 1), "fence": 1}, check=check)
+        ctx = SimpleNamespace(job={"id": operation["id"], "generation": receipt["nativeGeneration"], "fence": 1}, check=check)
         for identity, transfer in receipt["transfers"].items():
             check()
             destination = SimpleNamespace(instanceId=identity, vpsId=operation["targetVpsId"])
@@ -224,5 +303,64 @@ class PausedMigration:
             if saved.get("id") != receipt["id"]:
                 raise DomainError("revision_mismatch", "Suspension cleanup lost adoption proof")
             saved["sourceRetained"] = False
+            records.save_environment(current)
+        return True
+
+    def remote(self, actor, item, operation, step):
+        from platform_backend.modules.vps.migration_authority import require_parent
+        state = self.read(actor, item)
+        marker = operation["id"] + ":" + item["id"]
+        def check():
+            with self.delivery.repository.transaction() as records:
+                plan = require_parent(records.connection, operation["id"], operation["sourceVpsId"], operation["targetVpsId"])
+                if not any(row == item and row["kind"] == "paused-consumer" for row in plan["items"]):
+                    raise DomainError("forbidden", "Remote paused consumer is outside approved migration")
+        check()
+        snapshot = deepcopy(state["suspended"])
+        receipt = snapshot.get("consumerMigrationReceipt")
+        if not receipt or receipt.get("id") != marker:
+            if state["revision"] != item["payload"]["revision"] or fingerprint([snapshot["active"], snapshot["proofs"]]) != item["payload"]["pausedRuntimeProof"]:
+                raise DomainError("revision_mismatch", "Remote paused runtime changed after planning")
+            state = self.reserve_native_generation(item, operation, step, state)
+            snapshot = deepcopy(state["suspended"])
+            baseline = fingerprint(state)
+            ctx = SimpleNamespace(job={"id": operation["id"], "generation": step["nativeGeneration"], "fence": 1}, check=check)
+            transfers = step.setdefault("remotePausedTransfers", {})
+            self.checkpoint(operation)
+            for endpoint in snapshot["active"]["instances"]:
+                identity, host = endpoint["id"], endpoint["vpsId"]
+                old = snapshot["proofs"][identity]
+                sid = "reconfigure-" + hashlib.sha256((marker + identity).encode()).hexdigest()
+                rebase = self.environment_rebase(snapshot, endpoint, operation)
+                rebase.update(sourceVpsId=host, targetVpsId=host, sourceIp=endpoint["ip"], targetIp=endpoint["ip"])
+                payload = {**old, "snapshotId": sid, "environmentRebase": rebase, "archiveBound": item["payload"]["pausedFootprints"][identity]["archiveBound"]}
+                if identity not in transfers:
+                    result = self.agents.call(SimpleNamespace(instanceId=identity, vpsId=host), "delivery-paused-reconfigure", payload, ctx, "paused-reconfigure-" + identity, feature=FEATURE)
+                    transfers[identity] = {"host": host, "payload": payload, "destination": result}
+                    self.checkpoint(operation)
+                result = transfers[identity]["destination"]
+                snapshot["proofs"][identity] = {"expectedContainerId": result["containerId"], "expectedImageId": result["imageId"]}
+            receipt = {"id": marker, "nativeGeneration": step["nativeGeneration"], "transfers": deepcopy(transfers), "finished": False}
+            snapshot["consumerMigrationReceipt"] = receipt
+            with self.delivery.repository.transaction(write=True) as records:
+                require_parent(records.connection, operation["id"], operation["sourceVpsId"], operation["targetVpsId"])
+                current = records.environment(item["payload"]["environmentId"])
+                if fingerprint(current) != baseline:
+                    raise DomainError("revision_mismatch", "Remote paused consumer adoption lost CAS")
+                current.update(suspended=snapshot, revision=current["revision"] + 1)
+                records.save_environment(current)
+        if receipt["finished"]:
+            return True
+        ctx = SimpleNamespace(job={"id": operation["id"], "generation": receipt["nativeGeneration"], "fence": 1}, check=check)
+        for identity, transfer in receipt["transfers"].items():
+            check()
+            self.agents.call(SimpleNamespace(instanceId=identity, vpsId=transfer["host"]), "delivery-paused-reconfigure-finish", {**transfer["payload"], "newContainerId": transfer["destination"]["containerId"]}, ctx, "paused-reconfigure-finish-" + identity, feature=FEATURE)
+        check()
+        with self.delivery.repository.transaction(write=True) as records:
+            current = records.environment(item["payload"]["environmentId"])
+            saved = current.get("suspended", {}).get("consumerMigrationReceipt", {})
+            if saved.get("id") != marker:
+                raise DomainError("revision_mismatch", "Remote paused consumer completion lost CAS")
+            saved["finished"] = True
             records.save_environment(current)
         return True

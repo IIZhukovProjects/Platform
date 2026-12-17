@@ -36,7 +36,8 @@ def test_only_owned_gateway_mount_allowed(tmp_path):
     with pytest.raises(ValueError): stopped(deployment, proof)
 
 
-def test_export_preserves_frozen_user_config_and_never_starts(tmp_path):
+@pytest.mark.parametrize("crash", [False, True])
+def test_export_preserves_frozen_user_config_and_never_starts(tmp_path, monkeypatch, crash):
     import json
     import tarfile
     from pathlib import Path
@@ -46,10 +47,36 @@ def test_export_preserves_frozen_user_config_and_never_starts(tmp_path):
     deployment.ip = "10.20.0.2"
     info["Config"] = {"User": "1001:1002", "Env": ["SECRET=fixture-only"], "Labels": {"platform.delivery.instance": "instance"}, "Entrypoint": ["/bin/server"]}
     commands = []
+    failed = [False]
+    order = []
+    import os
+    from agent.src.tasks.delivery import paused_durable
+    old_replace, old_sync, old_dir = os.replace, paused_durable.sync_file, paused_durable.sync_directory
+    def replacing(source, target):
+        if str(target).endswith("frozen.tar.gz"):
+            intent = json.loads((deployment.root / "frozen.export.json").read_text())
+            assert intent["sha256"] and intent["size"]
+            assert "sync-file" in order
+            order.append("rename")
+        return old_replace(source, target)
+    def syncing(path):
+        order.append("sync-file")
+        return old_sync(path)
+    def directory(path):
+        if "rename" in order: order.append("sync-directory-after-rename")
+        return old_dir(path)
+    monkeypatch.setattr(os, "replace", replacing)
+    monkeypatch.setattr(paused_durable, "sync_file", syncing)
+    monkeypatch.setattr(paused_durable, "sync_directory", directory)
     class Runtime:
         root = tmp_path / "runtime"
         def run(self, argv, **kwargs):
             commands.append(argv)
+            if argv[1] == "info": return json.dumps(str(tmp_path)).encode()
+            if argv[1:3] == ["inspect", "--size"]:
+                return json.dumps([{**info, "SizeRw": 10, "SizeRootFs": 20}]).encode()
+            if argv[1:3] == ["image", "inspect"]:
+                return json.dumps([{"Id": info["Image"], "Size": 20}]).encode()
             if argv[1] == "commit": return ("sha256:" + "c" * 64).encode()
             if argv[1:3] == ["image", "save"]:
                 Path(argv[4]).write_bytes(b"mock-docker-image")
@@ -58,10 +85,18 @@ def test_export_preserves_frozen_user_config_and_never_starts(tmp_path):
         def write(self, path, text): Path(path).write_text(text)
         def export_info(self, path, snapshot):
             import hashlib
+            if path.name == "frozen.tar.gz" and crash and not failed[0]:
+                failed[0] = True
+                raise RuntimeError("crash after archive rename")
             return {"sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "size": path.stat().st_size}
     deployment.runtime = Runtime()
     deployment.runtime.root.mkdir()
-    result = perform(deployment, "delivery-paused-export", {**proof, "snapshotId": "frozen"})
+    if crash:
+        with pytest.raises(RuntimeError, match="crash"):
+            perform(deployment, "delivery-paused-export", {**proof, "snapshotId": "frozen", "archiveBound": 8 * 1024**2})
+    result = perform(deployment, "delivery-paused-export", {**proof, "snapshotId": "frozen", "archiveBound": 8 * 1024**2})
+    assert "sync-directory-after-rename" in order
+    assert sum(argv[1] == "commit" for argv in commands) == 1
     assert result["originalImageId"] == info["Image"]
     assert "SECRET" not in str(result)
     with tarfile.open(deployment.runtime.root / "exports/frozen.tar.gz") as archive:
@@ -70,8 +105,7 @@ def test_export_preserves_frozen_user_config_and_never_starts(tmp_path):
     assert manifest["Config"]["User"] == "1001:1002"
     assert all("start" not in argv and "run" not in argv and "stop" not in argv for argv in commands)
     assert (deployment.runtime.root / "exports/frozen.tar.gz").stat().st_mode & 0o777 == 0o600
-    with pytest.raises(ValueError, match="exists"):
-        perform(deployment, "delivery-paused-export", {**proof, "snapshotId": "frozen"})
+    assert perform(deployment, "delivery-paused-export", {**proof, "snapshotId": "frozen", "archiveBound": 8 * 1024**2}) == result
 
 
 def test_import_checksum_refusal_has_no_docker_action(tmp_path):
@@ -79,6 +113,8 @@ def test_import_checksum_refusal_has_no_docker_action(tmp_path):
     deployment, _, _ = fixture(tmp_path / "instance")
     deployment.root.mkdir()
     commands = []
+    (tmp_path / "exports").mkdir()
+    (tmp_path / "exports" / "fixture.tar.gz").write_bytes(b"fixture")
     deployment.runtime = SimpleNamespace(root=tmp_path, export_info=lambda *a: {"sha256": "a" * 64, "size": 1}, run=lambda *a, **k: commands.append(a))
     with pytest.raises(ValueError, match="checksum"):
         perform(deployment, "delivery-paused-import", {"snapshotId": "fixture", "sha256": "b" * 64})

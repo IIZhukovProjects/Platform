@@ -238,6 +238,8 @@ class DeploymentRuntime:
             from .paused import stopped
             try:
                 stopped(self, {"expectedContainerId": info["Id"], "expectedImageId": info["Image"]})
+                from .paused_durable import footprint
+                result["pausedFootprint"] = footprint(self, info)
                 result["pausedTransferSafe"] = True
             except ValueError:
                 result["pausedTransferSafe"] = False
@@ -455,6 +457,9 @@ class DeploymentRuntime:
             raise
 
     def perform(self, action, payload):
+        if action.startswith("delivery-paused-reconfigure"):
+            from .paused_reconfigure import reconfigure
+            return reconfigure(self, action, payload)
         if action.startswith("delivery-paused-"):
             from .paused import perform
             return perform(self, action, payload)

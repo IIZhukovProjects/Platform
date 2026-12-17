@@ -49,7 +49,7 @@ def rebase(values, request):
             value = ",".join(parts)
         if name.startswith("OTEL_EXPORTER_OTLP") and name.endswith("ENDPOINT") and not rules:
             try:
-                if urlsplit(value).hostname == request["sourceIp"]:
+                if request["sourceIp"] != request["targetIp"] and urlsplit(value).hostname == request["sourceIp"]:
                     raise ValueError("Source telemetry relay requires an approved endpoint migration")
             except ValueError:
                 raise ValueError("Source telemetry endpoint requires review") from None
