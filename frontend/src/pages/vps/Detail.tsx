@@ -41,6 +41,7 @@ import { SshPage, AgentPage, ProjectsPage, DetachPage, MetricsPage } from './Sec
 import { HostReleaseReplicas } from './Workloads'
 import { HostObservability } from './Observability'
 import { HostDatabases } from './Databases'
+import { VpsMigration } from './Migration'
 import './vps.css'
 import { OperationsList } from '../../widgets/operations/OperationsList'
 const TerminalPanel = lazy(() =>
@@ -79,6 +80,7 @@ export function VpsDetailPage() {
     terminal: 'Терминал',
     settings: 'Настройки сервера',
     detach: 'Отсоединение',
+    migration: 'Перенос нагрузок',
   }[tab ?? '']
   const underSettings = [
     'ssh',
@@ -154,6 +156,11 @@ export function VpsDetailPage() {
                     Приложения на сервере
                   </SectionLink>
                 )}
+                {host.allowedActions.includes('vps.migrate') && (
+                  <SectionLink to={root + '/migration'} icon={Boxes}>
+                    Перенос нагрузок
+                  </SectionLink>
+                )}
                 {terminal && (
                   <SectionLink to={root + '/terminal'} icon={Terminal} desktop>
                     Терминал
@@ -198,6 +205,8 @@ export function VpsDetailPage() {
             <Suspense fallback={<Busy />}>
               <TerminalPanel host={host} />
             </Suspense>
+          ) : tab === 'migration' && host.allowedActions.includes('vps.migrate') ? (
+            <VpsMigration key={host.id} host={host} />
           ) : tab === 'detach' && can('vps.detach') ? (
             <DetachPage host={host} />
           ) : (
