@@ -18,6 +18,32 @@ from .repository import jobs, releases, snapshots
 logger = logging.getLogger(__name__)
 
 
+def recovery_migration_id(records, operation):
+    """Inherit only the original child's exact, still-owned parent authority."""
+    from .repository import jobs, plans
+    from platform_backend.common.errors import DomainError
+    original = records.one(jobs, operation["request"]["operationId"])
+    if (original["applicationId"], original["environmentId"]) != (operation["applicationId"], operation["environmentId"]) or original["kind"] not in ("deploy", "rollback", "relocate"):
+        raise DomainError("forbidden", "Recovery original delivery scope differs")
+    plan = records.one(plans, original["request"]["planId"])
+    if (plan["applicationId"], plan["environmentId"]) != (operation["applicationId"], operation["environmentId"]):
+        raise DomainError("forbidden", "Recovery original plan scope differs")
+    migration_id = plan.get("migrationId")
+    if migration_id:
+        if original["actorId"] != operation["actorId"]:
+            raise DomainError("forbidden", "Migration recovery actor differs from its original child")
+        import json
+        from sqlalchemy import select
+        from platform_backend.modules.vps import migration_state
+        from platform_backend.modules.vps.migration_authority import require_delivery_child
+        require_delivery_child(records.connection, migration_id, operation["applicationId"], operation["environmentId"])
+        row = records.connection.execute(select(migration_state.operations).where(migration_state.operations.c.id == migration_id)).mappings().first()
+        parent = json.loads(row["payload"]) if row else {}
+        if row is None or row["actor"] != operation["actorId"] or not any(step.get("operationId") == original["id"] and step.get("childPlanId") == plan["id"] and step.get("recoveryIntent", {}).get("operationId") == original["id"] and step["recoveryIntent"].get("generation") == parent.get("retryGeneration", 0) and parent.get("retryGeneration", 0) > 0 for step in parent.get("steps", [])):
+            raise DomainError("forbidden", "Recovery is not the explicitly retried migration child")
+    return migration_id
+
+
 class OperationContext:
     def __init__(self, service, operation, owner):
         self.service, self.operation, self.owner = service, operation, owner
@@ -231,6 +257,9 @@ class DeliveryWorker:
                 from .repository import plans
                 with self.service.repository.transaction() as records:
                     migration_id = records.one(plans, operation["request"]["planId"]).get("migrationId")
+            elif operation["kind"] == "recover":
+                with self.service.repository.transaction() as records:
+                    migration_id = recovery_migration_id(records, operation)
             context.migration_id = migration_id
             with guarded(context), migration_scope(migration_id):
                 actor = (

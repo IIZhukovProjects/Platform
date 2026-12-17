@@ -215,7 +215,12 @@ class MigrationProviders:
                 gateway_target=operation["targetVpsId"],
             )
             step["childPlanId"] = plan.id
+            with service.repository.transaction() as records:
+                baseline = records.environment(payload["environmentId"])
+            step["childBaseline"] = {key: deepcopy(baseline[key]) for key in ("configuration", "configurationRevision", "active")}
+            step.setdefault("childConfirmKey", operation["id"] + ":" + item["id"])
             self.checkpoint(operation)
+        step.setdefault("childConfirmKey", operation["id"] + ":" + item["id"])
         child = (
             service.operation(actor, app, step["operationId"])
             if step.get("operationId")
@@ -224,7 +229,7 @@ class MigrationProviders:
                 app,
                 payload["environmentId"],
                 step["childPlanId"],
-                operation["id"] + ":" + item["id"],
+                step["childConfirmKey"],
                 kind="relocate",
             )
         )
@@ -244,9 +249,62 @@ class MigrationProviders:
                 )
             return True
         if child["status"] not in ("queued", "running"):
-            raise DomainError(
-                "conflict", "Application relocation requires recovery: " + child["id"]
-            )
+            return self.recover_delivery_child(actor, item, operation, step, child)
+        return False
+
+    def recover_delivery_child(self, actor, item, operation, step, child):
+        """Explicit parent retry authorizes bounded compensation, never blind redeploy."""
+        from platform_backend.modules.delivery.repository import plans
+        service = self.app.state.delivery
+        payload = item["payload"]
+        generation = operation.get("retryGeneration", 0)
+        if generation <= 0 or generation <= step.get("recoveryConsumedGeneration", 0):
+            raise DomainError("conflict", "Explicit migration retry is required to recover child " + child["id"])
+        with service.repository.transaction() as records:
+            original_plan = records.one(plans, step["childPlanId"])
+        if (child["applicationId"], child["environmentId"], child.get("actorId"), child.get("request", {}).get("planId"), original_plan.get("migrationId")) != (payload["applicationId"], payload["environmentId"], actor.user_id, step["childPlanId"], operation["id"]):
+            raise DomainError("forbidden", "Failed delivery child differs from the original migration authority")
+        if child["status"] == "needs_attention":
+            intent = step.get("recoveryIntent")
+            if not intent or intent["generation"] != generation:
+                if step.get("recoveryAttempts", 0) >= 3:
+                    raise DomainError("conflict", "Recovery attempt limit reached; inspect the retained child receipts")
+                step["recoveryAttempts"] = step.get("recoveryAttempts", 0) + 1
+                intent = {"operationId": child["id"], "failedOperationId": step.get("recoveryId") or child["id"], "generation": generation, "key": operation["id"] + ":" + item["id"] + ":recover:" + str(generation)}
+                step["recoveryIntent"] = intent
+                step.pop("recoveryId", None)
+                self.checkpoint(operation)
+            recovering = service.operation(actor, payload["applicationId"], step["recoveryId"]) if step.get("recoveryId") else service.recover(actor, payload["applicationId"], intent["failedOperationId"], intent["key"])
+            step["recoveryId"] = recovering["id"]
+            self.checkpoint(operation)
+            if recovering["status"] in ("queued", "running"):
+                step["message"] = "Recovering the previous deployment under the migration lock"
+                return False
+            if recovering["status"] != "succeeded":
+                step["recoveryConsumedGeneration"] = generation
+                self.checkpoint(operation)
+                raise DomainError("conflict", "Delivery compensation requires inspection: " + recovering["id"])
+        elif child["status"] != "failed":
+            raise DomainError("conflict", "Unsupported delivery child recovery state")
+        with service.repository.transaction() as records:
+            current = records.environment(payload["environmentId"])
+        baseline = step.get("childBaseline")
+        if not baseline or current["operationId"] or current["needsAttention"] or any(current[key] != value for key, value in baseline.items()):
+            raise DomainError("conflict", "Previous deployment recovery is not proven; inspect child/configuration before retry")
+        # Only the proven original environment is replanned. Configuration and
+        # release are taken from the frozen baseline/original child plan.
+        if item["kind"] == "application":
+            plan = service.relocation_plan(actor, payload["applicationId"], payload["environmentId"], [operation["targetVpsId"]], current["revision"], gateway_target=operation["targetVpsId"])
+        else:
+            plan = service.plan(actor, payload["applicationId"], payload["environmentId"], original_plan["releaseId"], True, True)
+        if plan.errors:
+            raise DomainError("conflict", "Recovered environment cannot be replanned: " + ", ".join(plan.errors))
+        step.setdefault("recoveredChildren", []).append({"operationId": child["id"], "recoveryId": step.get("recoveryId")})
+        step.update(childPlanId=plan.id, childConfirmKey=operation["id"] + ":" + item["id"] + ":retry:" + str(generation), recoveryConsumedGeneration=generation)
+        step.pop("operationId", None)
+        step.pop("recoveryId", None)
+        step.pop("recoveryIntent", None)
+        self.checkpoint(operation)
         return False
 
     def data(self, actor, item, operation, step):
@@ -301,7 +359,12 @@ class MigrationProviders:
                     "conflict", "Consumer refresh is blocked: " + ", ".join(plan.errors)
                 )
             step["childPlanId"] = plan.id
+            with service.repository.transaction() as records:
+                baseline = records.environment(payload["environmentId"])
+            step["childBaseline"] = {key: deepcopy(baseline[key]) for key in ("configuration", "configurationRevision", "active")}
+            step.setdefault("childConfirmKey", operation["id"] + ":" + item["id"])
             self.checkpoint(operation)
+        step.setdefault("childConfirmKey", operation["id"] + ":" + item["id"])
         child = (
             service.operation(actor, payload["applicationId"], step["operationId"])
             if step.get("operationId")
@@ -310,16 +373,14 @@ class MigrationProviders:
                 payload["applicationId"],
                 payload["environmentId"],
                 step["childPlanId"],
-                operation["id"] + ":" + item["id"],
+                step["childConfirmKey"],
             )
         )
         step["operationId"] = child["id"]
         if child["status"] == "succeeded":
             return True
         if child["status"] not in ("queued", "running"):
-            raise DomainError(
-                "conflict", "Consumer refresh needs recovery: " + child["id"]
-            )
+            return self.recover_delivery_child(actor, item, operation, step, child)
         return False
 
     def ingress(self, actor, item, operation, step):
