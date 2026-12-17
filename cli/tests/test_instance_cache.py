@@ -757,3 +757,142 @@ def test_operator_adopt_readiness_failure_keeps_applying_proved_ownership(runtim
     journal = json.loads((runtime.root / 'state.json').read_text())
     assert journal['state'] == 'applying' and journal['ownedContainers'] == {'data-infra': identifier}
     assert runtime.rows['data-infra']['State']['Running'] is True
+
+
+def timeout_replacement(runtime, monkeypatch, *, drift=None):
+    original_run = remote.subprocess.run
+    role = 'api'
+    old = copy.deepcopy(runtime.rows[role])
+    attempts = []
+
+    def compose(argv, **kwargs):
+        attempts.append(argv)
+        if len(attempts) != 1:
+            return original_run(argv, **kwargs)
+        original_run(argv, **kwargs)
+        replacement = runtime.rows[role]
+        project = runtime.request['project']
+        name = f'{project}-{role}-1'
+        replacement.update(Name='/' + old['Id'][:12] + '_' + name)
+        replacement['Config']['Labels'].update({
+            'com.docker.compose.project': project,
+            'com.docker.compose.container-number': '1',
+            'com.docker.compose.oneoff': 'False',
+            'com.docker.compose.replace': role + '-1',
+        })
+        replacement['State'].update(Running=False, Status='created', StartedAt='zero')
+        runtime.rows[role] = old
+        runtime.rows[role + '-replacement'] = replacement
+        if drift:
+            drift()
+        raise remote.subprocess.TimeoutExpired(argv, kwargs['timeout'])
+
+    def converge():
+        if role + '-replacement' not in runtime.rows:
+            return
+        replacement = runtime.rows.pop(role + '-replacement')
+        replacement['Name'] = '/' + f"{runtime.request['project']}-{role}-1"
+        replacement['State'].update(Running=True, Status='running', StartedAt='new')
+        runtime.rows[role] = replacement
+
+    tick = [0]
+    monkeypatch.setattr(remote.time, 'monotonic', lambda: tick[0])
+    monkeypatch.setattr(remote.time, 'sleep', lambda seconds: tick.__setitem__(0, tick[0] + seconds))
+    monkeypatch.setattr(remote.subprocess, 'run', compose)
+    return attempts, converge
+
+
+def test_compose_timeout_recovers_the_already_accepted_replacement(runtime, monkeypatch):
+    runtime.call('prepare')
+    protected = {role: copy.deepcopy(row) for role, row in runtime.rows.items() if role != 'api'}
+    attempts, converge = timeout_replacement(runtime, monkeypatch)
+    tick = remote.time.sleep
+
+    def sleep(seconds):
+        tick(seconds)
+        converge()
+
+    monkeypatch.setattr(remote.time, 'sleep', sleep)
+    runtime.call('apply')
+    assert len(attempts) == 1
+    assert {role: runtime.rows[role] for role in protected} == protected
+    status = json.loads((runtime.root / 'state.json').read_text())
+    assert status['state'] == 'applied' and 'pendingCompose' not in status
+    runtime.call('confirm')
+
+
+def test_uncertain_replacement_blocks_timer_and_allows_explicit_recovery_after_restart(runtime, monkeypatch):
+    runtime.call('prepare')
+    attempts, converge = timeout_replacement(runtime, monkeypatch)
+    with pytest.raises(RuntimeError, match='outcome is unresolved'):
+        runtime.call('apply')
+    journal = runtime.root / 'state.json'
+    status = json.loads(journal.read_text())
+    assert status['state'] == 'needs_attention' and status['pendingCompose']['candidate']
+    runtime.call('auto-rollback')
+    assert len(attempts) == 1
+    with pytest.raises(RuntimeError, match='outcome is unresolved'):
+        runtime.call('rollback')
+    assert len(attempts) == 1
+    assert json.loads(journal.read_text()) == status
+
+    converge()
+    runtime.call('auto-rollback')
+    assert len(attempts) == 1
+    runtime.call('rollback')
+    assert len(attempts) == 2
+    assert json.loads(journal.read_text())['state'] == 'rolled-back'
+
+
+@pytest.mark.parametrize('damage,message', [
+    ('protected', 'Unselected service changed'),
+    ('fence', 'Superseded rollout'),
+    ('compose', 'Compose changed'),
+    ('foreign', 'Unexpected selected service'),
+])
+def test_timeout_convergence_rejects_foreign_changes_without_compensation(runtime, monkeypatch, damage, message):
+    runtime.call('prepare')
+
+    def drift():
+        if damage == 'protected':
+            runtime.rows['data-infra']['State']['StartedAt'] = 'foreign'
+        elif damage == 'fence':
+            (runtime.live / 'fence').write_text('999999999')
+        elif damage == 'compose':
+            with (runtime.live / 'compose.json').open('ab') as written:
+                written.write(b'\n')
+        else:
+            runtime.rows['api-replacement']['Name'] = '/foreign-operator-container'
+
+    attempts, _ = timeout_replacement(runtime, monkeypatch, drift=drift)
+    with pytest.raises(AssertionError, match=message):
+        runtime.call('apply')
+    assert len(attempts) == 1
+    assert json.loads((runtime.root / 'state.json').read_text())['state'] == 'needs_attention'
+
+
+def test_timed_out_rollback_can_finish_without_starting_a_second_rollback(runtime, monkeypatch):
+    runtime.call('prepare')
+    runtime.call('apply')
+    attempts, converge = timeout_replacement(runtime, monkeypatch)
+    with pytest.raises(RuntimeError, match='outcome is unresolved'):
+        runtime.call('rollback')
+    status = json.loads((runtime.root / 'state.json').read_text())
+    assert status['state'] == 'needs_attention' and status['pendingCompose']['candidate'] is False
+    converge()
+    runtime.call('rollback')
+    assert len(attempts) == 1
+    assert json.loads((runtime.root / 'state.json').read_text())['state'] == 'rolled-back'
+
+
+def test_cli_wait_records_compose_attention_without_waiting_for_timeout(monkeypatch):
+    class Node:
+        def read(self, path):
+            return b'{"state":"needs_attention","pendingCompose":{"candidate":true}}'
+
+    item = {'root': '/test-rollout'}
+    saved = []
+    monkeypatch.setattr(update.time, 'sleep', lambda *_: pytest.fail('needs_attention must stop polling'))
+    with pytest.raises(ClientError, match='Compose outcome requires attention'):
+        update.wait_applied(Node(), item, None, None, lambda: saved.append(copy.deepcopy(item)))
+    assert saved == [item] and item['status']['state'] == 'needs_attention'

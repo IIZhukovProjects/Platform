@@ -327,6 +327,7 @@ def wait_applied(node, item, topology, address, save):
         if status['state'] in ('applied', 'committed'): break
         if status['state'] == 'rolled-back': raise ClientError('Rollout was rolled back')
         if status['state'] == 'aborted': raise ClientError('Rollout aborted before owned runtime changes')
+        if status['state'] == 'needs_attention': raise ClientError('Compose outcome requires attention; inspect the saved rollout receipt')
         if time.monotonic() > deadline: raise ClientError('Rollout did not finish; independent rollback timer retained')
         time.sleep(3)
     if status.get('indexHash') and public_index(topology.url, address) != status['indexHash']:
@@ -511,7 +512,7 @@ def redeploy(args, topology, state, profile, source, archive, *, helper=None):
                     wait_applied(node, item, topology, address, save)
                 except BaseException:
                     receipt['state'] = 'needs_attention'; save()
-                    # No blind resubmission. The independent timer owns uncertain changes.
+                    # The saved receipt retains the last verified rollout state.
                     raise
             # Keep all rollback timers armed until every selected host passed.
             finish(nodes, receipt, save, state, profile)
