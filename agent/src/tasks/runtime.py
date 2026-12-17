@@ -391,6 +391,7 @@ def install_data_routes(app, auth, settings):
                 "observability-site-transfer-v1",
                 "observability-collector-retirement-v1",
                 "observability-footprint-v1",
+                "platform-installation-inventory-v1",
                 *(["internet-wg-v1"] if internet_available() else []),
                 *(["internet-wg-sessions-v1"] if session_available() else []),
                 *(["internet-wg-dns-v1"] if dns_available() else []),
@@ -428,6 +429,12 @@ def install_data_routes(app, auth, settings):
                 "physical-restore",
             ],
         }
+
+    @app.get("/v1/platform/installation", dependencies=[Depends(auth)])
+    def platform_installation():
+        from .platform_installation import inventory
+
+        return inventory(runtime)
 
     @router.post("/tasks", status_code=202)
     def submit(
