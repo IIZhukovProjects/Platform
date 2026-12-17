@@ -471,6 +471,32 @@ def test_only_new_post_stop_missing_segment_beyond_frozen_tail_is_benign(tmp_pat
     after = "".join(json.dumps({"log": line}) + "\n" for line in (error, finish))
     path.write_text(healthy + after)
     replay.diagnostics(runtime, [IDENTITY], before, {"loki.write.fixture": 0})
+    path.write_text(
+        healthy
+        + "".join(
+            json.dumps({"log": line}) + "\n"
+            for line in (
+                error,
+                'level=debug msg="Alloy controller exiting" controller_id=remotecfg',
+                finish,
+            )
+        )
+    )
+    replay.diagnostics(runtime, [IDENTITY], before, {"loki.write.fixture": 0})
+    path.write_text(
+        healthy
+        + "".join(
+            json.dumps({"log": line}) + "\n"
+            for line in (
+                error,
+                'level=debug component_id=loki.write.fixture msg="unexpected state"',
+                finish,
+            )
+        )
+    )
+    with pytest.raises(ValueError, match="unresolved WAL"):
+        replay.diagnostics(runtime, [IDENTITY], before, {"loki.write.fixture": 0})
+    path.write_text(healthy + after)
     for checkpoint, frozen in (
         (None, {"loki.write.fixture": 0}),
         (before, {"loki.write.fixture": 2}),

@@ -675,16 +675,17 @@ def shutdown_tail(messages, index, frozen):
         or int(segment[1]) <= frozen[component[1]]
     ):
         return False
-    following = messages[index + 1][0]
-    return (
-        'msg="reached non existing segment while draining, assuming end of wal"'
-        in following
-        and re.search(
-            r"(?:^| )component_id=" + re.escape(component[1]) + r"(?: |$)", following
-        )
-        is not None
-        and "level=info " in following
-    )
+    same = re.compile(r"(?:^| )component_id=" + re.escape(component[1]) + r"(?: |$)")
+    for following, _ in messages[index + 1 : index + 9]:
+        if same.search(following):
+            return (
+                'msg="reached non existing segment while draining, assuming end of wal"'
+                in following
+                and "level=info " in following
+            )
+        if not any(level in following for level in ("level=debug ", "level=info ")):
+            return False
+    return False
 
 
 def stopped_selection(runtime, root, selection):
