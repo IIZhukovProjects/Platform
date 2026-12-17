@@ -514,3 +514,35 @@ def test_legacy_deployment_without_resource_receipts_still_pins_resolved_resourc
         ]:
             with pytest.raises(DomainError, match="suspended application"):
                 require_mutable_data(records.connection, kind, identity)
+
+
+@pytest.mark.parametrize("revision", [0, 1])
+def test_legacy_active_configuration_revision_is_proven_by_original_plan(
+    scenario, revision
+):
+    s = scenario
+    from platform_backend.modules.delivery.repository import plans
+
+    with s.service.repository.transaction(write=True) as records:
+        current = records.environment(s.env)
+        current["active"]["configurationRevision"] = None
+        records.save_environment(current)
+        original = records.one(jobs, "deploy_original")
+        original["request"]["planId"] = "old_plan"
+        records.save(jobs, original["id"], original)
+        records.add(
+            plans,
+            "old_plan",
+            dict(
+                applicationId=s.app,
+                environmentId=s.env,
+                configurationRevision=revision,
+                kind="deploy",
+            ),
+            application=s.app,
+        )
+    response = s.client.post(
+        s.env_path + "/suspension-plans", json={"expectedRevision": 1}
+    )
+    assert response.status_code == (201 if revision == 0 else 409), response.text
+    assert not s.events

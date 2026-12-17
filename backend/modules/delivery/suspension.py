@@ -77,7 +77,28 @@ def plan(service, actor, application, environment, expected_revision):
         active = ActiveEnvironment.model_validate(state["active"])
         release = records.one(releases, active.releaseId)
         original = records.one(jobs, active.deploymentId)
-        if active.configurationRevision != state["configurationRevision"]:
+        active_revision = active.configurationRevision
+        if active_revision is None:
+            original_plan_id = original.get("request", {}).get("planId")
+            if not original_plan_id:
+                raise DomainError(
+                    "conflict", "Active configuration proof is unavailable"
+                )
+            from .repository import plans
+
+            original_plan = records.one(plans, original_plan_id)
+            if (original_plan["applicationId"], original_plan["environmentId"]) != (
+                app.id,
+                env.id,
+            ):
+                raise DomainError("conflict", "Active deployment plan scope differs")
+            active_revision = original_plan["configurationRevision"]
+            if original_plan.get("kind") == "relocate" and (
+                original_plan.get("targetHosts") != original_plan.get("originalHosts")
+                or original_plan.get("originalPlacementMode", "manual") != "manual"
+            ):
+                active_revision += 1
+        if active_revision != state["configurationRevision"]:
             raise DomainError(
                 "conflict", "Deploy configuration changes before suspending"
             )
