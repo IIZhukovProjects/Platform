@@ -67,7 +67,11 @@ class Rollout:
             if previous
             else {}
         )
-        gateway_host = previous.gateway.vpsId if previous else plan.placement[0].vpsId
+        gateway_host = plan.gatewayTargetVpsId or (previous.gateway.vpsId if previous else plan.placement[0].vpsId)
+        if plan.gatewayTargetVpsId:
+            from .relocation import validate_gateway_proof
+            validate_gateway_proof(previous.gateway,
+                dependencies.gateway_relocation_proof(env, previous), plan.gatewaySourceProof)
         gateway = previous.gateway if previous else None
         edge_before = None
         if config.ingressPoolId:
@@ -85,6 +89,13 @@ class Rollout:
             ) as result:
                 if edge_before:
                     result["publicSpec"] = edge_before.spec.model_dump()
+            if plan.gatewayTargetVpsId:
+                with context.step("private-gateway/migrate"):
+                    gateway = self.routes.gateway(operation, env, gateway_host,
+                        previous.instances, context.check, "-migrate", publication_port=previous.gateway.port)
+                    if gateway.port != previous.gateway.port:
+                        raise DomainError("conflict", "Destination gateway did not preserve its publication")
+                    self.routes.dns(operation, env, gateway, context.check, "-migrate")
             if not gateway:
                 with context.step("private-gateway/prepare") as result:
                     gateway = self.routes.gateway(
@@ -198,7 +209,11 @@ class Rollout:
                         list(live.values()),
                         context.check,
                         "-" + ident,
+                        **({"publication_port": previous.gateway.port} if plan.gatewayTargetVpsId else {}),
                     )
+                    if plan.gatewayTargetVpsId:
+                        self.routes.gateway(operation, env, previous.gateway.vpsId,
+                            list(live.values()), context.check, "-source-" + ident)
                     if edge_before and previous:
                         self.routes.roll_public(
                             edge_before.id, env, live.values(), context.check
@@ -209,8 +224,12 @@ class Rollout:
                     self.retire(context, replaced, previous_manifest, expected=source_reference(plan, replaced.id))
             with context.step("route-cutover"):
                 gateway = self.routes.gateway(
-                    operation, env, gateway_host, new, context.check, "-final"
+                    operation, env, gateway_host, new, context.check, "-final",
+                    **({"publication_port": previous.gateway.port} if plan.gatewayTargetVpsId else {}),
                 )
+                if plan.gatewayTargetVpsId:
+                    self.routes.gateway(operation, env, previous.gateway.vpsId,
+                        new, context.check, "-source-final")
                 if edge_before:
                     edge = self.routes.traffic.repository.one(edge_before.id)
                     edge = self.routes.apply_public(
@@ -267,6 +286,14 @@ class Rollout:
                 logger.warning(
                     "Retired replica cleanup failed (%s)", type(exc).__name__
                 )
+        if plan.gatewayTargetVpsId:
+            with context.step("private-gateway/drain-source"):
+                # DNS consumers can retain the previous address during cutover.
+                drain_gateway_dns(context.check)
+                self.agents.call(operation, self.routes.gateway_id(env), previous.gateway.vpsId,
+                    "stop", dict(expectedContainerId=plan.gatewaySourceProof.containerId,
+                        expectedImageId=plan.gatewaySourceProof.relocation.imageId),
+                    context.check, suffix="-gateway-remove")
         if previous_operation:
             try:
                 with context.step("retire-credentials"):
@@ -518,6 +545,10 @@ class Rollout:
                         context.check,
                         "-restore",
                     )
+                if plan.gatewayTargetVpsId and gateway_used:
+                    self.routes.dns(operation, env, previous.gateway, context.check, "-gateway-restore")
+                    self.agents.call(operation, self.routes.gateway_id(env), plan.gatewayTargetVpsId,
+                        "stop", {}, context.check, suffix="-gateway-discard")
                 if edge_used and edge_id:
                     self.routes.restore_public(
                         edge_id, env, edge_spec, old.values(), context.check
@@ -559,3 +590,10 @@ def source_reference(plan, identity):
         return {}
     proof = plan.sourceProofs[identity]
     return dict(expectedContainerId=proof.containerId, expectedImageId=proof.relocation.imageId)
+
+
+def drain_gateway_dns(check):
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        check()
+        time.sleep(0.5)

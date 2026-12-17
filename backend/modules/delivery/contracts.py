@@ -259,6 +259,8 @@ class Plan(Model):
     originalPlacementMode: Literal["auto", "manual"] = "manual"
     candidates: list[RelocationCandidate] = Field(default_factory=list)
     residualGatewayVpsId: str | None = None
+    gatewayTargetVpsId: str | None = None
+    gatewaySourceProof: RuntimeObservation | None = None
     requestedBy: str | None = None
     sourceProofs: dict[str, RuntimeObservation] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)

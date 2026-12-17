@@ -307,6 +307,20 @@ class DeploymentRuntime:
 
     def gateway(self, payload):
         """One stable gateway per environment; atomically replace config and verify reload."""
+        publication = payload.get("publicationPort")
+        if publication is not None and (
+            type(publication) is not int
+            or not 1024 <= publication <= 65535
+            or publication in {1111, 18880}
+        ):
+            raise ValueError("Invalid fixed gateway publication")
+        current = self.inspect()
+        if current and publication is not None:
+            bindings = current["HostConfig"].get("PortBindings", {}).get("8080/tcp")
+            if bindings != [{"HostIp": self.ip, "HostPort": str(publication)}]:
+                raise ValueError("Existing gateway publication differs from migration plan")
+            if not current["State"]["Running"]:
+                raise ValueError("Fixed gateway must be reconciled before migration")
         generation = payload["generation"]
         if not re.fullmatch(r"[a-f0-9]{16}", generation):
             raise ValueError("Invalid gateway revision")
@@ -390,6 +404,7 @@ class DeploymentRuntime:
                         "docker",
                         "run",
                         "-d",
+                        *(["--cpus", "0.25", "--memory", str(128 * 1024**2)] if publication is not None else []),
                         "--name",
                         self.name,
                         "--restart",
@@ -408,6 +423,7 @@ class DeploymentRuntime:
                         "-c",
                         "/platform/nginx.conf",
                     ],
+                    publication=publication,
                 )
             return self.state(8080)
         except Exception:

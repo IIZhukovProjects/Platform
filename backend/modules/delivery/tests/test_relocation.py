@@ -627,3 +627,67 @@ def test_failed_relocation_from_auto_restores_auto_configuration(moving, monkeyp
     assert after['configuration']['placementMode'] == 'auto'
     assert after['configuration']['hosts'] == []
     assert not after['needsAttention'] and not after['operationId']
+
+
+
+def full_gateway_plan(m, monkeypatch):
+    from platform_backend.infrastructure.delivery.routes import gateway_identity
+    gateway = state(m)['active']['gateway']
+    proof = RuntimeObservation(id='gateway', containerId='d' * 64, running=True,
+        ip=gateway['ip'], ports=[dict(containerPort=8080, port=gateway['port'])],
+        relocation=dict(safe=False, reasons=['managed-config-mount'],
+            imageId='sha256:' + 'e' * 64, imageReference='nginx:1.30.4-alpine'))
+    monkeypatch.setattr(m.delivery.dependencies, 'gateway_relocation_proof', lambda *args: proof, raising=False)
+    monkeypatch.setattr('platform_backend.modules.delivery.rollout.drain_gateway_dns', lambda check: check())
+    monkeypatch.setattr(m.routes, 'gateway_id', gateway_identity, raising=False)
+    def route(operation, env, host, endpoints, check, suffix, **kwargs):
+        if kwargs:
+            assert kwargs == {'publication_port': 32000}
+        m.events.append(('gateway-full', host, suffix))
+        return Gateway(vpsId=host, ip='10.77.0.5' if host == 'two' else '10.77.0.4', port=32000)
+    monkeypatch.setattr(m.routes, 'gateway', route)
+    monkeypatch.setattr(m.routes, 'dns', lambda op, env, g, check, suffix: m.events.append(('dns', g.vpsId)), raising=False)
+    return m.delivery.relocation_plan(Principal('service:control', True), m.app.rsplit('/',1)[-1],
+        m.env.rsplit('/',1)[-1], ['two'], 4, gateway_target='two').model_dump()
+
+
+def test_full_relocation_moves_gateway_preserves_port_and_cleans_source(moving, monkeypatch):
+    p = full_gateway_plan(moving, monkeypatch)
+    assert p['gatewayTargetVpsId'] == 'two'
+    assert p['residualGatewayVpsId'] is None
+    response = execute(moving, p)
+    assert response.status_code == 202, response.text
+    assert moving.worker.tick()
+    current = state(moving)
+    assert current['active']['gateway'] == dict(vpsId='two', ip='10.77.0.5', port=32000)
+    assert ('dns', 'two') in moving.events
+    removed = [event for event in moving.events if event[0] == 'stop' and event[2] == 'one']
+    assert any(event[3].get('expectedContainerId') == 'd' * 64 for event in removed)
+
+
+def test_full_relocation_failure_restores_source_dns(moving, monkeypatch):
+    p = full_gateway_plan(moving, monkeypatch)
+    moving.agents.fail_ready = True
+    response = execute(moving, p)
+    assert response.status_code == 202, response.text
+    assert moving.worker.tick()
+    assert ('dns', 'one') in moving.events
+    assert state(moving)['active']['gateway']['vpsId'] == 'one'
+
+
+
+def test_full_relocation_rejects_gateway_replacement_after_plan(moving, monkeypatch):
+    p = full_gateway_plan(moving, monkeypatch)
+    original = moving.delivery.dependencies.gateway_relocation_proof(None, None)
+    monkeypatch.setattr(moving.delivery.dependencies, 'gateway_relocation_proof',
+        lambda *args: original.model_copy(update={'containerId': 'f' * 64}))
+    response = execute(moving, p)
+    assert response.status_code == 412, response.text
+    assert state(moving)['operationId'] is None
+
+
+def test_full_gateway_reserves_additional_peak_capacity(moving, monkeypatch):
+    normal = plan(moving)
+    full = full_gateway_plan(moving, monkeypatch)
+    assert full['reservations']['two']['memory'] == normal['reservations']['two']['memory'] + 128 * 1024**2
+    assert full['reservations']['two']['cpu'] == normal['reservations']['two']['cpu'] + 0.25

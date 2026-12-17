@@ -69,13 +69,17 @@ class Agents:
                 client.close()
             if "delivery-command-logs-v1" in features:
                 payload = {**payload, "captureLogs": True}
+        if action == "gateway" and "publicationPort" in payload:
+            feature = "delivery-gateway-publication-v1"
+        else:
+            feature = "delivery-relocation-proof-v1" if ("expectedContainerId" in payload or "expectedImageId" in payload) else "delivery-v1"
         return self.tasks.call(
             node,
             "delivery-" + action,
             payload,
             context,
             action + suffix,
-            feature="delivery-relocation-proof-v1" if ("expectedContainerId" in payload or "expectedImageId" in payload) else "delivery-v1",
+            feature=feature,
         )
 
     def verify(self, hosts, *, rolling=False):

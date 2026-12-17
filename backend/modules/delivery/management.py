@@ -435,7 +435,7 @@ class Delivery:
             ),
         )
 
-    def relocation_plan(self, actor, application, ident, hosts, expected):
+    def relocation_plan(self, actor, application, ident, hosts, expected, *, gateway_target=None):
         app, env = self.environment(actor, application, ident, "application.deploy")
         # Validate duplicates and bounded hosts using the existing placement contract.
         if len(hosts) != len(set(hosts)):
@@ -453,6 +453,11 @@ class Delivery:
         proofs = proof_reader(previous.instances)
         from .relocation import validate_proofs
         validate_proofs(previous.instances, proofs)
+        gateway_proof = None
+        if gateway_target is not None:
+            if gateway_target not in hosts or gateway_target == previous.gateway.vpsId:
+                raise DomainError("invalid_input", "Gateway target must be a selected destination VPS")
+            gateway_proof = self.dependencies.gateway_relocation_proof(env, previous)
         prepared = self.prepare_relocation(actor, app, env, previous.releaseId, hosts)
         with self.repository.transaction(write=True) as records:
             state = records.environment(env.id)
@@ -469,6 +474,13 @@ class Delivery:
                 actor, records, app, env, release, state, target_hosts=hosts, prepared=prepared)
             assignments, reservations = placement(manifest, declared, capacity,
                 previous.instances, include_reservations=True)
+            if gateway_target:
+                quota = reservations.setdefault(gateway_target, dict(cpu=0, memory=0, disk=0))
+                for key, value in dict(cpu=0.25, memory=128 * 1024**2, disk=128 * 1024**2).items():
+                    quota[key] += value
+                host = next(h for h in capacity if h.id == gateway_target)
+                if not fits((quota["cpu"], quota["memory"], quota["disk"]), (host.cpu, host.memory, host.disk)):
+                    raise DomainError("conflict", "Destination lacks capacity for the private gateway")
             from .relocation import projections
             plan = Plan(id=identifier("plan"), applicationId=app.id, environmentId=env.id,
                 releaseId=release["id"], baseRevision=state["revision"],
@@ -479,8 +491,9 @@ class Delivery:
                 sourceProofs=proofs,
                 originalHosts=state["configuration"]["hosts"],
                 originalPlacementMode=TargetSettings.model_validate(state["configuration"]).placementMode,
-                residualGatewayVpsId=previous.gateway.vpsId,
-                warnings=["The private gateway remains on its current VPS; this plan moves HTTP replicas only.",
+                residualGatewayVpsId=None if gateway_target else previous.gateway.vpsId,
+                gatewayTargetVpsId=gateway_target, gatewaySourceProof=gateway_proof,
+                warnings=[*([] if gateway_target else ["The private gateway remains on its current VPS; this plan moves HTTP replicas only."]),
                     "Container writable layers are recreated; only stateless workloads are supported."],
                 candidates=projections(capacity, reservations))
             records.add(plans, plan.id, plan.model_dump(), application=app.id)
@@ -611,6 +624,10 @@ class Delivery:
                 from .relocation import validate_proofs
                 validate_proofs(candidate.previous.instances,
                     self.dependencies.relocation_proofs(candidate.previous.instances), candidate.sourceProofs)
+                if candidate.gatewayTargetVpsId:
+                    from .relocation import validate_gateway_proof
+                    validate_gateway_proof(candidate.previous.gateway,
+                        self.dependencies.gateway_relocation_proof(env, candidate.previous), candidate.gatewaySourceProof)
                 prepared = self.prepare_relocation(actor, app, env, candidate.releaseId, candidate.targetHosts)
         with self.repository.transaction(write=True) as records:
             previous = records.by_key(idem)

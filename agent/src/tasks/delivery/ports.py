@@ -49,10 +49,16 @@ def docker_request(method, path, body=None):
         client.close()
 
 
-def run_published(deployment, argv, target, command):
+def run_published(deployment, argv, target, command, *, publication=None):
     """Docker owns the final allocation; retry only a verified bind conflict."""
-    for _ in range(5):
-        port = free_port(deployment.ip)
+    if publication is not None and (
+        type(publication) is not int
+        or not 1024 <= publication <= 65535
+        or publication in {1111, 18880}
+    ):
+        raise ValueError("Invalid fixed private publication")
+    for _ in range(1 if publication is not None else 5):
+        port = publication if publication is not None else free_port(deployment.ip)
         try:
             deployment.runtime.run(
                 [*argv, "-p", f"{deployment.ip}:{port}:{target}/tcp", *command],

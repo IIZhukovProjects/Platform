@@ -387,6 +387,7 @@ def install_data_routes(app, auth, settings):
                 "delivery-inventory-v1",
                 "delivery-port-reconciliation-v1",
                 "delivery-rolling-v1",
+                "delivery-gateway-publication-v1",
                 "delivery-relocation-proof-v1",
                 "data-task-wait-v1",
                 "bundles",

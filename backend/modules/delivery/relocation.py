@@ -71,3 +71,18 @@ def validate_proofs(endpoints, proofs, expected=None):
             if (not original or original.containerId != observed.containerId
                     or original.relocation != proof):
                 raise DomainError("revision_mismatch", "Source runtime changed; create a new relocation plan")
+
+
+def validate_gateway_proof(gateway, proof, expected=None):
+    if (not proof or not proof.containerId or not re.fullmatch(r"[0-9a-f]{64}", proof.containerId)
+            or not proof.relocation or proof.portConflict):
+        raise DomainError("conflict", "Managed gateway runtime proof is incomplete")
+    try:
+        publication = proof.publication(8080)
+    except ValueError:
+        raise DomainError("conflict", "Managed gateway has no stable publication") from None
+    if publication != (gateway.ip, gateway.port):
+        raise DomainError("revision_mismatch", "Managed gateway publication changed")
+    if expected is not None and (proof.containerId != expected.containerId
+            or proof.relocation.imageId != expected.relocation.imageId):
+        raise DomainError("revision_mismatch", "Managed gateway runtime changed")

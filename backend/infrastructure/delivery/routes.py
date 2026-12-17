@@ -35,7 +35,7 @@ class Routes:
     def __init__(self, store, traffic, agents):
         self.store, self.traffic, self.agents = store, traffic, agents
 
-    def gateway(self, operation, env, host, endpoints, check, suffix):
+    def gateway(self, operation, env, host, endpoints, check, suffix, *, publication_port=None):
         routes = {}
         for endpoint in endpoints:
             routes.setdefault(endpoint.component, []).append(
@@ -52,6 +52,7 @@ class Routes:
                 "mesh": current.get("mesh_cidr", "10.77.0.0/24"),
                 "routes": routes,
                 "generation": revision,
+                **({"publicationPort": publication_port} if publication_port is not None else {}),
             },
             check,
             suffix=suffix,

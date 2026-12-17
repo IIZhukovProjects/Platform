@@ -384,3 +384,44 @@ def test_observation_api_requires_auth_and_rejects_paths(tmp_path):
     )
     assert result.json()["instances"][0]["ports"] == []
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize('publication', [True, 80, 1111, 18880, 65536, '33001'])
+def test_migration_publication_rejects_invalid_port(publication):
+    deployment = SimpleNamespace(ip='10.77.0.4')
+    with pytest.raises(ValueError):
+        delivery_ports.run_published(deployment, [], 8080, [], publication=publication)
+
+
+def test_migration_publication_never_silently_selects_another_port(monkeypatch):
+    calls, removed = [], []
+    monkeypatch.setattr(delivery_ports, 'free_port', lambda ip: pytest.fail('must preserve port'))
+    def run(argv, **kwargs):
+        calls.append(argv)
+        raise RuntimeError('bind')
+    deployment = SimpleNamespace(ip='10.77.0.4', runtime=SimpleNamespace(run=run),
+        inspect=lambda: {'State': {'Running': False, 'Error': 'port is already allocated'}},
+        remove=lambda: removed.append(True))
+    with pytest.raises(RuntimeError):
+        delivery_ports.run_published(deployment, ['docker', 'run'], 8080, ['image'], publication=33001)
+    assert len(calls) == 1
+    assert calls[0] == ['docker', 'run', '-p', '10.77.0.4:33001:8080/tcp', 'image']
+    assert removed == [True]
+
+
+def test_migration_publication_uses_exact_port(monkeypatch):
+    calls = []
+    monkeypatch.setattr(delivery_ports, 'free_port', lambda ip: pytest.fail('must preserve port'))
+    deployment = SimpleNamespace(ip='10.77.0.4', runtime=SimpleNamespace(run=lambda argv, **kw: calls.append(argv)))
+    delivery_ports.run_published(deployment, ['docker', 'run'], 8080, ['image'], publication=33001)
+    assert calls == [['docker', 'run', '-p', '10.77.0.4:33001:8080/tcp', 'image']]
+
+
+@pytest.mark.parametrize('running,port', [(True, '33002'), (False, '33001')])
+def test_fixed_gateway_refuses_existing_mismatched_or_stopped_container(running, port):
+    deployment = SimpleNamespace(ip='10.77.0.4', inspect=lambda: {
+        'State': {'Running': running},
+        'HostConfig': {'PortBindings': {'8080/tcp': [{'HostIp': '10.77.0.4', 'HostPort': port}]}}
+    })
+    with pytest.raises(ValueError):
+        DeploymentRuntime.gateway(deployment, {'publicationPort': 33001})

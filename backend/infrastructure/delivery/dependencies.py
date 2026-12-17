@@ -104,6 +104,22 @@ class Dependencies:
         from .agents import Agents
         return Agents(self.store).relocation_proofs(endpoints)
 
+    def gateway_relocation_proof(self, env, previous):
+        from .agents import Agents
+        from .routes import gateway_identity
+        from platform_backend.modules.delivery.relocation import validate_gateway_proof
+        identity = gateway_identity(env)
+        agents = Agents(self.store)
+        client = agents.tasks.client(previous.gateway.vpsId)
+        try:
+            if "delivery-gateway-publication-v1" not in client.request("GET", "/v1/data/capabilities").get("features", ()):
+                raise DomainError("conflict", "Upgrade gateway source agent before migration")
+        finally:
+            client.close()
+        proof = agents.observe(previous.gateway.vpsId, [identity], relocation=True)[identity]
+        validate_gateway_proof(previous.gateway, proof)
+        return proof
+
     def resolve_hosts(self, actor, app, config, connection, frozen_hosts=None):
         from platform_backend.modules.network.repository import delivery_safety_configuration
         from platform_backend.modules.observability.repository import delivery_safety_configurations
