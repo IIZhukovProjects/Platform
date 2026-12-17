@@ -125,3 +125,24 @@ def test_reserved_host_refuses_generic_control_enqueue_and_dispatch(migrations, 
     with pytest.raises(DomainError, match="reserved"):
         authorize_queued_command(store, {"host_id": "vps_one", "kind": "vps.service-action", "input": "{}"})
     assert store.enqueue("vps_one", "vps.observe", {}, "observation")["status"] == "queued"
+
+
+def test_coalesced_platform_zone_reference_rejects_remote_running_work(migrations, store, monkeypatch):
+    from platform_backend.modules.vps import migrations as module
+    from platform_backend.common.errors import DomainError
+    import pytest
+    reference = {"kind": "platform-monitor-reference", "payload": {"configuration": {"zoneId": "obs_owned"}}}
+    snapshot = {"workloads": [], "excluded": [], "infrastructure": [{"id": "platform-monitor-reference:obs_owned", "kind": "platform-monitor-reference", "label": "Platform API reference", "method": "dedicated-infrastructure", "blockers": [], "payload": reference["payload"]}]}
+    native = migrations.native_reader()
+    native["platform"]["installations"] = [{"installationId": "ctl_fixture", "components": [{"role": "api", "containerId": "native-api"}]}]
+    migrations.native_reader = lambda *a: native
+    from copy import deepcopy
+    monkeypatch.setattr(module, "inventory", lambda *a: deepcopy(snapshot))
+    plan = migrations.prepare(ADMIN, "vps_one", "vps_two", "infrastructure")
+    # The evaluator runs outside source/target, so host-only admission misses it.
+    store.enqueue("remote-evaluator", "observability.monitoring", {"zoneId": "obs_owned"}, "busy-evaluator")
+    with pytest.raises(DomainError, match="observability jobs"):
+        migrations.start(ADMIN, "vps_one", plan["id"], "infra-zone-lock")
+    with store.engine.connect() as connection:
+        assert not connection.execute(select(migration_state.operations)).first()
+        assert not connection.execute(select(migration_state.locks)).first()

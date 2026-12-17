@@ -11,7 +11,6 @@ from platform_backend.modules.delivery.repository import (
 from platform_backend.modules.data.infra_repository import nodes, targets
 from platform_backend.modules.data.repository import resources, clusters
 from platform_backend.modules.observability.repository import (
-    zones,
     deployments,
     delivery_safety_configurations,
 )
@@ -441,46 +440,30 @@ def inventory(store, source, connection):
                     ],
                 )
             )
-    for row in connection.execute(select(zones)).mappings():
-        zone = json.loads(row["payload"])
-        placements = [zone.get("primary"), zone.get("recovery")]
-        native = connection.execute(
-            select(deployments.c.site).where(
-                deployments.c.zone_id == row["id"],
-                deployments.c.host_id == source,
-            )
-        ).all()
-        if native or any(p and p["vpsId"] == source for p in placements):
-            infrastructure.append(
-                item(
-                    "observability",
-                    row["id"],
-                    row["name"],
-                    {
-                        "zone": zone,
-                        "sourceNativeInstanceIds": [
-                            row["id"] + "-" + site for (site,) in native
-                        ],
-                    },
-                )
-            )
     for monitor in monitors:
-        if source == monitor.vpsId or source in monitor.platformApiVpsIds:
+        if source != monitor.vpsId and source in monitor.platformApiVpsIds:
             infrastructure.append(
                 item(
-                    "monitoring"
-                    if source == monitor.vpsId
-                    else "platform-monitor-reference",
+                    "platform-monitor-reference",
                     monitor.zoneId,
                     monitor.zoneId,
                     {
                         "configuration": monitor.model_dump(mode="json"),
-                        "sourceNativeInstanceIds": ["obs-mon-" + monitor.zoneId]
-                        if source == monitor.vpsId
-                        else [],
+                        "sourceNativeInstanceIds": [],
                     },
                 )
             )
+    from platform_backend.modules.observability.migration_inventory import (
+        append_host_inventory,
+    )
+
+    snapshot = {
+        "workloads": workloads,
+        "infrastructure": infrastructure,
+        "excluded": excluded,
+    }
+    append_host_inventory(snapshot, connection, source)
+    workloads, infrastructure = snapshot["workloads"], snapshot["infrastructure"]
     mesh = store.network(connection=connection)
     vpn_hosts = set()
     if mesh.get("hub_host"):

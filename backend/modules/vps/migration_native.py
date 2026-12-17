@@ -79,6 +79,7 @@ def read_native(store, host):
                 "name": container["Names"],
                 "dataInstanceId": labels.get("platform.data.instance"),
                 "deliveryInstanceId": labels.get("platform.delivery.instance"),
+                "publicProxyPoolId": labels.get("platform.public-proxy"),
             }
         )
     if len({c["containerId"] for c in finite}) != len(finite):
@@ -164,7 +165,15 @@ def add_native(snapshot, native, states):
                     "Incomplete native Platform component ownership",
                 )
             known_containers.add(component["containerId"])
+    proxy_pools = {
+        entry["payload"]["poolId"]
+        for entry in snapshot["workloads"]
+        if entry["kind"] == "ingress"
+    }
     for container in native.get("docker", {}).get("containers", []):
+        proxy = container.get("publicProxyPoolId")
+        if proxy in proxy_pools and container["name"] == "platform-public-" + proxy:
+            continue
         if (
             container["containerId"] in known_containers
             or container.get("dataInstanceId") in data_instances

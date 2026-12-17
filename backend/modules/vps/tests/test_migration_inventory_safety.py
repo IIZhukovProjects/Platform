@@ -108,3 +108,13 @@ def test_only_verified_retired_exact_ids_pass_native_empty_gate(monkeypatch):
     assert read_inventory(None, {})["retiredPlatformContainerIds"] == ["retired"]
     value["docker"]["containers"].append({"containerId": "unproved-stopped-data"})
     with pytest.raises(DomainError, match="Docker"): read_inventory(None, {})
+
+
+def test_exact_source_public_proxy_is_owned_but_foreign_label_is_not():
+    snapshot = {"workloads": [{"id": "ingress:edge_test", "kind": "ingress", "payload": {"poolId": "edge_test"}}], "infrastructure": [], "excluded": []}
+    value = {"sourceVpsId": "source", "delivery": {"instances": [], "legacyProjectCount": 0}, "platform": {"installations": [], "blockers": []}, "docker": {"containers": [
+        {"containerId": "owned", "name": "platform-public-edge_test", "publicProxyPoolId": "edge_test"},
+        {"containerId": "foreign", "name": "other-container", "publicProxyPoolId": "edge_test"},
+    ]}}
+    result = native.add_native(snapshot, value, [])
+    assert [entry["payload"]["containerId"] for entry in result["workloads"] if entry["kind"] == "unknown-native"] == ["foreign"]

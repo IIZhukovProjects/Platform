@@ -79,6 +79,21 @@ def public_operation(value):
     return result
 
 
+def zone_ids(items):
+    result = set()
+    for item in items:
+        payload = item["payload"]
+        zone = (
+            payload.get("zoneId")
+            or (payload.get("zone") or {}).get("id")
+            or (payload.get("configuration") or {}).get("zoneId")
+        )
+        if zone:
+            result.add(zone)
+        result.update(zone_ids(payload.get("catalogReferences", [])))
+    return result
+
+
 def identity_proof(row):
     return digest({key: row[key] for key in ("id", "mesh_ip", "credential")})
 
@@ -190,8 +205,25 @@ class Migrations:
             deepcopy(snapshot[pipeline]),
             key=lambda item: (priority.get(item["kind"], 10), item["id"]),
         )
+        retiring_zones = {
+            part["payload"].get("zoneId")
+            for part in items
+            if part["kind"] == "observability-collector"
+        }
         for part in items:
+            if (
+                part["kind"] == "observability"
+                and part["payload"]["zone"]["id"] in retiring_zones
+            ):
+                part["payload"]["retireCollectorFirst"] = True
+        for part in sorted(items, key=lambda value: value["kind"] != "observability"):
             if part["kind"] == "platform-installation":
+                part["payload"]["deferredGrafanaPublications"] = [
+                    publication
+                    for zone in items
+                    if zone["kind"] == "observability"
+                    for publication in zone["payload"].get("publications", [])
+                ]
                 hub = self.store.network().get("hub_host")
                 if hub:
                     part["payload"]["privateRelayHubId"] = hub["id"]
@@ -502,15 +534,23 @@ class Migrations:
             )
             if plan["pipeline"] == "infrastructure":
                 resource_ids.add("infrastructure")
-                for part in plan["items"]:
-                    payload = part["payload"]
-                    zone_id = (
-                        (payload.get("zone") or {}).get("id")
-                        or (payload.get("configuration") or {}).get("zoneId")
-                        or payload.get("zoneId")
+                affected_zones = zone_ids(plan["items"])
+                resource_ids.update("zone:" + zone for zone in affected_zones)
+                for pending in connection.execute(
+                    select(jobs).where(
+                        jobs.c.kind.startswith("observability.", autoescape=True),
+                        jobs.c.status.in_(("queued", "running", "needs_attention")),
                     )
-                    if zone_id:
-                        resource_ids.add("zone:" + zone_id)
+                ).mappings():
+                    request = json.loads(pending["input"])
+                    if (
+                        request.get("zoneId") in affected_zones
+                        or pending["kind"] == "observability.dns"
+                    ):
+                        raise DomainError(
+                            "conflict",
+                            "Resolve observability jobs before reserving their zones",
+                        )
             if (
                 resource_ids
                 and connection.execute(
