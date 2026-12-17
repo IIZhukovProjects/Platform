@@ -50,6 +50,9 @@ def lock_placement(connection, *, in_sqlite_write=False):
 def storage_recovery_only(connection, zone_id=None):
     from platform_backend.modules.vps.repository import settings
 
+    from .site_migration_ownership import held
+    if held(connection, zone_id):
+        return True
     prefixes = (_KEY_PREFIX, _HOLD_PREFIX)
     match = (or_(*(settings.c.key.startswith(prefix, autoescape=True) for prefix in prefixes))
              if zone_id is None else settings.c.key.in_([prefix + zone_id for prefix in prefixes]))
@@ -172,6 +175,9 @@ def is_staged(store, zone_id=None, *, before_execution=False):
 
 
 def collector_paused(connection, zone_id, host_id):
+    from .site_migration_ownership import held
+    if held(connection, zone_id):
+        return True
     from .repository import deployments
 
     return storage_recovery_only(connection, zone_id) and connection.scalar(

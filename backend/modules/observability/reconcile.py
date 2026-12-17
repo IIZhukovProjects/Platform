@@ -21,5 +21,12 @@ def scoped_job(function):
     def run(store, job, *args, **kwargs):
         if not allows_host(store, job["host_id"]):
             return superseded_scope(job["host_id"])
+        from .site_migration_ownership import held
+        from .recovery_staging import lock_placement
+        from platform_backend.common.errors import DomainError
+        with store.engine.begin() as connection:
+            lock_placement(connection)
+            if held(connection):
+                raise DomainError('conflict', 'Observability work is held by a VPS migration')
         return function(store, job, *args, **kwargs)
     return run

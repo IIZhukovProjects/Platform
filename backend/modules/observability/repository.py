@@ -199,6 +199,9 @@ class ZoneRepository:
         with self.engine.begin() as connection:
             if self.engine.dialect.name == "sqlite":
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
+            recovery_staging.lock_placement(connection, in_sqlite_write=True)
+            from .site_migration_ownership import reject
+            reject(connection, zone_id)
             query = select(deployments).where(
                 deployments.c.zone_id == zone_id, deployments.c.site == site
             )
@@ -457,6 +460,8 @@ class ZoneRepository:
         from platform_backend.modules.vps.repository import audit, jobs as control_jobs
         with self.engine.begin() as connection:
             recovery_staging.lock_placement(connection)
+            from .site_migration_ownership import reject
+            reject(connection, zone_id)
             zone = self._locked_zone(connection, zone_id, expected)
             if zone.recovery is not None and zone.recovery != recovery:
                 raise DomainError('conflict', 'Existing recovery placement cannot be replaced')

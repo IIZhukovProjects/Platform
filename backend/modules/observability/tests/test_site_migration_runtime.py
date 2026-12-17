@@ -1,0 +1,56 @@
+import json
+from sqlalchemy import update
+from dataclasses import replace
+from types import SimpleNamespace
+from platform_backend.modules.vps.tests.support import store
+from platform_backend.modules.vps.repository import hosts
+from platform_backend.modules.observability.site_migration import ObservabilityMigrationProvider
+from platform_backend.modules.observability.site_migration_runtime import SiteTransferRuntime
+from platform_vps_worker.observability_bundle import SERVICES
+from .test_storage_recovery import setup_zone, LEGACY_HOST, succeeded
+
+
+def test_concrete_runtime_success_preserves_site_and_retains_source_archive(store):
+    repo, zone, _, _ = setup_zone(store)
+    store.config = replace(store.config, observability_reconcile_vps_ids=None)
+    with store.engine.begin() as c:
+        host = store.host(LEGACY_HOST)
+        public = json.loads(host['public'])
+        public['labels'] = {'datacenter': 'dc-c'}
+        c.execute(update(hosts).where(hosts.c.id == LEGACY_HOST).values(public=json.dumps(public)))
+    runtime = SiteTransferRuntime(store, lambda *args: None)
+    calls = []
+    def task(node, action, payload, transfer, generation):
+        calls.append((node.vpsId, action))
+        if action == 'stage-observability-site':
+            assert payload['files']['compose.json']
+            return {'staged': True}
+        if action == 'snapshot-observability-site':
+            return {'snapshotId': payload['snapshotId'], 'size': 7, 'sha256': 'a' * 64}
+        if action == 'restore-observability-site':
+            return {'restored': True, 'sha256': 'a' * 64}
+        if action == 'probe-observability-site':
+            return {'ready': True, 'ingestionStarted': False}
+        if action == 'inspect':
+            return {'services': [{'service': service, 'state': 'running', 'health': 'healthy'} for service in SERVICES | {'host-collector'}]}
+        return {'changed': True}
+    runtime.transport.task = task
+    runtime.transport.relay = lambda *args: {'size': 7, 'sha256': 'a' * 64}
+    provider = ObservabilityMigrationProvider(runtime)
+    actor = SimpleNamespace(require=lambda *args: None)
+    item = {'id': 'site', 'payload': {'zone': zone.model_dump(mode='json')}}
+    parent = {'id': 'parent', 'sourceVpsId': 'vps_one', 'targetVpsId': LEGACY_HOST}
+    step = {}
+    for _ in range(15):
+        done = provider.advance(actor, item, parent, step)
+        # Execute the standard deployment readiness receipt in this fixture.
+        for job in store.list_jobs():
+            if job['status'] == 'queued':
+                succeeded(store, job['id'], bundleVersion=26, ingestionMode=zone.ingestionMode)
+        if done:
+            break
+    assert done
+    assert repo.one(zone.id).primary.vpsId == LEGACY_HOST
+    assert step['sourceArchiveRetained']
+    assert ('vps_one', 'stop') in calls
+    assert not any(host == 'vps_one' and action in ('start', 'apply') for host, action in calls)
