@@ -215,6 +215,7 @@ class MigrationProviders:
                 gateway_target=operation["targetVpsId"],
             )
             step["childPlanId"] = plan.id
+            step["childAttemptGeneration"] = operation.get("retryGeneration", 0)
             with service.repository.transaction() as records:
                 baseline = records.environment(payload["environmentId"])
             step["childBaseline"] = {key: deepcopy(baseline[key]) for key in ("configuration", "configurationRevision", "active")}
@@ -258,7 +259,7 @@ class MigrationProviders:
         service = self.app.state.delivery
         payload = item["payload"]
         generation = operation.get("retryGeneration", 0)
-        if generation <= 0 or generation <= step.get("recoveryConsumedGeneration", 0):
+        if generation <= step.get("childAttemptGeneration", 0) or generation <= step.get("recoveryConsumedGeneration", 0):
             raise DomainError("conflict", "Explicit migration retry is required to recover child " + child["id"])
         with service.repository.transaction() as records:
             original_plan = records.one(plans, step["childPlanId"])
@@ -300,7 +301,7 @@ class MigrationProviders:
         if plan.errors:
             raise DomainError("conflict", "Recovered environment cannot be replanned: " + ", ".join(plan.errors))
         step.setdefault("recoveredChildren", []).append({"operationId": child["id"], "recoveryId": step.get("recoveryId")})
-        step.update(childPlanId=plan.id, childConfirmKey=operation["id"] + ":" + item["id"] + ":retry:" + str(generation), recoveryConsumedGeneration=generation)
+        step.update(childPlanId=plan.id, childAttemptGeneration=generation, childConfirmKey=operation["id"] + ":" + item["id"] + ":retry:" + str(generation), recoveryConsumedGeneration=generation)
         step.pop("operationId", None)
         step.pop("recoveryId", None)
         step.pop("recoveryIntent", None)
@@ -359,6 +360,7 @@ class MigrationProviders:
                     "conflict", "Consumer refresh is blocked: " + ", ".join(plan.errors)
                 )
             step["childPlanId"] = plan.id
+            step["childAttemptGeneration"] = operation.get("retryGeneration", 0)
             with service.repository.transaction() as records:
                 baseline = records.environment(payload["environmentId"])
             step["childBaseline"] = {key: deepcopy(baseline[key]) for key in ("configuration", "configurationRevision", "active")}
