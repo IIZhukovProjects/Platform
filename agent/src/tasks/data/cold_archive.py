@@ -110,3 +110,41 @@ def import_volume(root, archive, expected_sha256, *, max_bytes):
     finally:
         shutil.rmtree(stage)
     return {"restored": True, "sha256": actual, "expandedBytes": total}
+
+
+def perform(runtime, root, action, payload):
+    """Typed tasks under DataRuntime's existing instance fence/receipt lock.
+
+    Source exports are deliberately retained. Import never starts the target.
+    Caller imports into an uninstalled destination then applies the same pinned bundle.
+    """
+    snapshot_id = safe(payload["snapshotId"])
+    if action == "cold-volume-export":
+        expected = payload["expectedImages"]
+        if not isinstance(expected, list) or not expected:
+            raise ValueError("Pinned image proof is required")
+        if require_stopped(runtime, root) != sorted(expected):
+            raise ValueError("Source image proof changed")
+        return export_volume(runtime, root, snapshot_id)
+    if action != "cold-volume-import":
+        raise ValueError("Unsupported cold volume action")
+    expected = payload["expectedImages"]
+    if not isinstance(expected, list) or not expected:
+        raise ValueError("Pinned image proof is required")
+    installed = runtime.run([
+        "docker", "ps", "-aq", "--filter",
+        "label=platform.data.instance=" + root.name,
+    ]).decode().split()
+    if installed or (root / "compose.json").exists():
+        raise ValueError("Cold import requires an uninstalled destination")
+    archive = runtime.root / "exports" / (snapshot_id + ".tar.gz")
+    marker = root / "cold-import.json"
+    digest = payload["sha256"]
+    receipt = {"snapshotId": snapshot_id, "sha256": digest, "images": sorted(expected)}
+    if marker.is_file():
+        if json.loads(marker.read_text()) == receipt:
+            return {"restored": True, "unchanged": True, "sha256": digest}
+        raise ValueError("Destination already belongs to another cold import")
+    result = import_volume(root, archive, digest, max_bytes=payload["maxBytes"])
+    runtime.write(marker, json.dumps(receipt))
+    return result
