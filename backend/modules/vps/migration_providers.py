@@ -4,11 +4,9 @@ import json
 from copy import deepcopy
 from ipaddress import IPv4Address
 
-from sqlalchemy import select
 
 from platform_backend.common.errors import DomainError
 from platform_backend.modules.delivery.contracts import TargetSettings
-from platform_backend.modules.delivery.repository import environments
 from platform_backend.modules.traffic.models import PoolSpec, ProxyNode
 
 
@@ -27,22 +25,44 @@ class MigrationProviders:
         if explicit is not None:
             return explicit
         from .migration_authority import require_parent
+
         if kind in ("paused-application", "paused-consumer"):
-            from platform_backend.modules.delivery.paused_migration import PausedMigration
+            from platform_backend.modules.delivery.paused_migration import (
+                PausedMigration,
+            )
             from platform_backend.infrastructure.data.agent import AgentTasks
-            return PausedMigration(self.app.state.delivery, AgentTasks(self.store), self.checkpoint)
+
+            return PausedMigration(
+                self.app.state.delivery, AgentTasks(self.store), self.checkpoint
+            )
         if kind == "platform-installation":
             from .migration_platform import PlatformInstallationMigrationProvider
-            return PlatformInstallationMigrationProvider(self.app, self.store, self.checkpoint)
+
+            return PlatformInstallationMigrationProvider(
+                self.app, self.store, self.checkpoint
+            )
         if kind == "observability":
-            from platform_backend.modules.observability.site_migration import ObservabilityMigrationProvider
-            from platform_backend.modules.observability.site_migration_runtime import SiteTransferRuntime
-            return ObservabilityMigrationProvider(SiteTransferRuntime(self.store, require_parent))
+            from platform_backend.modules.observability.site_migration import (
+                ObservabilityMigrationProvider,
+            )
+            from platform_backend.modules.observability.site_migration_runtime import (
+                SiteTransferRuntime,
+            )
+
+            return ObservabilityMigrationProvider(
+                SiteTransferRuntime(self.store, require_parent)
+            )
         if kind == "monitoring":
-            from platform_backend.modules.observability.monitoring_migration import MonitoringMigrationProvider
+            from platform_backend.modules.observability.monitoring_migration import (
+                MonitoringMigrationProvider,
+            )
+
             return MonitoringMigrationProvider(self.store, require_parent)
         if kind in ("observability-collector", "observability-host-monitoring"):
-            from platform_backend.modules.observability.collector_retirement import CollectorRetirementProvider
+            from platform_backend.modules.observability.collector_retirement import (
+                CollectorRetirementProvider,
+            )
+
             return CollectorRetirementProvider(self.store, require_parent)
         return None
 
@@ -55,8 +75,12 @@ class MigrationProviders:
             if kind == "application":
                 try:
                     plan = self.app.state.delivery.relocation_plan(
-                        actor, payload["applicationId"], payload["environmentId"],
-                        [target["id"]], payload["revision"], gateway_target=target["id"],
+                        actor,
+                        payload["applicationId"],
+                        payload["environmentId"],
+                        [target["id"]],
+                        payload["revision"],
+                        gateway_target=target["id"],
                     )
                 except DomainError as error:
                     return [str(error)]
@@ -64,14 +88,27 @@ class MigrationProviders:
             return []
         if kind == "refresh":
             service = self.app.state.delivery
-            plan = service.plan(actor, payload["applicationId"], payload["environmentId"], payload["releaseId"], True, True)
+            plan = service.plan(
+                actor,
+                payload["applicationId"],
+                payload["environmentId"],
+                payload["releaseId"],
+                True,
+                True,
+            )
             return list(plan.errors)
         if kind == "data":
-            request = {"migrationId": "preview", "nodeId": payload["node"]["id"],
-                       "targetVpsId": target["id"], "nodeHash": payload["nodeHash"],
-                       "expectedRevision": payload["clusterRevision"]}
+            request = {
+                "migrationId": "preview",
+                "nodeId": payload["node"]["id"],
+                "targetVpsId": target["id"],
+                "nodeHash": payload["nodeHash"],
+                "expectedRevision": payload["clusterRevision"],
+            }
             try:
-                preview = self.app.state.data_infrastructure.relocation_preflight(actor, payload["clusterId"], request, preview=True)
+                preview = self.app.state.data_infrastructure.relocation_preflight(
+                    actor, payload["clusterId"], request, preview=True
+                )
                 payload["footprint"] = preview["footprint"]
                 payload["reservation"] = preview["reservation"]
             except DomainError as error:
@@ -79,15 +116,26 @@ class MigrationProviders:
             return []
         if kind == "backup-target":
             from .migration_backups import BackupRepositoryMigration
-            return BackupRepositoryMigration(self.app.state.data_infrastructure).preflight(actor, item, source, target)
+
+            return BackupRepositoryMigration(
+                self.app.state.data_infrastructure
+            ).preflight(actor, item, source, target)
         if kind == "ingress":
             try:
                 IPv4Address(json.loads(target["public"])["sshHost"])
             except (ValueError, KeyError):
-                return ["Destination requires an explicit public IPv4 address for ingress"]
+                return [
+                    "Destination requires an explicit public IPv4 address for ingress"
+                ]
             from .migration_dns import public_records
+
             try:
-                payload["dnsBaseline"] = {hostname: public_records(hostname) for hostname in sorted({route["hostname"] for route in payload["spec"]["routes"]})}
+                payload["dnsBaseline"] = {
+                    hostname: public_records(hostname)
+                    for hostname in sorted(
+                        {route["hostname"] for route in payload["spec"]["routes"]}
+                    )
+                }
             except DomainError as error:
                 return [str(error)]
             return []
@@ -107,7 +155,10 @@ class MigrationProviders:
             return self.data(actor, item, operation, step)
         if kind == "backup-target":
             from .migration_backups import BackupRepositoryMigration
-            return BackupRepositoryMigration(self.app.state.data_infrastructure, self.checkpoint).advance(actor, item, operation, step)
+
+            return BackupRepositoryMigration(
+                self.app.state.data_infrastructure, self.checkpoint
+            ).advance(actor, item, operation, step)
         if kind in ("configuration", "platform-configuration"):
             payload = item["payload"]
             service = self.app.state.delivery
@@ -117,13 +168,25 @@ class MigrationProviders:
             source, target = operation["sourceVpsId"], operation["targetVpsId"]
             if source not in spec["hosts"]:
                 if target not in spec["hosts"]:
-                    raise DomainError("conflict", "Configuration no longer references either migration VPS")
+                    raise DomainError(
+                        "conflict",
+                        "Configuration no longer references either migration VPS",
+                    )
                 return True
             if current["revision"] != payload["revision"] or current["operationId"]:
-                raise DomainError("revision_mismatch", "Environment changed after planning")
-            spec["hosts"] = list(dict.fromkeys(target if h == source else h for h in spec["hosts"]))
-            service.configure(actor, payload["applicationId"], payload["environmentId"],
-                              TargetSettings.model_validate(spec), current["configurationRevision"])
+                raise DomainError(
+                    "revision_mismatch", "Environment changed after planning"
+                )
+            spec["hosts"] = list(
+                dict.fromkeys(target if h == source else h for h in spec["hosts"])
+            )
+            service.configure(
+                actor,
+                payload["applicationId"],
+                payload["environmentId"],
+                TargetSettings.model_validate(spec),
+                current["configurationRevision"],
+            )
             return True
         if kind == "ingress":
             return self.ingress(actor, item, operation, step)
@@ -140,39 +203,76 @@ class MigrationProviders:
             with service.repository.transaction() as records:
                 current = records.environment(payload["environmentId"])
             if current["revision"] != payload["revision"]:
-                raise DomainError("revision_mismatch", "Environment changed since migration approval")
-            plan = service.relocation_plan(actor, app, payload["environmentId"],
-                [operation["targetVpsId"]], current["revision"], gateway_target=operation["targetVpsId"])
+                raise DomainError(
+                    "revision_mismatch", "Environment changed since migration approval"
+                )
+            plan = service.relocation_plan(
+                actor,
+                app,
+                payload["environmentId"],
+                [operation["targetVpsId"]],
+                current["revision"],
+                gateway_target=operation["targetVpsId"],
+            )
             step["childPlanId"] = plan.id
             self.checkpoint(operation)
-        child = (service.operation(actor, app, step["operationId"]) if step.get("operationId") else
-                 service.confirm(actor, app, payload["environmentId"], step["childPlanId"],
-                                 operation["id"] + ":" + item["id"], kind="relocate"))
+        child = (
+            service.operation(actor, app, step["operationId"])
+            if step.get("operationId")
+            else service.confirm(
+                actor,
+                app,
+                payload["environmentId"],
+                step["childPlanId"],
+                operation["id"] + ":" + item["id"],
+                kind="relocate",
+            )
+        )
         step["operationId"] = child["id"]
         if child["status"] == "succeeded":
             with service.repository.transaction() as records:
                 active = records.environment(payload["environmentId"])["active"]
             source = operation["sourceVpsId"]
-            if not active or active["gateway"]["vpsId"] == source or any(e["vpsId"] == source for e in active["instances"]):
-                raise DomainError("conflict", "Application still has source references after relocation")
+            if (
+                not active
+                or active["gateway"]["vpsId"] == source
+                or any(e["vpsId"] == source for e in active["instances"])
+            ):
+                raise DomainError(
+                    "conflict",
+                    "Application still has source references after relocation",
+                )
             return True
         if child["status"] not in ("queued", "running"):
-            raise DomainError("conflict", "Application relocation requires recovery: " + child["id"])
+            raise DomainError(
+                "conflict", "Application relocation requires recovery: " + child["id"]
+            )
         return False
 
     def data(self, actor, item, operation, step):
         service = self.app.state.data_infrastructure
         payload = item["payload"]
-        request = {"migrationId": operation["id"], "nodeId": payload["node"]["id"],
-                   "targetVpsId": operation["targetVpsId"], "nodeHash": payload["nodeHash"],
-                   "expectedRevision": payload["clusterRevision"]}
-        child = (service.job(actor, step["operationId"]) if step.get("operationId") else
-                 service.request_relocation(actor, payload["clusterId"], request, operation["id"] + ":" + item["id"]))
+        request = {
+            "migrationId": operation["id"],
+            "nodeId": payload["node"]["id"],
+            "targetVpsId": operation["targetVpsId"],
+            "nodeHash": payload["nodeHash"],
+            "expectedRevision": payload["clusterRevision"],
+        }
+        child = (
+            service.job(actor, step["operationId"])
+            if step.get("operationId")
+            else service.request_relocation(
+                actor, payload["clusterId"], request, operation["id"] + ":" + item["id"]
+            )
+        )
         step["operationId"] = child.id
         if child.status == "succeeded":
             node = service.get(actor, "nodes", payload["node"]["id"])
             if node.vpsId != operation["targetVpsId"]:
-                raise DomainError("conflict", "Data placement was not adopted on destination")
+                raise DomainError(
+                    "conflict", "Data placement was not adopted on destination"
+                )
             return True
         if child.status not in ("queued", "running"):
             retry_generation = operation.get("retryGeneration", 0)
@@ -188,19 +288,38 @@ class MigrationProviders:
         service = self.app.state.delivery
         payload = item["payload"]
         if not step.get("childPlanId"):
-            plan = service.plan(actor, payload["applicationId"], payload["environmentId"], payload["releaseId"], True, True)
+            plan = service.plan(
+                actor,
+                payload["applicationId"],
+                payload["environmentId"],
+                payload["releaseId"],
+                True,
+                True,
+            )
             if plan.errors:
-                raise DomainError("conflict", "Consumer refresh is blocked: " + ", ".join(plan.errors))
+                raise DomainError(
+                    "conflict", "Consumer refresh is blocked: " + ", ".join(plan.errors)
+                )
             step["childPlanId"] = plan.id
             self.checkpoint(operation)
-        child = (service.operation(actor, payload["applicationId"], step["operationId"]) if step.get("operationId") else
-                 service.confirm(actor, payload["applicationId"], payload["environmentId"],
-                                 step["childPlanId"], operation["id"] + ":" + item["id"]))
+        child = (
+            service.operation(actor, payload["applicationId"], step["operationId"])
+            if step.get("operationId")
+            else service.confirm(
+                actor,
+                payload["applicationId"],
+                payload["environmentId"],
+                step["childPlanId"],
+                operation["id"] + ":" + item["id"],
+            )
+        )
         step["operationId"] = child["id"]
         if child["status"] == "succeeded":
             return True
         if child["status"] not in ("queued", "running"):
-            raise DomainError("conflict", "Consumer refresh needs recovery: " + child["id"])
+            raise DomainError(
+                "conflict", "Consumer refresh needs recovery: " + child["id"]
+            )
         return False
 
     def ingress(self, actor, item, operation, step):
@@ -208,14 +327,21 @@ class MigrationProviders:
         service = self.app.state.traffic
         pool = service.get(actor, item["payload"]["poolId"])
         source, target = operation["sourceVpsId"], operation["targetVpsId"]
+
         def shape(spec):
             value = deepcopy(spec)
-            value["nodes"] = [node for node in value["nodes"] if node["vpsId"] not in (source, target)]
+            value["nodes"] = [
+                node for node in value["nodes"] if node["vpsId"] not in (source, target)
+            ]
             for backend in value["backends"]:
                 backend.pop("replicas", None)
             return value
+
         if shape(pool.spec.model_dump()) != shape(item["payload"]["spec"]):
-            raise DomainError("revision_mismatch", "Ingress routes or ownership changed after migration approval")
+            raise DomainError(
+                "revision_mismatch",
+                "Ingress routes or ownership changed after migration approval",
+            )
         if not any(n.vpsId == source for n in pool.spec.nodes):
             if not any(n.vpsId == target for n in pool.spec.nodes):
                 raise DomainError("conflict", "Ingress nodes changed outside migration")
@@ -224,41 +350,69 @@ class MigrationProviders:
             address = json.loads(self.store.host(target)["public"])["sshHost"]
             old = next(n for n in pool.spec.nodes if n.vpsId == source)
             values = pool.spec.model_dump()
-            values["nodes"].append(ProxyNode(vpsId=target, bindAddress=address, httpPort=old.httpPort).model_dump())
-            service.update(actor, pool.id, PoolSpec.model_validate(values), pool.revision)
-            step["message"] = "Preparing destination ingress; source continues serving requests"
+            values["nodes"].append(
+                ProxyNode(
+                    vpsId=target, bindAddress=address, httpPort=old.httpPort
+                ).model_dump()
+            )
+            service.update(
+                actor, pool.id, PoolSpec.model_validate(values), pool.revision
+            )
+            step["message"] = (
+                "Preparing destination ingress; source continues serving requests"
+            )
             return False
         if not self.edge_ready(service, actor, pool.id, target, step):
             return False
         from .migration_dns import public_records
         import time
+
         address = next(n.bindAddress for n in pool.spec.nodes if n.vpsId == target)
-        source_address = next(n.bindAddress for n in pool.spec.nodes if n.vpsId == source)
+        source_address = next(
+            n.bindAddress for n in pool.spec.nodes if n.vpsId == source
+        )
         drain = 300
         for hostname in sorted({route.hostname for route in pool.spec.routes}):
             try:
                 observed = public_records(hostname)
             except DomainError:
                 step.pop("dnsVerifiedAt", None)
-                step["message"] = "Waiting for authoritative DNS verification: " + hostname
+                step["message"] = (
+                    "Waiting for authoritative DNS verification: " + hostname
+                )
                 return False
             baseline = item["payload"]["dnsBaseline"].get(hostname)
             if baseline is None:
-                raise DomainError("conflict", "Ingress domain was not in the approved DNS plan")
+                raise DomainError(
+                    "conflict", "Ingress domain was not in the approved DNS plan"
+                )
             drain = max(drain, baseline["ttl"], observed["ttl"])
-            if address not in observed["addresses"] or source_address in observed["addresses"]:
+            if (
+                address not in observed["addresses"]
+                or source_address in observed["addresses"]
+            ):
                 step.pop("dnsVerifiedAt", None)
-                step["message"] = "Update DNS for " + hostname + " to " + address + "; old ingress remains available"
+                step["message"] = (
+                    "Update DNS for "
+                    + hostname
+                    + " to "
+                    + address
+                    + "; old ingress remains available"
+                )
                 return False
         if not step.get("dnsVerifiedAt"):
             step["dnsVerifiedAt"] = time.time()
         if time.time() - step["dnsVerifiedAt"] < drain:
-            step["message"] = "Waiting for original DNS TTL drain; both ingress nodes remain available"
+            step["message"] = (
+                "Waiting for original DNS TTL drain; both ingress nodes remain available"
+            )
             return False
         values = pool.spec.model_dump()
         values["nodes"] = [node for node in values["nodes"] if node["vpsId"] != source]
         service.update(actor, pool.id, PoolSpec.model_validate(values), pool.revision)
-        step["message"] = "Removing the old ingress after destination readiness and DNS drain"
+        step["message"] = (
+            "Removing the old ingress after destination readiness and DNS drain"
+        )
         return False
 
     @staticmethod
@@ -269,5 +423,11 @@ class MigrationProviders:
             raise DomainError("conflict", "Destination ingress deployment is missing")
         step["operationId"] = current.operationId
         if current.status in ("failed", "needs_attention", "cancelled"):
-            raise DomainError("conflict", "Ingress deployment requires recovery: " + current.operationId)
-        return current.status == "succeeded" and current.appliedRevision == current.desiredRevision
+            raise DomainError(
+                "conflict",
+                "Ingress deployment requires recovery: " + current.operationId,
+            )
+        return (
+            current.status == "succeeded"
+            and current.appliedRevision == current.desiredRevision
+        )

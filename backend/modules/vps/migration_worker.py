@@ -21,7 +21,13 @@ class MigrationWorker:
     def __init__(self, app, store):
         self.app, self.store = app, store
         self.records = state.MigrationRecords(store.engine)
-        self.providers = MigrationProviders(app, store, checkpoint=lambda value: self.records.persist(value["id"], self.owner, value))
+        self.providers = MigrationProviders(
+            app,
+            store,
+            checkpoint=lambda value: self.records.persist(
+                value["id"], self.owner, value
+            ),
+        )
         self.owner = uuid4().hex
 
     def actor(self, row):
@@ -31,8 +37,15 @@ class MigrationWorker:
         actor = identity.principal(row["actor"])
         session = identity.one("sessions", id=row["session"])
         now = time.time()
-        if not session or session["user_id"] != actor.user_id or session["revoked"] or session["expires_at"] <= now:
-            raise DomainError("forbidden", "Migration owner session is no longer active")
+        if (
+            not session
+            or session["user_id"] != actor.user_id
+            or session["revoked"]
+            or session["expires_at"] <= now
+        ):
+            raise DomainError(
+                "forbidden", "Migration owner session is no longer active"
+            )
         if now - session["last_seen_at"] > self.store.config.session_idle_seconds:
             raise DomainError("forbidden", "Migration owner session expired")
         require_operator(actor)
@@ -41,11 +54,18 @@ class MigrationWorker:
     def source_inventory(self, source):
         from .migration_native import add_native
         from platform_backend.modules.delivery.repository import environments
-        native = self.app.state.vps_migrations.native_reader(self.store, self.store.host(source))
+
+        native = self.app.state.vps_migrations.native_reader(
+            self.store, self.store.host(source)
+        )
         with self.store.engine.connect() as connection:
             catalog = inventory(self.store, source, connection)
-            states = [json.loads(raw) for raw in connection.scalars(select(environments.c.payload))]
+            states = [
+                json.loads(raw)
+                for raw in connection.scalars(select(environments.c.payload))
+            ]
         from copy import deepcopy
+
         return catalog, add_native(deepcopy(catalog), native, states)
 
     def tick(self):
@@ -71,13 +91,25 @@ class MigrationWorker:
         try:
             actor = self.actor(row)
             with self.store.engine.connect() as connection:
-                plan = require_parent(connection, row["id"], row["source"], row["target"])
+                plan = require_parent(
+                    connection, row["id"], row["source"], row["target"]
+                )
             if operation["pipeline"] == "infrastructure":
                 _, native_snapshot = self.source_inventory(row["source"])
                 remaining = native_snapshot["workloads"]
                 if remaining:
-                    raise DomainError("conflict", "Infrastructure migration requires an empty workload inventory")
-            index = next((i for i, step in enumerate(operation["steps"]) if step["status"] != "succeeded"), None)
+                    raise DomainError(
+                        "conflict",
+                        "Infrastructure migration requires an empty workload inventory",
+                    )
+            index = next(
+                (
+                    i
+                    for i, step in enumerate(operation["steps"])
+                    if step["status"] != "succeeded"
+                ),
+                None,
+            )
             if index is None:
                 self.complete(operation)
                 return True
@@ -86,7 +118,9 @@ class MigrationWorker:
             execution = MigrationExecution(self, row["id"], lost)
             with migration_scope(row["id"]), guarded(execution):
                 execution.check()
-                complete = self.providers.advance(actor, plan["items"][index], operation, step)
+                complete = self.providers.advance(
+                    actor, plan["items"][index], operation, step
+                )
             if lost.is_set():
                 return True
             if complete:
@@ -97,8 +131,13 @@ class MigrationWorker:
             return True
         except Exception as error:
             if not lost.is_set():
-                operation.update(status="failed", canDetach=False,
-                                 error=str(error) if isinstance(error, DomainError) else "Migration step failed; source data retained")
+                operation.update(
+                    status="failed",
+                    canDetach=False,
+                    error=str(error)
+                    if isinstance(error, DomainError)
+                    else "Migration step failed; source data retained",
+                )
                 for step in operation["steps"]:
                     if step["status"] == "running":
                         step.update(status="failed", message=operation["error"])
@@ -112,14 +151,23 @@ class MigrationWorker:
         source = operation["sourceVpsId"]
         current, snapshot = self.source_inventory(source)
         with state.transaction(self.store.engine) as connection:
-            require_parent(connection, operation["id"], source, operation["targetVpsId"])
+            require_parent(
+                connection, operation["id"], source, operation["targetVpsId"]
+            )
             if inventory(self.store, source, connection) != current:
-                raise DomainError("conflict", "Source inventory changed during native verification")
+                raise DomainError(
+                    "conflict", "Source inventory changed during native verification"
+                )
         remaining = snapshot[operation["pipeline"]]
         if remaining:
-            raise DomainError("conflict", "Source still has managed or unowned consumers: " + ", ".join(i["id"] for i in remaining))
+            raise DomainError(
+                "conflict",
+                "Source still has managed or unowned consumers: "
+                + ", ".join(i["id"] for i in remaining),
+            )
         can_detach = False
         from .detachment import read_inventory, require_no_consumers
+
         try:
             require_no_consumers(self.store, source, migration_id=operation["id"])
             read_inventory(self.store, self.store.host(source))
@@ -127,28 +175,67 @@ class MigrationWorker:
         except DomainError as error:
             if error.code == "upstream_unavailable":
                 raise
-        operation.update(status="succeeded", finishedAt=time.time(), canDetach=can_detach,
-                         remainingSourceConsumers=[i["id"] for values in snapshot.values() for i in values])
+        operation.update(
+            status="succeeded",
+            finishedAt=time.time(),
+            canDetach=can_detach,
+            remainingSourceConsumers=[
+                i["id"] for values in snapshot.values() for i in values
+            ],
+        )
         with state.transaction(self.store.engine) as connection:
             row, _ = state.load(connection, state.operations, operation["id"])
             if row["owner"] != self.owner or row["lease"] < time.time():
                 raise DomainError("conflict", "Migration coordinator lease lost")
             if inventory(self.store, source, connection) != current:
-                raise DomainError("conflict", "Source inventory changed before completion")
-            connection.execute(update(state.operations).where(state.operations.c.id == operation["id"]).values(
-                payload=json.dumps(operation), status="succeeded", owner=None, lease=0))
+                raise DomainError(
+                    "conflict", "Source inventory changed before completion"
+                )
+            connection.execute(
+                update(state.operations)
+                .where(state.operations.c.id == operation["id"])
+                .values(
+                    payload=json.dumps(operation),
+                    status="succeeded",
+                    owner=None,
+                    lease=0,
+                )
+            )
             # Keep source drained; release target capacity only after cutover.
-            for row in connection.execute(select(hosts).where(hosts.c.id.in_(
-                (source, operation["targetVpsId"]))).order_by(hosts.c.id).with_for_update()).mappings():
+            for row in connection.execute(
+                select(hosts)
+                .where(hosts.c.id.in_((source, operation["targetVpsId"])))
+                .order_by(hosts.c.id)
+                .with_for_update()
+            ).mappings():
                 public = json.loads(row["public"])
                 if public.get("migrationId") == operation["id"]:
                     public.pop("migrationId")
                     public["revision"] = public.get("revision", 1) + 1
-                    connection.execute(update(hosts).where(hosts.c.id == row["id"]).values(public=json.dumps(public)))
-            connection.execute(delete(state.locks).where(state.locks.c.operation == operation["id"]))
-            connection.execute(delete(state.resources).where(state.resources.c.operation == operation["id"]))
-            audit(self.store, source, "vps.migration.completed", operation_id=operation["id"],
-                  details={"canDetach": can_detach, "targetVpsId": operation["targetVpsId"]}, connection=connection)
+                    connection.execute(
+                        update(hosts)
+                        .where(hosts.c.id == row["id"])
+                        .values(public=json.dumps(public))
+                    )
+            connection.execute(
+                delete(state.locks).where(state.locks.c.operation == operation["id"])
+            )
+            connection.execute(
+                delete(state.resources).where(
+                    state.resources.c.operation == operation["id"]
+                )
+            )
+            audit(
+                self.store,
+                source,
+                "vps.migration.completed",
+                operation_id=operation["id"],
+                details={
+                    "canDetach": can_detach,
+                    "targetVpsId": operation["targetVpsId"],
+                },
+                connection=connection,
+            )
 
 
 class MigrationExecution:
@@ -157,8 +244,26 @@ class MigrationExecution:
 
     def check(self, connection=None):
         from contextlib import nullcontext
-        with (nullcontext(connection) if connection is not None else self.worker.store.engine.connect()) as current:
-            row = current.execute(select(state.operations).where(state.operations.c.id == self.identity).with_for_update()).mappings().first()
-            if (self.lost.is_set() or row is None or row["owner"] != self.worker.owner
-                    or row["lease"] < time.time() or row["status"] != "running"):
+
+        with (
+            nullcontext(connection)
+            if connection is not None
+            else self.worker.store.engine.connect()
+        ) as current:
+            row = (
+                current.execute(
+                    select(state.operations)
+                    .where(state.operations.c.id == self.identity)
+                    .with_for_update()
+                )
+                .mappings()
+                .first()
+            )
+            if (
+                self.lost.is_set()
+                or row is None
+                or row["owner"] != self.worker.owner
+                or row["lease"] < time.time()
+                or row["status"] != "running"
+            ):
                 raise LeaseLost("Migration coordinator lease lost")

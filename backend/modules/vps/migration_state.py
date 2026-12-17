@@ -11,12 +11,14 @@ from platform_backend.common.errors import DomainError
 from platform_backend.infrastructure.database import metadata
 
 plans = Table(
-    "vps_migration_plans", metadata,
+    "vps_migration_plans",
+    metadata,
     Column("id", String, primary_key=True),
     Column("payload", Text, nullable=False),
 )
 operations = Table(
-    "vps_migrations", metadata,
+    "vps_migrations",
+    metadata,
     Column("id", String, primary_key=True),
     Column("source", String, nullable=False),
     Column("target", String, nullable=False),
@@ -30,12 +32,14 @@ operations = Table(
     Column("created", Float, nullable=False),
 )
 locks = Table(
-    "vps_migration_locks", metadata,
+    "vps_migration_locks",
+    metadata,
     Column("host", String, primary_key=True),
     Column("operation", String, nullable=False),
 )
 resources = Table(
-    "vps_migration_resources", metadata,
+    "vps_migration_resources",
+    metadata,
     Column("resource", String, primary_key=True),
     Column("operation", String, nullable=False),
 )
@@ -53,7 +57,11 @@ def transaction(engine):
 
 
 def load(connection, table, identity):
-    row = connection.execute(select(table).where(table.c.id == identity)).mappings().first()
+    row = (
+        connection.execute(select(table).where(table.c.id == identity))
+        .mappings()
+        .first()
+    )
     if row is None:
         raise DomainError("not_found", "Migration record not found")
     return dict(row), json.loads(row["payload"])
@@ -65,7 +73,9 @@ class MigrationRecords:
 
     def plan(self, value):
         with transaction(self.engine) as connection:
-            connection.execute(insert(plans).values(id=value["id"], payload=json.dumps(value)))
+            connection.execute(
+                insert(plans).values(id=value["id"], payload=json.dumps(value))
+            )
         return value
 
     def get_plan(self, identity):
@@ -79,15 +89,31 @@ class MigrationRecords:
     def claim(self, owner):
         now = time.time()
         with transaction(self.engine) as connection:
-            row = connection.execute(select(operations).where(
-                operations.c.status.in_(("queued", "running")),
-                operations.c.lease < now,
-            ).order_by(operations.c.lease, operations.c.created).limit(1).with_for_update(skip_locked=True)).mappings().first()
+            row = (
+                connection.execute(
+                    select(operations)
+                    .where(
+                        operations.c.status.in_(("queued", "running")),
+                        operations.c.lease < now,
+                    )
+                    .order_by(operations.c.lease, operations.c.created)
+                    .limit(1)
+                    .with_for_update(skip_locked=True)
+                )
+                .mappings()
+                .first()
+            )
             if row is None:
                 return None
-            connection.execute(update(operations).where(operations.c.id == row["id"]).values(
-                owner=owner, lease=now + 90, status="running",
-            ))
+            connection.execute(
+                update(operations)
+                .where(operations.c.id == row["id"])
+                .values(
+                    owner=owner,
+                    lease=now + 90,
+                    status="running",
+                )
+            )
             return dict(row)
 
     def checkpoint(self, identity, owner, payload):
@@ -96,25 +122,45 @@ class MigrationRecords:
             row, _ = load(connection, operations, identity)
             if row["owner"] != owner or row["lease"] < now:
                 raise DomainError("conflict", "Migration lease lost")
-            connection.execute(update(operations).where(operations.c.id == identity).values(
-                payload=json.dumps(payload), status=payload["status"], owner=None, lease=now + 2 if payload["status"] == "running" else 0,
-            ))
+            connection.execute(
+                update(operations)
+                .where(operations.c.id == identity)
+                .values(
+                    payload=json.dumps(payload),
+                    status=payload["status"],
+                    owner=None,
+                    lease=now + 2 if payload["status"] == "running" else 0,
+                )
+            )
 
     def persist(self, identity, owner, payload):
         with transaction(self.engine) as connection:
             row, _ = load(connection, operations, identity)
             if row["owner"] != owner or row["lease"] < time.time():
                 raise DomainError("conflict", "Migration lease lost")
-            connection.execute(update(operations).where(operations.c.id == identity).values(
-                payload=json.dumps(payload), status=payload["status"],
-            ))
+            connection.execute(
+                update(operations)
+                .where(operations.c.id == identity)
+                .values(
+                    payload=json.dumps(payload),
+                    status=payload["status"],
+                )
+            )
 
     def heartbeat(self, identity, owner):
         with self.engine.begin() as connection:
-            return connection.execute(update(operations).where(
-                operations.c.id == identity, operations.c.owner == owner,
-                operations.c.lease >= time.time(),
-            ).values(lease=time.time() + 90)).rowcount == 1
+            return (
+                connection.execute(
+                    update(operations)
+                    .where(
+                        operations.c.id == identity,
+                        operations.c.owner == owner,
+                        operations.c.lease >= time.time(),
+                    )
+                    .values(lease=time.time() + 90)
+                ).rowcount
+                == 1
+            )
 
 
 def identifier(prefix):

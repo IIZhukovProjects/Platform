@@ -24,7 +24,9 @@ def public_records(hostname, *, resolver=None, query=None, seen=()):
         for server in list(authorities)[:4]:
             for address in list(resolver.resolve(server.target, "A", search=False))[:2]:
                 try:
-                    response = query(dns.message.make_query(hostname, "A"), str(address), timeout=3)
+                    response = query(
+                        dns.message.make_query(hostname, "A"), str(address), timeout=3
+                    )
                 except (OSError, dns.exception.DNSException):
                     continue
                 if response.flags & dns.flags.AA:
@@ -36,27 +38,41 @@ def public_records(hostname, *, resolver=None, query=None, seen=()):
             raise DomainError("conflict", "Authoritative DNS is unavailable")
         response = responses[0]
         if response.rcode() != 0:
-            raise DomainError("conflict", "Public hostname is not available in authoritative DNS")
+            raise DomainError(
+                "conflict", "Public hostname is not available in authoritative DNS"
+            )
         addresses, ttl = set(), 0
         for rrset in response.answer:
             ttl = max(ttl, rrset.ttl)
             if rrset.rdtype == dns.rdatatype.A:
                 addresses.update(str(record) for record in rrset)
             elif rrset.rdtype == dns.rdatatype.CNAME:
-                alias = public_records(str(rrset[0].target).rstrip("."), resolver=resolver, query=query, seen=(*seen, hostname))
+                alias = public_records(
+                    str(rrset[0].target).rstrip("."),
+                    resolver=resolver,
+                    query=query,
+                    seen=(*seen, hostname),
+                )
                 addresses.update(alias["addresses"])
                 ttl = max(ttl, alias["ttl"])
         if not addresses:
-            raise DomainError("conflict", "Public hostname has no authoritative IPv4 records")
+            raise DomainError(
+                "conflict", "Public hostname has no authoritative IPv4 records"
+            )
         # An IPv6 edge needs an explicit target binding; this provider moves IPv4.
         try:
             ipv6 = resolver.resolve(hostname, "AAAA", search=False)
         except (dns.resolver.NoAnswer, dns.resolver.NXDOMAIN):
             ipv6 = []
         if ipv6:
-            raise DomainError("conflict", "Remove or separately migrate IPv6 ingress records before moving this edge")
+            raise DomainError(
+                "conflict",
+                "Remove or separately migrate IPv6 ingress records before moving this edge",
+            )
         if ttl > 7 * 86400:
             raise DomainError("conflict", "Lower the public DNS TTL before migration")
         return {"addresses": sorted(addresses), "ttl": ttl}
     except (OSError, dns.exception.DNSException):
-        raise DomainError("conflict", "Cannot verify authoritative public DNS") from None
+        raise DomainError(
+            "conflict", "Cannot verify authoritative public DNS"
+        ) from None
