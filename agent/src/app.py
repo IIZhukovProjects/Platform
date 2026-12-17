@@ -51,6 +51,8 @@ def create_app(
             owner_file.close()
             raise RuntimeError("Another agent owns this state directory")
         receipts.recover()
+        if hasattr(app.state, "platform_guardian"):
+            app.state.platform_guardian.recover()
         try:
             yield
         finally:
@@ -102,6 +104,11 @@ def create_app(
     from .tasks.runtime import install_data_routes
 
     install_data_routes(app, auth, settings)
+    from .tasks.platform_handover import (
+        install_routes as install_platform_handover_routes,
+    )
+
+    install_platform_handover_routes(app, auth, app.state.data_runtime, identity.identity)
     from .api.public_proxy import install_routes as install_public_proxy_routes
 
     install_public_proxy_routes(app, auth, app.state.data_runtime)
@@ -115,6 +122,7 @@ def create_app(
     async def data_validation(request, exc):
         if not (
             request.url.path.startswith("/v1/data/")
+            or request.url.path.startswith("/v1/platform/")
             or request.url.path == "/v1/telemetry/traces"
         ):
             return await previous(request, exc)

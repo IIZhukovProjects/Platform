@@ -6,14 +6,17 @@ migration; installation paths, environments and credential contents stay private
 
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import psutil
+
 RUNTIME = re.compile(r"ctl-[a-f0-9]{16}\Z")
 ROLES = frozenset(("api", "ui", "vps", "projects", "documentation", "delivery", "data-access", "data-infra"))
 MAX_FILE = 4 * 1024 * 1024
-MAX_STATE = 64 * 1024 * 1024
+MAX_STATE = 16 * 1024 * 1024
 MAX_ENTRIES = 4096
 
 
@@ -125,6 +128,7 @@ def installation(runtime, identity):
         if row and not re.fullmatch("sha256:[a-f0-9]{64}", row.get("Image", "")):
             blockers.append("Control image identity is not immutable")
     state_fingerprint, config_hash, endpoint_hash = None, None, None
+    auxiliary_fingerprint, state_bytes = None, 0
     if len(directories) != 1:
         blockers.append("Expected exactly one canonical control-state bind")
     else:
@@ -132,6 +136,12 @@ def installation(runtime, identity):
         try:
             files = tree_files(directory)
             state_fingerprint = digest({name: digest(raw) for name, raw in files.items()})
+            state_bytes = sum(len(raw) for raw in files.values())
+            auxiliary = directory.parent / "registry-client"
+            if any("/registry-client:ro" in mount for spec in services.values() for mount in spec.get("volumes", []) if isinstance(mount, str)):
+                auxiliary_files = tree_files(auxiliary)
+                auxiliary_fingerprint = digest({name: digest(raw) for name, raw in auxiliary_files.items()})
+                state_bytes += sum(len(raw) for raw in auxiliary_files.values())
             config_hash = digest(private_file(directory.parent / "config.env"))
         except (ValueError, OSError):
             blockers.append("Canonical control-state files cannot be safely captured")
@@ -145,26 +155,53 @@ def installation(runtime, identity):
             blockers.append("Metadata database requires the installation-wide database guardian")
     except (ValueError, KeyError, TypeError):
         blockers.append("Metadata database identity cannot be proved")
+    capacity = None
+    try:
+        image_ids = sorted({row["Image"] for row in rows.values()})
+        image_rows = json.loads(runtime.run(["docker", "image", "inspect", *image_ids])) if image_ids else []
+        image_bytes = sum(row["Size"] for row in image_rows)
+        total_memory = psutil.virtual_memory().total
+        memory_limits = [row.get("HostConfig", {}).get("Memory", 0) for row in rows.values()]
+        cpu_limits = [row.get("HostConfig", {}).get("NanoCpus", 0) for row in rows.values()]
+        capacity = {"cpu": float(os.cpu_count() or 1) if any(value <= 0 for value in cpu_limits) else sum(cpu_limits) / 1000000000,
+                    "memory": total_memory if any(value <= 0 for value in memory_limits) else sum(memory_limits),
+                    "disk": image_bytes * 3 + state_bytes * 3 + 2 * 1024**3}
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, StopIteration):
+        blockers.append("Native control capacity could not be established")
     components = [{"role": role, "containerId": row["Id"], "imageId": row["Image"],
-                   "running": row.get("State", {}).get("Running") is True}
+                   "running": row.get("State", {}).get("Running") is True,
+                   "runtimeHash": digest({key: row.get(key) for key in ("Config", "HostConfig", "Mounts")})}
                   for role, row in sorted(rows.items())]
     result = {"installationId": identity, "runtimeId": identity,
               "composeHash": digest(raw), "fence": int((root / "fence").read_text()),
               "components": components, "configurationHash": config_hash,
-              "stateFingerprint": state_fingerprint, "metadataEndpointHash": endpoint_hash,
+              "stateFingerprint": state_fingerprint, "auxiliaryStateFingerprint": auxiliary_fingerprint,
+              "metadataEndpointHash": endpoint_hash, "capacity": capacity,
               "blockers": sorted(set(blockers))}
+    marker = root / "platform-handover.json"
+    if marker.exists():
+        owner = json.loads(private_file(marker))
+        result["handover"] = {key: owner[key] for key in ("migrationId", "state") if key in owner}
     result["proofHash"] = digest(result)
     return result
 
 
 def inventory(runtime):
-    results, blockers = [], []
+    results, retired, blockers = [], [], []
     for path in sorted((runtime.root / "instances").glob("ctl-*")):
         try:
             if path.is_symlink() or not path.is_dir():
                 raise ValueError("Unsafe runtime root")
-            results.append(installation(runtime, path.name))
+            proof = installation(runtime, path.name)
+            if (proof.get("handover", {}).get("state") == "retired"
+                    and proof["components"] and not any(component["running"] for component in proof["components"])):
+                rows = containers(runtime, path.name)
+                if any(row.get("HostConfig", {}).get("RestartPolicy", {}).get("Name") != "no" for row in rows.values()):
+                    raise ValueError("Retired control runtime can restart")
+                retired.append(proof)
+            else:
+                results.append(proof)
         except (OSError, ValueError, KeyError, TypeError, RuntimeError):
             blockers.append("An installed control runtime has incomplete native evidence")
     return {"version": 1, "capability": "platform-installation-inventory-v1",
-            "installations": results, "blockers": sorted(set(blockers))}
+            "installations": results, "retiredInstallations": retired, "blockers": sorted(set(blockers))}

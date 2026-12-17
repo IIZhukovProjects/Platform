@@ -196,6 +196,8 @@ class DataRuntime:
             if fence < current:
                 raise ValueError("Stale operation fence")
             if not observe:
+                if (root / "platform-handover.json").exists():
+                    raise ValueError("Control runtime is reserved by a native handover")
                 self.write(path, str(fence))
             yield root
 
@@ -392,6 +394,7 @@ def install_data_routes(app, auth, settings):
                 "observability-collector-retirement-v1",
                 "observability-footprint-v1",
                 "platform-installation-inventory-v1",
+                *(["platform-control-runtime-handover-v1"] if hasattr(app.state, "platform_guardian") else []),
                 *(["internet-wg-v1"] if internet_available() else []),
                 *(["internet-wg-sessions-v1"] if session_available() else []),
                 *(["internet-wg-dns-v1"] if dns_available() else []),
