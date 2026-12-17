@@ -120,7 +120,8 @@ class PlatformInstallationMigrationProvider:
         if not matches or any(node.get("vpsId") == source["id"] for node in matches):
             blockers.append("Metadata endpoint needs positive managed external cluster placement proof")
         try:
-            self.capture_cutover(actor, source["id"], evidence)
+            self.capture_cutover(actor, source["id"], evidence, item["payload"].get("deferredGrafanaPublications", []))
+            item["payload"]["privateRelayProof"] = self.capture_private_relay(source, target, evidence, item["payload"].get("privateRelayHubId"))
         except DomainError as error:
             blockers.append(str(error))
         return sorted(set(blockers))
@@ -140,7 +141,10 @@ class PlatformInstallationMigrationProvider:
                 "sourceAgentId": origin["identity"], "targetAgentId": destination["identity"],
                 "sourceMesh": source["mesh_ip"], "targetMesh": target["mesh_ip"], "proofHash": evidence["proofHash"]}
             step["platformBinding"] = binding
-            step["platformCutover"] = self.capture_cutover(actor, source["id"], evidence)
+            step["platformCutover"] = self.capture_cutover(actor, source["id"], evidence, item["payload"].get("deferredGrafanaPublications", []))
+            step["privateRelayProof"] = item["payload"].get("privateRelayProof")
+            if "api" in {component["role"] for component in evidence["components"]} and not step["privateRelayProof"]:
+                raise DomainError("conflict", "Approved private API relay closure is missing")
             self.checkpoint(parent)
         binding = step["platformBinding"]
         if binding["runtimeId"] != evidence["runtimeId"] or binding["proofHash"] != evidence["proofHash"]:
@@ -186,6 +190,7 @@ class PlatformInstallationMigrationProvider:
             return False
         if not receipt.get("sourceFenced") or not receipt.get("sourceRetained"):
             raise DomainError("conflict", "Native source fence proof is incomplete")
+        self.retarget_private_relay(parent, step)
         if not self.cutover(actor, parent, step):
             return False
         self.authority(parent)
@@ -198,7 +203,7 @@ class PlatformInstallationMigrationProvider:
         self.checkpoint(parent)
         return True
 
-    def capture_cutover(self, actor, source, evidence):
+    def capture_cutover(self, actor, source, evidence, deferred_grafana=()):
         with self.store.engine.connect() as connection:
             monitors = delivery_safety_configurations(connection)
         projects = {config.platformProjectId for config in monitors if config.platformProjectId}
@@ -213,6 +218,18 @@ class PlatformInstallationMigrationProvider:
                 if any(replica["vpsId"] == source for replica in backend["replicas"]):
                     if backend["projectId"] not in projects or backend["id"] not in ("platform-ui", "platform-public-s3", "grafana"):
                         raise DomainError("conflict", "Unknown source public backend cannot be adopted")
+                    if backend["id"] == "grafana":
+                        identity = {key: value for key, value in backend.items() if key != "replicas"}
+                        replicas = [replica for replica in backend["replicas"] if replica["vpsId"] == source]
+                        if not any(proof.get("poolId") == pool.id and proof.get("backend") == identity and all(replica in proof.get("replicas", []) for replica in replicas) for proof in deferred_grafana):
+                            raise DomainError("conflict", "Grafana source publication needs an approved matching zone migration")
+                    elif any(replica["port"] != (8000 if backend["id"] == "platform-public-s3" else 18101) for replica in backend["replicas"] if replica["vpsId"] == source):
+                        raise DomainError("conflict", "Unknown source public backend port cannot be adopted")
+                    if backend["id"] in ("platform-ui", "platform-public-s3"):
+                        from platform_backend.modules.projects.repository import ProjectRepository
+                        service = ProjectRepository(self.store.engine).one("services", backend["serviceId"])
+                        if service.key != backend["id"] or service.applicationId != backend["applicationId"]:
+                            raise DomainError("conflict", "Unknown source public backend cannot be adopted")
             source_edge = any(node["vpsId"] == source for node in spec["nodes"])
             if source_edge and any(backend["projectId"] not in projects for backend in spec["backends"]):
                 raise DomainError("conflict", "Shared ingress still contains non-Platform consumers")
@@ -328,3 +345,60 @@ class PlatformInstallationMigrationProvider:
             step["message"] = "Waiting five minutes for Platform ingress DNS drain"
             return False
         return True
+
+    def capture_private_relay(self, source, target, evidence, approved_hub=None):
+        if "api" not in {component["role"] for component in evidence["components"]}:
+            return {"publicationNotRequired": True}
+        network = self.store.network()
+        hub_ref = network.get("hub_host")
+        if not hub_ref:
+            raise DomainError("conflict", "Private API hub identity is missing")
+        if approved_hub != hub_ref["id"]:
+            raise DomainError("conflict", "Private API hub inspection needs an approved non-protected plan identity")
+        hub = self.store.host(hub_ref["id"])
+        if hub is None or hub["id"] in (source["id"], target["id"]):
+            raise DomainError("conflict", "API relocation involving the private hub requires a separate listener handover")
+        capabilities = self.call(hub, "GET", "/v1/data/capabilities")
+        if "platform-private-api-relay-v1" not in capabilities.get("features", ()):
+            raise DomainError("conflict", "Upgrade the approved private API hub agent for relay handover")
+        identity = self.call(hub, "GET", "/v1/identity")
+        proof = self.call(hub, "POST", "/v1/platform/private-relay/inspect", {"runtimeId": evidence["runtimeId"]})
+        if source["mesh_ip"] not in proof["upstreams"] or target["mesh_ip"] in proof["upstreams"] or proof["hubMesh"] != network.get("mesh_hub_ip"):
+            raise DomainError("conflict", "Private API relay closure differs from the approved installation")
+        return {"hubId": hub["id"], "agentIdentity": identity["identity"], "proof": proof}
+
+    def retarget_private_relay(self, parent, step):
+        saved = step.get("privateRelayProof")
+        if saved and saved.get("publicationNotRequired"):
+            return
+        if not saved:
+            raise DomainError("conflict", "Private API relay closure is missing")
+        hub = self.store.host(saved["hubId"])
+        self.authority(parent)
+        identity = self.call(hub, "GET", "/v1/identity")
+        if identity["identity"] != saved["agentIdentity"]:
+            raise DomainError("conflict", "Approved private relay agent identity changed")
+        if not step.get("privateRelayReceipt"):
+            self.checkpoint(parent)
+            result = self.call(hub, "POST", "/v1/platform/private-relay/retarget", {"migrationId": parent["id"], "proof": saved["proof"],
+                "sourceMesh": self.store.host(parent["sourceVpsId"])["mesh_ip"], "targetMesh": self.store.host(parent["targetVpsId"])["mesh_ip"]})
+            step["privateRelayReceipt"] = result
+            self.checkpoint(parent)
+        else:
+            result = self.call(hub, "POST", "/v1/platform/private-relay/inspect", {"runtimeId": saved["proof"]["runtimeId"]})
+            if result != step["privateRelayReceipt"]:
+                raise DomainError("conflict", "Private API relay changed after handover")
+        desired = [self.store.host(parent["targetVpsId"])["mesh_ip"] if address == self.store.host(parent["sourceVpsId"])["mesh_ip"] else address for address in saved["proof"]["upstreams"]]
+        if result["upstreams"] != desired:
+            raise DomainError("conflict", "Private API source upstream remains after handover")
+        token = self.store.config.control_token
+        if not token:
+            raise DomainError("conflict", "Authenticated private API readiness is unavailable")
+        try:
+            from platform_backend.infrastructure import traced_http
+            with traced_http.Client(timeout=5, trust_env=False, follow_redirects=False) as client:
+                response = client.get("http://" + saved["proof"]["hubMesh"] + ":8000/api/v1/vps/" + parent["targetVpsId"], headers={"Authorization": "Bearer " + token})
+                if response.status_code != 200 or response.json().get("id") != parent["targetVpsId"]:
+                    raise ValueError("Invalid readiness")
+        except Exception:
+            raise DomainError("upstream_unavailable", "Authenticated private API hub readiness failed") from None

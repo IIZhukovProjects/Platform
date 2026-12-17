@@ -104,6 +104,9 @@ def create_app(
     from .tasks.runtime import install_data_routes
 
     install_data_routes(app, auth, settings)
+    from .tasks.platform_relay import install_native_routes
+
+    install_native_routes(app, auth, app.state.data_runtime)
     # Source-only upgrades can retain an older venv. Keep normal agent APIs
     # available while withholding the optional guardian capability.
     try:

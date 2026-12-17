@@ -394,6 +394,7 @@ def install_data_routes(app, auth, settings):
                 "observability-collector-retirement-v1",
                 "observability-footprint-v1",
                 "platform-installation-inventory-v1",
+                "platform-private-api-relay-v1",
                 *(["platform-control-runtime-handover-v1"] if hasattr(app.state, "platform_guardian") else []),
                 *(["internet-wg-v1"] if internet_available() else []),
                 *(["internet-wg-sessions-v1"] if session_available() else []),
