@@ -146,3 +146,92 @@ def test_coalesced_platform_zone_reference_rejects_remote_running_work(migration
     with store.engine.connect() as connection:
         assert not connection.execute(select(migration_state.operations)).first()
         assert not connection.execute(select(migration_state.locks)).first()
+
+
+def test_pending_hub_dns_freezes_generic_desired_identity_and_control_writes(migrations, store):
+    import pytest
+    from sqlalchemy import insert
+    from platform_backend.common.errors import DomainError
+    from platform_backend.modules.vps import state_repository, queries
+    from platform_backend.modules.vps.repository import settings
+    source = store.host("vps_one")
+    with store.engine.begin() as connection:
+        connection.execute(insert(settings).values(key="observability-dns-migration:vps_one", value=json.dumps({"parent": "owned-parent", "generation": 2, "configurationHash": "approved"})))
+    mutations = [
+        lambda: state_repository.persist_spec(store, "vps_one", {}),
+        lambda: state_repository.set_desired(store, "vps_one", {}, 1),
+        lambda: queries.replace_credentials(store, "vps_one", source["public"], source["credential"], {}, {"password": "synthetic-test-password"}),
+        lambda: store.enqueue("vps_one", "vps.command", {"argv": ["true"]}, "dns-hold"),
+        lambda: queries.enqueue_agent_action(store, "vps_one", "upgrade", "0.2.10", 1, "dns-hold-upgrade"),
+        lambda: queries.enqueue_configuration(store, "vps_one", {}, '"1"', "dns-hold-config"),
+    ]
+    for mutate in mutations:
+        with pytest.raises(DomainError, match="DNS migration"):
+            mutate()
+    assert store.host("vps_one")["credential"] == source["credential"]
+    with store.engine.connect() as connection:
+        assert not connection.execute(select(state_repository.configs)).first()
+    assert store.enqueue("vps_one", "vps.observe", {}, "read-during-dns")["status"] == "queued"
+
+
+def test_moving_vps_credentials_cannot_be_replaced(migrations, store):
+    import pytest
+    from platform_backend.common.errors import DomainError
+    from platform_backend.modules.vps import queries
+    plan = migrations.prepare(ADMIN, "vps_one", "vps_two", "workloads")
+    migrations.start(ADMIN, "vps_one", plan["id"], "credential-fence")
+    source = store.host("vps_one")
+    with pytest.raises(DomainError, match="reserved"):
+        queries.replace_credentials(store, "vps_one", source["public"], source["credential"], {}, {"password": "synthetic-test-password"})
+    assert store.host("vps_one")["credential"] == source["credential"]
+
+
+def test_restart_after_observability_adoption_retains_only_snapshot_owned_source(migrations, store, monkeypatch):
+    from copy import deepcopy
+    import pytest
+    from platform_backend.common.errors import DomainError
+    from platform_backend.infrastructure.execution import LeaseLost
+    from platform_backend.modules.vps import migrations as service_module, migration_worker, migration_native, detachment
+    phase = ["source"]
+    source_id = "obs_fixture-primary"
+    container_id = "a" * 64
+    owned = {"id": "observability:obs_fixture", "kind": "observability", "label": "Fixture", "method": "dedicated-infrastructure", "blockers": [], "payload": {"zone": {"id": "obs_fixture"}, "sourceNativeInstanceIds": [source_id]}}
+    def catalog(*args):
+        return {"workloads": [], "infrastructure": [deepcopy(owned)] if phase[0] == "source" else [], "excluded": []}
+    native = migrations.native_reader()
+    native.update(sourceVpsId="vps_one", docker={"containers": [{"containerId": container_id, "name": "fixture", "composeProject": "pd-" + source_id, "composeFiles": "/var/lib/platform-agent/data-runtime/instances/" + source_id + "/compose.json"}]})
+    migrations.native_reader = lambda *a: native
+    monkeypatch.setattr(service_module, "inventory", catalog)
+    monkeypatch.setattr(migration_worker, "inventory", catalog)
+    monkeypatch.setattr(migration_native, "read_native", lambda *a: native)
+    plan = migrations.prepare(ADMIN, "vps_one", "vps_two", "infrastructure")
+    parent = migrations.start(ADMIN, "vps_one", plan["id"], "restart-adopt-publish")
+    app = SimpleNamespace(state=SimpleNamespace(vps_migrations=migrations))
+    first = MigrationWorker(app, store)
+    def adopt(actor, item, operation, step):
+        step["snapshot"] = {"sourceInstanceId": source_id, "sourceContainers": [{"id": container_id, "image": "sha256:" + "b" * 64}]}
+        first.providers.checkpoint(operation)
+        phase[0] = "adopted"
+        raise LeaseLost("injected process crash after catalog adoption")
+    first.providers.advance = adopt
+    assert first.tick()
+    with pytest.raises(DomainError, match="Docker"):
+        detachment.read_inventory(store, store.host("vps_one"))
+    def expire():
+        with store.engine.begin() as connection:
+            connection.execute(update(migration_state.operations).where(migration_state.operations.c.id == parent["id"]).values(lease=0))
+    expire()
+    second = MigrationWorker(app, store)
+    def publish(actor, item, operation, step):
+        assert step["snapshot"]["sourceContainers"][0]["id"] == container_id
+        native["docker"]["containers"] = []
+        phase[0] = "complete"
+        return True
+    second.providers.advance = publish
+    assert second.tick()
+    assert migrations.records.get(parent["id"])["steps"][0]["status"] == "succeeded"
+    expire()
+    assert second.tick()
+    saved = migrations.get(ADMIN, "vps_one", parent["id"])
+    assert saved["status"] == "succeeded" and saved["canDetach"]
+    assert "sourceContainers" not in json.dumps(saved)

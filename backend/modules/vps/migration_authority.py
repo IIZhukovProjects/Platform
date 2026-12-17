@@ -191,6 +191,27 @@ def require_control_authority(connection, host_id, kind, payload):
     if readonly_control_job(kind, payload):
         return
     identity = payload.get("_migrationId")
+    from .repository import settings
+
+    pending = connection.execute(
+        select(settings.c.value).where(
+            settings.c.key == "observability-dns-migration:" + host_id
+        )
+    ).first()
+    if pending:
+        try:
+            marker = json.loads(pending[0])
+        except (ValueError, TypeError):
+            marker = None
+        if (
+            kind != "observability.migration-dns"
+            or not identity
+            or not isinstance(marker, dict)
+            or marker.get("parent") != identity
+        ):
+            raise DomainError(
+                "conflict", "VPS control is held by a pending DNS migration"
+            )
     owner = connection.scalar(
         select(state.locks.c.operation).where(state.locks.c.host == host_id)
     )
@@ -209,3 +230,26 @@ def require_control_authority(connection, host_id, kind, payload):
         if row is None:
             raise DomainError("forbidden", "Migration control parent is missing")
         require_parent(connection, identity, row["source"], row["target"])
+
+
+def require_host_metadata_authority(connection, host_id):
+    """Ordinary host configuration cannot replace a migration's pending spec."""
+    from .repository import hosts, settings
+
+    connection.execute(
+        select(hosts.c.id).where(hosts.c.id == host_id).with_for_update()
+    ).first()
+    if connection.scalar(
+        select(state.locks.c.operation).where(state.locks.c.host == host_id)
+    ):
+        raise DomainError(
+            "conflict", "VPS identity and configuration are reserved by a migration"
+        )
+    if connection.execute(
+        select(settings.c.key).where(
+            settings.c.key == "observability-dns-migration:" + host_id
+        )
+    ).first():
+        raise DomainError(
+            "conflict", "VPS configuration is held by a pending DNS migration"
+        )

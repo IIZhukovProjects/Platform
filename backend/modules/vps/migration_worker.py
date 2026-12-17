@@ -51,7 +51,7 @@ class MigrationWorker:
         require_operator(actor)
         return actor
 
-    def source_inventory(self, source):
+    def source_inventory(self, source, *, plan=None, operation=None):
         from .migration_native import add_native
         from platform_backend.modules.delivery.repository import environments
 
@@ -66,7 +66,29 @@ class MigrationWorker:
             ]
         from copy import deepcopy
 
-        return catalog, add_native(deepcopy(catalog), native, states)
+        retained_sources = {}
+        if (
+            plan is not None
+            and operation is not None
+            and operation["status"] == "running"
+        ):
+            for item, step in zip(plan["items"], operation["steps"], strict=True):
+                if item["id"] != step["id"] or item["kind"] not in (
+                    "observability",
+                    "monitoring",
+                    "observability-collector",
+                    "observability-host-monitoring",
+                ):
+                    continue
+                snapshot = step.get("snapshot") or {}
+                identity = snapshot.get("sourceInstanceId")
+                if identity not in item["payload"].get("sourceNativeInstanceIds", []):
+                    continue
+                for container in snapshot.get("sourceContainers", []):
+                    retained_sources[container["id"]] = identity
+        return catalog, add_native(
+            deepcopy(catalog), native, states, retained_sources=retained_sources
+        )
 
     def tick(self):
         row = self.records.claim(self.owner)
@@ -95,7 +117,9 @@ class MigrationWorker:
                     connection, row["id"], row["source"], row["target"]
                 )
             if operation["pipeline"] == "infrastructure":
-                _, native_snapshot = self.source_inventory(row["source"])
+                _, native_snapshot = self.source_inventory(
+                    row["source"], plan=plan, operation=operation
+                )
                 remaining = native_snapshot["workloads"]
                 if remaining:
                     raise DomainError(

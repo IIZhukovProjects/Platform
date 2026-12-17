@@ -201,6 +201,8 @@ def replace_credentials(
     store, identity, expected_public, expected_credential, public, credential
 ):
     with store.engine.begin() as c:
+        from .migration_authority import require_host_metadata_authority
+        require_host_metadata_authority(c, identity)
         return (
             c.execute(
                 update(hosts)
@@ -268,6 +270,8 @@ def enqueue_agent_action(store, host_id, action, version, revision, key, *, soft
     with store.engine.begin() as c:
         if store.engine.dialect.name == "sqlite":
             c.exec_driver_sql("BEGIN IMMEDIATE")
+        from .migration_authority import require_host_metadata_authority
+        require_host_metadata_authority(c, host_id)
         current = (
             c.execute(
                 select(state.agents)
@@ -350,6 +354,8 @@ def enqueue_configuration(store, id, payload, if_match, idempotency_key):
     with store.engine.begin() as c:
         if store.engine.dialect.name == "sqlite":
             c.exec_driver_sql("BEGIN IMMEDIATE")
+        from .migration_authority import require_host_metadata_authority
+        require_host_metadata_authority(c, id)
         current = (
             c.execute(
                 select(state.agents)

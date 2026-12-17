@@ -80,6 +80,9 @@ def read_native(store, host):
                 "dataInstanceId": labels.get("platform.data.instance"),
                 "deliveryInstanceId": labels.get("platform.delivery.instance"),
                 "publicProxyPoolId": labels.get("platform.public-proxy"),
+                "composeProject": labels.get("com.docker.compose.project"),
+                "composeService": labels.get("com.docker.compose.service"),
+                "composeFiles": labels.get("com.docker.compose.project.config_files"),
             }
         )
     if len({c["containerId"] for c in finite}) != len(finite):
@@ -116,7 +119,7 @@ def read_native(store, host):
     }
 
 
-def add_native(snapshot, native, states):
+def add_native(snapshot, native, states, *, retained_sources=None):
     from .migration_inventory import item
     from platform_backend.infrastructure.delivery.routes import gateway_identity
     from types import SimpleNamespace
@@ -170,7 +173,27 @@ def add_native(snapshot, native, states):
         for entry in snapshot["workloads"]
         if entry["kind"] == "ingress"
     }
+    observation_instances = {
+        identity
+        for entry in snapshot["infrastructure"]
+        for identity in entry["payload"].get("sourceNativeInstanceIds", [])
+    }
+    retained_sources = retained_sources or {}
     for container in native.get("docker", {}).get("containers", []):
+        project = container.get("composeProject")
+        files = container.get("composeFiles")
+        candidates = (
+            observation_instances | {retained_sources[container["containerId"]]}
+            if container["containerId"] in retained_sources
+            else observation_instances
+        )
+        if any(
+            project == "pd-" + identity
+            and isinstance(files, str)
+            and files.endswith("/instances/" + identity + "/compose.json")
+            for identity in candidates
+        ):
+            continue
         proxy = container.get("publicProxyPoolId")
         if proxy in proxy_pools and container["name"] == "platform-public-" + proxy:
             continue

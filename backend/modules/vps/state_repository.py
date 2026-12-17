@@ -173,6 +173,8 @@ def set_desired(store, host_id, spec, expected_revision):
     with store.engine.begin() as c:
         if store.engine.dialect.name == "sqlite":
             c.exec_driver_sql("BEGIN IMMEDIATE")
+        from .migration_authority import require_host_metadata_authority
+        require_host_metadata_authority(c, host_id)
         row = (
             c.execute(
                 select(agents).where(agents.c.host_id == host_id).with_for_update()
@@ -222,6 +224,8 @@ def persist_spec(store, host_id, spec, *, expected_generation=None):
     with store.engine.begin() as c:
         if store.engine.dialect.name == "sqlite":
             c.exec_driver_sql("BEGIN IMMEDIATE")
+        from .migration_authority import require_host_metadata_authority
+        require_host_metadata_authority(c, host_id)
         if expected_generation is not None:
             # Same lock order as enrollment confirmation. Do not turn an initial
             # preparation into an update of a host confirmed during dispatch.
