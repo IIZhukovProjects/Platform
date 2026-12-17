@@ -41,7 +41,7 @@ def test_legacy_and_software_idempotency_payloads_cannot_alias(api, store):
     assert replay.json()["entities"] == initial.json()["entities"]
     assert api.post(path, headers=headers, json={}).status_code == 409
     operation = store.claim("fixture")
-    assert json.loads(operation["input"]) == {**body, "version": "0.2.8"}
+    assert json.loads(operation["input"]) == {**body, "version": state.AGENT_VERSION}
     assert (
         operation["actor_user_id"] is None
     )  # The trusted control actor has no human session.
@@ -70,7 +70,11 @@ def test_lost_ssh_submit_reply_only_polls_original_receipt(store, bridge, monkey
     operation = store.enqueue(
         host["id"],
         "agent.upgrade",
-        {"mode": "software-only", "version": "0.2.8", "sourceSha256": digest},
+        {
+            "mode": "software-only",
+            "version": state.AGENT_VERSION,
+            "sourceSha256": digest,
+        },
         "software-fixture",
     )
     job = store.claim("worker")
@@ -89,7 +93,7 @@ def test_lost_ssh_submit_reply_only_polls_original_receipt(store, bridge, monkey
         "hostId": host["id"],
         "jobId": job["id"],
         "sourceSha256": digest,
-        "version": "0.2.8",
+        "version": state.AGENT_VERSION,
         "status": "succeeded",
         "sourceMatches": True,
         "installed": installed,

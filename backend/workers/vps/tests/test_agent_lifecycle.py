@@ -169,7 +169,7 @@ def test_native_release_versions_are_aligned():
     from platform_backend.api.vps.requests import AgentAction
 
     package = Path(__file__).resolve().parents[4] / "agent/pyproject.toml"
-    assert VERSION == state.AGENT_VERSION == AgentAction().version == "0.2.8"
+    assert VERSION == state.AGENT_VERSION == AgentAction().version == "0.2.9"
     assert AgentAction(version=VERSION).version == VERSION
     assert tomllib.loads(package.read_text())["project"]["version"] == VERSION
 
@@ -210,7 +210,8 @@ def test_new_backend_does_not_implicitly_upgrade_existing_native_agents(store, a
     assert response.status_code == 202, response.text
     record = state.ensure_agent(store, "vps_one")
     assert (
-        record["desired_version"] == "0.2.8" and record["observed_version"] == "0.2.4"
+        record["desired_version"] == state.AGENT_VERSION
+        and record["observed_version"] == "0.2.4"
     )
     assert (
         record["remote_identity"] == "existing-native"
@@ -225,7 +226,7 @@ def test_new_backend_does_not_implicitly_upgrade_existing_native_agents(store, a
             .one()
         )
         assert (
-            json.loads(job["input"]) == {"version": "0.2.8"}
+            json.loads(job["input"]) == {"version": state.AGENT_VERSION}
             and job["status"] == "queued"
         )
 
