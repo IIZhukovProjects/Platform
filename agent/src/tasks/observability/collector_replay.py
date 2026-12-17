@@ -19,7 +19,7 @@ from .site_transfer import transfer
 ALLOY = "platform/observability-alloy@sha256:c57314c82c14c6843932fe384c3ac8802fd57750f5fd944de8d793254db20faa"
 OTEL = "otel/opentelemetry-collector-contrib:0.142.0"
 STATE = "collector-retirement.json"
-SAFE_SERVICES = {"host-collector", "collector", "metrics", "logs", "alloy"}
+SAFE_SERVICES = {"host-collector", "collector", "metrics", "logs", "alloy", "readiness"}
 
 
 def read_file(root, name):
@@ -105,6 +105,14 @@ def configs(root, embedded=False):
             if pins["services"].get(service_name) != image:
                 raise ValueError("Collector preserved engine proof differs")
             image = pins["allowedRefs"].get(service_name, "")
+        if service_name == "readiness":
+            if (
+                image != "busybox:1.37.0"
+                or service.get("command") != ["sleep", "infinity"]
+                or service.get("volumes")
+            ):
+                raise ValueError("Unknown collector readiness profile")
+            continue
         if image == OTEL:
             has_otel = True
         elif image == ALLOY or image.endswith("/" + ALLOY):
@@ -171,6 +179,7 @@ def configs(root, embedded=False):
     # Keep fresh-process diagnostics complete and inspectable. Any rotation
     # invalidates retirement proof instead of hiding an earlier WAL warning.
     for service in services.values():
+        service.pop("depends_on", None)
         service["logging"] = {
             "driver": "json-file",
             "options": {"max-size": "8m", "max-file": "2"},
@@ -180,6 +189,7 @@ def configs(root, embedded=False):
             for v in service.get("volumes", [])
             if isinstance(v, str) and not v.startswith("/")
         ]
+    compose["services"] = services
     result["compose.json"] = json.dumps(compose)
     return result, sorted(queues), sorted(writers)
 
@@ -349,9 +359,7 @@ def start(runtime, root, action, payload):
     if state["phase"] == "creating":
         # No consumer may run until exact replacement identities are durable.
         stopped_selection(runtime, root, state["selection"])
-        runtime.compose(
-            root, "create", "--force-recreate", "--no-deps", *state["selection"]
-        )
+        runtime.compose(root, "create", "--force-recreate", *state["selection"])
         ids = (
             runtime.compose(root, "ps", "--all", "--quiet", *state["selection"])
             .decode()
@@ -440,6 +448,7 @@ def proof(runtime, root, action, payload):
     state = json.loads(read_file(root, STATE))
     if state["phase"] == "drained":
         stopped_selection(runtime, root, state["selection"])
+        restore_original(runtime, root)
         return {
             "drained": True,
             "stopped": True,
@@ -525,6 +534,7 @@ def proof(runtime, root, action, payload):
     diagnostics(runtime, ids)
     state["phase"] = "drained"
     runtime.write(root / STATE, json.dumps(state))
+    restore_original(runtime, root)
     return {
         "drained": True,
         "stopped": True,
@@ -731,3 +741,11 @@ def retarget(files, mappings):
                     json.dumps(old + "/loki/write"), json.dumps(new + "/loki/write")
                 )
     return result
+
+
+def restore_original(runtime, root):
+    original = json.loads(read_file(root, "collector-retirement-original.json"))
+    if set(original) - {"compose.json", "collector.json", "logs.alloy"}:
+        raise ValueError("Unknown original collector configuration")
+    for name, value in original.items():
+        runtime.write(root / name, value)

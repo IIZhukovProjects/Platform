@@ -391,3 +391,61 @@ def test_crash_after_start_never_recreates_consumer(tmp_path):
     ]
     assert sum(command[0] == "create" for command in runtime.commands) == 1
     assert not any(command[0] == "up" for command in runtime.commands)
+
+
+def test_embedded_replay_creates_only_selected_services_and_restores_original_after_drain(
+    tmp_path, monkeypatch
+):
+    root, runtime = collector(tmp_path), Runtime(tmp_path)
+    config = json.loads((root / "compose.json").read_text())
+    config["services"]["host-collector"] = config["services"].pop("metrics")
+    config["services"]["host-collector"]["depends_on"] = {
+        "otlp": {"condition": "service_started"}
+    }
+    config["services"]["grafana"] = {"image": "grafana:fixture"}
+    config["services"]["otlp"] = {"image": "gateway:fixture"}
+    config["services"]["host-collector"]["volumes"] = [
+        "./collector.json:/config:ro",
+        "./volume-host-collector:/queue",
+    ]
+    (root / "volume-metrics").rename(root / "volume-host-collector")
+    original = json.dumps(config)
+    (root / "compose.json").write_text(original)
+    replay.prepare(
+        runtime,
+        root,
+        "prepare-observability-retirement",
+        {
+            "snapshotId": "original",
+            "embedded": True,
+            "expectedImages": {name: IMAGE for name in config["services"]},
+        },
+    )
+    narrowed = json.loads((root / "compose.json").read_text())["services"]
+    assert (
+        set(narrowed) == {"host-collector"}
+        and "depends_on" not in narrowed["host-collector"]
+    )
+    replay.start(runtime, root, "start-observability-retirement", {})
+    assert any(
+        command[:2] == ("create", "--force-recreate") for command in runtime.commands
+    )
+    assert all(
+        "--no-deps" not in command
+        for command in runtime.commands
+        if command[0] == "create"
+    )
+    monkeypatch.setattr(
+        replay,
+        "scrape",
+        lambda _: [
+            (
+                "otelcol_exporter_queue_size",
+                {"exporter": "otlphttp", "data_type": "metrics"},
+                0.0,
+            )
+        ],
+    )
+    monkeypatch.setattr(replay, "diagnostics", lambda *args: None)
+    assert replay.proof(runtime, root, "prove-observability-retirement", {})["drained"]
+    assert (root / "compose.json").read_text() == original
