@@ -8,8 +8,8 @@ import tarfile
 import tempfile
 from pathlib import Path, PurePosixPath
 
-from ..validation import safe
 from ..data.cold_archive import durable_json, persist_tree, sync_path, tree_proof
+from ..validation import safe
 
 DIRECTORIES = frozenset(
     {
@@ -88,7 +88,10 @@ def transfer(runtime, root, action, payload):
                 info = old.extractfile(MANIFEST)
                 if info is None or json.load(info) != marker:
                     raise ValueError("Snapshot identity belongs to another instance")
-            return {**runtime.export_info(archive, snapshot), **source_containers(runtime, root)}
+            return {
+                **runtime.export_info(archive, snapshot),
+                **source_containers(runtime, root),
+            }
         count = size = 0
 
         def bounded(entry):
@@ -117,7 +120,10 @@ def transfer(runtime, root, action, payload):
                 os.fsync(stream.fileno())
             os.replace(temporary, archive)
             sync_path(archive.parent, directory=True)
-        return {**runtime.export_info(archive, snapshot), **source_containers(runtime, root)}
+        return {
+            **runtime.export_info(archive, snapshot),
+            **source_containers(runtime, root),
+        }
     stopped(runtime, root)
     digest = runtime.export_info(archive, snapshot)["sha256"]
     if digest != payload["sha256"]:
@@ -134,7 +140,9 @@ def transfer(runtime, root, action, payload):
         raise ValueError("Destination volumes must be empty and stopped")
     stage = root / ".site-restore-staging"
     if stage.exists() or stage.is_symlink():
-        raise ValueError("Unowned observability restore staging requires reconciliation")
+        raise ValueError(
+            "Unowned observability restore staging requires reconciliation"
+        )
     stage.mkdir(mode=0o700)
     total = count = 0
     seen = set()
@@ -194,8 +202,16 @@ def transfer(runtime, root, action, payload):
         persist_tree(stage / name, MAX_BYTES)
     sync_path(stage, directory=True)
     generation = int((root / "fence").read_text()) if (root / "fence").exists() else 0
-    durable_json(intent, {**expected, "instanceId": root.name, "generation": generation,
-                          "volumes": proofs, "phase": "installing"})
+    durable_json(
+        intent,
+        {
+            **expected,
+            "instanceId": root.name,
+            "generation": generation,
+            "volumes": proofs,
+            "phase": "installing",
+        },
+    )
     return finish_install(root, expected, marker, intent)
 
 
@@ -243,12 +259,22 @@ def finish_install(root, expected, marker, intent):
         raise ValueError("Unsafe observability installation intent")
     proof = json.loads(intent.read_text())
     generation = int((root / "fence").read_text()) if (root / "fence").exists() else 0
-    if (proof.get("snapshotId") != expected["snapshotId"] or proof.get("sha256") != expected["sha256"]
-            or proof.get("instanceId") != root.name or type(proof.get("generation")) is not int
-            or proof["generation"] > generation or proof.get("phase") != "installing"
-            or not isinstance(proof.get("volumes"), dict) or set(proof["volumes"]) != set(volume_names(root))):
+    if (
+        proof.get("snapshotId") != expected["snapshotId"]
+        or proof.get("sha256") != expected["sha256"]
+        or proof.get("instanceId") != root.name
+        or type(proof.get("generation")) is not int
+        or proof["generation"] > generation
+        or proof.get("phase") != "installing"
+        or not isinstance(proof.get("volumes"), dict)
+        or set(proof["volumes"]) != set(volume_names(root))
+    ):
         raise ValueError("Observability installation proof changed")
-    if marker.is_symlink() or marker.exists() and json.loads(marker.read_text()) != expected:
+    if (
+        marker.is_symlink()
+        or marker.exists()
+        and json.loads(marker.read_text()) != expected
+    ):
         raise ValueError("Observability success marker belongs to another installation")
     stage = root / ".site-restore-staging"
     if stage.is_symlink():
@@ -260,7 +286,12 @@ def finish_install(root, expected, marker, intent):
         if staged.is_symlink():
             raise ValueError("Unsafe observability staged volume")
         if staged.exists():
-            if any(target.iterdir()) or not staged.is_dir() or staged.is_symlink() or tree_proof(staged, MAX_BYTES) != fingerprint:
+            if (
+                any(target.iterdir())
+                or not staged.is_dir()
+                or staged.is_symlink()
+                or tree_proof(staged, MAX_BYTES) != fingerprint
+            ):
                 raise ValueError("Observability target/staging volume drifted")
             persist_tree(staged, MAX_BYTES)
             pending.append((staged, target))
@@ -284,9 +315,25 @@ def finish_install(root, expected, marker, intent):
 def source_containers(runtime, root):
     """Separate post-stop container closure proof; never alter engine footprint."""
     expected = set(json.loads((root / "compose.json").read_text()).get("services", {}))
-    ids = runtime.run(["docker", "ps", "-aq", "--no-trunc", "--filter",
-                       "label=com.docker.compose.project=pd-" + root.name]).decode().split()
-    if not ids or len(ids) > 16 or any(not re.fullmatch(r"[a-f0-9]{12,64}", identity) for identity in ids):
+    ids = (
+        runtime.run(
+            [
+                "docker",
+                "ps",
+                "-aq",
+                "--no-trunc",
+                "--filter",
+                "label=com.docker.compose.project=pd-" + root.name,
+            ]
+        )
+        .decode()
+        .split()
+    )
+    if (
+        not ids
+        or len(ids) > 16
+        or any(not re.fullmatch(r"[a-f0-9]{12,64}", identity) for identity in ids)
+    ):
         raise ValueError("Observability source container proof is unavailable")
     rows = json.loads(runtime.run(["docker", "inspect", *ids]))
     seen, proof = set(), []
@@ -294,16 +341,26 @@ def source_containers(runtime, root):
         labels = row.get("Config", {}).get("Labels", {})
         service = labels.get("com.docker.compose.service")
         state = row.get("State", {})
-        if (service not in expected or service in seen
-                or labels.get("com.docker.compose.project") != "pd-" + root.name
-                or labels.get("com.docker.compose.project.config_files") != str(root / "compose.json")
-                or state.get("Running") is not False or state.get("Restarting") is not False
-                or state.get("Status") not in ("created", "exited")
-                or not re.fullmatch(r"[a-f0-9]{64}", row.get("Id", ""))
-                or not re.fullmatch(r"sha256:[a-f0-9]{64}", row.get("Image", ""))):
-            raise ValueError("Observability source ownership or stopped identity changed")
+        if (
+            service not in expected
+            or service in seen
+            or labels.get("com.docker.compose.project") != "pd-" + root.name
+            or labels.get("com.docker.compose.project.config_files")
+            != str(root / "compose.json")
+            or state.get("Running") is not False
+            or state.get("Restarting") is not False
+            or state.get("Status") not in ("created", "exited")
+            or not re.fullmatch(r"[a-f0-9]{64}", row.get("Id", ""))
+            or not re.fullmatch(r"sha256:[a-f0-9]{64}", row.get("Image", ""))
+        ):
+            raise ValueError(
+                "Observability source ownership or stopped identity changed"
+            )
         seen.add(service)
         proof.append({"id": row["Id"], "image": row["Image"]})
     if seen != expected or len(rows) != len(ids):
         raise ValueError("Observability source container proof is incomplete")
-    return {"sourceInstanceId": root.name, "sourceContainers": sorted(proof, key=lambda value: value["id"])}
+    return {
+        "sourceInstanceId": root.name,
+        "sourceContainers": sorted(proof, key=lambda value: value["id"]),
+    }

@@ -1,7 +1,9 @@
 """Read-only destination admission never creates state or touches occupied data."""
 
 from types import SimpleNamespace
+
 import pytest
+
 from agent.src.tasks.data.cold_target import inspect_target
 
 
@@ -11,7 +13,9 @@ def test_absent_identity_is_available_without_creating_any_files(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.parametrize("entry", ["data", "compose.json", "cold-import.json", ".cold-import", "unknown"])
+@pytest.mark.parametrize(
+    "entry", ["data", "compose.json", "cold-import.json", ".cold-import", "unknown"]
+)
 def test_retained_data_and_unfinished_imports_block_without_mutation(tmp_path, entry):
     root = tmp_path / "instances" / "instance"
     root.mkdir(parents=True)
@@ -25,7 +29,10 @@ def test_retained_data_and_unfinished_imports_block_without_mutation(tmp_path, e
 def test_stopped_or_orphan_same_identity_containers_block(tmp_path, match):
     def run(argv):
         return b"a" * 64 if argv[-1].startswith(match + "=") else b""
-    assert not inspect_target(SimpleNamespace(root=tmp_path, run=run), "instance")["available"]
+
+    assert not inspect_target(SimpleNamespace(root=tmp_path, run=run), "instance")[
+        "available"
+    ]
     assert list(tmp_path.iterdir()) == []
 
 

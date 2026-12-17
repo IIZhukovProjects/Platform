@@ -2,7 +2,9 @@
 
 import json
 from types import SimpleNamespace
+
 import pytest
+
 from agent.src.tasks.data.cold_retire import perform
 
 IDENTITY = "a" * 64
@@ -16,10 +18,16 @@ def runtime(tmp_path):
     (root / "data").mkdir(parents=True)
     (root / "data/persistent").write_bytes(b"database")
     (root / "archive").write_bytes(b"recovery")
-    state = {IDENTITY: {"Id": IDENTITY, "Image": IMAGE,
-        "Config": {"Labels": {"platform.data.instance": root.name}},
-        "State": {"Running": False, "Restarting": False, "Status": "exited"}}}
+    state = {
+        IDENTITY: {
+            "Id": IDENTITY,
+            "Image": IMAGE,
+            "Config": {"Labels": {"platform.data.instance": root.name}},
+            "State": {"Running": False, "Restarting": False, "Status": "exited"},
+        }
+    }
     calls = []
+
     def run(argv):
         calls.append(argv)
         if argv[1] == "ps":
@@ -32,6 +40,7 @@ def runtime(tmp_path):
             del state[argv[2]]
             return b""
         raise AssertionError(argv)
+
     return SimpleNamespace(run=run), root, state, calls
 
 
@@ -49,11 +58,13 @@ def test_retire_and_replay_preserve_volumes_images_and_archives(runtime):
 def test_crash_after_remove_before_checkpoint_reconciles_matching_intent(runtime):
     agent, root, state, calls = runtime
     original = agent.run
+
     def crash(argv):
         result = original(argv)
         if argv[1] == "rm":
             raise RuntimeError("crash after removal")
         return result
+
     agent.run = crash
     payload = {"containers": [{"id": IDENTITY, "image": IMAGE}]}
     with pytest.raises(RuntimeError):
@@ -63,7 +74,9 @@ def test_crash_after_remove_before_checkpoint_reconciles_matching_intent(runtime
     assert (root / "data/persistent").is_file()
 
 
-@pytest.mark.parametrize("change", ["replacement", "running", "image", "label", "missing"])
+@pytest.mark.parametrize(
+    "change", ["replacement", "running", "image", "label", "missing"]
+)
 def test_foreign_or_unproven_source_never_removed(runtime, change):
     agent, root, state, calls = runtime
     if change == "replacement":
@@ -78,6 +91,11 @@ def test_foreign_or_unproven_source_never_removed(runtime, change):
     else:
         state.clear()
     with pytest.raises(ValueError):
-        perform(agent, root, "cold-volume-retire", {"containers": [{"id": IDENTITY, "image": IMAGE}]})
+        perform(
+            agent,
+            root,
+            "cold-volume-retire",
+            {"containers": [{"id": IDENTITY, "image": IMAGE}]},
+        )
     assert not any(cmd[1] == "rm" for cmd in calls)
     assert (root / "data/persistent").read_bytes() == b"database"

@@ -11,19 +11,29 @@ import shutil
 import tarfile
 import tempfile
 import time
-from pathlib import PurePosixPath, Path
+from pathlib import Path, PurePosixPath
 
 from ..validation import safe
 
 
 def require_stopped(runtime, root, *, stopped=True):
-    identities = runtime.run([
-        "docker", "ps", "-aq", "--filter",
-        "label=platform.data.instance=" + root.name,
-    ]).decode().split()
+    identities = (
+        runtime.run(
+            [
+                "docker",
+                "ps",
+                "-aq",
+                "--filter",
+                "label=platform.data.instance=" + root.name,
+            ]
+        )
+        .decode()
+        .split()
+    )
     if not identities:
         raise ValueError("An installed stopped instance is required")
     import re
+
     if any(not re.fullmatch(r"[a-f0-9]{12,64}", item) for item in identities):
         raise ValueError("Invalid container identity")
     containers = json.loads(runtime.run(["docker", "inspect", *identities]))
@@ -31,8 +41,11 @@ def require_stopped(runtime, root, *, stopped=True):
         raise ValueError("Incomplete stopped instance proof")
     for container in containers:
         state = container.get("State", {})
-        if stopped and (state.get("Running") is not False or state.get("Restarting") is not False
-                or state.get("Status") not in ("exited", "created")):
+        if stopped and (
+            state.get("Running") is not False
+            or state.get("Restarting") is not False
+            or state.get("Status") not in ("exited", "created")
+        ):
             raise ValueError("Cold archive requires stopped containers")
     return sorted(container["Image"] for container in containers)
 
@@ -49,16 +62,31 @@ def export_volume(runtime, root, snapshot_id, *, max_bytes):
     if archive.exists():
         if intent.is_file():
             proof = json.loads(intent.read_text())
-            if proof.get("images") == images and runtime.export_info(archive, snapshot_id) == proof["archive"]:
+            if (
+                proof.get("images") == images
+                and runtime.export_info(archive, snapshot_id) == proof["archive"]
+            ):
                 sync_path(archive)
                 sync_path(archive.parent, directory=True)
-                return {**proof["archive"], "images": images, "format": "cold-data-volume-v1"}
+                return {
+                    **proof["archive"],
+                    "images": images,
+                    "format": "cold-data-volume-v1",
+                }
         raise ValueError("Cold archive identity requires reconciliation")
-    if type(max_bytes) is not int or max_bytes <= 0 or shutil.disk_usage(archive.parent).free < max_bytes:
+    if (
+        type(max_bytes) is not int
+        or max_bytes <= 0
+        or shutil.disk_usage(archive.parent).free < max_bytes
+    ):
         raise ValueError("Insufficient reserved cold archive staging space")
     started, expanded = time.monotonic(), 0
     for index, entry in enumerate(volume.rglob("*")):
-        if index > 100000 or len(str(entry.relative_to(volume))) > 1024 or time.monotonic() - started > 7200:
+        if (
+            index > 100000
+            or len(str(entry.relative_to(volume))) > 1024
+            or time.monotonic() - started > 7200
+        ):
             raise ValueError("Cold volume traversal limit exceeded")
         if entry.is_file():
             expanded += entry.stat().st_size
@@ -77,14 +105,23 @@ def export_volume(runtime, root, snapshot_id, *, max_bytes):
             raise ValueError("Source image identity changed during archive")
         os.chmod(temporary, 0o600)
         sync_path(Path(temporary))
-        durable_json(intent, {"images": images, "archive": runtime.export_info(Path(temporary), snapshot_id)})
+        durable_json(
+            intent,
+            {
+                "images": images,
+                "archive": runtime.export_info(Path(temporary), snapshot_id),
+            },
+        )
         os.replace(temporary, archive)
         sync_path(archive.parent, directory=True)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
-    return {**runtime.export_info(archive, snapshot_id), "images": images,
-            "format": "cold-data-volume-v1"}
+    return {
+        **runtime.export_info(archive, snapshot_id),
+        "images": images,
+        "format": "cold-data-volume-v1",
+    }
 
 
 def import_volume(root, archive, expected_sha256, *, max_bytes):
@@ -99,10 +136,17 @@ def import_volume(root, archive, expected_sha256, *, max_bytes):
     intent = root / "cold-volume-intent.json"
     if intent.is_file() and target.is_dir() and not target.is_symlink():
         proof = json.loads(intent.read_text())
-        if proof.get("sha256") == actual and proof.get("tree") == tree_proof(target, max_bytes):
+        if proof.get("sha256") == actual and proof.get("tree") == tree_proof(
+            target, max_bytes
+        ):
             persist_tree(target, max_bytes)
             sync_path(root, directory=True)
-            return {"restored": True, "unchanged": True, "sha256": actual, "expandedBytes": proof["bytes"]}
+            return {
+                "restored": True,
+                "unchanged": True,
+                "sha256": actual,
+                "expandedBytes": proof["bytes"],
+            }
     if target.is_symlink() or (target.exists() and any(target.iterdir())):
         raise ValueError("Destination volume must be empty")
     stage = root / ".cold-import"
@@ -117,28 +161,45 @@ def import_volume(root, archive, expected_sha256, *, max_bytes):
         started = time.monotonic()
         with tarfile.open(archive, "r:gz") as source:
             for index, member in enumerate(source):
-                if index > 100000 or len(member.name) > 1024 or time.monotonic() - started > 7200:
+                if (
+                    index > 100000
+                    or len(member.name) > 1024
+                    or time.monotonic() - started > 7200
+                ):
                     raise ValueError("Cold archive processing limit exceeded")
                 path = PurePosixPath(member.name)
-                if (path.is_absolute() or ".." in path.parts or not path.parts
-                        or path.parts[0] != "data" or member.name in names
-                        or not (member.isdir() or member.isfile())
-                        or member.size < 0):
+                if (
+                    path.is_absolute()
+                    or ".." in path.parts
+                    or not path.parts
+                    or path.parts[0] != "data"
+                    or member.name in names
+                    or not (member.isdir() or member.isfile())
+                    or member.size < 0
+                ):
                     raise ValueError("Unsafe cold archive entry")
                 names.add(member.name)
                 total += member.size
                 if total > max_bytes:
                     raise ValueError("Cold archive exceeds destination reservation")
+
                 def preserve_owner(item, destination):
                     checked = tarfile.data_filter(item, destination)
                     if checked is None:
                         raise ValueError("Unsafe archive entry")
-                    return checked.replace(uid=item.uid, gid=item.gid, mode=item.mode & 0o777)
+                    return checked.replace(
+                        uid=item.uid, gid=item.gid, mode=item.mode & 0o777
+                    )
+
                 source.extract(member, stage, filter=preserve_owner)
         restored = stage / "data"
         if not restored.is_dir():
             raise ValueError("Cold archive has no volume")
-        proof = {"sha256": actual, "tree": tree_proof(restored, max_bytes), "bytes": total}
+        proof = {
+            "sha256": actual,
+            "tree": tree_proof(restored, max_bytes),
+            "bytes": total,
+        }
         persist_tree(restored, max_bytes)
         sync_path(stage, directory=True)
         durable_json(intent, proof)
@@ -162,13 +223,32 @@ def perform(runtime, root, action, payload):
         return {"images": require_stopped(runtime, root, stopped=False)}
     if action == "cold-volume-status":
         images = require_stopped(runtime, root)
-        ids = runtime.run(["docker", "ps", "-aq", "--filter", "label=platform.data.instance=" + root.name]).decode().split()
+        ids = (
+            runtime.run(
+                [
+                    "docker",
+                    "ps",
+                    "-aq",
+                    "--filter",
+                    "label=platform.data.instance=" + root.name,
+                ]
+            )
+            .decode()
+            .split()
+        )
         rows = json.loads(runtime.run(["docker", "inspect", *ids]))
-        services = {row["Config"]["Labels"]["com.docker.compose.service"]: row["Image"] for row in rows}
+        services = {
+            row["Config"]["Labels"]["com.docker.compose.service"]: row["Image"]
+            for row in rows
+        }
         if len(services) != len(rows):
             raise ValueError("Duplicate source service identity")
-        return {"stopped": True, "images": images, "serviceImages": services,
-                "containers": [{"id": row["Id"], "image": row["Image"]} for row in rows]}
+        return {
+            "stopped": True,
+            "images": images,
+            "serviceImages": services,
+            "containers": [{"id": row["Id"], "image": row["Image"]} for row in rows],
+        }
     snapshot_id = safe(payload["snapshotId"])
     if action == "cold-volume-export":
         expected = payload["expectedImages"]
@@ -182,10 +262,19 @@ def perform(runtime, root, action, payload):
     expected = payload["expectedImages"]
     if not isinstance(expected, list) or not expected:
         raise ValueError("Pinned image proof is required")
-    installed = runtime.run([
-        "docker", "ps", "-aq", "--filter",
-        "label=platform.data.instance=" + root.name,
-    ]).decode().split()
+    installed = (
+        runtime.run(
+            [
+                "docker",
+                "ps",
+                "-aq",
+                "--filter",
+                "label=platform.data.instance=" + root.name,
+            ]
+        )
+        .decode()
+        .split()
+    )
     if installed or (root / "compose.json").exists():
         raise ValueError("Cold import requires an uninstalled destination")
     archive = runtime.root / "exports" / (snapshot_id + ".tar.gz")
@@ -195,7 +284,9 @@ def perform(runtime, root, action, payload):
     if marker.is_file():
         if json.loads(marker.read_text()) == receipt:
             verify_import_receipt(root, digest, payload["maxBytes"])
-            inspected = json.loads(runtime.run(["docker", "image", "inspect", *sorted(set(expected))]))
+            inspected = json.loads(
+                runtime.run(["docker", "image", "inspect", *sorted(set(expected))])
+            )
             if sorted(row["Id"] for row in inspected) != sorted(set(expected)):
                 raise ValueError("Imported engine image proof changed")
             return {"restored": True, "unchanged": True, "sha256": digest}
@@ -208,7 +299,9 @@ def perform(runtime, root, action, payload):
 def tree_proof(root, max_bytes):
     digest = hashlib.sha256()
     stat = root.stat()
-    digest.update(json.dumps([".", stat.st_uid, stat.st_gid, stat.st_mode & 0o777]).encode())
+    digest.update(
+        json.dumps([".", stat.st_uid, stat.st_gid, stat.st_mode & 0o777]).encode()
+    )
     total = 0
     started = time.monotonic()
     paths = []
@@ -220,10 +313,24 @@ def tree_proof(root, max_bytes):
         if index > 100000 or time.monotonic() - started > 7200:
             raise ValueError("Cold volume verification limit exceeded")
         relative = str(path.relative_to(root))
-        if len(relative) > 1024 or path.is_symlink() or not (path.is_dir() or path.is_file()):
+        if (
+            len(relative) > 1024
+            or path.is_symlink()
+            or not (path.is_dir() or path.is_file())
+        ):
             raise ValueError("Unsafe restored volume")
         stat = path.stat()
-        digest.update(json.dumps([relative, stat.st_uid, stat.st_gid, stat.st_mode & 0o777, stat.st_size if path.is_file() else None]).encode())
+        digest.update(
+            json.dumps(
+                [
+                    relative,
+                    stat.st_uid,
+                    stat.st_gid,
+                    stat.st_mode & 0o777,
+                    stat.st_size if path.is_file() else None,
+                ]
+            ).encode()
+        )
         if path.is_file():
             total += stat.st_size
             if total > max_bytes:
@@ -235,6 +342,7 @@ def tree_proof(root, max_bytes):
 
 class BoundedOutput:
     """Keep compression inside the approved staging/time budget."""
+
     def __init__(self, stream, limit, deadline):
         self.stream, self.limit, self.deadline = stream, limit, deadline
         self.count = 0
@@ -255,7 +363,9 @@ class BoundedOutput:
 def footprint(runtime, root):
     """Bounded metadata-only sizing while source may still be serving."""
     images = require_stopped(runtime, root, stopped=False)
-    metadata = json.loads(runtime.run(["docker", "image", "inspect", *sorted(set(images))]))
+    metadata = json.loads(
+        runtime.run(["docker", "image", "inspect", *sorted(set(images))])
+    )
     image_bytes = sum(row["Size"] for row in metadata)
     data_bytes, entries, padded, started = 0, 0, 0, time.monotonic()
     volume = root / "data"
@@ -263,7 +373,11 @@ def footprint(runtime, root):
         raise ValueError("Invalid source volume")
     for path in volume.rglob("*"):
         entries += 1
-        if entries > 100000 or len(str(path.relative_to(volume))) > 1024 or time.monotonic() - started > 60:
+        if (
+            entries > 100000
+            or len(str(path.relative_to(volume))) > 1024
+            or time.monotonic() - started > 60
+        ):
             raise ValueError("Cold footprint processing limit exceeded")
         if path.is_symlink() or not (path.is_dir() or path.is_file()):
             raise ValueError("Unsupported source volume entry")
@@ -274,12 +388,20 @@ def footprint(runtime, root):
     archive_bound = padded + (entries + 1) * 4096 + 1024**2
     archive_bound += archive_bound // 100 + 1024**2
     image_bound = image_bytes + 16 * 1024**2
-    return {"dataBytes": data_bytes, "entries": entries, "images": images,
-            "imageBytes": image_bytes, "volumeArchiveMaxBytes": archive_bound,
-            "imageArchiveMaxBytes": image_bound,
-            "sourceStagingMaxBytes": archive_bound + image_bound,
-            "sourceFreeBytes": shutil.disk_usage(runtime.root).free,
-            "targetStagingMaxBytes": archive_bound * 2 + image_bound * 2 + image_bytes + data_bytes}
+    return {
+        "dataBytes": data_bytes,
+        "entries": entries,
+        "images": images,
+        "imageBytes": image_bytes,
+        "volumeArchiveMaxBytes": archive_bound,
+        "imageArchiveMaxBytes": image_bound,
+        "sourceStagingMaxBytes": archive_bound + image_bound,
+        "sourceFreeBytes": shutil.disk_usage(runtime.root).free,
+        "targetStagingMaxBytes": archive_bound * 2
+        + image_bound * 2
+        + image_bytes
+        + data_bytes,
+    }
 
 
 def sync_path(path, *, directory=False):
@@ -313,14 +435,20 @@ def persist_tree(root, max_bytes, *, check=lambda: None):
     """Bound every fsync phase, retaining source when persistence cannot finish."""
     deadline = time.monotonic() + 7200
     directories, total, count = [root], 0, 0
+
     def guard():
         check()
         if time.monotonic() > deadline:
             raise ValueError("Cold volume persistence deadline exceeded")
+
     for path in root.rglob("*"):
         guard()
         count += 1
-        if count > 100000 or len(str(path.relative_to(root))) > 1024 or path.is_symlink():
+        if (
+            count > 100000
+            or len(str(path.relative_to(root))) > 1024
+            or path.is_symlink()
+        ):
             raise ValueError("Cold volume persistence limit exceeded")
         if path.is_file():
             total += path.stat().st_size
@@ -340,10 +468,17 @@ def persist_tree(root, max_bytes, *, check=lambda: None):
 def verify_import_receipt(root, digest, max_bytes):
     target = root / "data"
     intent = root / "cold-volume-intent.json"
-    if target.is_symlink() or not target.is_dir() or intent.is_symlink() or not intent.is_file():
+    if (
+        target.is_symlink()
+        or not target.is_dir()
+        or intent.is_symlink()
+        or not intent.is_file()
+    ):
         raise ValueError("Imported volume persistence proof is missing")
     proof = json.loads(intent.read_text())
-    if proof.get("sha256") != digest or proof.get("tree") != tree_proof(target, max_bytes):
+    if proof.get("sha256") != digest or proof.get("tree") != tree_proof(
+        target, max_bytes
+    ):
         raise ValueError("Imported volume persistence proof changed")
     persist_tree(target, max_bytes)
     sync_path(root, directory=True)

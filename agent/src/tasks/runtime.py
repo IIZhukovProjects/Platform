@@ -22,11 +22,18 @@ from pydantic import BaseModel, Field, SecretStr
 
 from ..infrastructure.software_gate import CAPABILITY as SOFTWARE_UPGRADE_GATE
 from ..infrastructure.tracing import span, trace_call
-from .data import bundles, services, snapshots, cold_archive, cold_images, cold_retire, cold_target
+from .data import (
+    bundles,
+    cold_archive,
+    cold_images,
+    cold_retire,
+    cold_target,
+    services,
+    snapshots,
+)
 from .network import tasks as network_tasks
-from .observability import collector_replay
+from .observability import collector_replay, dns_patch
 from .observability import images as observability_images
-from .observability import dns_patch
 from .observability import tasks as observability_tasks
 from .observability.collector_retirement import retire as observability_retire
 from .observability.site_transfer import probe as observability_probe
@@ -409,7 +416,11 @@ def install_data_routes(app, auth, settings):
                 "observability-dns-patch-v1",
                 "platform-installation-inventory-v1",
                 "platform-private-api-relay-v1",
-                *(["platform-control-runtime-handover-v1"] if hasattr(app.state, "platform_guardian") else []),
+                *(
+                    ["platform-control-runtime-handover-v1"]
+                    if hasattr(app.state, "platform_guardian")
+                    else []
+                ),
                 *(["internet-wg-v1"] if internet_available() else []),
                 *(["internet-wg-sessions-v1"] if session_available() else []),
                 *(["internet-wg-dns-v1"] if dns_available() else []),
@@ -459,12 +470,17 @@ def install_data_routes(app, auth, settings):
     @router.get("/observability-dns-proof")
     def observability_dns_proof():
         from ..modules.configuration import HostConfigurator
+
         try:
             if not (settings.state_dir / "configuration" / "desired.json").is_file():
                 raise ValueError("Configured hub is required")
-            return dns_patch.inspect(HostConfigurator(settings.state_dir, settings=settings))
+            return dns_patch.inspect(
+                HostConfigurator(settings.state_dir, settings=settings)
+            )
         except Exception:
-            raise HTTPException(409, "Canonical observability DNS proof is unavailable") from None
+            raise HTTPException(
+                409, "Canonical observability DNS proof is unavailable"
+            ) from None
 
     @router.post("/tasks", status_code=202)
     def submit(
@@ -522,7 +538,10 @@ def install_data_routes(app, auth, settings):
                 result["embeddedCollectorReplaySupported"] = False
             return result
         except (ValueError, KeyError, OSError):
-            raise HTTPException(409, "Observability resource estimate is unavailable") from None
+            raise HTTPException(
+                409, "Observability resource estimate is unavailable"
+            ) from None
+
     @router.get("/instances/{id}/cold-target")
     def cold_target_admission(id: str):
         return cold_target.inspect_target(runtime, id)

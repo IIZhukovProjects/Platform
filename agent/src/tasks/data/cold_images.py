@@ -4,17 +4,20 @@ import json
 import os
 import re
 import shutil
-from pathlib import Path
 
 from ..validation import safe
-from .cold_archive import require_stopped, durable_json, sync_path
+from .cold_archive import durable_json, require_stopped, sync_path
 
 
 def perform(runtime, root, action, payload):
     snapshot = safe(payload["snapshotId"])
     images = payload["expectedImages"]
-    if (not isinstance(images, list) or not images or len(images) > 16
-            or any(not re.fullmatch(r"sha256:[a-f0-9]{64}", image) for image in images)):
+    if (
+        not isinstance(images, list)
+        or not images
+        or len(images) > 16
+        or any(not re.fullmatch(r"sha256:[a-f0-9]{64}", image) for image in images)
+    ):
         raise ValueError("Invalid immutable engine image identities")
     limit = payload["maxBytes"]
     if type(limit) is not int or limit <= 0:
@@ -26,19 +29,33 @@ def perform(runtime, root, action, payload):
             raise ValueError("Source image proof changed")
         intent = archive.with_suffix(".intent.json")
         if archive.exists():
-            if intent.is_file() and json.loads(intent.read_text()) == runtime.export_info(archive, snapshot):
+            if intent.is_file() and json.loads(
+                intent.read_text()
+            ) == runtime.export_info(archive, snapshot):
                 sync_path(archive)
                 sync_path(archive.parent, directory=True)
                 return runtime.export_info(archive, snapshot)
             raise ValueError("Unreconciled engine archive")
-        inspected = json.loads(runtime.run(["docker", "image", "inspect", *sorted(set(images))]))
+        inspected = json.loads(
+            runtime.run(["docker", "image", "inspect", *sorted(set(images))])
+        )
         required = sum(item["Size"] for item in inspected) + 16 * 1024**2
         if required > limit or shutil.disk_usage(archive.parent).free < required:
             raise ValueError("Insufficient reserved engine staging space")
         temporary = archive.with_suffix(".partial")
         if temporary.exists():
             temporary.unlink()
-        runtime.run(["docker", "image", "save", "--output", str(temporary), *sorted(set(images))], timeout=7200)
+        runtime.run(
+            [
+                "docker",
+                "image",
+                "save",
+                "--output",
+                str(temporary),
+                *sorted(set(images)),
+            ],
+            timeout=7200,
+        )
         os.chmod(temporary, 0o600)
         if temporary.stat().st_size > limit:
             temporary.unlink()
@@ -58,7 +75,9 @@ def perform(runtime, root, action, payload):
     if shutil.disk_usage(archive.parent).free < limit * 2:
         raise ValueError("Insufficient reserved Docker image import space")
     runtime.run(["docker", "image", "load", "--input", str(archive)], timeout=7200)
-    inspected = json.loads(runtime.run(["docker", "image", "inspect", *sorted(set(images))]))
+    inspected = json.loads(
+        runtime.run(["docker", "image", "inspect", *sorted(set(images))])
+    )
     if sorted(row["Id"] for row in inspected) != sorted(set(images)):
         raise ValueError("Loaded engine image identities differ")
     return {"loaded": True, "images": sorted(images)}
