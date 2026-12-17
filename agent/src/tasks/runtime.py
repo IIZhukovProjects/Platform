@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field, SecretStr
 
 from ..infrastructure.software_gate import CAPABILITY as SOFTWARE_UPGRADE_GATE
 from ..infrastructure.tracing import span, trace_call
-from .data import bundles, services, snapshots, cold_archive, cold_images, cold_retire
+from .data import bundles, services, snapshots, cold_archive, cold_images, cold_retire, cold_target
 from .network import tasks as network_tasks
 from .observability import tasks as observability_tasks
 from .observability.collector_retirement import retire as observability_retire
@@ -418,6 +418,7 @@ def install_data_routes(app, auth, settings):
                 "delivery-relocation-proof-v1",
                 "data-task-wait-v1",
                 "cold-data-volume-v1",
+                "cold-data-target-v1",
                 "bundles",
                 "bundle-volume-directories",
                 "bundle-group-writable-directories",
@@ -463,6 +464,9 @@ def install_data_routes(app, auth, settings):
             return footprint(runtime.root / "instances" / id)
         except (ValueError, KeyError, OSError):
             raise HTTPException(409, "Observability resource estimate is unavailable") from None
+    @router.get("/instances/{id}/cold-target")
+    def cold_target_admission(id: str):
+        return cold_target.inspect_target(runtime, id)
 
     @router.get("/instances/{id}/cold-footprint")
     def cold_footprint(id: str):

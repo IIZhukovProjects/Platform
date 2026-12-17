@@ -26,6 +26,9 @@ class Agents:
         self.calls = []
         self.corrupt = corrupt
 
+    def client(self, host):
+        return SimpleNamespace(request=lambda *args: {"available": True}, close=lambda: None)
+
     def call(self, node, action, payload, ctx, step, **kwargs):
         self.calls.append((node.vpsId, action))
         if action == "cold-volume-status":
@@ -105,3 +108,40 @@ def test_catalog_cas_recovery_requires_all_original_identities_and_credentials()
     connection.id = "conn"
     node.vpsId = "other"
     assert not cutover_matches(saved, cluster, [node], [connection], source, destination)
+
+
+def test_occupied_target_is_refused_before_any_source_stop(nodes):
+    ctx, agents = Context(), Agents()
+    agents.client = lambda _: SimpleNamespace(request=lambda *args: {"available": False}, close=lambda: None)
+    with pytest.raises(DomainError, match="occupied"):
+        transfer_volume(agents, *nodes, ctx, max_bytes=1024)
+    assert agents.calls == []
+
+
+def test_own_imported_recovery_does_not_repeat_empty_target_admission(nodes):
+    ctx, agents = Context(), Agents()
+    transfer_volume(agents, *nodes, ctx, max_bytes=1024)
+    agents.client = lambda _: (_ for _ in ()).throw(AssertionError("Already imported target must not be required empty"))
+    result = transfer_volume(agents, *nodes, ctx, max_bytes=1024)
+    assert result["imported"]
+
+
+def test_read_only_preflight_refuses_occupied_destination(monkeypatch):
+    from platform_backend.modules.data.relocation import check_agent_capabilities
+    calls = []
+    def client(host):
+        def request(method, path):
+            calls.append((host, method, path))
+            if path.endswith("/capabilities"):
+                return {"features": ["cold-data-volume-v1", "cold-data-target-v1"]}
+            if path.endswith("/cold-target"):
+                return {"available": False}
+            return {"sourceFreeBytes": 100000, "sourceStagingMaxBytes": 100, "targetStagingMaxBytes": 200}
+        return SimpleNamespace(request=request, close=lambda: None)
+    monkeypatch.setattr("platform_backend.infrastructure.data.agent.AgentTasks", lambda _: SimpleNamespace(client=client))
+    source = SimpleNamespace(vpsId="source", instanceId="stable", diskBytes=100)
+    target = SimpleNamespace(vpsId="target", instanceId="stable")
+    with pytest.raises(DomainError, match="occupied"):
+        check_agent_capabilities(SimpleNamespace(), source, target)
+    assert all(method == "GET" for _, method, _ in calls)
+    assert ("target", "GET", "/v1/data/instances/stable/cold-target") in calls

@@ -35,6 +35,12 @@ def transfer_volume(agents, source, destination, ctx, *, max_bytes):
         finally:
             client.close()
     if "archive" not in proof:
+        from platform_backend.modules.data.relocation import require_empty_target
+        target_client = agents.client(destination.vpsId)
+        try:
+            require_empty_target(target_client, destination.instanceId)
+        finally:
+            target_client.close()
         agents.call(source, "stop", {}, ctx, "cold-source-stop")
         if bounds:
             client = agents.client(source.vpsId)

@@ -136,6 +136,10 @@ def check_agent_capabilities(store, source, destination):
             features = client.request("GET", "/v1/data/capabilities").get("features", ())
             if "cold-data-volume-v1" not in features:
                 raise DomainError("conflict", "Upgrade both data migration agents for cold-data-volume-v1")
+            if node is destination:
+                if "cold-data-target-v1" not in features:
+                    raise DomainError("conflict", "Upgrade destination agent for read-only cold target admission")
+                require_empty_target(client, destination.instanceId)
             if node is source:
                 measured = client.request("GET", "/v1/data/instances/" + source.instanceId + "/cold-footprint")
         finally:
@@ -155,3 +159,9 @@ def validate_footprint(actual, planned):
             raise DomainError("revision_mismatch", "Data footprint exceeds the approved migration reservation")
     if sorted(actual["images"]) != sorted(planned["images"]):
         raise DomainError("revision_mismatch", "Source engine image identities changed")
+
+
+def require_empty_target(client, instance_id):
+    proof = client.request("GET", "/v1/data/instances/" + instance_id + "/cold-target")
+    if not isinstance(proof, dict) or proof.get("available") is not True:
+        raise DomainError("conflict", "Cold migration destination identity is already occupied; source was not stopped")
