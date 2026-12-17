@@ -27,10 +27,38 @@ def transfer_volume(agents, source, destination, ctx, *, max_bytes):
         agents.call(source, "stop", {}, ctx, "cold-source-stop")
         status = agents.call(source, "cold-volume-status", {}, ctx, "cold-source-proof",
                              feature="cold-data-volume-v1")
+        proof["serviceImages"] = status.get("serviceImages", {})
         archive = agents.call(source, "cold-volume-export", {
-            "snapshotId": snapshot, "expectedImages": status["images"],
+            "snapshotId": snapshot, "expectedImages": status["images"], "maxBytes": max_bytes,
         }, ctx, "cold-source-export", feature="cold-data-volume-v1")
         proof["archive"] = archive
+        ctx.save()
+    if "engineArchive" not in proof:
+        proof["engineArchive"] = agents.call(source, "cold-image-export", {
+            "snapshotId": snapshot + "-images", "expectedImages": proof["archive"]["images"],
+            "maxBytes": max_bytes,
+        }, ctx, "cold-engine-export", feature="cold-data-volume-v1")
+        ctx.save()
+    if not proof.get("engineLoaded"):
+        engine = proof["engineArchive"]
+        target = SimpleNamespace(vpsId=destination.vpsId, directory="restore")
+        chunks, digest, size = [], hashlib.sha256(), 0
+        for index, block in enumerate(agents.export(source, snapshot + "-images")):
+            ctx.check()
+            digest.update(block)
+            size += len(block)
+            if size > max_bytes:
+                raise DomainError("conflict", "Engine archive exceeds reserved staging space")
+            agents.upload(target, snapshot + "-images", index, block, restore=True)
+            chunks.append({"index": index, "size": len(block), "sha256": hashlib.sha256(block).hexdigest()})
+        if digest.hexdigest() != engine["sha256"] or size != engine["size"]:
+            raise DomainError("unavailable", "Engine archive checksum changed")
+        agents.publish(target, snapshot + "-images", chunks, restore=True)
+        agents.call(destination, "cold-image-import", {
+            "snapshotId": snapshot + "-images", "expectedImages": proof["archive"]["images"],
+            "maxBytes": max_bytes, "sha256": engine["sha256"],
+        }, ctx, "cold-engine-import", feature="cold-data-volume-v1")
+        proof["engineLoaded"] = True
         ctx.save()
     archive = proof["archive"]
     if not proof.get("uploaded"):
@@ -104,6 +132,15 @@ def relocate_single(provisioner, ctx, source, destination, authorize):
                             max_bytes=destination.diskBytes)
     credential = json.loads(provisioner.secret(admin.credentialRef))
     bundle = provisioner.bundles.render(cluster, destination, [destination], credential)
+    composition = json.loads(bundle["files"]["compose.json"])
+    service_images = proof.get("serviceImages", {})
+    if set(composition["services"]) != set(service_images):
+        raise DomainError("conflict", "Destination services differ from source image proof")
+    for name, service in composition["services"].items():
+        service["image"] = service_images[name]
+        service.pop("build", None)
+        service["pull_policy"] = "never"
+    bundle["files"]["compose.json"] = json.dumps(composition)
     provisioner.agents.call(destination, "apply", bundle, ctx, "cold-target-apply")
     actual = provisioner.agents.call(destination, "cold-volume-images", {}, ctx,
                                      "cold-target-images", feature="cold-data-volume-v1")

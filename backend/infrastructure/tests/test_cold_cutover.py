@@ -51,13 +51,21 @@ def test_cutover_preserves_sql_identity_and_recovers_committed_result(store, mon
     ctx = Context()
     calls = []
     def transfer(*args, **kwargs):
-        proof = {"archive": {"images": ["image"]}, "imported": True}
+        proof = {"archive": {"images": ["image"]}, "imported": True, "serviceImages": {"db": "image"}}
         ctx.request["coldTransfer"] = proof
         return proof
     monkeypatch.setattr("platform_backend.infrastructure.data.cold_transfer.transfer_volume", transfer)
+    def agent_call(node, action, payload, *a, **k):
+        calls.append(action)
+        if action == "apply":
+            import json
+            service = json.loads(payload["files"]["compose.json"])["services"]["db"]
+            assert service["image"] == "image"
+            assert service["pull_policy"] == "never"
+        return {"images": ["image"]}
     provisioner = SimpleNamespace(
-        agents=SimpleNamespace(call=lambda node, action, *a, **k: calls.append(action) or {"images": ["image"]}),
-        secret=lambda _: "{}", bundles=SimpleNamespace(render=lambda *a: {}),
+        agents=SimpleNamespace(call=agent_call),
+        secret=lambda _: "{}", bundles=SimpleNamespace(render=lambda *a: {"files": {"compose.json": '{"services":{"db":{"image":"mutable:latest"}}}'}}),
         health=SimpleNamespace(inspect=lambda *a: {"healthy": True}))
     authority = []
     def authorize(records, current):

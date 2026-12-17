@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field, SecretStr
 
 from ..infrastructure.software_gate import CAPABILITY as SOFTWARE_UPGRADE_GATE
 from ..infrastructure.tracing import span, trace_call
-from .data import bundles, services, snapshots, cold_archive
+from .data import bundles, services, snapshots, cold_archive, cold_images
 from .network import tasks as network_tasks
 from .observability import tasks as observability_tasks
 from .observability.collector_retirement import retire as observability_retire
@@ -32,6 +32,8 @@ from .proxy import tasks as proxy_tasks
 from .validation import SAFE, safe
 
 DATA_HANDLERS = {
+    "cold-image-export": cold_images.perform,
+    "cold-image-import": cold_images.perform,
     "cold-volume-images": cold_archive.perform,
     "cold-volume-status": cold_archive.perform,
     "cold-volume-export": cold_archive.perform,
@@ -72,7 +74,7 @@ class DataTask(BaseModel):
     instanceId: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,90}$")
     fence: int = Field(ge=1)
     action: str = Field(
-        pattern=r"^(cold-volume-images|cold-volume-status|cold-volume-export|cold-volume-import|apply|inspect|stop|start|garage|snapshot|restore|remove-snapshot|postgres-sanitize|destroy|journal-status|snapshot-journal|restore-journal|snapshot-history|restore-history|snapshot-observability-site|restore-observability-site|stage-observability-site|probe-observability-site|retire-observability-collector|public-proxy|public-certificate|delivery-start|delivery-stop|delivery-restore|delivery-command|delivery-gateway|delivery-repair|internet-wg|internet-control|internet-transport|internet-relay|internet-wg-forward|internet-wg-sessions|delivery-paused-retire|delivery-paused-proof|delivery-paused-export|delivery-paused-import)$"
+        pattern=r"^(cold-volume-images|cold-volume-status|cold-volume-export|cold-volume-import|apply|inspect|stop|start|garage|snapshot|restore|remove-snapshot|postgres-sanitize|destroy|journal-status|snapshot-journal|restore-journal|snapshot-history|restore-history|snapshot-observability-site|restore-observability-site|stage-observability-site|probe-observability-site|retire-observability-collector|public-proxy|public-certificate|delivery-start|delivery-stop|delivery-restore|delivery-command|delivery-gateway|delivery-repair|internet-wg|internet-control|internet-transport|internet-relay|internet-wg-forward|internet-wg-sessions|delivery-paused-retire|delivery-paused-proof|delivery-paused-export|delivery-paused-import|cold-image-export|cold-image-import)$"
     )
     payload: SecretStr
 

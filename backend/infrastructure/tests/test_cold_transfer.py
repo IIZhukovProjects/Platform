@@ -29,8 +29,8 @@ class Agents:
     def call(self, node, action, payload, ctx, step, **kwargs):
         self.calls.append((node.vpsId, action))
         if action == "cold-volume-status":
-            return {"images": ["sha256:engine"]}
-        if action == "cold-volume-export":
+            return {"images": ["sha256:engine"], "serviceImages": {"db": "sha256:engine"}}
+        if action in ("cold-volume-export", "cold-image-export"):
             return {"size": 7, "sha256": hashlib.sha256(b"archive").hexdigest(),
                     "images": ["sha256:engine"]}
         return {}
@@ -55,11 +55,8 @@ def test_verified_transfer_retries_without_restarting_source(nodes):
     ctx, agents = Context(), Agents()
     result = transfer_volume(agents, *nodes, ctx, max_bytes=1024)
     assert result["imported"]
-    assert agents.calls == [
-        ("source", "stop"), ("source", "cold-volume-status"),
-        ("source", "cold-volume-export"), ("target", "upload"),
-        ("target", "publish"), ("target", "cold-volume-import"),
-    ]
+    assert agents.calls[0] == ("source", "stop")
+    assert agents.calls.index(("target", "cold-image-import")) < agents.calls.index(("target", "cold-volume-import"))
     calls = agents.calls.copy()
     assert transfer_volume(agents, *nodes, ctx, max_bytes=1024) == result
     assert agents.calls == calls
