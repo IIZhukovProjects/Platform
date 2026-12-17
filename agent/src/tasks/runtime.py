@@ -25,6 +25,8 @@ from ..infrastructure.tracing import span, trace_call
 from .data import bundles, services, snapshots, cold_archive
 from .network import tasks as network_tasks
 from .observability import tasks as observability_tasks
+from .observability.site_transfer import probe as observability_probe
+from .observability.site_transfer import transfer as observability_transfer
 from .proxy import tasks as proxy_tasks
 from .validation import SAFE, safe
 
@@ -42,6 +44,7 @@ DATA_HANDLERS = {
     "public-proxy": proxy_tasks.perform,
     "public-certificate": proxy_tasks.perform,
     "apply": bundles.apply_bundle,
+    "stage-observability-site": bundles.apply_bundle,
     "inspect": bundles.inspect_bundle,
     "stop": bundles.control_bundle,
     "start": bundles.control_bundle,
@@ -52,6 +55,9 @@ DATA_HANDLERS = {
     "restore": snapshots.restore,
     "remove-snapshot": snapshots.remove_snapshot,
     "snapshot-history": observability_tasks.history,
+    "snapshot-observability-site": observability_transfer,
+    "restore-observability-site": observability_transfer,
+    "probe-observability-site": observability_probe,
     "restore-history": observability_tasks.history,
     "journal-status": observability_tasks.journal_status,
     "snapshot-journal": observability_tasks.journal_snapshot,
@@ -64,7 +70,7 @@ class DataTask(BaseModel):
     instanceId: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,90}$")
     fence: int = Field(ge=1)
     action: str = Field(
-        pattern=r"^(cold-volume-images|cold-volume-status|cold-volume-export|cold-volume-import|apply|inspect|stop|start|garage|snapshot|restore|remove-snapshot|postgres-sanitize|destroy|journal-status|snapshot-journal|restore-journal|snapshot-history|restore-history|public-proxy|public-certificate|delivery-start|delivery-stop|delivery-restore|delivery-command|delivery-gateway|delivery-repair|internet-wg|internet-control|internet-transport|internet-relay|internet-wg-forward|internet-wg-sessions)$"
+        pattern=r"^(cold-volume-images|cold-volume-status|cold-volume-export|cold-volume-import|apply|inspect|stop|start|garage|snapshot|restore|remove-snapshot|postgres-sanitize|destroy|journal-status|snapshot-journal|restore-journal|snapshot-history|restore-history|snapshot-observability-site|restore-observability-site|stage-observability-site|probe-observability-site|public-proxy|public-certificate|delivery-start|delivery-stop|delivery-restore|delivery-command|delivery-gateway|delivery-repair|internet-wg|internet-control|internet-transport|internet-relay|internet-wg-forward|internet-wg-sessions)$"
     )
     payload: SecretStr
 
@@ -375,6 +381,7 @@ def install_data_routes(app, auth, settings):
         return {
             "version": 1,
             "features": [
+                "observability-site-transfer-v1",
                 *(["internet-wg-v1"] if internet_available() else []),
                 *(["internet-wg-sessions-v1"] if session_available() else []),
                 *(["internet-wg-dns-v1"] if dns_available() else []),

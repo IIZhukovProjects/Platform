@@ -10,6 +10,18 @@ import shutil
 
 def apply_bundle(runtime, root, action, payload):
     bundle = payload["files"]
+    staging = action == "stage-observability-site"
+    if staging:
+        config = json.loads(bundle["compose.json"])
+        names = set(config.get("services", {}))
+        if not names or not names.intersection({"grafana", "alertmanager", "alloy"}):
+            raise ValueError("Staging requires an observability bundle")
+        if (root / "compose.json").exists():
+            if runtime.compose(root, "ps", "--all", "--quiet").strip():
+                raise ValueError("Staging requires a new instance without containers")
+        for path in root.glob("volume-*"):
+            if path.is_symlink() or not path.is_dir() or any(path.iterdir()):
+                raise ValueError("Staging requires empty new volumes")
     from ..observability.journal import guard_journal_apply
 
     guard_journal_apply(root, bundle)
@@ -99,6 +111,9 @@ def apply_bundle(runtime, root, action, payload):
         runtime.write(root / "sentinel" / "sentinel.conf", bundle["sentinel.conf"])
         os.chown(root / "sentinel" / "sentinel.conf", 999, 999)
     runtime.compose(root, "config", "--quiet")
+    if staging:
+        runtime.write(root / "staged.hash", digest)
+        return {"staged": True}
     runtime.compose(
         root,
         "up",

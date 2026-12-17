@@ -1,0 +1,204 @@
+import hashlib
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from agent.src.tasks.data.bundles import apply_bundle
+from agent.src.tasks.observability.site_transfer import probe, transfer
+
+
+class Runtime:
+    def __init__(self, path):
+        self.root = path
+        self.settings = SimpleNamespace(token="fixture")
+        self.running = False
+        self.commands = []
+
+    def compose(self, root, *args):
+        self.commands.append(args)
+        return b"container" if self.running and args[0] == "ps" else b""
+
+    def write(self, path, content):
+        path.write_text(content)
+
+    def export_info(self, path, identity):
+        return {
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            "size": path.stat().st_size,
+            "snapshotId": identity,
+        }
+
+
+def site(path):
+    path.mkdir()
+    (path / "compose.json").write_text(json.dumps({"services": {"grafana": {}}}))
+    (path / "volume-grafana").mkdir()
+    return path
+
+
+def test_transfer_preserves_stopped_site_and_refuses_overwrite(tmp_path):
+    source = site(tmp_path / "source")
+    runtime = Runtime(tmp_path)
+    (source / "volume-grafana" / "grafana.db").write_bytes(b"orgs dashboards fixture")
+    export = transfer(
+        runtime, source, "snapshot-observability-site", {"snapshotId": "snapshot"}
+    )
+    # Same logical instance name on a different physical agent.
+    target_parent = tmp_path / "target"
+    target_parent.mkdir()
+    target = site(target_parent / "source")
+    result = transfer(
+        runtime,
+        target,
+        "restore-observability-site",
+        {"snapshotId": "snapshot", "sha256": export["sha256"]},
+    )
+    assert result["restored"]
+    assert (
+        target / "volume-grafana" / "grafana.db"
+    ).read_bytes() == b"orgs dashboards fixture"
+    assert (source / "volume-grafana" / "grafana.db").exists()
+    assert not any(command[0] in ("up", "start") for command in runtime.commands)
+    with pytest.raises(ValueError, match="checksum"):
+        transfer(
+            runtime,
+            target,
+            "restore-observability-site",
+            {"snapshotId": "snapshot", "sha256": "wrong"},
+        )
+
+
+def test_running_site_cannot_be_snapshotted(tmp_path):
+    root = site(tmp_path / "source")
+    runtime = Runtime(tmp_path)
+    runtime.running = True
+    with pytest.raises(ValueError, match="stopped"):
+        transfer(
+            runtime, root, "snapshot-observability-site", {"snapshotId": "snapshot"}
+        )
+    assert not (tmp_path / "exports" / "snapshot.tar.gz").exists()
+
+
+def test_links_are_not_archived(tmp_path):
+    root = site(tmp_path / "source")
+    runtime = Runtime(tmp_path)
+    (root / "volume-grafana" / "escape").symlink_to("/etc/passwd")
+    with pytest.raises(ValueError, match="Unsafe"):
+        transfer(
+            runtime, root, "snapshot-observability-site", {"snapshotId": "snapshot"}
+        )
+
+
+def test_staging_never_starts_containers(tmp_path, monkeypatch):
+    root = tmp_path / "new-site"
+    root.mkdir()
+    runtime = Runtime(tmp_path)
+    monkeypatch.setattr("agent.src.tasks.data.bundles.os.chown", lambda *args: None)
+    result = apply_bundle(
+        runtime,
+        root,
+        "stage-observability-site",
+        {
+            "files": {"compose.json": json.dumps({"services": {"grafana": {}}})},
+            "directories": ["volume-grafana"],
+        },
+    )
+    assert result == {"staged": True}
+    assert all(command[0] != "up" for command in runtime.commands)
+
+
+def test_isolated_probe_excludes_writers(tmp_path):
+    root = site(tmp_path / "source")
+    (root / "compose.json").write_text(
+        json.dumps(
+            {
+                "services": {
+                    name: {}
+                    for name in (
+                        "grafana",
+                        "loki",
+                        "prometheus",
+                        "alloy",
+                        "otlp",
+                        "alertmanager",
+                    )
+                }
+            }
+        )
+    )
+    (root / "site-restore.json").write_text(
+        json.dumps({"snapshotId": "one", "sha256": "x"})
+    )
+    runtime = Runtime(tmp_path)
+    result = probe(runtime, root, "probe-observability-site", {})
+    assert result["services"] == ["grafana", "loki"]
+    command = runtime.commands[-1]
+    assert "--no-deps" in command
+    assert not set(command) & {"prometheus", "alloy", "otlp", "alertmanager"}
+
+
+def test_destination_nonempty_volume_is_never_replaced(tmp_path):
+    root = site(tmp_path / "source")
+    runtime = Runtime(tmp_path)
+    (root / "volume-grafana" / "source.db").write_bytes(b"source")
+    info = transfer(runtime, root, "snapshot-observability-site", {"snapshotId": "one"})
+    parent = tmp_path / "target"
+    parent.mkdir()
+    target = site(parent / "source")
+    (target / "volume-grafana" / "existing.db").write_bytes(b"keep")
+    with pytest.raises(ValueError, match="empty"):
+        transfer(
+            runtime,
+            target,
+            "restore-observability-site",
+            {"snapshotId": "one", "sha256": info["sha256"]},
+        )
+    assert (target / "volume-grafana" / "existing.db").read_bytes() == b"keep"
+
+
+def test_traversal_archive_never_escapes_staging(tmp_path):
+    import io
+    import tarfile
+
+    root = site(tmp_path / "source")
+    runtime = Runtime(tmp_path)
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    archive = exports / "one.tar.gz"
+    with tarfile.open(archive, "w:gz") as out:
+        data = json.dumps(
+            {"format": 1, "instanceId": "source", "volumes": ["volume-grafana"]}
+        ).encode()
+        entry = tarfile.TarInfo("observability-site.json")
+        entry.size = len(data)
+        out.addfile(entry, io.BytesIO(data))
+        data = b"escape"
+        entry = tarfile.TarInfo("volume-grafana/../../escape")
+        entry.size = len(data)
+        out.addfile(entry, io.BytesIO(data))
+    info = runtime.export_info(archive, "one")
+    with pytest.raises(ValueError, match="Unsafe"):
+        transfer(
+            runtime,
+            root,
+            "restore-observability-site",
+            {"snapshotId": "one", "sha256": info["sha256"]},
+        )
+    assert not (root / "escape").exists()
+    assert not (tmp_path / "escape").exists()
+
+
+def test_native_wire_actions_have_handlers():
+    from agent.src.tasks.runtime import DATA_HANDLERS, DataTask
+
+    for action in (
+        "stage-observability-site",
+        "snapshot-observability-site",
+        "restore-observability-site",
+        "probe-observability-site",
+    ):
+        request = DataTask(
+            taskId="one", instanceId="obs-primary", fence=1, action=action, payload="{}"
+        )
+        assert callable(DATA_HANDLERS[request.action])
