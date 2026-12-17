@@ -459,6 +459,9 @@ def main():
     request = json.loads((root / 'request.json').read_text())
     live = Path(request['live'])
     project, selected = request['project'], request['images']
+    rollback_timer = request.get('rollbackTimer', True)
+    if type(rollback_timer) is not bool:
+        raise ValueError('rollbackTimer must be boolean')
     cache_enabled = request.get('cacheEnabled')
     if cache_enabled is not None and (type(cache_enabled) is not bool or set(selected) != {'api'}):
         raise ValueError('Cache configuration requires an API-only rollout')
@@ -937,6 +940,8 @@ def main():
                 plan['candidateSignatures'] = {'vps': signature(planned, before['services']['vps'])}
             write(root / 'plan.json', plan)
             provenance = {'configurationOnly': True, 'codeUpdated': False, 'cliSource': request['cliSource']} if configuration_only else {'source': request['source']}
+            if not rollback_timer:
+                provenance['rollbackTimer'] = False
             print(json.dumps({'state': 'prepared', **provenance, 'roles': list(selected),
                               'protectedRoles': len(plan['protected']), 'images': images}))
             return
@@ -989,7 +994,8 @@ def main():
             configuration_guard(plan, before_only=True)
             credentials_guard(plan, rows())
             database_guard(plan, rows(), probe=True)
-            command(['systemd-run', '--unit', unit, '--on-active=15m', '/usr/bin/python3', __file__, str(root), 'auto-rollback'])
+            if rollback_timer:
+                command(['systemd-run', '--unit', unit, '--on-active=15m', '/usr/bin/python3', __file__, str(root), 'auto-rollback'])
             write(root / 'state.json', {'state': 'applying', 'fence': plan['fence']})
             try: result = apply(plan, True)
             except BaseException:
@@ -998,7 +1004,8 @@ def main():
                     write(root / 'state.json', {**journal, 'state': 'needs_attention'})
                 elif strict_selected and not journal.get('ownedMutation'):
                     write(root / 'state.json', {**journal, 'state': 'aborted'})
-                    command(['systemctl', 'stop', unit + '.timer'])
+                    if rollback_timer:
+                        command(['systemctl', 'stop', unit + '.timer'])
                 else:
                     apply(plan, False)
                 raise
@@ -1011,8 +1018,11 @@ def main():
                 print(json.dumps(state))
                 return
             result = {**state, 'state': 'committed'}; write(root / 'state.json', result)
-            command(['systemctl', 'stop', unit + '.timer'])
+            if rollback_timer:
+                command(['systemctl', 'stop', unit + '.timer'])
         elif mode in ('rollback', 'auto-rollback'):
+            if mode == 'auto-rollback' and not rollback_timer:
+                return
             recovered = None
             state = json.loads((root / 'state.json').read_text())
             if state['state'] in ('committed', 'rolled-back', 'aborted'): return

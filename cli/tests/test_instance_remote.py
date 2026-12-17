@@ -110,3 +110,28 @@ def test_committed_plan_ignores_tag_moves_but_rejects_compose_drift(runtime):
     (runtime.live/'compose.json').write_bytes((runtime.root/'previous.json').read_bytes())
     with pytest.raises(AssertionError,match='Compose changed'):
         runtime.call('confirm')
+
+
+@pytest.mark.parametrize('final_mode', ['confirm', 'rollback'])
+def test_operator_request_disables_timer_but_allows_manual_actions(runtime, capsys, final_mode):
+    request = runtime.root / 'request.json'
+    request.write_text(json.dumps({**json.loads(request.read_text()), 'rollbackTimer': False}))
+    runtime.call('prepare')
+    prepared = json.loads(capsys.readouterr().out)
+    assert prepared['state'] == 'prepared' and prepared['rollbackTimer'] is False
+    runtime.call('apply')
+    runtime.call('auto-rollback')
+    assert runtime.rows['ui']['Image'] == 'ui-new-image'
+    runtime.call(final_mode)
+    final = json.loads((runtime.root / 'state.json').read_text())
+    assert final['state'] == ('committed' if final_mode == 'confirm' else 'rolled-back')
+    assert not any(args[0] in ('systemd-run', 'systemctl') for args in runtime.events)
+
+
+@pytest.mark.parametrize('invalid', [0, 'false', None])
+def test_timer_request_requires_json_boolean(runtime, invalid):
+    request = runtime.root / 'request.json'
+    request.write_text(json.dumps({**json.loads(request.read_text()), 'rollbackTimer': invalid}))
+    with pytest.raises(ValueError, match='rollbackTimer must be boolean'):
+        runtime.call('prepare')
+    assert runtime.events == []

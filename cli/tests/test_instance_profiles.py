@@ -190,7 +190,8 @@ def test_ui_binding_uses_the_actual_private_bind_address():
 
 
 @pytest.mark.parametrize('bad_public',[False,True])
-def test_ui_redeploy_never_contacts_database_hub_and_preserves_audited_intent(tmp_path,monkeypatch,bad_public):
+@pytest.mark.parametrize('timer_mode', ['default', 'disabled', 'unacknowledged'])
+def test_ui_redeploy_never_contacts_database_hub_and_preserves_audited_intent(tmp_path,monkeypatch,bad_public,timer_mode):
     hub,core='192.0.2.1','192.0.2.2';topology=Topology('prod',[hub,core],[hub],[core],[],core,hub,domain='platform.example.org',acme_email='admin@example.org')
     profile=AccessProfile(tmp_path,'prod');profile.data['controlToken']='test-only-control-token';profile.data['hosts'][core]={'password':'test-only-root','fingerprint':'SHA256:test'};profile.save()
     events=[]
@@ -199,10 +200,21 @@ def test_ui_redeploy_never_contacts_database_hub_and_preserves_audited_intent(tm
         def read(self,path):
             if path.endswith('/state.json'):return json.dumps({'state':'applied','indexHash':'expected','containers':{'ui':'new'}}).encode()
             return json.dumps({'services':{'api':{'environment':{'PLATFORM_CONTROL_TOKEN':'test-only-control-token'}},'ui':{'ports':[{'target':80,'published':18101,'host_ip':'10.77.0.5'}]}}}).encode()
-        def put(self,*args):events.append(('put',args[1]))
+        def put(self,*args):
+            events.append(('put',args[1]))
+            if args[1].endswith('/request.json'):
+                request = json.loads(args[0])
+                if timer_mode == 'default':
+                    assert 'rollbackTimer' not in request
+                else:
+                    assert request['rollbackTimer'] is False
         def command(self,*args,**kw):
             mode=args[-1];events.append(('remote',mode))
-            if mode=='prepare':return json.dumps({'state':'prepared'})
+            if mode == 'prepare':
+                prepared = {'state': 'prepared'}
+                if timer_mode == 'disabled':
+                    prepared['rollbackTimer'] = False
+                return json.dumps(prepared)
             if mode=='status':return json.dumps({'state':'applied','indexHash':'expected','containers':{'ui':'new'}})
             if mode=='confirm':return json.dumps({'state':'committed'})
             raise AssertionError(args)
@@ -220,8 +232,14 @@ def test_ui_redeploy_never_contacts_database_hub_and_preserves_audited_intent(tm
         def post(self,path,**kwargs):
             assert path=='/api/v1/vps/core-id/commands';assert kwargs['json']['argv'][0]=='systemd-run';events.append(('audit',kwargs['headers']['Idempotency-Key']));return httpx.Response(202,json={'data':{'id':'operation-test'}},request=httpx.Request('POST','http://test'+path))
     monkeypatch.setattr(update.httpx,'Client',API)
-    args=SimpleNamespace(component='ui',on=None,recovery=False,config_dir=tmp_path,remove_source_overrides=False)
+    args=SimpleNamespace(component='ui',on=None,recovery=False,config_dir=tmp_path,remove_source_overrides=False,
+        no_auto_rollback=timer_mode != 'default')
     state={'pins':{core:'SHA256:test'},'hostsState':{core:{'id':'core-id'}},'commit':'old'}
+    if timer_mode == 'unacknowledged':
+        with pytest.raises(ClientError, match='did not acknowledge'):
+            update.redeploy(args, topology, state, profile, 'a' * 40, Path('unused'))
+        assert not any(event[0] == 'audit' for event in events)
+        return
     if bad_public:
         with pytest.raises(ClientError,match='another UI'):update.redeploy(args,topology,state,profile,'a'*40,Path('unused'))
         assert ('remote','confirm') not in events
@@ -229,7 +247,13 @@ def test_ui_redeploy_never_contacts_database_hub_and_preserves_audited_intent(tm
         result=update.redeploy(args,topology,state,profile,'a'*40,Path('unused'));assert result['state']=='committed'
         assert state['commit']=='old' and state['componentCommits']['ui']=='a'*40
     assert len([e for e in events if e[0]=='audit'])==1
-    assert len(list((tmp_path/'rollouts/prod').glob('*.json')))==1
+    receipt_path, = (tmp_path/'rollouts/prod').glob('*.json')
+    receipt = json.loads(receipt_path.read_text())
+    if timer_mode == 'disabled':
+        assert receipt['rollbackTimer'] is False
+        assert receipt['hosts'][core]['prepared']['rollbackTimer'] is False
+    else:
+        assert 'rollbackTimer' not in receipt
 
 
 def test_initial_install_caches_configuration_before_starting_bootstrap(monkeypatch):
