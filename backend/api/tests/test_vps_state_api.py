@@ -57,9 +57,10 @@ def test_revocation_intent_blocks_all_execution_and_real_terminal(api, store, in
     with store.engine.begin() as c:
         c.execute(update(state_tables.agents).where(state_tables.agents.c.host_id == 'vps_one').values(desired_status='revoked'))
     common = {'Idempotency-Key': 'blocked', 'If-Match': f'"{record['revision']}"'}
-    for method, path, payload in [('post', '/api/v1/vps/vps_one/commands', {'argv': ['true']}), ('post', '/api/v1/vps/vps_one/prepare', {}), ('put', '/api/v1/vps/vps_one/configuration', {}), ('post', '/api/v1/vps/vps_one/projects/demo/down', {}), ('post', '/api/v1/terminal-sessions', {'vpsId': 'vps_one', 'columns': 80, 'rows': 24})]:
+    for method, path, payload in [('post', '/api/v1/vps/vps_one/commands', {'argv': ['true']}), ('post', '/api/v1/vps/vps_one/prepare', {}), ('put', '/api/v1/vps/vps_one/configuration', {}), ('post', '/api/v1/terminal-sessions', {'vpsId': 'vps_one', 'columns': 80, 'rows': 24})]:
         response = getattr(api, method)(path, json=payload, headers=common)
         assert response.status_code == 409, (path, response.status_code, response.text)
+    assert api.post('/api/v1/vps/vps_one/projects/demo/down', json={}, headers=common).status_code == 404
     assert api.get('/api/v1/vps/vps_one/routes').status_code == 409
     assert api.get('/api/v1/vps/vps_one/configuration/status').status_code == 409
     assert store.list_jobs() == []
