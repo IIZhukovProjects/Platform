@@ -11,7 +11,7 @@ import shutil
 import tarfile
 import tempfile
 import time
-from pathlib import PurePosixPath
+from pathlib import PurePosixPath, Path
 
 from ..validation import safe
 
@@ -50,6 +50,8 @@ def export_volume(runtime, root, snapshot_id, *, max_bytes):
         if intent.is_file():
             proof = json.loads(intent.read_text())
             if proof.get("images") == images and runtime.export_info(archive, snapshot_id) == proof["archive"]:
+                sync_path(archive)
+                sync_path(archive.parent, directory=True)
                 return {**proof["archive"], "images": images, "format": "cold-data-volume-v1"}
         raise ValueError("Cold archive identity requires reconciliation")
     if type(max_bytes) is not int or max_bytes <= 0 or shutil.disk_usage(archive.parent).free < max_bytes:
@@ -74,8 +76,10 @@ def export_volume(runtime, root, snapshot_id, *, max_bytes):
         if images != require_stopped(runtime, root):
             raise ValueError("Source image identity changed during archive")
         os.chmod(temporary, 0o600)
-        runtime.write(intent, json.dumps({"images": images, "archive": runtime.export_info(__import__("pathlib").Path(temporary), snapshot_id)}))
+        sync_path(Path(temporary))
+        durable_json(intent, {"images": images, "archive": runtime.export_info(Path(temporary), snapshot_id)})
         os.replace(temporary, archive)
+        sync_path(archive.parent, directory=True)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
@@ -96,6 +100,8 @@ def import_volume(root, archive, expected_sha256, *, max_bytes):
     if intent.is_file() and target.is_dir() and not target.is_symlink():
         proof = json.loads(intent.read_text())
         if proof.get("sha256") == actual and proof.get("tree") == tree_proof(target, max_bytes):
+            persist_tree(target, max_bytes)
+            sync_path(root, directory=True)
             return {"restored": True, "unchanged": True, "sha256": actual, "expandedBytes": proof["bytes"]}
     if target.is_symlink() or (target.exists() and any(target.iterdir())):
         raise ValueError("Destination volume must be empty")
@@ -133,13 +139,14 @@ def import_volume(root, archive, expected_sha256, *, max_bytes):
         if not restored.is_dir():
             raise ValueError("Cold archive has no volume")
         proof = {"sha256": actual, "tree": tree_proof(restored, max_bytes), "bytes": total}
-        temporary_intent = root / ".cold-volume-intent.json"
-        temporary_intent.write_text(json.dumps(proof))
-        os.chmod(temporary_intent, 0o600)
-        os.replace(temporary_intent, intent)
+        persist_tree(restored, max_bytes)
+        sync_path(stage, directory=True)
+        durable_json(intent, proof)
         if target.exists():
             target.rmdir()
         os.replace(restored, target)
+        sync_path(stage, directory=True)
+        sync_path(root, directory=True)
     finally:
         shutil.rmtree(stage)
     return {"restored": True, "sha256": actual, "expandedBytes": total}
@@ -186,15 +193,21 @@ def perform(runtime, root, action, payload):
     receipt = {"snapshotId": snapshot_id, "sha256": digest, "images": sorted(expected)}
     if marker.is_file():
         if json.loads(marker.read_text()) == receipt:
+            verify_import_receipt(root, digest, payload["maxBytes"])
+            inspected = json.loads(runtime.run(["docker", "image", "inspect", *sorted(set(expected))]))
+            if sorted(row["Id"] for row in inspected) != sorted(set(expected)):
+                raise ValueError("Imported engine image proof changed")
             return {"restored": True, "unchanged": True, "sha256": digest}
         raise ValueError("Destination already belongs to another cold import")
     result = import_volume(root, archive, digest, max_bytes=payload["maxBytes"])
-    runtime.write(marker, json.dumps(receipt))
+    durable_json(marker, receipt)
     return result
 
 
 def tree_proof(root, max_bytes):
     digest = hashlib.sha256()
+    stat = root.stat()
+    digest.update(json.dumps([".", stat.st_uid, stat.st_gid, stat.st_mode & 0o777]).encode())
     total = 0
     started = time.monotonic()
     paths = []
@@ -266,3 +279,70 @@ def footprint(runtime, root):
             "sourceStagingMaxBytes": archive_bound + image_bound,
             "sourceFreeBytes": shutil.disk_usage(runtime.root).free,
             "targetStagingMaxBytes": archive_bound * 2 + image_bound * 2 + image_bytes + data_bytes}
+
+
+def sync_path(path, *, directory=False):
+    """Persist data/metadata without following a swapped symlink."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    if directory:
+        flags |= os.O_DIRECTORY
+    descriptor = os.open(path, flags)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def durable_json(path, value):
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent)
+    try:
+        os.fchmod(descriptor, 0o600)
+        with os.fdopen(descriptor, "w") as stream:
+            json.dump(value, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        sync_path(path.parent, directory=True)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def persist_tree(root, max_bytes, *, check=lambda: None):
+    """Bound every fsync phase, retaining source when persistence cannot finish."""
+    deadline = time.monotonic() + 7200
+    directories, total, count = [root], 0, 0
+    def guard():
+        check()
+        if time.monotonic() > deadline:
+            raise ValueError("Cold volume persistence deadline exceeded")
+    for path in root.rglob("*"):
+        guard()
+        count += 1
+        if count > 100000 or len(str(path.relative_to(root))) > 1024 or path.is_symlink():
+            raise ValueError("Cold volume persistence limit exceeded")
+        if path.is_file():
+            total += path.stat().st_size
+            if total > max_bytes:
+                raise ValueError("Cold volume exceeds persistence reservation")
+            guard()
+            sync_path(path)
+        elif path.is_dir():
+            directories.append(path)
+        else:
+            raise ValueError("Unsupported cold volume entry")
+    for path in sorted(directories, key=lambda value: len(value.parts), reverse=True):
+        guard()
+        sync_path(path, directory=True)
+
+
+def verify_import_receipt(root, digest, max_bytes):
+    target = root / "data"
+    intent = root / "cold-volume-intent.json"
+    if target.is_symlink() or not target.is_dir() or intent.is_symlink() or not intent.is_file():
+        raise ValueError("Imported volume persistence proof is missing")
+    proof = json.loads(intent.read_text())
+    if proof.get("sha256") != digest or proof.get("tree") != tree_proof(target, max_bytes):
+        raise ValueError("Imported volume persistence proof changed")
+    persist_tree(target, max_bytes)
+    sync_path(root, directory=True)

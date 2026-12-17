@@ -7,7 +7,7 @@ import shutil
 from pathlib import Path
 
 from ..validation import safe
-from .cold_archive import require_stopped
+from .cold_archive import require_stopped, durable_json, sync_path
 
 
 def perform(runtime, root, action, payload):
@@ -27,6 +27,8 @@ def perform(runtime, root, action, payload):
         intent = archive.with_suffix(".intent.json")
         if archive.exists():
             if intent.is_file() and json.loads(intent.read_text()) == runtime.export_info(archive, snapshot):
+                sync_path(archive)
+                sync_path(archive.parent, directory=True)
                 return runtime.export_info(archive, snapshot)
             raise ValueError("Unreconciled engine archive")
         inspected = json.loads(runtime.run(["docker", "image", "inspect", *sorted(set(images))]))
@@ -41,8 +43,10 @@ def perform(runtime, root, action, payload):
         if temporary.stat().st_size > limit:
             temporary.unlink()
             raise ValueError("Engine archive exceeds reservation")
-        runtime.write(intent, json.dumps(runtime.export_info(temporary, snapshot)))
+        sync_path(temporary)
+        durable_json(intent, runtime.export_info(temporary, snapshot))
         os.replace(temporary, archive)
+        sync_path(archive.parent, directory=True)
         return runtime.export_info(archive, snapshot)
     if action != "cold-image-import":
         raise ValueError("Unsupported engine archive action")
