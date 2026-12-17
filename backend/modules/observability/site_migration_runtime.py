@@ -73,11 +73,17 @@ class SiteTransferRuntime:
         return {'sourceProofs': next(value for value in values if value['site'] == source_record['site']),
             'peerProofs': [value for value in values if value['site'] != source_record['site']]}
 
+    def dns_plan(self, zone, source, target):
+        from .site_migration_dns import SiteDNS
+        return {'dnsPublication': SiteDNS(self).plan(zone, source, target)}
+
     def collector_plan(self, zone, source, target):
         from .site_migration_collectors import SiteCollectors
         return SiteCollectors(self).plan(zone, source, target)
 
     def configure_migration(self, item, parent, step):
+        if 'dnsPublication' not in item['payload']:
+            raise DomainError('conflict', 'Observability DNS publication baseline is missing; replan')
         self.migration_payload = item['payload']
         self.migration_step = step
         from .site_migration_images import validate
@@ -199,6 +205,9 @@ class SiteTransferRuntime:
         if CollectorRepository(self.store).get(source):
             raise DomainError('conflict', 'Source standalone collector must be retired before site transfer')
         self.check()
+        if self.migration_payload['dnsPublication'] is not None:
+            from .site_migration_dns import SiteDNS
+            SiteDNS(self).prepare(self.migration_payload['dnsPublication'], self.parent)
         self.policies(zone, source, target).persist()
         return self.transport.task(self.node(zone, target), 'stage-observability-site', self.bundle(zone, target), transfer, self.generation(zone))
 
@@ -261,6 +270,9 @@ class SiteTransferRuntime:
                 if not SiteCollectors(self).target(zone, parent, self.migration_step, transfer, self.target_collector):
                     return None
                 self.suppress_target_collector = False
+                return None
+            from .site_migration_dns import SiteDNS
+            if not SiteDNS(self).advance(self.migration_payload['dnsPublication'], parent, self.migration_step, transfer):
                 return None
             self.ownership.release(parent, zone['id'])
         # Re-render BOTH sites: the remaining site's peer and fanout endpoints

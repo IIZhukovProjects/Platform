@@ -44,7 +44,7 @@ def test_concrete_runtime_success_preserves_site_and_retains_source_archive(stor
     runtime.transport.relay = lambda *args: {'size': 7, 'sha256': 'a' * 64}
     provider = ObservabilityMigrationProvider(runtime)
     actor = SimpleNamespace(require=lambda *args: None)
-    item = {'id': 'site', 'payload': {'zone': zone.model_dump(mode='json'), 'sourceProofs': {'imageProof': {'services': {name: 'sha256:' + 'b' * 64 for name in SERVICES | {'host-collector'}}, 'imageBytes': 100, 'archiveMaxBytes': 1000}}}}
+    item = {'id': 'site', 'payload': {'zone': zone.model_dump(mode='json'), 'dnsPublication': None, 'sourceProofs': {'imageProof': {'services': {name: 'sha256:' + 'b' * 64 for name in SERVICES | {'host-collector'}}, 'imageBytes': 100, 'archiveMaxBytes': 1000}}}}
     parent = {'id': 'parent', 'sourceVpsId': 'vps_one', 'targetVpsId': LEGACY_HOST}
     step = {}
     for _ in range(25):
