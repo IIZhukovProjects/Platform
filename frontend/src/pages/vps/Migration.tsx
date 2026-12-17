@@ -24,6 +24,14 @@ interface MigrationOperation {
   remainingSourceConsumers?: string[]
   canDetach: boolean
 }
+const methods: Record<string, string> = {
+  'rolling-with-gateway': 'Перенос реплик и внутреннего шлюза',
+  'cold-preserve': 'Перенос с остановкой и сохранением данных',
+  'prepare-cutover-drain': 'Подготовка маршрутов, переключение и завершение старых соединений',
+  'replace-host-reference': 'Обновление размещения в конфигурации',
+  'refresh-data-connections': 'Обновление подключений к данным',
+  'dedicated-infrastructure': 'Перенос инфраструктуры отдельным этапом',
+}
 const statuses: Record<string, string> = {
   queued: 'В очереди',
   running: 'Выполняется',
@@ -47,13 +55,17 @@ export function VpsMigration({ host }: { host: Vps }) {
     operationId ? root + '/migrations/' + encodeURIComponent(operationId) : null,
     3000,
   )
-  const history = useResource<MigrationOperation[]>(operationId ? null : root + '/migrations', 5000)
+  const history = useResource<MigrationOperation[]>(root + '/migrations', 5000)
   useEffect(() => {
-    const pending = history.data?.find((item) => ['queued', 'running', 'failed'].includes(item.status))
+    const pending = history.data?.find((item) =>
+      ['queued', 'running', 'failed'].includes(item.status),
+    )
     if (!operationId && pending) setParams({ operation: pending.id })
   }, [history.data, operationId, setParams])
   const current = operation.data
-  const active = !!operationId && (!current || ['queued', 'running'].includes(current.status))
+  const active =
+    (!operationId && (history.loading || !!history.error)) ||
+    (!!operationId && (!current || ['queued', 'running'].includes(current.status)))
   function showOperation(result: MigrationOperation) {
     setParams({ operation: result.id })
   }
@@ -65,7 +77,13 @@ export function VpsMigration({ host }: { host: Vps }) {
           Сначала переносятся приложения, базы и ingress. Отдельный перенос Platform и observability
           доступен после освобождения сервера от остальных нагрузок.
         </p>
+        <p className="subtitle">
+          Выключенные приложения останутся выключенными. При смене публичного адреса этап ingress
+          может ожидать обновления DNS. Следуйте сообщению этапа, повторно запускать перенос не
+          нужно.
+        </p>
         <ErrorNotice error={hosts.error} retry={hosts.reload} />
+        <ErrorNotice error={history.error} retry={history.reload} />
         {hosts.loading && <Busy />}
         <div className="form">
           <Field label="Целевая VPS">
@@ -128,7 +146,7 @@ export function VpsMigration({ host }: { host: Vps }) {
           <ul>
             {plan.items.map((item) => (
               <li key={item.kind + item.id}>
-                <strong>{item.label}</strong> · {item.method}
+                <strong>{item.label}</strong> · {methods[item.method] ?? item.method}
                 {item.blockers.map((reason, i) => (
                   <p key={i} role="alert">
                     {reason}
@@ -169,6 +187,21 @@ export function VpsMigration({ host }: { host: Vps }) {
             Подтвердить перенос
           </ControlButton>
           <CommandFeedback command={start} />
+        </Panel>
+      )}
+      {!!history.data?.length && (
+        <Panel title="История переносов">
+          <ul>
+            {history.data.map((item) => (
+              <li key={item.id}>
+                <Link to={root + '/migration?operation=' + encodeURIComponent(item.id)}>
+                  {item.id}
+                </Link>
+                {' · '}
+                {statuses[item.status] ?? item.status}
+              </li>
+            ))}
+          </ul>
         </Panel>
       )}
       {operationId && (

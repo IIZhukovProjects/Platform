@@ -30,6 +30,9 @@ async function setup(page: Page, modern = true) {
       json: { data: { type: 'vps', id: source.id }, entities: { vps: { [source.id]: source } } },
     }),
   )
+  await page.route('**/api/v1/vps/' + source.id + '/migrations', (route) =>
+    route.fulfill({ json: [] }),
+  )
   return { source, target, root: '/vps/' + source.id }
 }
 test('blocked migration cannot execute or detach, and filters source out', async ({ page }) => {
@@ -62,6 +65,7 @@ test('blocked migration cannot execute or detach, and filters source out', async
     })
   })
   await page.route('**/api/v1' + m.root + '/migrations', (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: [] })
     started++
     return route.fulfill({ json: {} })
   })
@@ -115,4 +119,108 @@ test('old API does not expose migration controls', async ({ page }) => {
   await page.goto(m.root + '/migration')
   await expect(page.getByText('Раздел недоступен или недостаточно прав.')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Подготовить план' })).toHaveCount(0)
+})
+
+test('confirmed migration uses idempotency key and shows DNS wait without new start', async ({
+  page,
+}) => {
+  const m = await setup(page)
+  const op = {
+    id: 'migration-new',
+    planId: 'plan',
+    status: 'running',
+    steps: [
+      {
+        id: 'ingress',
+        label: 'Ingress',
+        status: 'running',
+        message: 'Update DNS A record to target',
+      },
+    ],
+    canDetach: false,
+  }
+  let starts = 0
+  await page.route('**/api/v1' + m.root + '/migration-plans', (route) =>
+    route.fulfill({
+      json: {
+        id: 'plan',
+        sourceVpsId: m.source.id,
+        targetVpsId: m.target.id,
+        pipeline: 'workloads',
+        expiresAt: Date.now() / 1000 + 300,
+        items: [
+          {
+            id: 'app',
+            kind: 'application',
+            label: 'App',
+            method: 'rolling-with-gateway',
+            blockers: [],
+          },
+        ],
+        blockers: [],
+        canExecute: true,
+      },
+    }),
+  )
+  await page.route('**/api/v1' + m.root + '/migrations', (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: [] })
+    starts++
+    expect(route.request().postDataJSON()).toEqual({ planId: 'plan' })
+    expect(route.request().headers()['idempotency-key']).toBeTruthy()
+    return route.fulfill({ status: 202, json: op })
+  })
+  await page.route('**/api/v1' + m.root + '/migrations/' + op.id, (route) =>
+    route.fulfill({ json: op }),
+  )
+  await page.goto(m.root + '/migration')
+  await page.getByLabel('Целевая VPS').click()
+  await page.getByRole('option', { name: 'Target fixture', exact: true }).click()
+  await page.getByRole('button', { name: 'Подготовить план' }).click()
+  await expect(page.getByText('Перенос реплик и внутреннего шлюза')).toBeVisible()
+  await page.getByRole('button', { name: 'Подтвердить перенос' }).click()
+  await expect(page).toHaveURL(new RegExp('operation=' + op.id))
+  await expect(page.getByText('Update DNS A record to target')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Подтвердить перенос' })).toBeDisabled()
+  expect(starts).toBe(1)
+})
+
+test('history reopens failed migration after fresh navigation', async ({ page }) => {
+  const m = await setup(page)
+  const op = {
+    id: 'migration-history',
+    planId: 'plan',
+    status: 'failed',
+    steps: [],
+    error: 'Needs recovery',
+    canDetach: false,
+  }
+  await page.route('**/api/v1' + m.root + '/migrations', (route) => route.fulfill({ json: [op] }))
+  await page.route('**/api/v1' + m.root + '/migrations/' + op.id, (route) =>
+    route.fulfill({ json: op }),
+  )
+  await page.goto(m.root + '/migration')
+  await expect(page).toHaveURL(new RegExp('operation=' + op.id))
+  await expect(page.getByText('Needs recovery')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'История переносов' })).toBeVisible()
+})
+
+test('member cannot enter migration even with stale VPS capability', async ({ page }) => {
+  const m = await setup(page)
+  await page.route('**/api/v1/bootstrap', async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    body.user.platformRole = 'member'
+    body.session.permissions = []
+    body.scopedPermissions = []
+    await route.fulfill({ json: body })
+  })
+  let requests = 0
+  await page.route('**/api/v1' + m.root + '/migrations', (route) => {
+    requests++
+    return route.fulfill({ json: [] })
+  })
+  await page.goto(m.root + '/migration')
+  await expect(page.getByText('Раздел недоступен или недостаточно прав.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Подготовить план' })).toHaveCount(0)
+  expect(requests).toBe(0)
 })

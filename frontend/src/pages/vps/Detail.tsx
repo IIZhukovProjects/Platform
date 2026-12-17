@@ -156,11 +156,12 @@ export function VpsDetailPage() {
                     Приложения на сервере
                   </SectionLink>
                 )}
-                {host.allowedActions.includes('vps.migrate') && (
-                  <SectionLink to={root + '/migration'} icon={Boxes}>
-                    Перенос нагрузок
-                  </SectionLink>
-                )}
+                {session?.user.platformRole === 'administrator' &&
+                  host.allowedActions.includes('vps.migrate') && (
+                    <SectionLink to={root + '/migration'} icon={Boxes}>
+                      Перенос нагрузок
+                    </SectionLink>
+                  )}
                 {terminal && (
                   <SectionLink to={root + '/terminal'} icon={Terminal} desktop>
                     Терминал
@@ -205,7 +206,9 @@ export function VpsDetailPage() {
             <Suspense fallback={<Busy />}>
               <TerminalPanel host={host} />
             </Suspense>
-          ) : tab === 'migration' && host.allowedActions.includes('vps.migrate') ? (
+          ) : tab === 'migration' &&
+            session?.user.platformRole === 'administrator' &&
+            host.allowedActions.includes('vps.migrate') ? (
             <VpsMigration key={host.id} host={host} />
           ) : tab === 'detach' && can('vps.detach') ? (
             <DetachPage host={host} />
