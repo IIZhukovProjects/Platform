@@ -88,6 +88,8 @@ def test_source_descriptor_uses_container_image_not_mutable_ref(tmp_path):
     )
 
     def run(args):
+        if args[:2] == ["docker", "info"]:
+            return b'[["Backing Filesystem", "extfs"]]'
         if args[:2] == ["docker", "ps"]:
             return b"aaaaaaaaaaaa"
         if args[:2] == ["docker", "inspect"]:
@@ -156,3 +158,28 @@ def test_import_refuses_tagged_archive_before_docker_load(tmp_path):
     with pytest.raises(ValueError, match="shared Docker tags"):
         images.perform(runtime, tmp_path, "import-observability-images", payload)
     assert runtime.commands == []
+
+
+def test_build_directive_cannot_bypass_preserved_engines():
+    files = {
+        "compose.json": json.dumps(
+            {"services": {"grafana": {"image": "grafana:latest", "build": "."}}}
+        )
+    }
+    with pytest.raises(ValueError, match="build directives"):
+        images.pin_files(files, {"grafana": IMAGE})
+
+
+def test_containerd_archive_profile_is_rejected_before_stopping_source(tmp_path):
+    (tmp_path / "compose.json").write_text(
+        json.dumps({"services": {"grafana": {"image": "grafana:latest"}}})
+    )
+    calls = []
+
+    def run(args):
+        calls.append(args)
+        return b'[["driver-type", "io.containerd.snapshotter.v1"]]'
+
+    with pytest.raises(ValueError, match="classic Docker archive"):
+        images.describe(SimpleNamespace(run=run), tmp_path)
+    assert len(calls) == 1 and calls[0][:2] == ["docker", "info"]

@@ -23,6 +23,23 @@ def source_images(monkeypatch):
     )
 
 
+@pytest.fixture(autouse=True)
+def process_validation(monkeypatch):
+    monkeypatch.setattr(
+        replay,
+        "validate_processes",
+        lambda runtime, root, state, ids, **kwargs: [
+            {
+                "State": {
+                    "Status": "running" if runtime.running else "created",
+                    "Running": runtime.running,
+                }
+            }
+            for _ in state["selection"]
+        ],
+    )
+
+
 class Runtime:
     def __init__(self, path):
         self.root = path
@@ -33,11 +50,20 @@ class Runtime:
         self.commands.append(args)
         if args[0] == "stop":
             self.running = False
+        if args[0] == "create":
+            self.running = False
         if args[0] == "up":
             self.running = True
-        return IDENTITY.encode() if args[0] == "ps" and self.running else b""
+        return (
+            IDENTITY.encode()
+            if args[0] == "ps" and (self.running or "--all" in args)
+            else b""
+        )
 
     def run(self, args):
+        if args[:2] == ["docker", "start"]:
+            self.running = True
+            return IDENTITY.encode()
         if args[0:2] == ["docker", "ps"]:
             return IDENTITY.encode() if self.running else b""
         return (IDENTITY + " 2026-12-17T01:02:03Z 0\n").encode()
@@ -308,3 +334,60 @@ def test_corrupt_marker_or_changed_replay_configuration_is_not_a_proof(
     (wal / "segment_marker").write_bytes(b"01" + b"\x00" * 12)
     with pytest.raises(ValueError, match="Corrupt"):
         replay.marker(root, "loki.write.x")
+
+
+def test_prepare_crash_reconciles_exact_saved_files_and_keeps_archive(tmp_path):
+    root, runtime = collector(tmp_path), Runtime(tmp_path)
+    request = {"snapshotId": "original", "expectedImages": {"metrics": IMAGE}}
+    write = runtime.write
+    injected = [False]
+
+    def fail_once(path, text):
+        if path.name == "collector.json" and not injected[0]:
+            injected[0] = True
+            raise OSError("fixture crash")
+        write(path, text)
+
+    runtime.write = fail_once
+    with pytest.raises(OSError):
+        replay.prepare(runtime, root, "prepare-observability-retirement", request)
+    assert json.loads((root / replay.STATE).read_text())["phase"] == "preparing"
+    assert replay.prepare(runtime, root, "prepare-observability-retirement", request)[
+        "prepared"
+    ]
+    assert (tmp_path / "exports" / "original.tar.gz").exists()
+    with pytest.raises(ValueError, match="request changed"):
+        replay.prepare(
+            runtime,
+            root,
+            "prepare-observability-retirement",
+            {**request, "embedded": True},
+        )
+
+
+def test_crash_after_start_never_recreates_consumer(tmp_path):
+    root, runtime = collector(tmp_path), Runtime(tmp_path)
+    replay.prepare(
+        runtime,
+        root,
+        "prepare-observability-retirement",
+        {"snapshotId": "original", "expectedImages": {"metrics": IMAGE}},
+    )
+    write = runtime.write
+
+    def fail_after_start(path, text):
+        if path.name == replay.STATE and json.loads(text)["phase"] == "replaying":
+            raise OSError("fixture crash after start")
+        write(path, text)
+
+    runtime.write = fail_after_start
+    with pytest.raises(OSError):
+        replay.start(runtime, root, "start-observability-retirement", {})
+    state = json.loads((root / replay.STATE).read_text())
+    assert state["phase"] == "starting" and state["containerIds"] == [IDENTITY]
+    runtime.write = write
+    assert replay.start(runtime, root, "start-observability-retirement", {})[
+        "replaying"
+    ]
+    assert sum(command[0] == "create" for command in runtime.commands) == 1
+    assert not any(command[0] == "up" for command in runtime.commands)

@@ -26,6 +26,15 @@ def describe(runtime, root, *, stopped=False):
     expected = set(config.get("services", {}))
     if not expected or len(expected) > 16:
         raise ValueError("Invalid observability engine service set")
+    info = json.loads(
+        runtime.run(["docker", "info", "--format", "{{json .DriverStatus}}"])
+    )
+    if info is not None and (
+        not isinstance(info, list) or "containerd" in json.dumps(info).lower()
+    ):
+        raise ValueError(
+            "Observability engine transfer requires verified classic Docker archive format"
+        )
     ids = (
         runtime.run(
             [
@@ -111,6 +120,10 @@ def pin_files(files, images):
     result = dict(files)
     compose = json.loads(result["compose.json"])
     for name, service in compose["services"].items():
+        if "build" in service:
+            raise ValueError(
+                "Preserved observability engines cannot use build directives"
+            )
         if name not in images:
             raise ValueError("New observability service needs an explicit engine proof")
         service.update(image=images[name], pull_policy="never")
@@ -242,6 +255,7 @@ def perform(runtime, root, action, payload):
             json.dumps(runtime.export_info(temporary, snapshot)),
         )
         os.replace(temporary, archive)
+        sync_directory(archive.parent)
         return runtime.export_info(archive, snapshot)
     if action != "import-observability-images":
         raise ValueError("Unknown observability engine action")
@@ -292,3 +306,11 @@ def perform(runtime, root, action, payload):
     runtime.run(["docker", "image", "load", "--input", str(archive)], timeout=7200)
     verify_loaded(runtime, expected)
     return {"loaded": True, "images": expected}
+
+
+def sync_directory(path):
+    descriptor = os.open(path, os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)

@@ -240,8 +240,15 @@ def identities(runtime, root, selection=()):
 def prepare(runtime, root, action, payload):
     snapshot_id = safe(payload["snapshotId"])
     state_path = root / STATE
+    request_hash = hashlib.sha256(
+        json.dumps(payload, sort_keys=True).encode()
+    ).hexdigest()
     if state_path.exists():
         state = json.loads(read_file(root, STATE))
+        if state.get("requestHash") != request_hash:
+            raise ValueError("Collector retirement request changed")
+        if state["phase"] == "preparing":
+            finish_prepare(runtime, root, state)
         if state["snapshot"]["snapshotId"] != snapshot_id or state["phase"] not in (
             "prepared",
             "replaying",
@@ -258,6 +265,13 @@ def prepare(runtime, root, action, payload):
     if before["services"] != payload["expectedImages"]:
         raise ValueError("Collector source engines changed before replay")
     files = images.pin_files(files, before["services"])
+    config = json.loads(files["compose.json"])
+    for name, service in config["services"].items():
+        if not embedded or name == "host-collector":
+            service.setdefault("labels", {})["platform.observability.retirement"] = (
+                request_hash
+            )
+    files["compose.json"] = json.dumps(config)
     selection = (
         ["host-collector"]
         if embedded
@@ -280,6 +294,8 @@ def prepare(runtime, root, action, payload):
     runtime.write(root / "collector-retirement-original.json", json.dumps(original))
     state = {
         "phase": "preparing",
+        "requestHash": request_hash,
+        "replayFiles": files,
         "snapshot": snapshot,
         "queues": queues,
         "writers": frozen,
@@ -290,19 +306,33 @@ def prepare(runtime, root, action, payload):
         ).hexdigest(),
     }
     runtime.write(state_path, json.dumps(state))
-    for name, content in files.items():
-        runtime.write(root / name, content)
-    for writer in writers:
-        old = root / "volume-logs" / writer / "wal" / "remote" / "segment_marker"
-        if old.exists():
-            marker(root, writer)  # Verify the pinned format before moving it.
-            old.rename(
-                root
-                / ("retirement-marker-" + hashlib.sha256(writer.encode()).hexdigest())
-            )
-    state["phase"] = "prepared"
-    runtime.write(state_path, json.dumps(state))
+    finish_prepare(runtime, root, state)
     return {"prepared": True, "snapshot": snapshot}
+
+
+def finish_prepare(runtime, root, state):
+    from .images import sync_directory
+
+    stopped_selection(runtime, root, state["selection"])
+    for name, content in state["replayFiles"].items():
+        runtime.write(root / name, content)
+    for writer in state["writers"]:
+        old = root / "volume-logs" / writer / "wal" / "remote" / "segment_marker"
+        backup = root / (
+            "retirement-marker-" + hashlib.sha256(writer.encode()).hexdigest()
+        )
+        if old.exists():
+            marker(root, writer)
+            if backup.exists():
+                if backup.read_bytes() != old.read_bytes():
+                    raise ValueError("Collector checkpoint changed during preparation")
+                old.unlink()
+            else:
+                old.rename(backup)
+            sync_directory(old.parent)
+            sync_directory(root)
+    state["phase"] = "prepared"
+    runtime.write(root / STATE, json.dumps(state))
 
 
 def start(runtime, root, action, payload):
@@ -313,18 +343,68 @@ def start(runtime, root, action, payload):
         if identities(runtime, root, state["selection"]) != state["processIdentity"]:
             raise ValueError("Collector replay process changed")
         return {"replaying": True}
-    if state["phase"] != "prepared":
+    if state["phase"] == "prepared":
+        state.update(phase="creating")
+        runtime.write(root / STATE, json.dumps(state))
+    if state["phase"] == "creating":
+        # No consumer may run until exact replacement identities are durable.
+        stopped_selection(runtime, root, state["selection"])
+        runtime.compose(
+            root, "create", "--force-recreate", "--no-deps", *state["selection"]
+        )
+        ids = (
+            runtime.compose(root, "ps", "--all", "--quiet", *state["selection"])
+            .decode()
+            .split()
+        )
+        validate_processes(runtime, root, state, ids, creating=True)
+        state.update(phase="starting", containerIds=ids, startedAt=time.time())
+        runtime.write(root / STATE, json.dumps(state))
+    if state["phase"] != "starting":
         raise ValueError("Collector replay is not prepared")
-    runtime.compose(
-        root, "up", "--detach", "--force-recreate", "--no-deps", *state["selection"]
-    )
+    values = validate_processes(runtime, root, state, state["containerIds"])
+    if all(value["State"]["Status"] == "created" for value in values):
+        runtime.run(["docker", "start", *state["containerIds"]])
+    elif not all(value["State"]["Running"] for value in values):
+        raise ValueError(
+            "Interrupted collector replay requires recovery; consumers are never recreated"
+        )
+    validate_processes(runtime, root, state, state["containerIds"])
     state.update(
-        phase="replaying",
-        processIdentity=identities(runtime, root, state["selection"]),
-        startedAt=time.time(),
+        phase="replaying", processIdentity=identities(runtime, root, state["selection"])
     )
     runtime.write(root / STATE, json.dumps(state))
     return {"replaying": True}
+
+
+def validate_processes(runtime, root, state, ids, *, creating=False):
+    if len(ids) != len(state["selection"]) or any(
+        not re.fullmatch(r"[a-f0-9]{12,64}", item) for item in ids
+    ):
+        raise ValueError("Incomplete collector replay identities")
+    values = json.loads(runtime.run(["docker", "inspect", *ids]))
+    compose = json.loads(read_file(root, "compose.json"))
+    seen = set()
+    for value in values:
+        labels = value.get("Config", {}).get("Labels", {})
+        service = labels.get("com.docker.compose.service")
+        if (
+            service not in state["selection"]
+            or service in seen
+            or labels.get("com.docker.compose.project") != "pd-" + root.name
+            or labels.get("com.docker.compose.project.config_files")
+            != str(root / "compose.json")
+            or labels.get("platform.observability.retirement") != state["requestHash"]
+            or value.get("Image") != compose["services"][service]["image"]
+            or value.get("RestartCount") != 0
+            or value["State"]["Status"]
+            not in (("created",) if creating else ("created", "running"))
+        ):
+            raise ValueError("Collector replay start identity is not proven")
+        seen.add(service)
+    if seen != set(state["selection"]) or len(values) != len(ids):
+        raise ValueError("Incomplete collector replay service proof")
+    return values
 
 
 def scrape(port):
@@ -590,6 +670,9 @@ def snapshot_selected(runtime, root, snapshot, names):
         with output.open("rb") as stream:
             os.fsync(stream.fileno())
         os.replace(output, archive)
+        from .images import sync_directory
+
+        sync_directory(archive.parent)
     return runtime.export_info(archive, snapshot)
 
 
