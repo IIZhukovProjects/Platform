@@ -14,7 +14,7 @@ def runtime(tmp_path,monkeypatch):
     (root/'request.json').write_text(json.dumps(request));events=[]
     def row(role):
         return {'Id':role+'-old','Image':role+'-old-image','State':{'Running':True,'StartedAt':'old'},'Config':{'Env':['AUTH=test-only-token'] if role=='api' else ['UPSTREAM=api'],'Cmd':['serve'],'Entrypoint':None,'Labels':{'com.docker.compose.service':role}},'HostConfig':{'NetworkMode':'host','PortBindings':{},'Memory':0,'NanoCpus':0},'Mounts':[]}
-    rows={'api':row('api'),'ui':row('ui')};image_tag={'id':'ui-new-image','name':'ui-new'};failure={'candidate':False}
+    rows={'api':row('api'),'ui':row('ui')};image_tag={'id':'ui-new-image','name':'ui-new'}
     def command(argv,timeout=120):
         events.append(argv)
         if argv[:3]==['docker','ps','-aq']:return b'api\nui\n'
@@ -28,14 +28,13 @@ def runtime(tmp_path,monkeypatch):
     def run(argv,**kwargs):
         assert argv[:2]==['docker','compose']
         spec=json.loads((live/'compose.json').read_text())['services']['ui']
-        if failure['candidate'] and spec['image']=='ui-new-image':return SimpleNamespace(returncode=1)
         rows['ui']['Id']='ui-new';rows['ui']['Image']=image_tag['id'] if spec['image']==image_tag['name'] else 'ui-old-image' if spec['image']=='ui-old' else spec['image'];rows['ui']['State']['Running']=True;rows['ui']['Config']['Labels']['platform.source']='a'*40
         return SimpleNamespace(returncode=0)
     def urlopen(*args,**kwargs):
         value=BytesIO(b'ui');value.status=200;return value
     monkeypatch.setattr(remote,'command',command);monkeypatch.setattr(remote.subprocess,'run',run);monkeypatch.setattr(remote.urllib.request,'urlopen',urlopen)
     def call(mode):monkeypatch.setattr(sys,'argv',['rollout',str(root),mode]);remote.main()
-    return SimpleNamespace(root=root,live=live,rows=rows,events=events,call=call,image_tag=image_tag,failure=failure)
+    return SimpleNamespace(root=root,live=live,rows=rows,events=events,call=call,image_tag=image_tag)
 
 
 def test_prepare_apply_confirm_preserves_api_and_has_independent_rollback(runtime):
@@ -80,8 +79,7 @@ def test_prepare_pins_image_identity_even_when_source_tag_moves(runtime):
     assert runtime.rows['api']==protected
 
 
-@pytest.mark.parametrize('automatic_failure',[False,True])
-def test_same_source_tag_rebound_before_prepare_cannot_change_rollback_image(runtime,automatic_failure):
+def test_same_source_tag_rebound_before_prepare_cannot_change_rollback_image(runtime):
     request=json.loads((runtime.root/'request.json').read_text())
     request['images']={'ui':'ui-old'}
     (runtime.root/'request.json').write_text(json.dumps(request))
@@ -96,13 +94,8 @@ def test_same_source_tag_rebound_before_prepare_cannot_change_rollback_image(run
     rollback=json.loads((runtime.root/'previous.json').read_text())
     assert rollback['services']['ui']['image']=='ui-old-image'
     assert rollback['services']['api']==json.loads(original)['services']['api']
-    if automatic_failure:
-        runtime.failure['candidate']=True
-        with pytest.raises(AssertionError,match='Compose failed'):
-            runtime.call('apply')
-    else:
-        runtime.call('apply')
-        runtime.call('rollback')
+    runtime.call('apply')
+    runtime.call('rollback')
     assert runtime.rows['ui']['Image']=='ui-old-image'
     assert runtime.rows['api']==protected
     runtime.call('rollback')

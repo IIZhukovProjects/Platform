@@ -88,18 +88,16 @@ def test_registry_apply_changes_only_worker_env_files_and_image(registry, capsys
         assert os.stat(item['path']).st_mode & 0o777 == 0o600
 
 
-@pytest.mark.parametrize('failed', [False, True])
-def test_rollback_restores_absence_and_old_ref_only_after_owned_drain(registry, failed):
-    registry.call('prepare'); registry.fail_candidate = failed
-    if failed:
-        with pytest.raises(AssertionError, match='Compose failed'): registry.call('apply')
-    else:
-        registry.call('apply')
-        def draining():
-            assert (registry.credentials.parent/'registry-pull.json').read_bytes() == registry.registry_credentials
-        registry.on_term = draining
-        registry.call('rollback')
-        assert ['docker', 'kill', '--signal=TERM', 'vps-new'] in registry.events
+def test_rollback_restores_absence_and_old_ref_only_after_owned_drain(registry):
+    registry.call('prepare')
+    registry.call('apply')
+
+    def draining():
+        assert (registry.credentials.parent/'registry-pull.json').read_bytes() == registry.registry_credentials
+
+    registry.on_term = draining
+    registry.call('rollback')
+    assert ['docker', 'kill', '--signal=TERM', 'vps-new'] in registry.events
     assert not (registry.credentials.parent/'registry-pull.json').exists()
     assert not (registry.credentials.parent/'registry-ca.crt').exists()
     assert dict(v.split('=', 1) for v in registry.rows['vps']['Config']['Env']) == {'UNCHANGED': 'original'}
@@ -276,3 +274,24 @@ def test_profile_metadata_only_follows_current_remote_confirmation(tmp_path, sup
         assert profile.configuration() == {'API': 'unchanged'}
         assert profile.data['registryPull']['applied'] == receipt['registryPull']
         assert events == ['confirm', 'profile-save']
+
+
+def test_uncertain_registry_replacement_keeps_prepared_files_until_outcome_is_proven(registry, monkeypatch):
+    registry.call('prepare')
+    attempts = []
+    tick = [0]
+
+    def lost_connection(argv, **kwargs):
+        attempts.append(argv)
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(remote.subprocess, 'run', lost_connection)
+    monkeypatch.setattr(remote.time, 'monotonic', lambda: tick[0])
+    monkeypatch.setattr(remote.time, 'sleep', lambda seconds: tick.__setitem__(0, tick[0] + seconds))
+    with pytest.raises(RuntimeError, match='outcome is unresolved'):
+        registry.call('apply')
+    registry.call('auto-rollback')
+    assert len(attempts) == 1
+    assert (registry.credentials.parent/'registry-pull.json').read_bytes() == registry.registry_credentials
+    assert registry.rows['vps']['Image'] == 'vps-old-image'
+    assert json.loads((registry.root/'state.json').read_text())['state'] == 'needs_attention'
