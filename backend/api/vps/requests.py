@@ -68,6 +68,7 @@ class AgentAction(BaseModel):
         "0.2.7",
         "0.2.8",
         "0.2.9",
+        "0.2.10",
     ] = Field(default=AGENT_VERSION, validate_default=True)
 
 

@@ -70,3 +70,34 @@ def test_crashed_coordinator_is_reclaimed_and_public_projection_hides_capsule(mi
     assert records.get(parent["id"])["steps"][0]["platformCapsule"] == "private-test-material"
     assert "private-test-material" not in json.dumps(public_operation(records.get(parent["id"])))
     assert records.claim("another-process") is None
+
+
+def test_worker_completes_only_after_full_native_empty_proof(migrations, store, monkeypatch):
+    from platform_backend.modules.vps import detachment
+    app = SimpleNamespace(state=SimpleNamespace(vps_migrations=migrations))
+    plan = migrations.prepare(ADMIN, "vps_one", "vps_two", "workloads")
+    parent = migrations.start(ADMIN, "vps_one", plan["id"], "worker-complete")
+    monkeypatch.setattr(detachment, "read_inventory", lambda *a: {"instances": [], "legacyProjectCount": 0})
+    worker = MigrationWorker(app, store)
+    assert worker.tick()
+    saved = migrations.records.get(parent["id"])
+    assert saved["status"] == "succeeded" and saved["canDetach"]
+    with store.engine.connect() as connection:
+        assert not connection.execute(select(migration_state.locks)).first()
+    assert json.loads(store.host("vps_one")["public"])["schedulingEnabled"] is False
+
+
+def test_unknown_native_arrival_blocks_completion_and_retains_reservations(migrations, store):
+    app = SimpleNamespace(state=SimpleNamespace(vps_migrations=migrations))
+    plan = migrations.prepare(ADMIN, "vps_one", "vps_two", "workloads")
+    parent = migrations.start(ADMIN, "vps_one", plan["id"], "worker-native-arrival")
+    value = migrations.native_reader()
+    value.update(sourceVpsId="vps_one", docker={"containers": [{"containerId": "foreign", "name": "unowned"}]})
+    migrations.native_reader = lambda *a: value
+    worker = MigrationWorker(app, store)
+    assert worker.tick()
+    saved = migrations.records.get(parent["id"])
+    assert saved["status"] == "failed" and not saved["canDetach"]
+    assert "unknown-native" in saved["error"]
+    with store.engine.connect() as connection:
+        assert set(connection.scalars(select(migration_state.locks.c.host))) == {"vps_one", "vps_two"}

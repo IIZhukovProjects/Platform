@@ -49,7 +49,7 @@ class MigrationProviders:
     def preflight(self, actor, item, source, target):
         kind = item["kind"]
         payload = item["payload"]
-        if kind in ("application", "configuration"):
+        if kind in ("application", "configuration", "platform-configuration"):
             if not payload.get("applicationId"):
                 return ["Application catalog owner is missing"]
             if kind == "application":
@@ -108,7 +108,7 @@ class MigrationProviders:
         if kind == "backup-target":
             from .migration_backups import BackupRepositoryMigration
             return BackupRepositoryMigration(self.app.state.data_infrastructure, self.checkpoint).advance(actor, item, operation, step)
-        if kind == "configuration":
+        if kind in ("configuration", "platform-configuration"):
             payload = item["payload"]
             service = self.app.state.delivery
             with service.repository.transaction() as records:

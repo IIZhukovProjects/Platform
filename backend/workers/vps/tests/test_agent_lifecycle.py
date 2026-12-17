@@ -169,7 +169,7 @@ def test_native_release_versions_are_aligned():
     from platform_backend.api.vps.requests import AgentAction
 
     package = Path(__file__).resolve().parents[4] / "agent/pyproject.toml"
-    assert VERSION == state.AGENT_VERSION == AgentAction().version == "0.2.9"
+    assert VERSION == state.AGENT_VERSION == AgentAction().version == "0.2.10"
     assert AgentAction(version=VERSION).version == VERSION
     assert tomllib.loads(package.read_text())["project"]["version"] == VERSION
 

@@ -73,6 +73,8 @@ class Migrations:
 
     def prepare(self, actor, source_id, target_id, pipeline):
         require_operator(actor)
+        if pipeline not in ("workloads", "infrastructure"):
+            raise DomainError("invalid_input", "Unknown VPS migration pipeline")
         if source_id == target_id:
             raise DomainError("invalid_input", "Choose a different destination VPS")
         source, target = require_host(self.store, source_id), require_host(self.store, target_id)

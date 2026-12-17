@@ -59,9 +59,23 @@ class BackupRepositoryMigration:
             require_parent(records.connection, parent["id"], parent["sourceVpsId"], parent["targetVpsId"])
             actual = records.one("targets", expected["id"])
             if actual.vpsId == parent["targetVpsId"] and actual.revision == expected["revision"] + 1:
-                return True
-            if actual.model_dump(mode="json") != expected or artifacts(records, actual.id) != item["payload"]["artifacts"]:
+                previous = {key: value for key, value in expected.items() if key not in ("revision", "updatedAt", "vpsId")}
+                adopted = {key: value for key, value in actual.model_dump(mode="json").items() if key not in ("revision", "updatedAt", "vpsId")}
+                complete = {value["storageId"] for value in item["payload"]["nativeArtifacts"]}
+                if previous != adopted or set(step.get("copiedArtifacts", [])) != complete:
+                    raise DomainError("conflict", "Repository adoption lacks completed copy receipts")
+                adopted_target = actual
+            else:
+                adopted_target = None
+            if adopted_target is not None:
+                expected_native = item["payload"]["nativeArtifacts"]
+            elif actual.model_dump(mode="json") != expected or artifacts(records, actual.id) != item["payload"]["artifacts"]:
                 raise DomainError("revision_mismatch", "Backup repository or manifests changed during migration")
+        if adopted_target is not None:
+            native = self.agents.repository_inventory(adopted_target)
+            if any(value not in native["artifacts"] for value in expected_native) or native["incomplete"]:
+                raise DomainError("conflict", "Adopted repository contents are not verified")
+            return True
         source = SimpleNamespace(vpsId=parent["sourceVpsId"], directory=actual.directory)
         target = SimpleNamespace(vpsId=parent["targetVpsId"], directory=actual.directory)
         completed = step.setdefault("copiedArtifacts", [])

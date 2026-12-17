@@ -38,6 +38,16 @@ class MigrationWorker:
         require_operator(actor)
         return actor
 
+    def source_inventory(self, source):
+        from .migration_native import add_native
+        from platform_backend.modules.delivery.repository import environments
+        native = self.app.state.vps_migrations.native_reader(self.store, self.store.host(source))
+        with self.store.engine.connect() as connection:
+            catalog = inventory(self.store, source, connection)
+            states = [json.loads(raw) for raw in connection.scalars(select(environments.c.payload))]
+        from copy import deepcopy
+        return catalog, add_native(deepcopy(catalog), native, states)
+
     def tick(self):
         row = self.records.claim(self.owner)
         if row is None:
@@ -63,8 +73,8 @@ class MigrationWorker:
             with self.store.engine.connect() as connection:
                 plan = require_parent(connection, row["id"], row["source"], row["target"])
             if operation["pipeline"] == "infrastructure":
-                with self.store.engine.connect() as connection:
-                    remaining = inventory(self.store, row["source"], connection)["workloads"]
+                _, native_snapshot = self.source_inventory(row["source"])
+                remaining = native_snapshot["workloads"]
                 if remaining:
                     raise DomainError("conflict", "Infrastructure migration requires an empty workload inventory")
             index = next((i for i, step in enumerate(operation["steps"]) if step["status"] != "succeeded"), None)
@@ -100,23 +110,25 @@ class MigrationWorker:
 
     def complete(self, operation):
         source = operation["sourceVpsId"]
+        current, snapshot = self.source_inventory(source)
         with state.transaction(self.store.engine) as connection:
             require_parent(connection, operation["id"], source, operation["targetVpsId"])
-            current = inventory(self.store, source, connection)
-            remaining = current[operation["pipeline"]]
-            if remaining:
-                raise DomainError("conflict", "Source still has managed consumers: " + ", ".join(i["id"] for i in remaining))
+            if inventory(self.store, source, connection) != current:
+                raise DomainError("conflict", "Source inventory changed during native verification")
+        remaining = snapshot[operation["pipeline"]]
+        if remaining:
+            raise DomainError("conflict", "Source still has managed or unowned consumers: " + ", ".join(i["id"] for i in remaining))
         can_detach = False
-        # Native delivery inventory and existing detach guard remain mandatory.
         from .detachment import read_inventory, require_no_consumers
         try:
             require_no_consumers(self.store, source, migration_id=operation["id"])
             read_inventory(self.store, self.store.host(source))
-            can_detach = not any(current.values())
-        except DomainError:
-            pass
+            can_detach = not any(snapshot.values())
+        except DomainError as error:
+            if error.code == "upstream_unavailable":
+                raise
         operation.update(status="succeeded", finishedAt=time.time(), canDetach=can_detach,
-                         remainingSourceConsumers=[i["id"] for values in current.values() for i in values])
+                         remainingSourceConsumers=[i["id"] for values in snapshot.values() for i in values])
         with state.transaction(self.store.engine) as connection:
             row, _ = state.load(connection, state.operations, operation["id"])
             if row["owner"] != self.owner or row["lease"] < time.time():
