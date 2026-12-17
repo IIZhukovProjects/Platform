@@ -5,9 +5,11 @@ migration; installation paths, environments and credential contents stay private
 """
 
 import hashlib
+import ipaddress
 import json
 import os
 import re
+import socket
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -151,9 +153,17 @@ def installation(runtime, identity):
             raise ValueError("Different metadata endpoints")
         endpoint = next(iter(endpoints))
         endpoint_hash = digest(endpoint)
-        if endpoint[0] in (runtime.settings.private_ip, "127.0.0.1", "localhost"):
+        local_addresses = {str(ipaddress.ip_address(address.address.split("%")[0]))
+            for addresses in psutil.net_if_addrs().values() for address in addresses
+            if address.family in (socket.AF_INET, socket.AF_INET6)}
+        local_addresses.add(runtime.settings.private_ip)
+        resolved = {str(ipaddress.ip_address(row[4][0].split("%")[0]))
+                    for row in socket.getaddrinfo(endpoint[0], endpoint[1], type=socket.SOCK_STREAM)}
+        if not resolved:
+            raise ValueError("Unresolved metadata endpoint")
+        if any(ipaddress.ip_address(address).is_loopback or address in local_addresses for address in resolved):
             blockers.append("Metadata database requires the installation-wide database guardian")
-    except (ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError):
         blockers.append("Metadata database identity cannot be proved")
     capacity = None
     try:

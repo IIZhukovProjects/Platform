@@ -204,6 +204,7 @@ def test_guardian_proves_source_fence_before_starting_any_target(tmp_path, monke
     capture, archive = target_capture(guardian, tmp_path)
     monkeypatch.setattr(module, "INSTALL_ROOT", re.compile(re.escape(capture["root"]) + r"\Z"))
     monkeypatch.setattr(module, "private_ready", lambda *args: True)
+    monkeypatch.setattr(module, "require_runtime_configuration", lambda *args: None)
     clock = iter(range(0, 1000, 20))
     monkeypatch.setattr(module.time, "monotonic", lambda: next(clock))
     monkeypatch.setattr(module.time, "sleep", lambda seconds: None)
@@ -345,3 +346,69 @@ def test_runtime_baseline_accepts_docker_security_normalization_but_refuses_cpu_
     rows["vps"]["HostConfig"]["CpuQuota"] = 10000
     with pytest.raises(ValueError, match="privileges"):
         require_runtime_configuration(runtime, spec, rows)
+
+
+@pytest.mark.parametrize("phase", ["source-proof", "files", "up"])
+def test_native_replays_owned_publication_after_process_loss(tmp_path, monkeypatch, phase):
+    import agent.src.tasks.platform_handover as module
+    guardian = Guardian(Runtime(tmp_path), "agent_target")
+    capture, archive = target_capture(guardian, tmp_path)
+    monkeypatch.setattr(module, "INSTALL_ROOT", re.compile(re.escape(capture["root"]) + r"\Z"))
+    monkeypatch.setattr(module, "private_ready", lambda *args: True)
+    monkeypatch.setattr(module, "require_runtime_configuration", lambda *args: None)
+    clock = iter(range(0, 10000, 20))
+    monkeypatch.setattr(module.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(module.time, "sleep", lambda seconds: None)
+    class ProcessLost(BaseException):
+        pass
+    crashed, fences = [], []
+    def crash(name):
+        if phase == name and not crashed:
+            crashed.append(name)
+            raise ProcessLost()
+    def peer(capture, action, destination=None):
+        if destination:
+            destination.write_bytes(archive)
+            return
+        fences.append(action)
+        return {"state": "fenced", "proofHash": BINDING["proofHash"]}
+    guardian.peer_request = peer
+    original_run = guardian.runtime.run
+    guardian.runtime.run = lambda args, **kwargs: json.dumps([{"Id": IMAGE}]).encode() if args[:2] == ["docker", "image"] else original_run(args, **kwargs)
+    def compose(root, *args):
+        if args[0] == "up":
+            guardian.runtime.rows = [{"Id": "c" * 64, "Image": IMAGE, "Config": {"Labels": {"com.docker.compose.service": "vps"}}, "State": {"Running": True}}]
+            crash("up")
+        return b""
+    guardian.runtime.compose = compose
+    original_write = guardian.write
+    def write(path, value):
+        original_write(path, value)
+        if path.name == "source-proof.json":
+            crash("source-proof")
+    guardian.write = write
+    original_binary = module.write_binary
+    def binary(runtime, path, raw):
+        original_binary(runtime, path, raw)
+        crash("files")
+    monkeypatch.setattr(module, "write_binary", binary)
+    with pytest.raises(ProcessLost):
+        guardian.run(BINDING)
+    guardian.run(BINDING)
+    assert guardian.status(BINDING["migrationId"])["state"] == "private-ready"
+    assert fences == ["fence"]
+
+
+@pytest.mark.parametrize("host", ["alias.fixture", "198.51.100.8", "::1"])
+def test_metadata_alias_or_other_local_interface_is_blocked(tmp_path, monkeypatch, host):
+    import agent.src.tasks.platform_installation as module
+    runtime = Runtime(tmp_path)
+    root = native(runtime)
+    spec = json.loads((root / "compose.json").read_text())
+    endpoint = "[::1]" if host == "::1" else host
+    spec["services"]["api"]["environment"]["DATABASE_URL"] = "postgresql://fixture@" + endpoint + ":5432/platform"
+    (root / "compose.json").write_text(json.dumps(spec))
+    resolved = "::1" if host == "::1" else "198.51.100.8"
+    monkeypatch.setattr(module.socket, "getaddrinfo", lambda *args, **kwargs: [(module.socket.AF_INET6 if host == "::1" else module.socket.AF_INET, 1, 6, "", (resolved, 5432))])
+    monkeypatch.setattr(module.psutil, "net_if_addrs", lambda: {"eth0": [SimpleNamespace(family=module.socket.AF_INET, address="198.51.100.8")]})
+    assert any("Metadata database requires" in value for value in installation(runtime, RUNTIME)["blockers"])

@@ -456,7 +456,7 @@ class Guardian:
         try:
             with self.journal(binding) as directory:
                 state = json.loads(private_file(directory / "state.json"))
-                if state["state"] in ("private-ready", "committed", "needs_attention"):
+                if state["state"] in ("private-ready", "committed"):
                     return
                 capture = json.loads(private_file(directory / "target.json", 100 * 1024**2))
                 if capture["expiresAt"] < time.time():
@@ -465,14 +465,30 @@ class Guardian:
                 if not INSTALL_ROOT.fullmatch(str(base)) or base.resolve() != base:
                     raise ValueError("Unsupported target installation root")
                 root = self.runtime.root / "instances" / binding["runtimeId"]
-                if root.exists() and (root / "compose.json").exists():
-                    raise ValueError("Target control runtime already exists; no merge or overwrite")
-                if base.exists() and any(base.iterdir()):
-                    raise ValueError("Target installation configuration already exists")
+                intent_path = directory / "publication-intent.json"
+                intent = {"bindingHash": hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest(),
+                          "captureHash": hashlib.sha256(private_file(directory / "target.json", 100 * 1024**2)).hexdigest()}
+                if intent_path.exists():
+                    if json.loads(private_file(intent_path)) != intent:
+                        raise ValueError("Target publication intent changed")
+                    for file in base.rglob("*") if base.exists() else ():
+                        if file.is_symlink() or not (file.is_file() or file.is_dir()):
+                            raise ValueError("Unowned target publication entry")
+                        if file.is_file():
+                            name = str(file.relative_to(base))
+                            if name not in capture["files"] or file.read_bytes() != decoded(capture["files"][name]):
+                                raise ValueError("Target private publication changed")
+                    if (root / "compose.json").exists() and json.loads(private_file(root / "compose.json")) != rebase(capture["compose"], binding):
+                        raise ValueError("Target runtime publication changed")
+                else:
+                    if (root / "compose.json").exists() or (base.exists() and any(base.iterdir())):
+                        raise ValueError("Target installation already exists without ownership intent")
+                    self.write(intent_path, intent)
                 available_memory = psutil.virtual_memory().available
-                if available_memory < capture["capacity"]["memory"] or (os.cpu_count() or 1) < capture["capacity"]["cpu"]:
+                published = (root / "compose.json").exists()
+                if not published and (available_memory < capture["capacity"]["memory"] or (os.cpu_count() or 1) < capture["capacity"]["cpu"]):
                     raise ValueError("Target lacks reserved CPU and memory capacity")
-                if shutil.disk_usage(self.runtime.root).free < capture["capacity"]["disk"]:
+                if not published and shutil.disk_usage(self.runtime.root).free < capture["capacity"]["disk"]:
                     raise ValueError("Target lacks reserved image and recovery space")
                 archive = directory / "images.tar"
                 self.write(directory / "state.json", {"state": "preparing-images"})
@@ -489,9 +505,9 @@ class Guardian:
                 self.write(directory / "state.json", {"state": "fencing-source"})
                 # Admission is rechecked at the irreversible boundary after
                 # image staging; preparation cannot consume stale free memory.
-                if psutil.virtual_memory().available < capture["capacity"]["memory"]:
+                if not published and psutil.virtual_memory().available < capture["capacity"]["memory"]:
                     raise ValueError("Destination memory admission became stale")
-                proof = self.peer_request(capture, "fence")
+                proof = json.loads(private_file(directory / "source-proof.json")) if (directory / "source-proof.json").exists() else self.peer_request(capture, "fence")
                 if proof.get("state") != "fenced" or proof.get("proofHash") != binding["proofHash"]:
                     raise ValueError("Source fence was not durably proved")
                 self.write(directory / "source-proof.json", proof)
@@ -503,13 +519,20 @@ class Guardian:
                         raise ValueError("Unsafe private capsule path")
                     file = base / relative
                     file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                    write_binary(self.runtime, file, decoded(raw))
+                    if not file.exists():
+                        write_binary(self.runtime, file, decoded(raw))
                 compose = rebase(capture["compose"], binding)
                 root.mkdir(mode=0o700, parents=True, exist_ok=True)
-                self.write(root / "compose.json", compose)
+                if not (root / "compose.json").exists():
+                    self.write(root / "compose.json", compose)
                 self.runtime.write(root / "fence", str(capture["sourceFence"] + 1))
                 self.write(root / "platform-handover.json", {"migrationId": binding["migrationId"], "state": "target"})
                 self.runtime.compose(root, "config", "--quiet")
+                existing = containers(self.runtime, binding["runtimeId"])
+                if existing:
+                    if not set(existing).issubset(compose["services"]):
+                        raise ValueError("Foreign target control components appeared")
+                    require_runtime_configuration(self.runtime, {"services": {role: compose["services"][role] for role in existing}}, existing)
                 self.runtime.compose(root, "up", "--detach", "--no-build", "--pull", "never")
                 deadline = time.monotonic() + 120
                 stable_since = None
@@ -626,6 +649,15 @@ def install_routes(app, auth, runtime, identity):
     @app.post("/v1/platform/handovers", dependencies=[Depends(auth)], status_code=202)
     def start(body: Start):
         return guarded(lambda: guardian.submit(body.model_dump(exclude={"envelope"}), body.envelope.get_secret_value()))
+
+    @app.post("/v1/platform/handovers/{identity}/recover", dependencies=[Depends(auth)], status_code=202)
+    def recover(identity: str):
+        def resume():
+            status = guardian.status(identity)
+            binding = json.loads(private_file(guardian.root / identity / "binding.json"))
+            guardian.schedule(binding)
+            return status
+        return guarded(resume)
 
     @app.get("/v1/platform/handovers/{identity}", dependencies=[Depends(auth)])
     def status(identity: str):

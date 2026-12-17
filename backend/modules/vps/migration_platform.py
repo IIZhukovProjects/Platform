@@ -107,6 +107,22 @@ class PlatformInstallationMigrationProvider:
             blockers.append("Upgrade both VPS agents for native Platform installation handover")
         if any(not component.get("running") for component in evidence.get("components", [])):
             blockers.append("Source control components are not healthy and running")
+        from platform_backend.modules.data.infra_repository import nodes
+        with self.store.engine.connect() as connection:
+            node_rows = [json.loads(raw) for raw in connection.scalars(select(nodes.c.payload))]
+        # Endpoint identity must be matched to a managed node's observed mesh/port.
+        matches = []
+        for node in node_rows:
+            host = self.store.host(node.get("vpsId")) if node.get("vpsId") else None
+            port = node.get("port") or (node.get("endpoint") or {}).get("port")
+            if host and port and digest([host["mesh_ip"], port, "platform"]) == evidence.get("metadataEndpointHash"):
+                matches.append(node)
+        if not matches or any(node.get("vpsId") == source["id"] for node in matches):
+            blockers.append("Metadata endpoint needs positive managed external cluster placement proof")
+        try:
+            self.capture_cutover(actor, source["id"], evidence)
+        except DomainError as error:
+            blockers.append(str(error))
         return sorted(set(blockers))
 
     def advance(self, actor, item, parent, step):
@@ -124,7 +140,7 @@ class PlatformInstallationMigrationProvider:
                 "sourceAgentId": origin["identity"], "targetAgentId": destination["identity"],
                 "sourceMesh": source["mesh_ip"], "targetMesh": target["mesh_ip"], "proofHash": evidence["proofHash"]}
             step["platformBinding"] = binding
-            step["platformCutover"] = self.capture_cutover(actor, source["id"])
+            step["platformCutover"] = self.capture_cutover(actor, source["id"], evidence)
             self.checkpoint(parent)
         binding = step["platformBinding"]
         if binding["runtimeId"] != evidence["runtimeId"] or binding["proofHash"] != evidence["proofHash"]:
@@ -166,22 +182,35 @@ class PlatformInstallationMigrationProvider:
         self.checkpoint(parent)
         return True
 
-    def capture_cutover(self, actor, source):
+    def capture_cutover(self, actor, source, evidence):
         with self.store.engine.connect() as connection:
             monitors = delivery_safety_configurations(connection)
         projects = {config.platformProjectId for config in monitors if config.platformProjectId}
         if not projects:
             raise DomainError("conflict", "Owning Platform project is not authoritatively configured")
+        roles = {component["role"] for component in evidence["components"]}
+        public_required = bool(roles.intersection({"api", "ui"}))
         pools = []
         for pool in self.app.state.traffic.list(actor):
             spec = pool.spec.model_dump()
+            for backend in spec["backends"]:
+                if any(replica["vpsId"] == source for replica in backend["replicas"]):
+                    if backend["projectId"] not in projects or backend["id"] not in ("platform-ui", "platform-public-s3", "grafana"):
+                        raise DomainError("conflict", "Unknown source public backend cannot be adopted")
             source_edge = any(node["vpsId"] == source for node in spec["nodes"])
             if source_edge and any(backend["projectId"] not in projects for backend in spec["backends"]):
                 raise DomainError("conflict", "Shared ingress still contains non-Platform consumers")
             if source_edge or any(backend["projectId"] in projects and backend["id"] in ("platform-ui", "platform-public-s3")
                    and any(replica["vpsId"] == source for replica in backend["replicas"]) for backend in spec["backends"]):
                 pools.append({"id": pool.id, "revision": pool.revision, "before": spec})
+        ui_routes = [route for pool in pools for route in pool["before"]["routes"]
+                     if any(backend["id"] == route["backendPoolId"] == "platform-ui" and backend["projectId"] in projects
+                            and any(replica["vpsId"] == source for replica in backend["replicas"])
+                            for backend in pool["before"]["backends"])]
+        if public_required and not ui_routes:
+            raise DomainError("conflict", "API/UI migration requires an owning Platform public route")
         return {"projects": sorted(projects), "pools": pools,
+                "publicationNotRequired": not public_required,
                 "monitors": [{"zoneId": config.zoneId, "before": config.model_dump(mode="json")}
                     for config in monitors if source in config.platformApiVpsIds]}
 
