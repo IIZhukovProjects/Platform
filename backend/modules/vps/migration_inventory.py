@@ -27,6 +27,14 @@ def item(kind, identity, label, payload, blockers=()):
     }
 
 
+def protected_kind(app_id, app, controller, platform_projects):
+    if app_id == controller and controller:
+        return "vpn"
+    if app.get("projectId") in platform_projects or any(app.get("labels", {}).get(key) in ("true", "platform", "system", "control") for key in ("system", "platform", "type", "role")):
+        return "platform"
+    return None
+
+
 def inventory(store, source, connection):
     workloads, infrastructure, excluded = [], [], []
     monitors = delivery_safety_configurations(connection)
@@ -54,13 +62,11 @@ def inventory(store, source, connection):
         blockers = []
         if state.get("operationId") or state.get("needsAttention"):
             blockers.append("Environment has an active or unresolved operation")
-        if app_id == controller:
+        protection = protected_kind(app_id, app, controller, platform_projects)
+        if protection == "vpn":
             excluded.append(item("vpn", app_id, label, payload))
-        elif app.get("projectId") in platform_projects or any(
-            app.get("labels", {}).get(key) in ("true", "platform", "system", "control")
-            for key in ("system", "platform", "type", "role")
-        ):
-            infrastructure.append(item("platform", state["id"], label, payload, blockers))
+        elif protection == "platform":
+            infrastructure.append(item("platform" if involved else "platform-configuration", state["id"], label, payload, blockers + (["Active protected application requires an explicit infrastructure delivery provider"] if involved else [])))
         else:
             workloads.append(item("paused-application" if state.get("suspended") and involved else "application" if involved else "configuration", state["id"], label, payload, blockers))
     data_resources = [json.loads(raw) for raw in connection.scalars(select(resources.c.payload))]
@@ -87,8 +93,22 @@ def inventory(store, source, connection):
             raw_job = connection.scalar(select(delivery_jobs.c.payload).where(delivery_jobs.c.id == active["deploymentId"]))
             if raw_job:
                 selected.update((json.loads(raw_job).get("dependencies") or {}).get("resources", []))
+        paused = state.get("suspended") or {}
+        selected.update(paused.get("data", {}).get("resourceIds", []))
+        selected.update(c["id"] for c in paused.get("data", {}).get("clusters", []))
+        for key, proof in paused.get("versions", {}).items():
+            if key.startswith("existing-data:") and isinstance(proof, list):
+                if proof and isinstance(proof[0], str): selected.add(proof[0])
+                selected.update(c["clusterId"] for c in proof[2:] if isinstance(c, dict) and c.get("clusterId"))
         dependencies = source_clusters.intersection(selected | {selected_resources.get(identity) for identity in selected})
         if not dependencies:
+            continue
+        app_id = env_apps.get(state["id"])
+        protection = protected_kind(app_id, app_rows.get(app_id, {}), controller, platform_projects)
+        if protection:
+            for entry in workloads:
+                if entry["kind"] == "data" and entry["payload"]["clusterId"] in dependencies:
+                    entry["blockers"].append("Protected " + protection + " consumes this cluster; use its dedicated infrastructure pipeline")
             continue
         if state.get("suspended"):
             if not any(entry["kind"] == "paused-application" and entry["payload"]["environmentId"] == state["id"] for entry in workloads):
@@ -124,21 +144,30 @@ def inventory(store, source, connection):
             r["vpsId"] == source for r in b["replicas"])]
         # Application rollout owns its public backend changes. The final gate
         # still rejects any remaining replica references after workload cutover.
-        if unmanaged and not any(i["kind"] == "application" for i in workloads):
+        from platform_backend.infrastructure.delivery.routes import route_identity
+        from types import SimpleNamespace
+        owned = set()
+        for raw in connection.scalars(select(environments.c.payload)):
+            state = json.loads(raw)
+            if any(i["kind"] == "application" and i["payload"]["environmentId"] == state["id"] for i in workloads):
+                active = state.get("active") or {}
+                owned.update(route_identity(SimpleNamespace(id=state["id"]), p["component"]) for p in active.get("instances", []))
+        if set(unmanaged) - owned:
             workloads.append(item("traffic-backend", row["id"], spec["name"],
                                   {"poolId": row["id"]}, ["Public backend references require an owning application migration"]))
     for row in connection.execute(select(zones)).mappings():
         zone = json.loads(row["payload"])
         placements = [zone.get("primary"), zone.get("recovery")]
-        native = connection.execute(select(deployments.c.id).where(
+        native = connection.execute(select(deployments.c.site).where(
             deployments.c.zone_id == row["id"], deployments.c.host_id == source,
-        )).first()
+        )).all()
         if native or any(p and p["vpsId"] == source for p in placements):
-            infrastructure.append(item("observability", row["id"], row["name"], {"zone": zone}))
+            infrastructure.append(item("observability", row["id"], row["name"], {"zone": zone, "sourceNativeInstanceIds": [row["id"] + "-" + site for (site,) in native]}))
     for monitor in monitors:
         if source == monitor.vpsId or source in monitor.platformApiVpsIds:
             infrastructure.append(item("monitoring", monitor.zoneId, monitor.zoneId, {
                 "configuration": monitor.model_dump(mode="json"),
+                "sourceNativeInstanceIds": ["obs-mon-" + monitor.zoneId] if source == monitor.vpsId else [],
             }))
     mesh = store.network(connection=connection)
     vpn_hosts = set()

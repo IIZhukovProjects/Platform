@@ -20,7 +20,7 @@ def require_no_consumers(store, identity, *, migration_id=None):
         if owner and owner != migration_id:
             raise DomainError("conflict", "VPS belongs to an unresolved migration")
         remaining = inventory(store, identity, connection)
-        protected = remaining["infrastructure"] + remaining["excluded"]
+        protected = remaining["workloads"] + remaining["infrastructure"] + remaining["excluded"]
         if protected:
             raise DomainError("conflict", "Move protected infrastructure before detaching: " + ", ".join(item["id"] for item in protected))
 
@@ -43,27 +43,14 @@ def require_no_consumers(store, identity, *, migration_id=None):
 
 
 def read_inventory(store, row):
-    from .access import agent_client
-
-    client = agent_client(store, row)
-    try:
-        try:
-            value = client.request("GET", "/v1/delivery/inventory")
-        except AgentHTTPError as error:
-            if error.status_code == 404:
-                raise DomainError(
-                    "conflict", "Upgrade the VPS agent for delivery inventory"
-                ) from None
-            raise
-    except DomainError:
-        raise
-    except Exception:
-        raise DomainError(
-            "upstream_unavailable",
-            "Cannot verify delivery containers; detach is blocked",
-        ) from None
-    finally:
-        client.close()
+    from .migration_native import read_native
+    native = read_native(store, row)
+    if native["platform"]["installations"] or native["platform"]["blockers"]:
+        raise DomainError("conflict", "Native Platform installations remain; detach is blocked")
+    retired = set(native.get("retiredContainerIds", []))
+    if any(c["containerId"] not in retired for c in native.get("docker", {}).get("containers", [])):
+        raise DomainError("conflict", "Native Docker containers remain; detach is blocked")
+    value = native["delivery"]
     if (
         not isinstance(value, dict)
         or type(value.get("version")) is not int
@@ -84,7 +71,7 @@ def read_inventory(store, row):
             "conflict",
             "Delivery containers remain on the VPS; clean up through application delivery",
         )
-    return {"version": 1, "instances": [], "legacyProjectCount": 0}
+    return {"version": 1, "instances": [], "legacyProjectCount": 0, "retiredPlatformContainerIds": sorted(retired)}
 
 
 def inventory_fingerprint(inventory):
