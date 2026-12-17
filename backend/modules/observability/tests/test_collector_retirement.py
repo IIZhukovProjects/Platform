@@ -4,7 +4,7 @@ import pytest
 from sqlalchemy import insert
 from platform_backend.common.errors import DomainError
 from platform_backend.modules.vps.tests.support import store as store
-from platform_backend.modules.observability.collector_retirement import CollectorRetirementProvider, host_retiring
+from platform_backend.modules.observability.collector_retirement import _CollectorRetirementExecution, host_retiring
 from platform_backend.modules.observability.repository import CollectorRepository, collectors
 from .test_storage_recovery import setup_zone, LEGACY_HOST
 
@@ -14,7 +14,7 @@ def setup_retirement(store, monkeypatch):
     with store.engine.begin() as c:
         c.execute(insert(collectors).values(host_id=LEGACY_HOST, zone_id=zone.id, generation=1, enabled=1, job_id=None))
     monkeypatch.setattr('platform_backend.modules.observability.collector_retirement.check_capacity', lambda *args: None)
-    provider = CollectorRetirementProvider(store, lambda *args: None)
+    provider = _CollectorRetirementExecution(store, lambda *args: None)
     calls = []
     def task(node, action, payload, *args):
         calls.append(action)
@@ -55,3 +55,33 @@ def test_archive_corruption_cannot_remove_source_catalog(store, monkeypatch):
     assert step['retirementPhase'] == 'relay'
     assert CollectorRepository(store).get(LEGACY_HOST)['enabled'] == 1
     assert host_retiring(store, LEGACY_HOST)
+
+
+def test_populated_replay_archives_before_start_and_waits_for_native_drain(store, monkeypatch):
+    provider, item, parent, _ = setup_retirement(store, monkeypatch)
+    item['payload']['replay'] = True
+    item['payload']['sourceProofs'] = {'imageProof': {'services': {'metrics': 'sha256:' + 'b' * 64}}}
+    calls, ready = [], [False]
+    def task(node, action, payload, *args):
+        calls.append(action)
+        if action == 'prepare-observability-retirement':
+            return {'prepared': True, 'snapshot': {'snapshotId': payload['snapshotId'], 'size': 7, 'sha256': 'a' * 64}}
+        if action == 'start-observability-retirement':
+            assert 'archive-retained' in calls
+            return {'replaying': True}
+        return {'drained': ready[0], 'stopped': ready[0], 'otelQueueEmpty': True, 'alloyWalEmpty': True, 'proof': 'pinned-replay-v1'}
+    provider.native.task = task
+    def relay(*args):
+        calls.append('archive-retained')
+        return {'size': 7, 'sha256': 'a' * 64}
+    provider.native.relay = relay
+    actor, step = SimpleNamespace(require=lambda *args: None), {}
+    for _ in range(4):
+        assert not provider.advance(actor, item, parent, step)
+    assert step['retirementPhase'] == 'prove-replay'
+    assert CollectorRepository(store).get(LEGACY_HOST)['enabled'] == 1
+    ready[0] = True
+    assert not provider.advance(actor, item, parent, step)
+    assert provider.advance(actor, item, parent, step)
+    assert step['drainProof'] == 'pinned-replay-v1'
+    assert CollectorRepository(store).get(LEGACY_HOST) is None

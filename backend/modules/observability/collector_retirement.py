@@ -5,6 +5,7 @@ start the old host identity on the target or touch its ordinary collector.
 """
 import hashlib
 import json
+import time
 from types import SimpleNamespace
 from sqlalchemy import select, insert, update, delete
 from platform_backend.common.errors import DomainError
@@ -28,7 +29,7 @@ def host_retiring(store, host):
         return retiring(c, host)
 
 
-class CollectorRetirementProvider:
+class _CollectorRetirementExecution:
     def __init__(self, store, authority):
         self.store, self.authority = store, authority
         self.parent = None
@@ -62,6 +63,7 @@ class CollectorRetirementProvider:
         node, _ = self.node(item, source['id'])
         self.native.check = lambda: None
         try:
+            source_features = self.native.capabilities(source['id'])
             for host in (source, target):
                 if CAPABILITY not in self.native.capabilities(host['id']):
                     return ['Upgrade VPS agents for collector retirement']
@@ -72,10 +74,12 @@ class CollectorRetirementProvider:
             self.native.check = self.check
         item['payload']['reservation'] = {'cpu': 0.25, 'memory': 64 * 1024**2,
             'disk': estimate['disk'], 'dataBytes': estimate['dataBytes']}
+        item['payload']['sourceProofs'] = {'imageProof': estimate['imageProof']}
         # The current native proof covers a known idle profile only. Existing
         # WAL/cursors are preserved and never declared drained by file size.
-        if estimate.get('entries', 0):
-            return ['Source collector has WAL/cursors requiring verified replay; idle retirement is insufficient']
+        item['payload']['replay'] = estimate['replaySupported'] and 'observability-collector-replay-v1' in source_features
+        if (estimate['entries'] or estimate['running']) and not item['payload']['replay']:
+            return ['Source collector WAL/cursors require a supported pinned replay profile']
         return []
 
     def advance(self, actor, item, parent, step):
@@ -85,7 +89,7 @@ class CollectorRetirementProvider:
         self.check()
         source, target = parent['sourceVpsId'], parent['targetVpsId']
         zone = item['payload']['zoneId']
-        phase = step.get('retirementPhase', 'drain')
+        phase = step.get('retirementPhase', 'prepare' if item['payload'].get('replay') else 'drain')
         if phase == 'complete':
             return True
         # Freeze the logical source identity/generation in the durable receipt;
@@ -96,7 +100,7 @@ class CollectorRetirementProvider:
         node = SimpleNamespace(instanceId=step['instanceId'], vpsId=source)
         generation = step['nativeGeneration']
         transfer = 'obs_ret_' + hashlib.sha256((parent['id'] + item['id']).encode()).hexdigest()[:32]
-        if phase == 'drain':
+        if phase in ('drain', 'prepare'):
             planned = item['payload'].get('reservation')
             if planned is None:
                 raise DomainError('conflict', 'Collector archive reservation is missing; replan')
@@ -109,6 +113,15 @@ class CollectorRetirementProvider:
                     raise DomainError('conflict', 'Source collector already belongs to another retirement')
                 if not raw:
                     c.execute(insert(settings).values(key=PREFIX + source, value=json.dumps({'parent': parent['id'], 'zoneId': zone, 'status': 'retiring'})))
+            if phase == 'prepare':
+                prepared = self.native.task(node, 'prepare-observability-retirement', {'snapshotId': transfer, 'expectedImages': item['payload']['sourceProofs']['imageProof']['services']}, transfer, generation)
+                if prepared is None:
+                    return False
+                snapshot = prepared.get('snapshot', {})
+                if not prepared.get('prepared') or snapshot.get('snapshotId') != transfer or not snapshot.get('sha256') or not snapshot.get('size'):
+                    raise DomainError('conflict', 'Collector replay archive is not proven')
+                step.update(snapshot=snapshot, retirementPhase='relay')
+                return False
             proof = self.native.task(node, 'retire-observability-collector', {}, transfer, generation)
             if proof is None:
                 return False
@@ -128,7 +141,21 @@ class CollectorRetirementProvider:
                 return False
             if proof['sha256'] != step['snapshot']['sha256']:
                 raise DomainError('conflict', 'Collector archive checksum mismatch')
-            step['retirementPhase'] = 'retire'
+            step['retirementPhase'] = 'start-replay' if item['payload'].get('replay') else 'retire'
+        elif phase == 'start-replay':
+            receipt = self.native.task(node, 'start-observability-retirement', {}, transfer, generation)
+            if receipt is None:
+                return False
+            if receipt.get('replaying') is not True:
+                raise DomainError('conflict', 'Collector replay did not start')
+            step['retirementPhase'] = 'prove-replay'
+        elif phase == 'prove-replay':
+            proof = self.native.task(node, 'prove-observability-retirement', {}, transfer + ':proof:' + str(int(time.time() // 3)), generation)
+            if proof is None or proof.get('drained') is False:
+                return False
+            if not all(proof.get(key) is True for key in ('drained', 'stopped', 'otelQueueEmpty', 'alloyWalEmpty')):
+                raise DomainError('conflict', 'Collector replay has no verified drain proof')
+            step.update(retirementPhase='retire', drainProof=proof['proof'])
         elif phase == 'retire':
             with self.store.engine.begin() as c:
                 recovery_staging.lock_placement(c)
@@ -143,7 +170,7 @@ class CollectorRetirementProvider:
                         raise DomainError('revision_mismatch', 'Source collector changed before retirement')
                     c.execute(delete(collectors).where(collectors.c.host_id == source))
                 marker['status'] = 'retired'
-                marker.setdefault('archives', {})[node.instanceId] = {**step['snapshot'], 'targetVpsId': target, 'instanceId': node.instanceId}
+                marker.setdefault('archives', {})[node.instanceId] = {**step['snapshot'], 'targetVpsId': target, 'instanceId': node.instanceId, 'drainProof': step['drainProof'], 'retiredAt': time.time()}
                 c.execute(update(settings).where(settings.c.key == PREFIX + source).values(value=json.dumps(marker)))
                 audit(self.store, source, 'observability.collector.retired', operation_id=parent['id'],
                     details={'zoneId': zone, 'targetVpsId': target, 'snapshotId': transfer}, connection=c)
@@ -151,3 +178,15 @@ class CollectorRetirementProvider:
         else:
             raise DomainError('conflict', 'Unknown collector retirement phase')
         return step['retirementPhase'] == 'complete'
+
+
+class CollectorRetirementProvider:
+    """Per-invocation state: planning cannot alter another worker's guards."""
+    def __init__(self, store, authority):
+        self.store, self.authority = store, authority
+
+    def preflight(self, actor, item, source, target):
+        return _CollectorRetirementExecution(self.store, self.authority).preflight(actor, item, source, target)
+
+    def advance(self, actor, item, parent, step):
+        return _CollectorRetirementExecution(self.store, self.authority).advance(actor, item, parent, step)

@@ -22,7 +22,9 @@ def reservation(store, node):
         raise DomainError('conflict', 'Invalid observability byte estimate')
     if type(value.get('entries')) is not int or value['entries'] < 0:
         raise DomainError('conflict', 'Missing observability storage entry count')
-    return {**{k: value[k] for k in ('cpu', 'memory', 'disk', 'dataBytes')}, 'entries': value.get('entries', 0)}
+    from .site_migration_images import validate
+    image_proof = validate(value.get('imageProof'))
+    return {**{k: value[k] for k in ('cpu', 'memory', 'disk', 'dataBytes')}, 'entries': value['entries'], 'replaySupported': value.get('collectorReplaySupported') is True, 'running': value.get('running') is True, 'embeddedReplaySupported': value.get('embeddedCollectorReplaySupported') is True, 'embeddedCollectorPresent': value.get('embeddedCollectorPresent') is True, 'imageProof': image_proof}
 
 
 def check_capacity(store, target, required):

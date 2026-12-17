@@ -141,10 +141,17 @@ def deploy_zone_site(store, job):
                 verify_sidecar_writers(direct, zone_key, host["id"], verify_scope)
             verify_scope()
     agent = AgentTasks(store)
+    from platform_backend.modules.observability.site_migration_images import (
+        owned_proof,
+        pin,
+    )
+    migration_images = owned_proof(store, job, zone_id, site)
+    def migration_bundle(value):
+        return pin(value, migration_images) if migration_images is not None else value
     agent.call(
         node,
         "apply",
-        {
+        migration_bundle({
             "files": render_bundle(
                 record["mesh_ip"],
                 port,
@@ -164,7 +171,7 @@ def deploy_zone_site(store, job):
             ),
             "directories": directories,
             "groupWritableDirectories": [COLLECTOR_VOLUME],
-        },
+        }),
         context,
         "apply-observability",
         feature="otlp-signal-journals-v1"

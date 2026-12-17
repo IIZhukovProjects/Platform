@@ -25,6 +25,10 @@ def test_concrete_runtime_success_preserves_site_and_retains_source_archive(stor
         if action == 'stage-observability-site':
             assert payload['files']['compose.json']
             return {'staged': True}
+        if action == 'export-observability-images':
+            return {'snapshotId': payload['snapshotId'], 'size': 7, 'sha256': 'a' * 64}
+        if action == 'import-observability-images':
+            return {'loaded': True, 'images': payload['expectedImages']}
         if action == 'snapshot-observability-site':
             return {'snapshotId': payload['snapshotId'], 'size': 7, 'sha256': 'a' * 64}
         if action == 'restore-observability-site':
@@ -34,15 +38,16 @@ def test_concrete_runtime_success_preserves_site_and_retains_source_archive(stor
         if action == 'inspect':
             return {'services': [{'service': service, 'state': 'running', 'health': 'healthy'} for service in SERVICES | {'host-collector'}]}
         return {'changed': True}
+    monkeypatch.setattr(SiteTransferRuntime, 'fork', lambda self: self)
     monkeypatch.setattr(SiteTransferRuntime, 'capacity', lambda *args: None)
     runtime.transport.task = task
     runtime.transport.relay = lambda *args: {'size': 7, 'sha256': 'a' * 64}
     provider = ObservabilityMigrationProvider(runtime)
     actor = SimpleNamespace(require=lambda *args: None)
-    item = {'id': 'site', 'payload': {'zone': zone.model_dump(mode='json')}}
+    item = {'id': 'site', 'payload': {'zone': zone.model_dump(mode='json'), 'sourceProofs': {'imageProof': {'services': {name: 'sha256:' + 'b' * 64 for name in SERVICES | {'host-collector'}}, 'imageBytes': 100, 'archiveMaxBytes': 1000}}}}
     parent = {'id': 'parent', 'sourceVpsId': 'vps_one', 'targetVpsId': LEGACY_HOST}
     step = {}
-    for _ in range(15):
+    for _ in range(25):
         done = provider.advance(actor, item, parent, step)
         # Execute the standard deployment readiness receipt in this fixture.
         for job in store.list_jobs():
