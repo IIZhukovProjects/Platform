@@ -131,7 +131,7 @@ def trusted_dns_service(manager):
             "system.slice",
             "systemd-journald.socket",
         },
-        "Before": {"shutdown.target"},
+        "Before": {"shutdown.target", "multi-user.target"},
         "Conflicts": {"shutdown.target"},
     }
     for key, allowed in dependencies.items():

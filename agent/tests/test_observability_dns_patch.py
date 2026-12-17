@@ -47,7 +47,7 @@ def fixture(tmp_path):
         + " ; ignore_errors=no ; pid=12 ; code=(null) ; status=0/0 }",
         Requires="sysinit.target wg-quick@wg-platform.service",
         After="basic.target sysinit.target wg-quick@wg-platform.service",
-        Before="shutdown.target",
+        Before="shutdown.target multi-user.target",
         Conflicts="shutdown.target",
     )
     system.loaded_dns_properties = properties
