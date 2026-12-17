@@ -152,6 +152,8 @@ class PlatformInstallationMigrationProvider:
             step["message"] = "Preparing native control-runtime handover"
             self.checkpoint(parent)
             key = self.call(target, "POST", "/v1/platform/handovers/key", binding)
+            step["platformTargetPublicKey"] = key["publicKey"]
+            self.checkpoint(parent)
             self.authority(parent)
             envelope = self.call(source, "POST", "/v1/platform/handovers/export", {**binding, "targetPublicKey": key["publicKey"]})
             self.authority(parent)
@@ -163,6 +165,20 @@ class PlatformInstallationMigrationProvider:
         receipt = self.call(target, "GET", "/v1/platform/handovers/" + parent["id"])
         if any(receipt.get(key) != binding[key] for key in ("migrationId", "runtimeId", "sourceVpsId", "targetVpsId", "proofHash")):
             raise DomainError("conflict", "Native Platform receipt belongs to a different migration")
+        if receipt.get("grantExpiresAt", 0) < time.time() + 300:
+            self.authority(parent)
+            self.checkpoint(parent)
+            key = {"publicKey": step["platformTargetPublicKey"]} if step.get("platformTargetPublicKey") else self.call(target, "POST", "/v1/platform/handovers/key", binding)
+            self.authority(parent)
+            renewed = self.call(source, "POST", "/v1/platform/handovers/renew", {**binding, "targetPublicKey": key["publicKey"]})
+            self.authority(parent)
+            self.checkpoint(parent)
+            self.call(target, "POST", "/v1/platform/handovers/" + parent["id"] + "/grant", {**binding, "envelope": renewed["envelope"]})
+            if receipt["state"] == "needs_attention":
+                self.authority(parent)
+                self.checkpoint(parent)
+                self.call(target, "POST", "/v1/platform/handovers/" + parent["id"] + "/recover")
+                return False
         if receipt["state"] == "needs_attention":
             raise DomainError("conflict", "Native Platform handover needs recovery; source retained")
         if receipt["state"] not in ("private-ready", "committed"):

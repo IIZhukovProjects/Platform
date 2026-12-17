@@ -132,7 +132,7 @@ def test_capsule_is_authenticated_to_exact_parent_and_target(tmp_path, monkeypat
     target_public = guardian.key(BINDING)["publicKey"]
     source = X25519PrivateKey.generate()
     nonce = b"n" * 12
-    capture = {"binding": BINDING, "privateFixture": "never-public"}
+    capture = {"binding": BINDING, "privateFixture": "never-public", "grant": "fixture", "expiresAt": 9999999999}
     ciphertext = AESGCM(key_material(source, target_public, BINDING)).encrypt(nonce, json.dumps(capture).encode(), json.dumps(BINDING, sort_keys=True).encode())
     envelope = json.dumps({"publicKey": encoded(source.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)), "nonce": encoded(nonce), "ciphertext": encoded(ciphertext)})
     monkeypatch.setattr(guardian, "schedule", lambda binding: None)
@@ -190,7 +190,7 @@ def target_capture(guardian, tmp_path):
     archive = b"fixture-image-archive"
     capture = {"binding": BINDING, "root": str(base), "expiresAt": time.time() + 300,
         "imageSize": len(archive), "imageHash": digest(archive), "images": [IMAGE],
-        "sourceFence": 4, "capacity": {"cpu": 0.1, "memory": 1, "disk": 1}, "files": {"state/keyring": encoded(b"binary-keyring\x00")},
+        "sourceFence": 4, "grant": "fixture-peer-grant", "capacity": {"cpu": 0.1, "memory": 1, "disk": 1}, "files": {"state/keyring": encoded(b"binary-keyring\x00")},
         "compose": {"services": {"vps": {"image": IMAGE, "environment": {}, "network_mode": "host"}}}}
     guardian.key(BINDING)
     guardian.write(guardian.directory(BINDING) / "state.json", {"state": "prepared"})
@@ -464,6 +464,7 @@ def test_partial_running_owned_components_credit_only_bounded_running_demand(tmp
 
 def test_recovery_with_published_compose_zero_containers_low_ram_never_calls_up(tmp_path, monkeypatch):
     import hashlib
+
     import agent.src.tasks.platform_handover as module
     guardian = Guardian(Runtime(tmp_path), "agent_target")
     capture, _ = target_capture(guardian, tmp_path)
@@ -473,10 +474,69 @@ def test_recovery_with_published_compose_zero_containers_low_ram_never_calls_up(
     guardian.write(root / "compose.json", capture["compose"])
     guardian.write(directory / "publication-intent.json", {
         "bindingHash": hashlib.sha256(json.dumps(BINDING, sort_keys=True).encode()).hexdigest(),
-        "captureHash": hashlib.sha256((directory / "target.json").read_bytes()).hexdigest()})
+        "captureHash": guardian.capsule_hash(capture)})
     monkeypatch.setattr(module, "INSTALL_ROOT", re.compile(re.escape(capture["root"]) + r"\Z"))
     monkeypatch.setattr(module.psutil, "virtual_memory", lambda: SimpleNamespace(available=0))
     guardian.runtime.compose = lambda *args: pytest.fail("recovery must not start controls without actual remaining capacity")
     guardian.run(BINDING)
     assert guardian.status(BINDING["migrationId"])["state"] == "needs_attention"
     assert guardian.runtime.rows == []
+
+
+@pytest.mark.parametrize("phase", ["before-fence", "after-fence-restart", "retire-long-dns"])
+def test_expired_peer_grant_renews_without_changing_capsule_or_source_lifecycle(tmp_path, monkeypatch, phase):
+    import time
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    source_runtime = Runtime(tmp_path / "source-agent")
+    source_runtime.settings.private_ip = BINDING["sourceMesh"]
+    root = native(source_runtime)
+    proof = installation(source_runtime, RUNTIME)
+    binding = {**BINDING, "proofHash": proof["proofHash"]}
+    source = Guardian(source_runtime, "agent_source")
+    target = Guardian(Runtime(tmp_path / "target-agent"), "agent_target")
+    key = target.key(binding)["publicKey"]
+    signer = Ed25519PrivateKey.generate()
+    capture = {"binding": binding, "grant": "expired-fixture", "expiresAt": time.time() - 10,
+        "sourceComponents": proof["components"], "sourceFence": 2, "renewalPublicKey": encoded(signer.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw))}
+    with source.journal(binding) as directory:
+        source.write(directory / "source.json", capture)
+        source.write(directory / "export.json", {"targetPublicKey": key, "envelope": "immutable-source-envelope"})
+        source.write(directory / "renewal-key.json", {"private": encoded(signer.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption()))})
+    target.write(target.directory(binding) / "target.json", capture)
+    target.write(target.directory(binding) / "state.json", {"state": "private-ready" if phase == "retire-long-dns" else "prepared"})
+    original_target = (target.directory(binding) / "target.json").read_bytes()
+    original_hash = target.capsule_hash(capture)
+    if phase != "before-fence":
+        source_runtime.rows[0]["State"]["Running"] = False
+        source_runtime.rows[0]["HostConfig"]["RestartPolicy"] = {"Name": "no"}
+        source.write(root / "platform-handover.json", {"migrationId": binding["migrationId"], "state": "fenced"})
+        target = Guardian(target.runtime, "agent_target")
+    monkeypatch.setattr(source_runtime, "compose", lambda *args: pytest.fail("renewal must not stop, start or recopy"), raising=False)
+    renewed = source.renew_source(binding, key)
+    result = target.accept_grant(binding, renewed["envelope"])
+    assert result["grantExpiresAt"] > time.time()
+    assert (target.directory(binding) / "target.json").read_bytes() == original_target
+    assert target.capsule_hash(capture) == original_hash
+    grant = target.grant(capture)
+    assert source.peer(binding["migrationId"], "Bearer " + grant["grant"])
+    with pytest.raises(Exception):
+        source.peer(binding["migrationId"], "Bearer expired-fixture")
+    if phase == "retire-long-dns":
+        from contextlib import contextmanager
+        @contextmanager
+        def instance(*args, **kwargs):
+            yield root
+        source_runtime.instance = instance
+        assert source.retire_source(binding["migrationId"], "Bearer " + grant["grant"])["state"] == "retired"
+    # A caller knowing the target public encryption key cannot forge source signature.
+    attacker = X25519PrivateKey.generate()
+    nonce = b"f" * 12
+    forged = {"binding": binding, "capsuleHash": original_hash, "grant": "forged", "expiresAt": time.time() + 9000,
+        "signature": encoded(b"x" * 64)}
+    cipher = AESGCM(key_material(attacker, key, binding)).encrypt(nonce, json.dumps(forged).encode(), json.dumps(binding, sort_keys=True).encode())
+    envelope = json.dumps({"publicKey": encoded(attacker.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)), "nonce": encoded(nonce), "ciphertext": encoded(cipher)})
+    with pytest.raises(Exception):
+        target.accept_grant(binding, envelope)
+    assert target.grant(capture) == grant

@@ -26,6 +26,10 @@ from pathlib import Path, PurePosixPath
 
 import psutil
 from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
 from cryptography.hazmat.primitives.asymmetric.x25519 import (
     X25519PrivateKey,
     X25519PublicKey,
@@ -207,6 +211,13 @@ class Guardian:
 
     def key(self, binding):
         self.checked(binding, target=True)
+        directory = self.directory(binding)
+        existing_key = directory / "target-key.json"
+        if existing_key.exists():
+            if json.loads(private_file(directory / "binding.json")) != binding:
+                raise ValueError("Migration journal belongs to another request")
+            key = X25519PrivateKey.from_private_bytes(decoded(json.loads(private_file(existing_key))["private"]))
+            return {"migrationId": binding["migrationId"], "publicKey": encoded(key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)), "feature": FEATURE}
         with self.journal(binding) as directory:
             path = directory / "target-key.json"
             if not path.exists():
@@ -267,11 +278,14 @@ class Guardian:
                     raise ValueError("Image archive exceeds migration reservation")
                 with image_file.open("rb") as stream:
                     image_hash = hashlib.file_digest(stream, "sha256").hexdigest()
+                signing_key = Ed25519PrivateKey.generate()
+                self.write(directory / "renewal-key.json", {"private": encoded(signing_key.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption()))})
+                renewal_public_key = encoded(signing_key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw))
                 token = secrets.token_urlsafe(48)
                 capture = {"binding": binding, "root": str(base), "compose": compose, "files": files,
                            "images": images, "imageSize": size, "imageHash": image_hash,
                            "grant": token, "expiresAt": time.time() + 7200,
-                           "sourceComponents": proof["components"], "sourceFence": proof["fence"], "capacity": proof["capacity"]}
+                           "sourceComponents": proof["components"], "sourceFence": proof["fence"], "capacity": proof["capacity"], "renewalPublicKey": renewal_public_key}
                 self.write(directory / "source.json", capture)
                 ephemeral = X25519PrivateKey.generate()
                 public = encoded(ephemeral.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw))
@@ -282,13 +296,79 @@ class Guardian:
                 self.write(saved, {"targetPublicKey": target_key, "envelope": envelope})
                 return {"envelope": envelope}
 
+    @staticmethod
+    def capsule_hash(capture):
+        immutable = {key: value for key, value in capture.items() if key not in ("grant", "expiresAt")}
+        return hashlib.sha256(json.dumps(immutable, sort_keys=True).encode()).hexdigest()
+
+    def grant(self, capture, *, source=False):
+        directory = self.directory(capture["binding"])
+        path = directory / ("source-grant.json" if source else "target-grant.json")
+        return json.loads(private_file(path)) if path.exists() else {"grant": capture["grant"], "expiresAt": capture["expiresAt"]}
+
+    def renew_source(self, binding, target_key):
+        self.checked(binding, target=False)
+        with self.journal(binding) as directory:
+            saved = json.loads(private_file(directory / "export.json", 100 * 1024**2))
+            capture = json.loads(private_file(directory / "source.json", 100 * 1024**2))
+            if saved["targetPublicKey"] != target_key or capture["binding"] != binding:
+                raise ValueError("Renewal target or immutable source binding changed")
+            root = self.runtime.root / "instances" / binding["runtimeId"]
+            marker_path = root / "platform-handover.json"
+            if marker_path.exists():
+                marker = json.loads(private_file(marker_path))
+                rows = containers(self.runtime, binding["runtimeId"])
+                if (marker.get("migrationId") != binding["migrationId"] or marker.get("state") not in ("fencing", "fenced", "retired")
+                        or {row["Id"] for row in rows.values()} != {row["containerId"] for row in capture["sourceComponents"]}
+                        or any(row["State"].get("Running") or row["State"].get("Restarting")
+                               or row.get("HostConfig", {}).get("RestartPolicy", {}).get("Name") != "no" for row in rows.values())):
+                    raise ValueError("Renewal cannot prove retained source ownership")
+            elif installation(self.runtime, binding["runtimeId"])["proofHash"] != binding["proofHash"]:
+                raise ValueError("Unfenced source changed before renewal")
+            grant = self.grant(capture, source=True)
+            if grant["expiresAt"] < time.time() + 300:
+                grant = {"grant": secrets.token_urlsafe(48), "expiresAt": time.time() + 7200}
+                self.write(directory / "source-grant.json", grant)
+            payload = {"binding": binding, "capsuleHash": self.capsule_hash(capture), **grant}
+            signing_key = Ed25519PrivateKey.from_private_bytes(decoded(json.loads(private_file(directory / "renewal-key.json"))["private"]))
+            payload["signature"] = encoded(signing_key.sign(json.dumps(payload, sort_keys=True).encode()))
+            key = X25519PrivateKey.generate()
+            nonce = os.urandom(12)
+            cipher = AESGCM(key_material(key, target_key, binding)).encrypt(nonce, json.dumps(payload, sort_keys=True).encode(), json.dumps(binding, sort_keys=True).encode())
+            return {"envelope": json.dumps({"publicKey": encoded(key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)), "nonce": encoded(nonce), "ciphertext": encoded(cipher)})}
+
+    def accept_grant(self, binding, envelope):
+        self.checked(binding, target=True)
+        directory = self.directory(binding)
+        # Separate lock: a running native guardian can retain its execution lock
+        # while an authorized parent refreshes only the expiring peer grant.
+        with (directory / "grant.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if json.loads(private_file(directory / "binding.json")) != binding:
+                raise ValueError("Renewal binding changed")
+            capture = json.loads(private_file(directory / "target.json", 100 * 1024**2))
+            key = X25519PrivateKey.from_private_bytes(decoded(json.loads(private_file(directory / "target-key.json"))["private"]))
+            outer = json.loads(envelope)
+            raw = AESGCM(key_material(key, outer["publicKey"], binding)).decrypt(decoded(outer["nonce"]), decoded(outer["ciphertext"]), json.dumps(binding, sort_keys=True).encode())
+            payload = json.loads(raw)
+            signature = decoded(payload.pop("signature"))
+            Ed25519PublicKey.from_public_bytes(decoded(capture["renewalPublicKey"])).verify(signature, json.dumps(payload, sort_keys=True).encode())
+            if payload["binding"] != binding or payload["capsuleHash"] != self.capsule_hash(capture):
+                raise ValueError("Renewal does not belong to immutable private capsule")
+            previous = self.grant(capture)
+            if payload["expiresAt"] <= time.time() or payload["expiresAt"] < previous["expiresAt"]:
+                raise ValueError("Expired or replayed older peer grant")
+            self.write(directory / "target-grant.json", {"grant": payload["grant"], "expiresAt": payload["expiresAt"]})
+            return {"migrationId": binding["migrationId"], "grantExpiresAt": payload["expiresAt"]}
+
     def peer(self, identity, authorization):
         if not re.fullmatch(r"[a-zA-Z0-9_-]{1,90}", identity):
             raise ValueError("Invalid handover identity")
         directory = self.root / identity
         capture = json.loads(private_file(directory / "source.json", 100 * 1024**2))
-        if (not authorization or not hmac.compare_digest(authorization, "Bearer " + capture["grant"])
-                or time.time() > capture["expiresAt"]):
+        grant = self.grant(capture, source=True)
+        if (not authorization or not hmac.compare_digest(authorization, "Bearer " + grant["grant"])
+                or time.time() > grant["expiresAt"]):
             raise HTTPException(401, "Handover grant is absent or expired")
         return directory, capture
 
@@ -416,6 +496,10 @@ class Guardian:
             raise ValueError("Invalid handover identity")
         directory = self.root / identity
         state = json.loads(private_file(directory / "state.json"))
+        capture_path = directory / "target.json"
+        if capture_path.exists():
+            capture = json.loads(private_file(capture_path, 100 * 1024**2))
+            state["grantExpiresAt"] = self.grant(capture)["expiresAt"] if "grant" in capture and "binding" in capture else 0
         binding = json.loads(private_file(directory / "binding.json"))
         return {"migrationId": identity, "runtimeId": binding["runtimeId"],
                 "sourceVpsId": binding["sourceVpsId"], "targetVpsId": binding["targetVpsId"],
@@ -426,12 +510,12 @@ class Guardian:
         url = "http://" + binding["sourceMesh"] + ":" + str(self.runtime.settings.port)
         url += "/v1/platform/handover-peer/" + binding["migrationId"] + "/" + action
         request = urllib.request.Request(url, method="GET" if destination else "POST",
-            headers={"Authorization": "Bearer " + capture["grant"]})
+            headers={"Authorization": "Bearer " + self.grant(capture)["grant"]})
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
         with opener.open(request, timeout=60) as response:
             if destination:
                 total, checksum = 0, hashlib.sha256()
-                deadline = time.monotonic() + min(7200, max(0, capture["expiresAt"] - time.time()))
+                deadline = time.monotonic() + min(7200, max(0, self.grant(capture)["expiresAt"] - time.time()))
                 with destination.open("xb") as output:
                     os.chmod(destination, 0o600)
                     while block := response.read(1024 * 1024):
@@ -488,7 +572,7 @@ class Guardian:
                 if state["state"] in ("private-ready", "committed"):
                     return
                 capture = json.loads(private_file(directory / "target.json", 100 * 1024**2))
-                if capture["expiresAt"] < time.time():
+                if self.grant(capture)["expiresAt"] < time.time():
                     raise ValueError("Source grant expired")
                 base = Path(capture["root"])
                 if not INSTALL_ROOT.fullmatch(str(base)) or base.resolve() != base:
@@ -496,7 +580,7 @@ class Guardian:
                 root = self.runtime.root / "instances" / binding["runtimeId"]
                 intent_path = directory / "publication-intent.json"
                 intent = {"bindingHash": hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest(),
-                          "captureHash": hashlib.sha256(private_file(directory / "target.json", 100 * 1024**2)).hexdigest()}
+                          "captureHash": self.capsule_hash(capture)}
                 if intent_path.exists():
                     if json.loads(private_file(intent_path)) != intent:
                         raise ValueError("Target publication intent changed")
@@ -669,6 +753,16 @@ def install_routes(app, auth, runtime, identity):
     @app.post("/v1/platform/handovers/export", dependencies=[Depends(auth)])
     def export(body: Export):
         return guarded(lambda: guardian.source_export(body.model_dump(exclude={"targetPublicKey"}), body.targetPublicKey))
+
+    @app.post("/v1/platform/handovers/renew", dependencies=[Depends(auth)])
+    def renew(body: Export):
+        return guarded(lambda: guardian.renew_source(body.model_dump(exclude={"targetPublicKey"}), body.targetPublicKey))
+
+    @app.post("/v1/platform/handovers/{identity}/grant", dependencies=[Depends(auth)])
+    def grant(identity: str, body: Start):
+        if identity != body.migrationId:
+            raise HTTPException(409, "Renewal migration identity differs")
+        return guarded(lambda: guardian.accept_grant(body.model_dump(exclude={"envelope"}), body.envelope.get_secret_value()))
 
     @app.post("/v1/platform/handovers", dependencies=[Depends(auth)], status_code=202)
     def start(body: Start):
