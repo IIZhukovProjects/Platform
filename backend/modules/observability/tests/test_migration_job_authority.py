@@ -13,6 +13,10 @@ from platform_backend.modules.observability.migration_job_authority import requi
 @pytest.fixture
 def grant(store, monkeypatch):
     import platform_backend.modules.vps as package
+    try:
+        from platform_backend.modules.vps.migration_authority import require_control_authority as control_guard
+    except ImportError:
+        control_guard = None
     metadata = MetaData()
     parents = Table('fixture_observability_parents', metadata, Column('id', String, primary_key=True), Column('source', String), Column('target', String), Column('actor', String))
     metadata.create_all(store.engine)
@@ -24,6 +28,15 @@ def grant(store, monkeypatch):
     state, authority = ModuleType(package.__name__ + '.migration_state'), ModuleType(package.__name__ + '.migration_authority')
     state.operations = parents
     authority.current_migration = lambda: None
+    if control_guard is not None:
+        # Preserve the integrated enqueue barrier; only parent/zone proof hooks
+        # are synthetic in this isolated authority fixture.
+        authority.require_control_authority = control_guard
+    else:
+        def fixture_control_guard(connection, host_id, kind, payload):
+            if payload.get('_migrationId') != authority.current_migration():
+                raise DomainError('forbidden', 'Fixture control authority mismatch')
+        authority.require_control_authority = fixture_control_guard
     authority.require_parent = lambda *args: plan
     authority.require_zone_authority = lambda *args: None
     for module in (state, authority):

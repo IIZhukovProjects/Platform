@@ -14,7 +14,7 @@ def test_central_evaluator_success_preserves_credential_and_pause(store, monkeyp
     ZoneRepository(store).signing_key(zone.id)
     store.config = replace(store.config, observability_reconcile_vps_ids=None)
     expected = monitor.get(zone.id)
-    item = {'id': 'monitor', 'payload': {'configuration': expected.model_dump(mode='json'), 'sourceProofs': {'imageProof': {'services': {name: 'sha256:' + 'b' * 64 for name in ('prometheus', 'alertmanager', 'blackbox')}, 'imageBytes': 100, 'archiveMaxBytes': 1000}}}}
+    item = {'id': 'monitor', 'payload': {'zone': zone.model_dump(mode='json'), 'configuration': expected.model_dump(mode='json'), 'sourceProofs': {'imageProof': {'services': {name: 'sha256:' + 'b' * 64 for name in ('prometheus', 'alertmanager', 'blackbox')}, 'imageBytes': 100, 'archiveMaxBytes': 1000}}}}
     parent = {'id': 'parent', 'sourceVpsId': LEGACY_HOST, 'targetVpsId': 'vps_new'}
     from sqlalchemy import insert
     from platform_backend.modules.vps.repository import hosts

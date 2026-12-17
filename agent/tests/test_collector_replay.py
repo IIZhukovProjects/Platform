@@ -27,14 +27,6 @@ def source_images(monkeypatch):
 def process_validation(monkeypatch):
     monkeypatch.setattr(
         replay,
-        "source_receipt",
-        lambda *args: {
-            "sourceInstanceId": "source",
-            "sourceContainers": [{"id": IDENTITY, "image": IMAGE}],
-        },
-    )
-    monkeypatch.setattr(
-        replay,
         "validate_processes",
         lambda runtime, root, state, ids, **kwargs: [
             {
@@ -55,6 +47,7 @@ class Runtime:
         self.commands = []
 
     def compose(self, root, *args):
+        self.instance = root
         self.commands.append(args)
         if args[0] == "stop":
             self.running = False
@@ -73,8 +66,42 @@ class Runtime:
             self.running = True
             return IDENTITY.encode()
         if args[0:2] == ["docker", "ps"]:
-            return IDENTITY.encode() if self.running else b""
+            if not self.running and "-aq" not in args:
+                return b""
+            return " ".join(row["Id"] for row in self.container_rows()).encode()
+        if args[:2] == ["docker", "inspect"] and "--format" not in args:
+            return json.dumps(
+                [row for row in self.container_rows() if row["Id"] in args[2:]]
+            ).encode()
         return (IDENTITY + " 2026-12-17T01:02:03Z 0\n").encode()
+
+    def container_rows(self):
+        import hashlib
+
+        services = json.loads((self.instance / "compose.json").read_text())["services"]
+        return [
+            {
+                "Id": IDENTITY
+                if index == 0
+                else hashlib.sha256(name.encode()).hexdigest(),
+                "Image": IMAGE,
+                "State": {
+                    "Running": self.running,
+                    "Restarting": False,
+                    "Status": "running" if self.running else "exited",
+                },
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.project": "pd-" + self.instance.name,
+                        "com.docker.compose.service": name,
+                        "com.docker.compose.project.config_files": str(
+                            self.instance / "compose.json"
+                        ),
+                    }
+                },
+            }
+            for index, name in enumerate(sorted(services))
+        ]
 
     def write(self, path, text):
         path.write_text(text)

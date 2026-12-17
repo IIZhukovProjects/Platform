@@ -1,5 +1,6 @@
 """Lossless central evaluator relocation, sharing the offline site protocol."""
 import json
+import hashlib
 import time
 from types import SimpleNamespace
 from sqlalchemy import select, update
@@ -23,11 +24,14 @@ class MonitoringMigrationProvider:
 
     def as_site(self, item, parent=None):
         if 'zone' not in item['payload']:
+            if parent is not None:
+                raise DomainError('conflict', 'Frozen evaluator zone baseline is missing; replan')
             item['payload']['zone'] = ZoneRepository(self.store).one(item['payload']['configuration']['zoneId']).model_dump(mode='json')
         expected = item['payload']['zone']
         if parent is not None:
             current = ZoneRepository(self.store).one(expected['id']).model_dump(mode='json')
             if current != expected:
+                self.require_prior_site_adoption(expected, parent)
                 # The preceding site step may have adopted the same exact zone.
                 # Accept only that planned transform, not another zone edit.
                 target = self.store.host(parent['targetVpsId'])
@@ -45,6 +49,31 @@ class MonitoringMigrationProvider:
                     raise DomainError('revision_mismatch', 'Observability zone changed outside the approved site migration')
                 expected = transformed
         return {**item, 'payload': {**item['payload'], 'zone': expected}}
+
+    def require_prior_site_adoption(self, expected, parent):
+        with self.store.engine.connect() as c:
+            plan = self.authority(c, parent['id'], parent['sourceVpsId'], parent['targetVpsId'])
+        if not isinstance(plan, dict) or plan.get('pipeline') != 'infrastructure':
+            raise DomainError('conflict', 'Evaluator requires the approved parent site adoption')
+        candidates = [part for part in plan['items'] if part.get('kind') == 'observability' and part.get('payload', {}).get('zone') == expected]
+        if len(candidates) != 1:
+            raise DomainError('conflict', 'Evaluator zone has no exact approved preceding site item')
+        part = candidates[0]
+        receipts = [step for step in parent.get('steps', []) if step.get('id') == part['id']]
+        transfer = 'obs_' + hashlib.sha256((parent['id'] + ':' + part['id']).encode()).hexdigest()[:32]
+        sites = [name for name in ('primary', 'recovery') if expected.get(name) and expected[name]['vpsId'] == parent['sourceVpsId']]
+        if len(receipts) != 1 or len(sites) != 1:
+            raise DomainError('conflict', 'Preceding site adoption receipt is missing or ambiguous')
+        receipt = receipts[0]
+        snapshot, engine = receipt.get('snapshot'), receipt.get('engineTransfer')
+        if not isinstance(snapshot, dict) or not isinstance(engine, dict):
+            raise DomainError('conflict', 'Preceding site adoption receipt is malformed')
+        if (receipt.get('status') != 'succeeded' or receipt.get('transferPhase') != 'complete'
+                or receipt.get('transferId') != transfer or receipt.get('quiesceReceipt') != transfer
+                or receipt.get('sourceContainersRetired') is not True or receipt.get('sourceArchiveRetained') is not True
+                or engine.get('phase') != 'complete'
+                or snapshot.get('snapshotId') != transfer or snapshot.get('sourceInstanceId') != expected['id'] + '-' + sites[0]):
+            raise DomainError('conflict', 'Evaluator requires a completed same-parent site adoption receipt')
 
     def preflight(self, actor, item, source, target):
         value = self.as_site(item)
