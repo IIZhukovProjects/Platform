@@ -428,3 +428,55 @@ def test_source_only_upgrade_without_crypto_keeps_normal_agent_available(tmp_pat
     assert hasattr(app.state, "data_runtime")
     assert not hasattr(app.state, "platform_guardian")
     app.state.data_runtime.close()
+
+
+def test_owned_compose_without_running_containers_receives_no_capacity_credit(tmp_path, monkeypatch):
+    import agent.src.tasks.platform_handover as module
+    guardian = Guardian(Runtime(tmp_path), "agent_target")
+    capture, _ = target_capture(guardian, tmp_path)
+    root = guardian.runtime.root / "instances" / RUNTIME
+    root.mkdir(parents=True)
+    guardian.write(root / "compose.json", capture["compose"])
+    monkeypatch.setattr(module.psutil, "virtual_memory", lambda: SimpleNamespace(available=0))
+    with pytest.raises(ValueError, match="remaining CPU and memory"):
+        guardian.readmit(capture, BINDING)
+    assert guardian.runtime.rows == []
+
+
+def test_partial_running_owned_components_credit_only_bounded_running_demand(tmp_path, monkeypatch):
+    import agent.src.tasks.platform_handover as module
+    guardian = Guardian(Runtime(tmp_path), "agent_target")
+    capture, _ = target_capture(guardian, tmp_path)
+    capture["capacity"] = {"cpu": 2.0, "memory": 2000, "disk": 1}
+    capture["compose"]["services"]["projects"] = {"image": IMAGE}
+    guardian.runtime.rows = [{"Id": "c" * 64, "Image": IMAGE,
+        "Config": {"Labels": {"com.docker.compose.service": "vps"}},
+        "HostConfig": {"Memory": 1200, "NanoCpus": 1000000000}, "State": {"Running": True}}]
+    monkeypatch.setattr(module, "require_runtime_configuration", lambda *args: None)
+    monkeypatch.setattr(module.psutil, "virtual_memory", lambda: SimpleNamespace(available=900))
+    remaining = guardian.readmit(capture, BINDING)
+    assert remaining["memory"] == 800
+    assert remaining["cpu"] == 1.0
+    guardian.runtime.rows[0]["State"]["Running"] = False
+    with pytest.raises(ValueError, match="remaining CPU and memory"):
+        guardian.readmit(capture, BINDING)
+
+
+def test_recovery_with_published_compose_zero_containers_low_ram_never_calls_up(tmp_path, monkeypatch):
+    import hashlib
+    import agent.src.tasks.platform_handover as module
+    guardian = Guardian(Runtime(tmp_path), "agent_target")
+    capture, _ = target_capture(guardian, tmp_path)
+    directory = guardian.directory(BINDING)
+    root = guardian.runtime.root / "instances" / RUNTIME
+    root.mkdir(parents=True)
+    guardian.write(root / "compose.json", capture["compose"])
+    guardian.write(directory / "publication-intent.json", {
+        "bindingHash": hashlib.sha256(json.dumps(BINDING, sort_keys=True).encode()).hexdigest(),
+        "captureHash": hashlib.sha256((directory / "target.json").read_bytes()).hexdigest()})
+    monkeypatch.setattr(module, "INSTALL_ROOT", re.compile(re.escape(capture["root"]) + r"\Z"))
+    monkeypatch.setattr(module.psutil, "virtual_memory", lambda: SimpleNamespace(available=0))
+    guardian.runtime.compose = lambda *args: pytest.fail("recovery must not start controls without actual remaining capacity")
+    guardian.run(BINDING)
+    assert guardian.status(BINDING["migrationId"])["state"] == "needs_attention"
+    assert guardian.runtime.rows == []

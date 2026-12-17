@@ -452,6 +452,35 @@ class Guardian:
                 raise ValueError("Oversized peer receipt")
             return json.loads(raw)
 
+    def readmit(self, capture, binding):
+        """Credit only approved, actually running components, never files.
+
+        Bounded running components consume their reserved limits. Unbounded
+        components receive no partial credit; their remaining demand is unknown.
+        Full disk staging headroom stays required because replay loads images.
+        """
+        compose = rebase(capture["compose"], binding)
+        rows = containers(self.runtime, binding["runtimeId"])
+        if not set(rows).issubset(compose["services"]):
+            raise ValueError("Foreign target components cannot receive capacity credit")
+        if rows:
+            require_runtime_configuration(self.runtime, {"services": {role: compose["services"][role] for role in rows}}, rows)
+        running = {role: row for role, row in rows.items()
+                   if row.get("State", {}).get("Running") is True
+                   and row.get("State", {}).get("Restarting") is not True
+                   and row.get("Image") == compose["services"][role]["image"]}
+        capacity = capture["capacity"]
+        all_running = set(running) == set(compose["services"])
+        memory_credit = sum(max(0, row.get("HostConfig", {}).get("Memory", 0)) for row in running.values())
+        cpu_credit = sum(max(0, row.get("HostConfig", {}).get("NanoCpus", 0)) / 1000000000 for row in running.values())
+        memory = 0 if all_running else max(0, capacity["memory"] - memory_credit)
+        cpu = 0 if all_running else max(0, capacity["cpu"] - cpu_credit)
+        if psutil.virtual_memory().available < memory or (os.cpu_count() or 1) < cpu:
+            raise ValueError("Target lacks current remaining CPU and memory capacity")
+        if shutil.disk_usage(self.runtime.root).free < capacity["disk"]:
+            raise ValueError("Target lacks current replay staging and recovery space")
+        return {"cpu": cpu, "memory": memory, "disk": capacity["disk"]}
+
     def run(self, binding):
         try:
             with self.journal(binding) as directory:
@@ -484,12 +513,7 @@ class Guardian:
                     if (root / "compose.json").exists() or (base.exists() and any(base.iterdir())):
                         raise ValueError("Target installation already exists without ownership intent")
                     self.write(intent_path, intent)
-                available_memory = psutil.virtual_memory().available
-                published = (root / "compose.json").exists()
-                if not published and (available_memory < capture["capacity"]["memory"] or (os.cpu_count() or 1) < capture["capacity"]["cpu"]):
-                    raise ValueError("Target lacks reserved CPU and memory capacity")
-                if not published and shutil.disk_usage(self.runtime.root).free < capture["capacity"]["disk"]:
-                    raise ValueError("Target lacks reserved image and recovery space")
+                self.readmit(capture, binding)
                 archive = directory / "images.tar"
                 self.write(directory / "state.json", {"state": "preparing-images"})
                 if not archive.exists():
@@ -505,8 +529,7 @@ class Guardian:
                 self.write(directory / "state.json", {"state": "fencing-source"})
                 # Admission is rechecked at the irreversible boundary after
                 # image staging; preparation cannot consume stale free memory.
-                if not published and psutil.virtual_memory().available < capture["capacity"]["memory"]:
-                    raise ValueError("Destination memory admission became stale")
+                self.readmit(capture, binding)
                 proof = json.loads(private_file(directory / "source-proof.json")) if (directory / "source-proof.json").exists() else self.peer_request(capture, "fence")
                 if proof.get("state") != "fenced" or proof.get("proofHash") != binding["proofHash"]:
                     raise ValueError("Source fence was not durably proved")
@@ -533,6 +556,7 @@ class Guardian:
                     if not set(existing).issubset(compose["services"]):
                         raise ValueError("Foreign target control components appeared")
                     require_runtime_configuration(self.runtime, {"services": {role: compose["services"][role] for role in existing}}, existing)
+                self.readmit(capture, binding)
                 self.runtime.compose(root, "up", "--detach", "--no-build", "--pull", "never")
                 deadline = time.monotonic() + 120
                 stable_since = None
