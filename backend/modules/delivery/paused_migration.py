@@ -35,6 +35,19 @@ class PausedMigration:
                         raise DomainError("conflict", "Upgrade both paused migration agents")
                 finally:
                     client.close()
+            from platform_backend.infrastructure.delivery.agents import Agents
+            native = Agents(self.agents.store)
+            frozen = state["suspended"]
+            endpoints = [p for p in frozen["active"]["instances"] if p["vpsId"] == source["id"]]
+            observed = native.observe(source["id"], [p["id"] for p in endpoints], relocation=True) if endpoints else {}
+            for endpoint in endpoints:
+                row = observed[endpoint["id"]]
+                proof = frozen["proofs"][endpoint["id"]]
+                if row.running or row.containerId != proof["expectedContainerId"] or not row.relocation or not row.relocation.safe or row.relocation.imageId != proof["expectedImageId"]:
+                    raise DomainError("conflict", "Paused application has stale proofs or unsupported local mounts")
+            identities = [p["id"] for p in endpoints]
+            if identities and any(row.containerId for row in native.observe(target["id"], identities).values()):
+                raise DomainError("conflict", "Paused destination identity is already occupied")
             gateway = state["suspended"]["active"]["gateway"]
             if gateway["vpsId"] == source["id"]:
                 from platform_backend.infrastructure.delivery.agents import Agents
