@@ -54,10 +54,17 @@ class PausedMigration:
                 from platform_backend.infrastructure.delivery.agents import Agents
                 from platform_backend.infrastructure.delivery.routes import gateway_identity
                 identity = gateway_identity(SimpleNamespace(id=item["payload"]["environmentId"]))
-                row = Agents(self.agents.store).observe(source["id"], [identity], relocation=True)[identity]
-                if row.running or not row.containerId or not row.relocation:
-                    raise DomainError("conflict", "Stopped gateway proof is unavailable")
-                item["payload"]["pausedGatewayProof"] = {"expectedContainerId": row.containerId, "expectedImageId": row.relocation.imageId}
+                client = self.agents.client(source["id"])
+                try:
+                    rows = client.request("GET", "/v1/delivery/instances?ids=" + identity + "&relocation=true&paused=true")["instances"]
+                finally:
+                    client.close()
+                if len(rows) != 1 or rows[0].get("id") != identity or rows[0].get("pausedTransferSafe") is not True or rows[0].get("running") or not rows[0].get("containerId"):
+                    raise DomainError("conflict", "Stopped owned gateway proof is unavailable")
+                row = rows[0]
+                if any(r.containerId for r in native.observe(target["id"], [identity]).values()):
+                    raise DomainError("conflict", "Paused destination gateway identity is occupied")
+                item["payload"]["pausedGatewayProof"] = {"expectedContainerId": row["containerId"], "expectedImageId": row["relocation"]["imageId"]}
             return []
         except DomainError as error:
             return [str(error)]

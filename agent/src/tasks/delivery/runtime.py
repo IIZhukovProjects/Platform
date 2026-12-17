@@ -210,7 +210,7 @@ class DeploymentRuntime:
             return recover_publication(self, failed, port)
         return self.state(port)
 
-    def observation(self, *, relocation=False):
+    def observation(self, *, relocation=False, paused=False):
         info = self.inspect()
         if not info:
             return {"id": self.root.name, "running": False, "ports": []}
@@ -234,6 +234,13 @@ class DeploymentRuntime:
             "portConflict": port_conflict(info),
             "ports": ports,
         }
+        if paused:
+            from .paused import stopped
+            try:
+                stopped(self, {"expectedContainerId": info["Id"], "expectedImageId": info["Image"]})
+                result["pausedTransferSafe"] = True
+            except ValueError:
+                result["pausedTransferSafe"] = False
         if relocation:
             result["relocation"] = self.relocation_proof(info)
         return result
@@ -486,7 +493,7 @@ def install_observation_routes(app, auth, runtime):
 
     @app.get("/v1/delivery/instances", dependencies=[Depends(auth)])
     def observations(
-        ids: list[str] = Query(min_length=1, max_length=64), relocation: bool = False
+        ids: list[str] = Query(min_length=1, max_length=64), relocation: bool = False, paused: bool = False
     ):
         if len(set(ids)) != len(ids) or any(
             not re.fullmatch(r"(?:di_|delivery_)[a-f0-9]{32}", value) for value in ids
@@ -499,6 +506,6 @@ def install_observation_routes(app, auth, runtime):
                 result.append({"id": identity, "running": False, "ports": []})
             else:
                 result.append(
-                    DeploymentRuntime(runtime, root).observation(relocation=relocation)
+                    DeploymentRuntime(runtime, root).observation(relocation=relocation, paused=paused)
                 )
         return {"instances": result}
