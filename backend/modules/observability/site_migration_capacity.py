@@ -1,0 +1,31 @@
+"""Private resource reservations; never infer empty source storage from no data."""
+import math
+from platform_backend.common.errors import DomainError
+from platform_backend.modules.delivery.planning import available
+from platform_backend.infrastructure.data.agent import AgentTasks
+
+
+def reservation(store, node):
+    client = AgentTasks(store).client(node.vpsId)
+    try:
+        features = client.request('GET', '/v1/data/capabilities').get('features', ())
+        if 'observability-footprint-v1' not in features:
+            raise DomainError('unavailable', 'Upgrade VPS agent for observability resource estimates')
+        value = client.request('GET', '/v1/data/instances/' + node.instanceId + '/observability-footprint')
+    finally:
+        client.close()
+    for key in ('cpu', 'memory', 'disk', 'dataBytes'):
+        n = value.get(key)
+        if type(n) not in (int, float) or not math.isfinite(n) or n < 0 or (key != 'dataBytes' and not n):
+            raise DomainError('conflict', 'Invalid observability resource estimate')
+    if any(type(value[k]) is not int for k in ('memory', 'disk', 'dataBytes')):
+        raise DomainError('conflict', 'Invalid observability byte estimate')
+    if type(value.get('entries')) is not int or value['entries'] < 0:
+        raise DomainError('conflict', 'Missing observability storage entry count')
+    return {**{k: value[k] for k in ('cpu', 'memory', 'disk', 'dataBytes')}, 'entries': value.get('entries', 0)}
+
+
+def check_capacity(store, target, required):
+    free = available(store.host(target), ())
+    if any(required[key] > getattr(free, key) for key in ('cpu', 'memory', 'disk')):
+        raise DomainError('conflict', 'Destination has insufficient fresh observability capacity')

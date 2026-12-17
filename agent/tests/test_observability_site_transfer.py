@@ -245,3 +245,16 @@ def test_idle_collector_retirement_requires_empty_stopped_storage(tmp_path):
     runtime.running = True
     with pytest.raises(ValueError, match="stopped"):
         retire(runtime, root, "retire-observability-collector", {})
+
+
+def test_footprint_estimate_accounts_for_restore_archive_and_service_limits(tmp_path):
+    from agent.src.tasks.observability.footprint import footprint
+    root = site(tmp_path / 'source')
+    (root / 'compose.json').write_text(json.dumps({'services': {'grafana': {'mem_limit': '384m'}}}))
+    (root / 'volume-grafana' / 'db').write_bytes(b'1234567')
+    result = footprint(root)
+    assert result['dataBytes'] == 7 and result['memory'] == 384 * 1024**2
+    assert result['disk'] >= 3 * result['dataBytes'] and result['cpu'] > 0
+    (root / 'volume-grafana' / 'link').symlink_to(tmp_path)
+    with pytest.raises(ValueError, match='Unsafe'):
+        footprint(root)

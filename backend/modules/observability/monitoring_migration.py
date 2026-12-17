@@ -24,10 +24,14 @@ class MonitoringMigrationProvider:
     def as_site(self, item):
         if 'zone' not in item['payload']:
             item['payload']['zone'] = ZoneRepository(self.store).one(item['payload']['configuration']['zoneId']).model_dump(mode='json')
-        return {**item, 'payload': {'zone': item['payload']['zone']}}
+        return {**item, 'payload': {**item['payload'], 'zone': item['payload']['zone']}}
 
     def preflight(self, actor, item, source, target):
-        return ObservabilityMigrationProvider(self.runtime(item)).preflight(actor, self.as_site(item), source, target)
+        value = self.as_site(item)
+        blockers = ObservabilityMigrationProvider(self.runtime(item)).preflight(actor, value, source, target)
+        if 'reservation' in value['payload']:
+            item['payload']['reservation'] = value['payload']['reservation']
+        return blockers
 
     def advance(self, actor, item, parent, step):
         return ObservabilityMigrationProvider(self.runtime(item)).advance(actor, self.as_site(item), parent, step)
@@ -43,6 +47,19 @@ class MonitoringTransferRuntime:
         self.parent = None
         self.transport = NativeSiteTransfer(store, self.check)
 
+    def reservation(self, zone, source):
+        from .site_migration_capacity import reservation
+        return reservation(self.store, self.node(zone, source))
+
+    def capacity(self, zone, parent, planned):
+        from .site_migration_capacity import check_capacity
+        if planned is None:
+            raise DomainError('conflict', 'Monitoring migration reservation is missing; replan')
+        current = self.reservation(zone, parent['sourceVpsId'])
+        if any(current[k] > planned[k] for k in ('cpu', 'memory', 'disk', 'dataBytes')):
+            raise DomainError('revision_mismatch', 'Monitoring footprint grew; replan')
+        check_capacity(self.store, parent['targetVpsId'], planned)
+
     def check(self):
         with self.store.engine.begin() as c:
             self.authority_check(c, self.parent['id'], self.parent['sourceVpsId'], self.parent['targetVpsId'])
@@ -51,9 +68,18 @@ class MonitoringTransferRuntime:
         self.parent = parent
         self.check()
         current = self.repository.get(zone['id'])
-        expected = self.expected.model_dump(mode='json')
-        adopted = self.adopted_config(parent).model_dump(mode='json')
-        if current is None or current.model_dump(mode='json') not in (expected, adopted):
+        candidates = [self.expected]
+        if parent['sourceVpsId'] in self.expected.platformApiVpsIds:
+            candidates.append(self.expected.model_copy(update={
+                'platformApiVpsIds': list(dict.fromkeys(parent['targetVpsId'] if h == parent['sourceVpsId'] else h for h in self.expected.platformApiVpsIds)),
+                'generation': self.expected.generation + 1, 'hostCollectorGeneration': None,
+            }))
+        for baseline in candidates:
+            adopted = baseline.model_copy(update={'vpsId': parent['targetVpsId'], 'generation': baseline.generation + 1})
+            if current in (baseline, adopted):
+                self.expected = baseline
+                break
+        else:
             raise DomainError('revision_mismatch', 'Monitoring changed after planning')
 
     def capabilities(self, host):
@@ -88,7 +114,6 @@ class MonitoringTransferRuntime:
     def adopted_config(self, parent):
         return self.expected.model_copy(update={
             'vpsId': parent['targetVpsId'], 'generation': self.expected.generation + 1,
-            'platformApiVpsIds': list(dict.fromkeys(parent['targetVpsId'] if h == parent['sourceVpsId'] else h for h in self.expected.platformApiVpsIds)),
         })
 
     def node(self, zone, host):

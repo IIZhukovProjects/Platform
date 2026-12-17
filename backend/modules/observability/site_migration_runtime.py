@@ -19,6 +19,20 @@ class SiteTransferRuntime:
         self.transport = NativeSiteTransfer(store, self.check)
         self.parent = None
 
+    def reservation(self, zone, source):
+        from .site_migration_capacity import reservation
+        record = self.record(zone, source)
+        return reservation(self.store, SimpleNamespace(instanceId=zone['id'] + '-' + record['site'], vpsId=source))
+
+    def capacity(self, zone, parent, planned):
+        from .site_migration_capacity import check_capacity
+        if planned is None:
+            raise DomainError('conflict', 'Observability migration reservation is missing; replan')
+        current = self.reservation(zone, parent['sourceVpsId'])
+        if any(current[k] > planned[k] for k in ('cpu', 'memory', 'disk', 'dataBytes')):
+            raise DomainError('revision_mismatch', 'Observability storage or resource footprint grew; replan')
+        check_capacity(self.store, parent['targetVpsId'], planned)
+
     def check(self):
         if self.parent is None:
             raise DomainError('conflict', 'Migration authority was not established')

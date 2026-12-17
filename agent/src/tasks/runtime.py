@@ -385,6 +385,7 @@ def install_data_routes(app, auth, settings):
             "features": [
                 "observability-site-transfer-v1",
                 "observability-collector-retirement-v1",
+                "observability-footprint-v1",
                 *(["internet-wg-v1"] if internet_available() else []),
                 *(["internet-wg-sessions-v1"] if session_available() else []),
                 *(["internet-wg-dns-v1"] if dns_available() else []),
@@ -435,6 +436,16 @@ def install_data_routes(app, auth, settings):
     @router.get("/tasks/{id}")
     def status(id: str):
         return runtime.status(id)
+
+    @router.get("/instances/{id}/observability-footprint")
+    def observability_footprint(id: str):
+        from .observability.footprint import footprint
+        if not SAFE.fullmatch(id):
+            raise HTTPException(422, "Invalid observability instance")
+        try:
+            return footprint(runtime.root / "instances" / id)
+        except (ValueError, KeyError, OSError):
+            raise HTTPException(409, "Observability resource estimate is unavailable") from None
 
     @router.get("/instances/{id}/usage")
     def usage(id: str):

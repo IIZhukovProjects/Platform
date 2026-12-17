@@ -10,7 +10,7 @@ from platform_vps_worker.observability_bundle import SERVICES
 from .test_storage_recovery import setup_zone, LEGACY_HOST, succeeded
 
 
-def test_concrete_runtime_success_preserves_site_and_retains_source_archive(store):
+def test_concrete_runtime_success_preserves_site_and_retains_source_archive(store, monkeypatch):
     repo, zone, _, _ = setup_zone(store)
     store.config = replace(store.config, observability_reconcile_vps_ids=None)
     with store.engine.begin() as c:
@@ -34,6 +34,7 @@ def test_concrete_runtime_success_preserves_site_and_retains_source_archive(stor
         if action == 'inspect':
             return {'services': [{'service': service, 'state': 'running', 'health': 'healthy'} for service in SERVICES | {'host-collector'}]}
         return {'changed': True}
+    monkeypatch.setattr(SiteTransferRuntime, 'capacity', lambda *args: None)
     runtime.transport.task = task
     runtime.transport.relay = lambda *args: {'size': 7, 'sha256': 'a' * 64}
     provider = ObservabilityMigrationProvider(runtime)

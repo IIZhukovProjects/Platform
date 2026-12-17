@@ -25,6 +25,12 @@ class ObservabilityMigrationProvider:
         for host in (source, target):
             if CAPABILITY not in self.runtime.capabilities(host['id']):
                 blockers.append('Upgrade VPS agent for lossless observability site transfer')
+        estimate = getattr(type(self.runtime), 'reservation', None)
+        if estimate is not None:
+            try:
+                item['payload']['reservation'] = estimate(self.runtime, item['payload']['zone'], source['id'])
+            except DomainError as exc:
+                blockers.append(str(exc))
         if source['id'] == target['id']:
             blockers.append('Observability destination must differ from source')
         return blockers
@@ -37,6 +43,9 @@ class ObservabilityMigrationProvider:
         self.runtime.authority(parent, zone, step)
         transfer = 'obs_' + hashlib.sha256((parent['id'] + ':' + item['id']).encode()).hexdigest()[:32]
         phase = step.get('transferPhase', 'stage')
+        capacity = getattr(type(self.runtime), 'capacity', None)
+        if capacity is not None and phase in ('stage', 'stop', 'snapshot'):
+            capacity(self.runtime, zone, parent, item['payload'].get('reservation'))
         if phase == 'stage':
             receipt = self.runtime.stage(zone, source, target, transfer)
             if receipt is None:

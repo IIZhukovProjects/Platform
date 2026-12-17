@@ -29,12 +29,20 @@ class NativeSiteTransfer:
         Stable transfer/action identity recovers a successful task after a crash.
         """
         self.check()
+        registry = None
+        if action == 'apply':
+            from platform_backend.infrastructure.registry import bundle_registry
+            registry = bundle_registry(getattr(self.agents.store, 'config', None), payload)
+            if registry is not None:
+                payload = {**payload, 'registry': registry}
         identity = 'dt_' + hashlib.sha256((transfer + ':' + action + ':' + node.vpsId).encode()).hexdigest()[:48]
         client = self.agents.client(node.vpsId)
         try:
             data = client.request('GET', '/v1/data/capabilities')
             if data.get('version') != 1 or CAPABILITY not in data.get('features', ()):
                 raise DomainError('unavailable', 'Upgrade VPS agent for observability site transfer')
+            if registry is not None and 'bundle-registry-pull-v1' not in data.get('features', ()):
+                raise DomainError('unavailable', 'Upgrade VPS agent for private observability image pulls')
             self.check()
             receipt = client.request('POST', '/v1/data/tasks', {
                 'taskId': identity, 'instanceId': node.instanceId,
