@@ -36,6 +36,12 @@ def transfer_volume(agents, source, destination, ctx, *, max_bytes):
             client.close()
     if "archive" not in proof:
         agents.call(source, "stop", {}, ctx, "cold-source-stop")
+        if bounds:
+            client = agents.client(source.vpsId)
+            try:
+                validate_footprint(client.request("GET", "/v1/data/instances/" + source.instanceId + "/cold-footprint"), bounds)
+            finally:
+                client.close()
         status = agents.call(source, "cold-volume-status", {}, ctx, "cold-source-proof",
                              feature="cold-data-volume-v1")
         proof["serviceImages"] = status.get("serviceImages", {})

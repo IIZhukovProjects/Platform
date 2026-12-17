@@ -119,3 +119,16 @@ def test_export_recovers_kill_after_archive_rename(tmp_path, monkeypatch):
     monkeypatch.setattr(module.os, "replace", replace)
     result = module.export_volume(runtime, root, "snapshot", max_bytes=1024)
     assert result["images"] == ["immutable"]
+
+
+def test_output_budget_bounds_compression_bytes_and_deadline():
+    import time
+    from agent.src.tasks.data.cold_archive import BoundedOutput
+    target = io.BytesIO()
+    writer = BoundedOutput(target, 3, time.monotonic() + 10)
+    writer.write(b"123")
+    with pytest.raises(ValueError, match="budget"):
+        writer.write(b"4")
+    assert target.getvalue() == b"123"
+    with pytest.raises(ValueError, match="budget"):
+        BoundedOutput(io.BytesIO(), 10, time.monotonic() - 1).write(b"1")
