@@ -45,6 +45,8 @@ def transfer_volume(agents, source, destination, ctx, *, max_bytes):
         status = agents.call(source, "cold-volume-status", {}, ctx, "cold-source-proof",
                              feature="cold-data-volume-v1")
         proof["serviceImages"] = status.get("serviceImages", {})
+        proof["sourceContainers"] = status.get("containers", [])
+        ctx.save()
         archive = agents.call(source, "cold-volume-export", {
             "snapshotId": snapshot, "expectedImages": status["images"], "maxBytes": max_bytes,
         }, ctx, "cold-source-export", feature="cold-data-volume-v1")
@@ -127,20 +129,27 @@ def relocate_single(provisioner, ctx, source, destination, authorize):
         if prior and cutover_matches(prior, cluster, nodes, [
                 row for row in records.catalog.all("connections") if row.clusterId == cluster.id
         ], source, destination):
-            return {**ctx.request["coldTransfer"], "catalogSwitched": True, "reconciled": True}
-        if (cluster.management != "managed" or cluster.profile != "single"
-                or len(nodes) != 1 or nodes[0] != source
-                or cluster.kind not in ("postgresql", "kv", "s3")):
-            raise DomainError("conflict", "Cold migration requires an unchanged managed single node")
-        connections = [row for row in records.catalog.all("connections")
-                       if row.clusterId == cluster.id]
-        admin = next((row for row in connections if row.id == cluster.adminConnectionId), None)
-        if admin is None or any(row.host != source.address or row.fallbackHosts
-                                or row.sentinelHosts for row in connections):
-            raise DomainError("conflict", "Cluster connections do not match a single source")
-        baseline = {"cluster": cluster.model_dump(mode="json"),
-                    "node": source.model_dump(mode="json"),
-                    "connections": {row.id: row.model_dump(mode="json") for row in connections}}
+            completed = {**ctx.request["coldTransfer"], "catalogSwitched": True, "reconciled": True}
+            # Retirement is external I/O and happens only after releasing SQL authority.
+            reconciled = completed
+        else:
+            reconciled = None
+        if reconciled is None:
+            if (cluster.management != "managed" or cluster.profile != "single"
+                    or len(nodes) != 1 or nodes[0] != source
+                    or cluster.kind not in ("postgresql", "kv", "s3")):
+                raise DomainError("conflict", "Cold migration requires an unchanged managed single node")
+            connections = [row for row in records.catalog.all("connections")
+                           if row.clusterId == cluster.id]
+            admin = next((row for row in connections if row.id == cluster.adminConnectionId), None)
+            if admin is None or any(row.host != source.address or row.fallbackHosts
+                                    or row.sentinelHosts for row in connections):
+                raise DomainError("conflict", "Cluster connections do not match a single source")
+            baseline = {"cluster": cluster.model_dump(mode="json"),
+                        "node": source.model_dump(mode="json"),
+                        "connections": {row.id: row.model_dump(mode="json") for row in connections}}
+    if reconciled is not None:
+        return retire_source(provisioner, ctx, source, destination, reconciled)
     saved = ctx.request.setdefault("coldCatalog", baseline)
     if saved != baseline:
         raise DomainError("revision_mismatch", "Data catalog changed since cold migration")
@@ -209,7 +218,7 @@ def relocate_single(provisioner, ctx, source, destination, authorize):
     proof["catalogSwitched"] = True
     ctx.request["coldTransfer"] = proof
     ctx.save()
-    return proof
+    return retire_source(provisioner, ctx, source, destination, proof)
 
 
 def cutover_matches(saved, cluster, nodes, connections, source, destination):
@@ -274,9 +283,38 @@ def rebase_paused_consumers(records, old_cluster, new_cluster, ctx, source, dest
                          "port": destination.port + connection["port"] - source.port}}
                 for connection_id, connection in sorted(ctx.request["coldCatalog"]["connections"].items())
             ],
+
         })
         changes.append(environment)
     for environment in changes:
         Records(records.connection).save_environment(environment)
         records.catalog.event(ctx.job.get("actorId", "service:control"), environment["id"],
                               "migration.paused-data-proof", ctx.job["id"])
+
+
+def retire_source(provisioner, ctx, source, destination, proof):
+    if not proof.get("catalogSwitched"):
+        raise DomainError("conflict", "Cannot retire data source before catalog cutover")
+    if not proof.get("sourceContainers"):
+        raise DomainError("conflict", "Source retirement lacks original container identity proof")
+    from platform_backend.modules.data.models import Cluster, Connection
+    baseline = ctx.request["coldCatalog"]
+    cluster = Cluster.model_validate(baseline["cluster"])
+    if cluster.phase == "stopped":
+        target_proof = provisioner.agents.call(destination, "cold-volume-status", {}, ctx,
+            "cold-target-retire-proof", feature="cold-data-volume-v1")
+        if sorted(target_proof["images"]) != sorted(proof["archive"]["images"]):
+            raise DomainError("conflict", "Stopped destination image proof changed")
+    else:
+        admin = Connection.model_validate(baseline["connections"][cluster.adminConnectionId])
+        admin = admin.model_copy(update={"host": destination.address,
+            "port": destination.port + admin.port - source.port})
+        if provisioner.health.inspect(cluster, [destination], admin,
+                provisioner.secret(admin.credentialRef)).get("healthy") is not True:
+            raise DomainError("unavailable", "Destination must be healthy before source retirement")
+    provisioner.agents.call(source, "cold-volume-retire", {"containers": proof["sourceContainers"]},
+                            ctx, "cold-source-retire", feature="cold-data-volume-v1")
+    proof["sourceRetired"] = True
+    ctx.request["coldTransfer"] = proof
+    ctx.save()
+    return proof

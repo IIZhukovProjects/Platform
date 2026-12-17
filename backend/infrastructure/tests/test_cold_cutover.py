@@ -66,7 +66,7 @@ def test_cutover_preserves_sql_identity_and_recovers_committed_result(store, mon
             records.connection.execute(insert(environments).values(id="paused-env", payload=json.dumps(environment)))
     calls = []
     def transfer(*args, **kwargs):
-        proof = {"archive": {"images": ["image"]}, "imported": True, "serviceImages": {"db": "image"}}
+        proof = {"archive": {"images": ["image"]}, "imported": True, "sourceContainers": [{"id": "a" * 64, "image": "sha256:" + "b" * 64}], "serviceImages": {"db": "image"}}
         ctx.request["coldTransfer"] = proof
         return proof
     monkeypatch.setattr("platform_backend.infrastructure.data.cold_transfer.transfer_volume", transfer)
@@ -106,6 +106,6 @@ def test_cutover_preserves_sql_identity_and_recovers_committed_result(store, mon
             assert recipe["revision"] == current_cluster.revision
     previous_calls = calls.copy()
     assert relocate_single(provisioner, ctx, source, destination, authorize)["reconciled"]
-    assert calls == previous_calls
+    assert calls == previous_calls + (["cold-volume-status"] if phase == "stopped" else []) + ["cold-volume-retire"]
     assert ("stop" in calls) is (phase == "stopped")
     assert len(authority) == 3

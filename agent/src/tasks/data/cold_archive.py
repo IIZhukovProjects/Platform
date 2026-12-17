@@ -167,7 +167,8 @@ def perform(runtime, root, action, payload):
         services = {row["Config"]["Labels"]["com.docker.compose.service"]: row["Image"] for row in rows}
         if len(services) != len(rows):
             raise ValueError("Duplicate source service identity")
-        return {"stopped": True, "images": images, "serviceImages": services}
+        return {"stopped": True, "images": images, "serviceImages": services,
+                "containers": [{"id": row["Id"], "image": row["Image"]} for row in rows]}
     snapshot_id = safe(payload["snapshotId"])
     if action == "cold-volume-export":
         expected = payload["expectedImages"]

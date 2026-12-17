@@ -29,7 +29,7 @@ class Agents:
     def call(self, node, action, payload, ctx, step, **kwargs):
         self.calls.append((node.vpsId, action))
         if action == "cold-volume-status":
-            return {"images": ["sha256:engine"], "serviceImages": {"db": "sha256:engine"}}
+            return {"images": ["sha256:engine"], "serviceImages": {"db": "sha256:engine"}, "containers": [{"id": "a" * 64, "image": "sha256:" + "b" * 64}]}
         if action in ("cold-volume-export", "cold-image-export"):
             return {"size": 7, "sha256": hashlib.sha256(b"archive").hexdigest(),
                     "images": ["sha256:engine"]}
