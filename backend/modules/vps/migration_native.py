@@ -86,6 +86,21 @@ def add_native(snapshot, native, states):
     for installation in native["platform"]["installations"]:
         snapshot["infrastructure"].append(item("platform-installation", installation["installationId"],
             "Platform " + installation["installationId"], {"native": installation}, installation.get("blockers", [])))
+    installations = [entry for entry in snapshot["infrastructure"] if entry["kind"] == "platform-installation"]
+    if len(installations) == 1:
+        owner = installations[0]
+        roles = {component.get("role") for component in owner["payload"]["native"].get("components", [])}
+        grouped = [entry for entry in snapshot["infrastructure"]
+                   if (entry["kind"] == "platform-publication" and ((entry["payload"]["backendId"] == "platform-ui" and "ui" in roles)
+                       or (entry["payload"]["backendId"] == "platform-public-s3" and "api" in roles)))
+                   or (entry["kind"] == "platform-monitor-reference" and "api" in roles)]
+        owner["payload"]["catalogReferences"] = grouped
+        snapshot["infrastructure"] = [entry for entry in snapshot["infrastructure"] if entry not in grouped]
+    for zone in [entry for entry in snapshot["infrastructure"] if entry["kind"] == "observability"]:
+        grouped = [entry for entry in snapshot["infrastructure"] if entry["kind"] == "observability-publication"
+                   and entry["payload"]["zoneId"] == zone["payload"]["zone"]["id"]]
+        zone["payload"]["catalogPublications"] = grouped
+        snapshot["infrastructure"] = [entry for entry in snapshot["infrastructure"] if entry not in grouped]
     for index, blocker in enumerate(native["platform"]["blockers"]):
         snapshot["infrastructure"].append(item("unknown-platform", str(index), "Platform inventory", {}, [blocker]))
     return snapshot

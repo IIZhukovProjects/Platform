@@ -25,7 +25,9 @@ def test_legacy_recipe_dependencies_preserve_protected_classification(monkeypatc
     state = {"id": "env", "revision": 1, "active": None if paused else active, "configuration": {"hosts": ["remote"], "resources": {}}, "suspended": {"active": active, "data": {"clusters": [{"id": "cluster"}], "resourceIds": ["resource"]}} if paused else None}
     if not paused: state["configuration"]["resources"] = {"database": "resource"}
     app = {"id": "app", "name": "app", "labels": {"system": "true"} if protection == "system" else {}}
-    payloads = {"delivery_environments": [json.dumps(state)], "data_resources": [json.dumps({"id": "resource", "clusterId": "cluster"})], "data_infrastructure_nodes": [json.dumps({"id": "node", "instanceId": "engine", "clusterId": "cluster", "vpsId": "source"})]}
+    payloads = {"delivery_environments": [json.dumps(state)], "data_resources": [json.dumps({"id": "resource", "clusterId": "cluster"})], "data_infrastructure_nodes": [json.dumps({"id": "node", "instanceId": "engine", "clusterId": "cluster", "vpsId": "source", "revision": 1,
+        "createdAt": "2026-12-17T00:00:00Z", "updatedAt": "2026-12-17T00:00:00Z", "address": "10.77.0.1", "zone": "dc", "port": 28000,
+        "cpu": 1, "memoryBytes": 1073741824, "diskBytes": 10737418240})]}
     class Connection:
         def scalars(self, statement):
             table = statement.get_final_froms()[0].name

@@ -4,6 +4,7 @@ import hashlib
 from types import SimpleNamespace
 
 from platform_backend.common.errors import DomainError
+from platform_backend.infrastructure.execution import checkpoint as execution_checkpoint
 from platform_backend.infrastructure.data.agent import AgentTasks
 from platform_backend.modules.data.repository import now
 from .migration_authority import require_parent
@@ -75,7 +76,7 @@ class BackupRepositoryMigration:
             native = self.agents.repository_inventory(adopted_target)
             if any(value not in native["artifacts"] for value in expected_native) or native["incomplete"]:
                 raise DomainError("conflict", "Adopted repository contents are not verified")
-            return True
+            return self.verify_chunks(adopted_target, expected_native, parent, step, "adoptionVerification")
         source = SimpleNamespace(vpsId=parent["sourceVpsId"], directory=actual.directory)
         target = SimpleNamespace(vpsId=parent["targetVpsId"], directory=actual.directory)
         completed = step.setdefault("copiedArtifacts", [])
@@ -88,23 +89,33 @@ class BackupRepositoryMigration:
                 raise DomainError("conflict", "Backup copy checkpoint belongs to another artifact")
             for index in range(cursor["index"], min(len(manifest["chunks"]), cursor["index"] + 16)):
                 entry = manifest["chunks"][index]
+                execution_checkpoint()
                 block = self.agents.read(source, storage, index)
                 if len(block) != entry["size"] or hashlib.sha256(block).hexdigest() != entry["sha256"]:
                     raise DomainError("conflict", "Source backup chunk checksum mismatch")
+                execution_checkpoint()
                 self.agents.upload(target, storage, index, block)
                 cursor["index"] = index + 1
                 self.checkpoint(parent)
             if cursor["index"] < len(manifest["chunks"]):
                 return False
-            self.agents.publish(target, storage, manifest["chunks"])
-            for index, entry in enumerate(manifest["chunks"]):
-                block = self.agents.read(target, storage, index)
-                if len(block) != entry["size"] or hashlib.sha256(block).hexdigest() != entry["sha256"]:
-                    raise DomainError("conflict", "Destination backup chunk checksum mismatch")
+            if step.get("publishedArtifact") != storage:
+                execution_checkpoint()
+                self.agents.publish(target, storage, manifest["chunks"])
+                step["publishedArtifact"] = storage
+                self.checkpoint(parent)
+                return False
+            if not self.verify_chunks(target, [manifest], parent, step, "copyVerification"):
+                return False
             completed.append(storage)
             step.pop("copyCursor")
+            step.pop("copyVerification", None)
+            step.pop("publishedArtifact", None)
             self.checkpoint(parent)
             return False
+        if not self.verify_chunks(target, item["payload"]["nativeArtifacts"], parent, step, "cutoverVerification"):
+            return False
+        execution_checkpoint()
         fresh_native = self.agents.repository_inventory(source)
         if fresh_native["artifacts"] != item["payload"]["nativeArtifacts"] or fresh_native["incomplete"]:
             raise DomainError("revision_mismatch", "Source repository changed before cutover")
@@ -113,8 +124,37 @@ class BackupRepositoryMigration:
             current = records.one("targets", expected["id"])
             if current.model_dump(mode="json") != expected or artifacts(records, current.id) != item["payload"]["artifacts"]:
                 raise DomainError("revision_mismatch", "Backup repository cutover lost CAS")
+            execution_checkpoint(records.connection)
             records.save("targets", current.model_copy(update={
                 "revision": current.revision + 1, "updatedAt": now(), "vpsId": parent["targetVpsId"],
             }))
             records.catalog.event(actor.user_id, current.id, "backup.repository.relocated", parent["id"])
+        return True
+
+
+    def verify_chunks(self, target, manifests, parent, step, key):
+        """Rehash actual bytes, at most 16 chunks per tick, with durable cursors."""
+        generation = parent.get("retryGeneration", 0)
+        cursor = step.get(key)
+        if cursor is None or cursor.get("generation") != generation or cursor.get("artifact", 0) >= len(manifests):
+            cursor = {"generation": generation, "artifact": 0, "index": 0}
+            step[key] = cursor
+            self.checkpoint(parent)
+        budget = 16
+        while cursor["artifact"] < len(manifests):
+            manifest = manifests[cursor["artifact"]]
+            while cursor["index"] < len(manifest["chunks"]):
+                if budget == 0:
+                    return False
+                execution_checkpoint()
+                index = cursor["index"]
+                entry = manifest["chunks"][index]
+                block = self.agents.read(target, manifest["storageId"], index)
+                if len(block) != entry["size"] or hashlib.sha256(block).hexdigest() != entry["sha256"]:
+                    raise DomainError("conflict", "Destination backup chunk checksum mismatch")
+                cursor["index"] += 1
+                budget -= 1
+                self.checkpoint(parent)
+            cursor.update(artifact=cursor["artifact"] + 1, index=0)
+            self.checkpoint(parent)
         return True

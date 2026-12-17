@@ -306,6 +306,10 @@ class Store:
         ):
             if connection is None and self.engine.dialect.name == "sqlite":
                 c.exec_driver_sql("BEGIN IMMEDIATE")
+            # Match migration admission's host-row lock, without inverting
+            # domain advisory locks held by callers of this shared enqueue.
+            if self.engine.dialect.name == "postgresql":
+                c.execute(select(hosts.c.id).where(hosts.c.id == host_id).with_for_update()).first()
             previous = (
                 c.execute(select(jobs).where(jobs.c.idempotency == scope))
                 .mappings()
@@ -315,6 +319,8 @@ class Store:
                 if previous["input_hash"] != digest:
                     raise ValueError("Idempotency key reused for different input")
                 return dict(previous)
+            from .migration_authority import require_control_authority
+            require_control_authority(c, host_id, kind, payload)
             now = time.time()
             ident = identifier("ctrl_op")
             try:

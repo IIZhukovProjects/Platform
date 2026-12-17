@@ -103,3 +103,26 @@ def cluster_reserved(connection, cluster_id):
 def require_cluster_authority(connection, cluster_id):
     if cluster_reserved(connection, cluster_id):
         raise DomainError("conflict", "Data cluster is being moved; retry after migration")
+
+
+def readonly_control_job(kind, payload):
+    if kind in ("vps.observe", "internet.reconcile", "internet.wg-sessions.read"):
+        return True
+    probe = payload.get("probeId")
+    prefix = {"internet.transport.dispatch": "tprobe_", "internet.relay.dispatch": "rprobe_"}.get(kind)
+    return bool(prefix and isinstance(probe, str) and len(probe) == 39 and probe.startswith(prefix))
+
+
+def require_control_authority(connection, host_id, kind, payload):
+    """Share admission's transaction with host reservations and control enqueue."""
+    if readonly_control_job(kind, payload):
+        return
+    identity = payload.get("_migrationId")
+    owner = connection.scalar(select(state.locks.c.operation).where(state.locks.c.host == host_id))
+    if owner and owner != identity:
+        raise DomainError("conflict", "VPS control mutations are reserved by a migration")
+    if identity:
+        row = connection.execute(select(state.operations).where(state.operations.c.id == identity)).mappings().first()
+        if row is None:
+            raise DomainError("forbidden", "Migration control parent is missing")
+        require_parent(connection, identity, row["source"], row["target"])

@@ -101,3 +101,27 @@ def test_unknown_native_arrival_blocks_completion_and_retains_reservations(migra
     assert "unknown-native" in saved["error"]
     with store.engine.connect() as connection:
         assert set(connection.scalars(select(migration_state.locks.c.host))) == {"vps_one", "vps_two"}
+
+
+def test_control_mutation_arriving_after_plan_blocks_admission(migrations, store):
+    import pytest
+    from platform_backend.common.errors import DomainError
+    plan = migrations.prepare(ADMIN, "vps_one", "vps_two", "workloads")
+    store.enqueue("vps_two", "vps.command", {"argv": ["true"]}, "interleaved")
+    with pytest.raises(DomainError, match="control mutations"):
+        migrations.start(ADMIN, "vps_one", plan["id"], "blocked-admission")
+    with store.engine.connect() as connection:
+        assert not connection.execute(select(migration_state.locks)).first()
+
+
+def test_reserved_host_refuses_generic_control_enqueue_and_dispatch(migrations, store):
+    import pytest
+    from platform_backend.common.errors import DomainError
+    from platform_backend.modules.vps.service import authorize_queued_command
+    plan = migrations.prepare(ADMIN, "vps_one", "vps_two", "workloads")
+    migrations.start(ADMIN, "vps_one", plan["id"], "control-guard")
+    with pytest.raises(DomainError, match="reserved"):
+        store.enqueue("vps_two", "vps.command", {"argv": ["true"]}, "unauthorized-command")
+    with pytest.raises(DomainError, match="reserved"):
+        authorize_queued_command(store, {"host_id": "vps_one", "kind": "vps.service-action", "input": "{}"})
+    assert store.enqueue("vps_one", "vps.observe", {}, "observation")["status"] == "queued"

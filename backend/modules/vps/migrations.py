@@ -107,6 +107,10 @@ class Migrations:
         priority = {"backup-target": 0, "data": 1, "configuration": 2, "application": 3, "paused-application": 3, "paused-consumer": 4, "refresh": 4, "ingress": 5, "platform-installation": 0, "platform-configuration": 1, "observability-collector": 2, "observability-host-monitoring": 2, "observability": 3, "monitoring": 4}
         items = sorted(deepcopy(snapshot[pipeline]), key=lambda item: (priority.get(item["kind"], 10), item["id"]))
         for part in items:
+            if part["kind"] == "platform-installation":
+                hub = self.store.network().get("hub_host")
+                if hub:
+                    part["payload"]["privateRelayHubId"] = hub["id"]
             part["blockers"].extend(self.providers.preflight(actor, part, source, target))
         totals = {"cpu": 0.0, "memory": 0, "disk": 0}
         # Reserve for the complete environment, including replicas on other VPS.
@@ -194,6 +198,9 @@ class Migrations:
             if connection.dialect.name == "postgresql":
                 for lock_id in (721413, 721411, 721450):
                     connection.exec_driver_sql("SELECT pg_advisory_xact_lock(" + str(lock_id) + ")")
+            if plan["pipeline"] == "infrastructure":
+                from platform_backend.modules.observability.recovery_staging import lock_placement
+                lock_placement(connection, in_sqlite_write=True)
             old = connection.execute(select(state.operations).where(state.operations.c.idempotency == scope)).mappings().first()
             if old:
                 value = json.loads(old["payload"])
@@ -208,6 +215,13 @@ class Migrations:
                 hosts.c.id.in_((source, plan["targetVpsId"]))).order_by(hosts.c.id).with_for_update()).mappings()}
             if set(rows) != {source, plan["targetVpsId"]}:
                 raise DomainError("conflict", "A planned VPS no longer exists")
+            from .migration_authority import readonly_control_job
+            for pending in connection.execute(select(jobs).where(
+                jobs.c.host_id.in_((source, plan["targetVpsId"])),
+                jobs.c.status.in_(("queued", "running", "needs_attention")),
+            )).mappings():
+                if not readonly_control_job(pending["kind"], json.loads(pending["input"])):
+                    raise DomainError("conflict", "Resolve VPS control mutations before migration admission")
             if host_proof(rows[source]) != plan["sourceProof"] or host_proof(rows[plan["targetVpsId"]]) != plan["targetProof"]:
                 raise DomainError("revision_mismatch", "VPS configuration changed; create a new plan")
             fresh = capacity_of(rows[plan["targetVpsId"]])

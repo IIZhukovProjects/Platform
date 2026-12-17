@@ -20,6 +20,10 @@ def inventory(monkeypatch):
             events.append((method, path, data))
             if path == '/v1/delivery/inventory':
                 return inventory
+            if path == '/v1/platform/installation':
+                return {'version': 1, 'installations': [], 'blockers': [], 'retiredInstallations': []}
+            if path == '/v1/system':
+                return {'docker': {'availability': 'available', 'containers': []}}
             if path == '/v1/lifecycle/detach':
                 return {'revoked': True, 'status': 'scheduled'}
             if path.endswith('/down'):

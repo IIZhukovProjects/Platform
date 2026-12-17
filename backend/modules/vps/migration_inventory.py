@@ -73,7 +73,13 @@ def inventory(store, source, connection):
     cluster_rows = {row["id"]: json.loads(row["payload"]) for row in connection.execute(select(clusters)).mappings()}
     source_clusters = set()
     for raw in connection.scalars(select(nodes.c.payload).where(nodes.c.vps_id == source)):
-        node = json.loads(raw)
+        from platform_backend.modules.data.models import NodeAssignment
+        from platform_backend.common.errors import DomainError
+        from pydantic import ValidationError
+        try:
+            node = NodeAssignment.model_validate_json(raw).model_dump(mode="json")
+        except ValidationError:
+            raise DomainError("conflict", "Reconcile invalid data node metadata before VPS migration") from None
         cluster = cluster_rows.get(node["clusterId"], {})
         owned_resources = [resource for resource in data_resources if resource["clusterId"] == node["clusterId"]]
         internal = any(resource.get("platformInternal") for resource in owned_resources)
@@ -129,7 +135,12 @@ def inventory(store, source, connection):
                     "releaseId": active["releaseId"], "stateHash": digest(state),
                 }, blockers))
     for raw in connection.scalars(select(targets.c.payload).where(targets.c.vps_id == source)):
-        target = json.loads(raw)
+        from platform_backend.modules.data.models import BackupTarget
+        try:
+            target = BackupTarget.model_validate_json(raw).model_dump(mode="json")
+        except ValueError:
+            from platform_backend.common.errors import DomainError
+            raise DomainError("conflict", "Reconcile invalid backup target metadata before VPS migration") from None
         if target.get("status") == "active":
             workloads.append(item("backup-target", target["id"], target.get("name", target["id"]),
                                   {"target": target}))
@@ -152,9 +163,37 @@ def inventory(store, source, connection):
             if any(i["kind"] == "application" and i["payload"]["environmentId"] == state["id"] for i in workloads):
                 active = state.get("active") or {}
                 owned.update(route_identity(SimpleNamespace(id=state["id"]), p["component"]) for p in active.get("instances", []))
-        if set(unmanaged) - owned:
+        from platform_backend.modules.projects.repository import services
+        service_rows = {row["id"]: json.loads(row["payload"]) for row in connection.execute(select(services)).mappings()}
+        protected_backends = set()
+        for backend in spec["backends"]:
+            replicas = [replica for replica in backend["replicas"] if replica["vpsId"] == source]
+            if not replicas or backend["projectId"] not in platform_projects:
+                continue
+            catalog_service = service_rows.get(backend["serviceId"], {})
+            port = {"platform-ui": 18101, "platform-public-s3": 8000}.get(backend["id"])
+            if (port and catalog_service.get("key") == backend["id"]
+                    and catalog_service.get("applicationId") == backend["applicationId"]
+                    and all(replica["port"] == port for replica in replicas)):
+                protected_backends.add(backend["id"])
+                infrastructure.append(item("platform-publication", row["id"] + ":" + backend["id"], backend["id"],
+                    {"poolId": row["id"], "revision": row["revision"], "spec": spec, "backendId": backend["id"]},
+                    ["Public Platform routing requires its native installation migration"]))
+            elif backend["id"] == "grafana":
+                from platform_backend.modules.observability.repository import grafana_port
+                for monitor in monitors:
+                    if monitor.platformProjectId != backend["projectId"]:
+                        continue
+                    site_ids = list(connection.scalars(select(deployments.c.id).where(
+                        deployments.c.zone_id == monitor.zoneId, deployments.c.host_id == source)))
+                    if len(site_ids) == 1 and all(replica["port"] == grafana_port(site_ids[0]) for replica in replicas):
+                        protected_backends.add(backend["id"])
+                        infrastructure.append(item("observability-publication", row["id"] + ":" + monitor.zoneId, "Grafana",
+                            {"zoneId": monitor.zoneId, "poolId": row["id"], "revision": row["revision"], "spec": spec},
+                            ["Public Grafana routing requires its matching zone migration"]))
+        if set(unmanaged) - owned - protected_backends:
             workloads.append(item("traffic-backend", row["id"], spec["name"],
-                                  {"poolId": row["id"]}, ["Public backend references require an owning application migration"]))
+                                  {"poolId": row["id"], "spec": spec}, ["Public backend references require an owning application migration"]))
     for row in connection.execute(select(zones)).mappings():
         zone = json.loads(row["payload"])
         placements = [zone.get("primary"), zone.get("recovery")]
@@ -165,7 +204,7 @@ def inventory(store, source, connection):
             infrastructure.append(item("observability", row["id"], row["name"], {"zone": zone, "sourceNativeInstanceIds": [row["id"] + "-" + site for (site,) in native]}))
     for monitor in monitors:
         if source == monitor.vpsId or source in monitor.platformApiVpsIds:
-            infrastructure.append(item("monitoring", monitor.zoneId, monitor.zoneId, {
+            infrastructure.append(item("monitoring" if source == monitor.vpsId else "platform-monitor-reference", monitor.zoneId, monitor.zoneId, {
                 "configuration": monitor.model_dump(mode="json"),
                 "sourceNativeInstanceIds": ["obs-mon-" + monitor.zoneId] if source == monitor.vpsId else [],
             }))

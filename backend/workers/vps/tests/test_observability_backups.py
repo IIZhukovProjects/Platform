@@ -15,7 +15,7 @@ ARCHIVE = b"synthetic journal export"
 
 
 @pytest.fixture
-def worker_lane(monkeypatch, tmp_path):
+def worker_lane(monkeypatch, tmp_path, request):
     state = SimpleNamespace(
         calls=[],
         chunks={},
@@ -30,6 +30,11 @@ def worker_lane(monkeypatch, tmp_path):
         state_dir=tmp_path,
         get_job=lambda _: {"status": "succeeded"},
     )
+    from cryptography.fernet import Fernet
+    from platform_backend.modules.vps.repository import Store
+    database = Store("sqlite:///" + str(tmp_path / "admission.db"), Fernet.generate_key(), tmp_path)
+    store.engine = database.engine
+    request.addfinalizer(database.engine.dispose)
     host = {"id": HOST, "mesh_ip": "10.77.0.5"}
     record = {
         "zone_id": ZONE,

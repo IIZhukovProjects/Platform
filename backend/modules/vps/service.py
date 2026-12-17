@@ -47,6 +47,9 @@ from .terminal import (
 
 def authorize_queued_command(store, job):
     """Queued user commands do not retain permissions revoked before dispatch."""
+    from .migration_authority import require_control_authority
+    with store.engine.connect() as connection:
+        require_control_authority(connection, job["host_id"], job["kind"], json.loads(job["input"]))
     if job.get("kind") in ("internet.reconcile", "internet.node.apply", "internet.wg-sessions.read"):
         # Typed internet operations have their own live workload/scope checks.
         # Reconcile only observes receipts; node.apply rechecks controller authority
