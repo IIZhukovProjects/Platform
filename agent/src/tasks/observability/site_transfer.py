@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path, PurePosixPath
 
 from ..validation import safe
+from ..data.cold_archive import durable_json, persist_tree, sync_path, tree_proof
 
 DIRECTORIES = frozenset(
     {
@@ -114,6 +115,7 @@ def transfer(runtime, root, action, payload):
             with temporary.open("rb") as stream:
                 os.fsync(stream.fileno())
             os.replace(temporary, archive)
+            sync_path(archive.parent, directory=True)
         return runtime.export_info(archive, snapshot)
     stopped(runtime, root)
     digest = runtime.export_info(archive, snapshot)["sha256"]
@@ -121,76 +123,79 @@ def transfer(runtime, root, action, payload):
         raise ValueError("Observability snapshot checksum differs")
     marker = root / "site-restore.json"
     expected = {"snapshotId": snapshot, "sha256": digest}
-    if marker.is_file():
-        if json.loads(marker.read_text()) == expected:
-            return {"restored": True, "unchanged": True, "sha256": digest}
-        raise ValueError("Another observability snapshot was restored")
+    intent = root / "site-restore-intent.json"
+    if intent.is_file():
+        return finish_install(root, expected, marker, intent)
+    if marker.exists():
+        raise ValueError("Observability restore marker lacks an installation proof")
     names = volume_names(root)
     if any(any((root / name).iterdir()) for name in names):
         raise ValueError("Destination volumes must be empty and stopped")
-    with tempfile.TemporaryDirectory(dir=root) as folder:
-        stage = Path(folder)
-        total = count = 0
-        seen = set()
-        metadata = []
-        with tarfile.open(archive, "r|gz") as source:
-            member = source.next()
+    stage = root / ".site-restore-staging"
+    if stage.exists() or stage.is_symlink():
+        raise ValueError("Unowned observability restore staging requires reconciliation")
+    stage.mkdir(mode=0o700)
+    total = count = 0
+    seen = set()
+    metadata = []
+    with tarfile.open(archive, "r|gz") as source:
+        member = source.next()
+        if (
+            not member
+            or member.name != MANIFEST
+            or member.size > 4096
+            or not member.isfile()
+        ):
+            raise ValueError("Invalid observability snapshot manifest")
+        with source.extractfile(member) as reader:
+            manifest = json.load(reader)
+        if manifest != {"format": 1, "instanceId": root.name, "volumes": names}:
+            raise ValueError("Snapshot instance or volume layout differs")
+        for member in iter(source.next, None):
+            relative = PurePosixPath(member.name)
+            total += member.size
+            count += 1
             if (
-                not member
-                or member.name != MANIFEST
-                or member.size > 4096
-                or not member.isfile()
+                relative.is_absolute()
+                or ".." in relative.parts
+                or not relative.parts
+                or relative.parts[0] not in names
+                or member.name in seen
+                or total > MAX_BYTES
+                or count > MAX_MEMBERS
+                or not (member.isfile() or member.isdir())
+                or member.mode & 0o7000
+                or member.size < 0
+                or member.uid >= 2**32 - 1
+                or member.gid >= 2**32 - 1
+                or member.uid < 0
+                or member.gid < 0
             ):
-                raise ValueError("Invalid observability snapshot manifest")
-            with source.extractfile(member) as reader:
-                manifest = json.load(reader)
-            if manifest != {"format": 1, "instanceId": root.name, "volumes": names}:
-                raise ValueError("Snapshot instance or volume layout differs")
-            for member in iter(source.next, None):
-                relative = PurePosixPath(member.name)
-                total += member.size
-                count += 1
-                if (
-                    relative.is_absolute()
-                    or ".." in relative.parts
-                    or not relative.parts
-                    or relative.parts[0] not in names
-                    or member.name in seen
-                    or total > MAX_BYTES
-                    or count > MAX_MEMBERS
-                    or not (member.isfile() or member.isdir())
-                    or member.mode & 0o7000
-                    or member.size < 0
-                    or member.uid >= 2**32 - 1
-                    or member.gid >= 2**32 - 1
-                    or member.uid < 0
-                    or member.gid < 0
+                raise ValueError("Unsafe observability snapshot entry")
+            seen.add(member.name)
+            destination = stage.joinpath(*relative.parts)
+            if member.isdir():
+                destination.mkdir(mode=0o700)
+            else:
+                with (
+                    source.extractfile(member) as reader,
+                    destination.open("xb") as writer,
                 ):
-                    raise ValueError("Unsafe observability snapshot entry")
-                seen.add(member.name)
-                destination = stage.joinpath(*relative.parts)
-                if member.isdir():
-                    destination.mkdir(mode=0o700)
-                else:
-                    with (
-                        source.extractfile(member) as reader,
-                        destination.open("xb") as writer,
-                    ):
-                        shutil.copyfileobj(reader, writer, 1024 * 1024)
-                metadata.append((destination, member.uid, member.gid, member.mode))
-        if any(not (stage / name).is_dir() for name in names):
-            raise ValueError("Incomplete observability snapshot")
-        for destination, uid, gid, mode in reversed(metadata):
-            os.chown(destination, uid, gid)
-            destination.chmod(mode)
-        # Record intent before installing directories. A crash cannot retry into
-        # half-populated data. The retained archive provides manual recovery.
-        runtime.write(marker, json.dumps({**expected, "phase": "installing"}))
-        for name in names:
-            (root / name).rmdir()
-            (stage / name).rename(root / name)
-        runtime.write(marker, json.dumps(expected))
-    return {"restored": True, "sha256": digest}
+                    shutil.copyfileobj(reader, writer, 1024 * 1024)
+            metadata.append((destination, member.uid, member.gid, member.mode))
+    if any(not (stage / name).is_dir() for name in names):
+        raise ValueError("Incomplete observability snapshot")
+    for destination, uid, gid, mode in reversed(metadata):
+        os.chown(destination, uid, gid)
+        destination.chmod(mode)
+    proofs = {name: tree_proof(stage / name, MAX_BYTES) for name in names}
+    for name in names:
+        persist_tree(stage / name, MAX_BYTES)
+    sync_path(stage, directory=True)
+    generation = int((root / "fence").read_text()) if (root / "fence").exists() else 0
+    durable_json(intent, {**expected, "instanceId": root.name, "generation": generation,
+                          "volumes": proofs, "phase": "installing"})
+    return finish_install(root, expected, marker, intent)
 
 
 def probe(runtime, root, action, payload):
@@ -229,3 +234,47 @@ def probe(runtime, root, action, payload):
         *services,
     )
     return {"ready": True, "services": services, "ingestionStarted": False}
+
+
+def finish_install(root, expected, marker, intent):
+    """Reconcile each exact staged/renamed volume after an interrupted install."""
+    if intent.is_symlink():
+        raise ValueError("Unsafe observability installation intent")
+    proof = json.loads(intent.read_text())
+    generation = int((root / "fence").read_text()) if (root / "fence").exists() else 0
+    if (proof.get("snapshotId") != expected["snapshotId"] or proof.get("sha256") != expected["sha256"]
+            or proof.get("instanceId") != root.name or type(proof.get("generation")) is not int
+            or proof["generation"] > generation or proof.get("phase") != "installing"
+            or not isinstance(proof.get("volumes"), dict) or set(proof["volumes"]) != set(volume_names(root))):
+        raise ValueError("Observability installation proof changed")
+    if marker.is_symlink() or marker.exists() and json.loads(marker.read_text()) != expected:
+        raise ValueError("Observability success marker belongs to another installation")
+    stage = root / ".site-restore-staging"
+    if stage.is_symlink():
+        raise ValueError("Unsafe observability staging root")
+    # Validate ALL target/staging identities before the first new rename.
+    pending = []
+    for name, fingerprint in proof["volumes"].items():
+        target, staged = root / name, stage / name
+        if staged.is_symlink():
+            raise ValueError("Unsafe observability staged volume")
+        if staged.exists():
+            if any(target.iterdir()) or not staged.is_dir() or staged.is_symlink() or tree_proof(staged, MAX_BYTES) != fingerprint:
+                raise ValueError("Observability target/staging volume drifted")
+            persist_tree(staged, MAX_BYTES)
+            pending.append((staged, target))
+        elif tree_proof(target, MAX_BYTES) == fingerprint:
+            persist_tree(target, MAX_BYTES)
+        else:
+            raise ValueError("Observability target volume drifted")
+    for staged, target in pending:
+        os.replace(staged, target)
+        sync_path(stage, directory=True)
+        sync_path(root, directory=True)
+    # No success marker can overtake any data or directory fsync.
+    sync_path(root, directory=True)
+    durable_json(marker, expected)
+    if stage.exists():
+        stage.rmdir()
+        sync_path(root, directory=True)
+    return {"restored": True, "unchanged": not pending, "sha256": expected["sha256"]}

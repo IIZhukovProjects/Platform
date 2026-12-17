@@ -276,3 +276,76 @@ def pin_fixture(root):
     (root / "observability-image-pins.json").write_text(
         json.dumps({"services": images, "allowedRefs": images})
     )
+
+
+def multi_volume_fixture(tmp_path):
+    runtime = Runtime(tmp_path)
+    source = site(tmp_path / "source")
+    (source / "volume-grafana/db").write_bytes(b"dashboards")
+    (source / "volume-otlp-journal").mkdir()
+    (source / "volume-otlp-journal/receipts").write_bytes(b"accepted queue and audit")
+    (source / "volume-host-collector").mkdir()
+    exported = transfer(runtime, source, "snapshot-observability-site", {"snapshotId": "snapshot"})
+    parent = tmp_path / "destination"
+    parent.mkdir()
+    target = site(parent / "source")
+    (target / "volume-otlp-journal").mkdir()
+    (target / "volume-host-collector").mkdir()
+    (target / "fence").write_text("7")
+    return runtime, source, target, {"snapshotId": "snapshot", "sha256": exported["sha256"]}
+
+
+def test_powerloss_after_first_volume_rename_resumes_exact_install(tmp_path, monkeypatch):
+    from agent.src.tasks.observability import site_transfer as module
+    runtime, source, target, payload = multi_volume_fixture(tmp_path)
+    replace = module.os.replace
+    renamed = []
+    def crash(staged, destination):
+        replace(staged, destination)
+        if destination.parent == target and destination.name.startswith("volume-"):
+            renamed.append(destination)
+            if len(renamed) == 1:
+                raise RuntimeError("crash after first volume rename")
+    monkeypatch.setattr(module.os, "replace", crash)
+    with pytest.raises(RuntimeError):
+        transfer(runtime, target, "restore-observability-site", payload)
+    assert (target / "site-restore-intent.json").exists()
+    assert not (target / "site-restore.json").exists()
+    assert (target / ".site-restore-staging").exists()
+    monkeypatch.setattr(module.os, "replace", replace)
+    (target / "fence").write_text("8")
+    assert transfer(runtime, target, "restore-observability-site", payload)["restored"]
+    assert (target / "volume-otlp-journal/receipts").read_bytes() == b"accepted queue and audit"
+    assert (source / "volume-otlp-journal/receipts").read_bytes() == b"accepted queue and audit"
+    assert transfer(runtime, target, "restore-observability-site", payload)["unchanged"]
+    (target / "volume-otlp-journal/receipts").write_bytes(b"foreign")
+    with pytest.raises(ValueError, match="drifted"):
+        transfer(runtime, target, "restore-observability-site", payload)
+
+
+def test_data_and_directory_persistence_precede_success_marker(tmp_path, monkeypatch):
+    from agent.src.tasks.observability import site_transfer as module
+    runtime, source, target, payload = multi_volume_fixture(tmp_path)
+    events = []
+    persist, durable, sync = module.persist_tree, module.durable_json, module.sync_path
+    def tree(path, limit):
+        persist(path, limit)
+        events.append(("tree", path.name))
+    def record(path, value):
+        durable(path, value)
+        events.append(("marker", path.name))
+    def barrier(path, **kwargs):
+        sync(path, **kwargs)
+        events.append(("dir", str(path)))
+    monkeypatch.setattr(module, "persist_tree", tree)
+    monkeypatch.setattr(module, "durable_json", record)
+    monkeypatch.setattr(module, "sync_path", barrier)
+    transfer(runtime, target, "restore-observability-site", payload)
+    intent = events.index(("marker", "site-restore-intent.json"))
+    success = events.index(("marker", "site-restore.json"))
+    assert len([item for item in events[:intent] if item[0] == "tree"]) == 3
+    assert ("dir", str(target)) in events[intent:success]
+    proof = json.loads((target / "site-restore-intent.json").read_text())
+    assert proof["generation"] == 7
+    assert proof["instanceId"] == source.name
+    assert set(proof["volumes"]) == {"volume-grafana", "volume-host-collector", "volume-otlp-journal"}
