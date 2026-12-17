@@ -341,6 +341,10 @@ class BackupManager:
                     client.close()
 
     def retention(self, cluster_id, policy, targets, ctx):
+        from platform_backend.infrastructure.delivery.suspension_data import (
+            backup_pinned,
+        )
+
         with ctx.transaction() as records:
             backups = sorted(
                 [
@@ -358,6 +362,8 @@ class BackupManager:
                 ctx.check()
                 with ctx.transaction() as records:
                     current = records.one("backups", backup.id)
+                    if backup_pinned(records.connection, backup.id):
+                        continue
                     records.save(
                         "backups",
                         current.model_copy(
@@ -368,7 +374,23 @@ class BackupManager:
                         ),
                     )
                 try:
-                    self.storage.remove(target, backup.manifest["storageId"])
+                    with ctx.transaction() as records:
+                        if backup_pinned(records.connection, backup.id):
+                            current = records.one("backups", backup.id)
+                            records.save(
+                                "backups",
+                                current.model_copy(
+                                    update={
+                                        "copies": {
+                                            **current.copies,
+                                            target.id: "verified",
+                                        },
+                                        "updatedAt": now(),
+                                    }
+                                ),
+                            )
+                            continue
+                        self.storage.remove(target, backup.manifest["storageId"])
                 except Exception:
                     continue
                 with ctx.transaction() as records:
@@ -665,9 +687,17 @@ class BackupManager:
             )
 
     def delete_copy(self, ctx):
+        from platform_backend.infrastructure.delivery.suspension_data import (
+            backup_pinned,
+        )
+
         with ctx.transaction() as records:
             artifact = records.one("backups", ctx.request["backupId"])
             target = records.one("targets", ctx.request["targetId"])
+            if backup_pinned(records.connection, artifact.id):
+                raise DomainError(
+                    "conflict", "Backup is retained by a suspended application"
+                )
             verified = [
                 id for id, status in artifact.copies.items() if status == "verified"
             ]
@@ -678,8 +708,12 @@ class BackupManager:
                     "conflict",
                     "Explicit confirmation is required to delete the last verified copy",
                 )
-        self.storage.remove(target, artifact.manifest["storageId"])
         with ctx.transaction() as records:
+            if backup_pinned(records.connection, artifact.id):
+                raise DomainError(
+                    "conflict", "Backup is retained by a suspended application"
+                )
+            self.storage.remove(target, artifact.manifest["storageId"])
             current = records.one("backups", artifact.id)
             copies = {**current.copies, target.id: "expired"}
             records.save(

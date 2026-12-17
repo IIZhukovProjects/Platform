@@ -83,9 +83,9 @@ class Routes:
             if result["status"] == "succeeded":
                 return
             if result["status"] not in {"queued", "running"}:
-                raise DomainError(
-                    "unavailable", "Private DNS did not apply: " + job["id"]
-                )
+                from platform_backend.infrastructure.data.agent import TerminalAgentTaskFailed
+                error = TerminalAgentTaskFailed if result["status"] == "failed" else DomainError
+                raise error("unavailable", "Private DNS did not apply: " + job["id"])
             time.sleep(0.5)
         raise DomainError("unavailable", "Private DNS update timed out")
 

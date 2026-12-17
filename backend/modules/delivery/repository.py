@@ -288,7 +288,11 @@ class DeliveryRepository:
                     )
                     state = records.environment(operation["environmentId"])
                     state["needsAttention"] = True
-                    if state["active"] and state["active"]["deploymentId"] == ident:
+                    completed = state.get("lifecycleCompletion") or {}
+                    if operation["kind"] in {"suspend", "resume"} and completed.get("operationId") == ident:
+                        operation.update(status="succeeded", error=None, result=completed["result"])
+                        state.update(operationId=None, needsAttention=False, pendingReservations={})
+                    elif state["active"] and state["active"]["deploymentId"] == ident:
                         operation.update(
                             status="succeeded", error=None, result=state["active"]
                         )
@@ -353,7 +357,7 @@ def vps_consumers(engine, identity):
     with engine.connect() as connection:
         for value in connection.scalars(select(environments.c.payload)):
             state = json.loads(value)
-            active = state["active"]
+            active = state["active"] or (state.get("suspended") or {}).get("active")
             if active and (
                 active["gateway"]["vpsId"] == identity
                 or any(
@@ -372,11 +376,11 @@ def vps_consumers(engine, identity):
 def catalog_in_use(connection, kind, identity):
     for payload in connection.scalars(select(environments.c.payload)):
         state = json.loads(payload)
-        if not (state["active"] or state["operationId"]):
+        if not (state["active"] or state["operationId"] or state.get("suspended")):
             continue
         if kind == "environments" and state["id"] == identity:
             return True
-        active = state["active"]
+        active = state["active"] or (state.get("suspended") or {}).get("active")
         if (
             kind == "services"
             and active

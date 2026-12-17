@@ -85,11 +85,13 @@ export function Recovery({
   applicationId,
   available,
   undeploy = false,
+  suspension = false,
 }: {
   operationId: string
   applicationId: string
   available: boolean
   undeploy?: boolean
+  suspension?: boolean
 }) {
   const command = useCommand()
   const navigate = useNavigate()
@@ -100,12 +102,22 @@ export function Recovery({
   const retry = retryable(command.error)
   if (!available && !retry) return null
   return (
-    <Panel title={undeploy ? 'Продолжить снятие с эксплуатации' : 'Восстановление окружения'}>
+    <Panel
+      title={
+        suspension
+          ? 'Продолжить приостановку или возобновление'
+          : undeploy
+            ? 'Продолжить снятие с эксплуатации'
+            : 'Восстановление окружения'
+      }
+    >
       <div className="form">
         <p className="subtitle">
-          {undeploy
-            ? 'Платформа продолжит остановку этого приложения. Данные сохраняются.'
-            : 'Платформа попытается вернуть реплики и маршруты до неудачной выкладки.'}
+          {suspension
+            ? 'Платформа продолжит ту же операцию с сохранённого этапа.'
+            : undeploy
+              ? 'Платформа продолжит остановку этого приложения. Данные сохраняются.'
+              : 'Платформа попытается вернуть реплики и маршруты до неудачной выкладки.'}
         </p>
         <ErrorNotice error={command.error} />
         <ControlButton
@@ -116,18 +128,25 @@ export function Recovery({
             if (
               retry ||
               (await confirmAction(
-                undeploy
-                  ? 'Продолжить снятие приложения с эксплуатации?'
-                  : 'Запустить восстановление окружения?',
+                suspension
+                  ? 'Продолжить ту же операцию?'
+                  : undeploy
+                    ? 'Продолжить снятие приложения с эксплуатации?'
+                    : 'Запустить восстановление окружения?',
               ))
             )
               void command.run(
-                undeploy
+                suspension
                   ? deliveryRoot(applicationId) +
+                      '/suspensions/' +
+                      encodeURIComponent(operationId) +
+                      '/retry'
+                  : undeploy
+                    ? deliveryRoot(applicationId) +
                       '/undeployments/' +
                       encodeURIComponent(operationId) +
                       '/resume'
-                  : deliveryRoot(applicationId) +
+                    : deliveryRoot(applicationId) +
                       '/delivery/operations/' +
                       encodeURIComponent(operationId) +
                       '/recovery',
@@ -137,11 +156,13 @@ export function Recovery({
           }}
         >
           <RotateCcw />
-          {undeploy
-            ? 'Продолжить снятие с эксплуатации'
-            : retry
-              ? 'Повторить запрос восстановления'
-              : 'Восстановить окружение'}
+          {suspension
+            ? 'Продолжить операцию'
+            : undeploy
+              ? 'Продолжить снятие с эксплуатации'
+              : retry
+                ? 'Повторить запрос восстановления'
+                : 'Восстановить окружение'}
         </ControlButton>
       </div>
     </Panel>
@@ -205,7 +226,11 @@ export function DeliveryOperationDetail({
           (target) =>
             release.manifest.environments[target.kind]?.enabled &&
             delivery.data?.environments.some(
-              (item) => item.id === target.id && !item.needsAttention && !item.operationId,
+              (item) =>
+                item.id === target.id &&
+                !item.needsAttention &&
+                !item.operationId &&
+                !item.suspended,
             ),
         )
       : []
@@ -288,8 +313,11 @@ export function DeliveryOperationDetail({
               applicationId={applicationId}
               operationId={operation.id}
               undeploy={operation.kind === 'undeploy'}
+              suspension={operation.kind === 'suspend' || operation.kind === 'resume'}
               available={
                 (operation.kind !== 'undeploy' || delivery.data.canUndeploy === true) &&
+                (!['suspend', 'resume'].includes(operation.kind) ||
+                  delivery.data.canSuspend === true) &&
                 operation.status === 'needs_attention' &&
                 !!state?.needsAttention &&
                 state.operationId === operation.id

@@ -26,9 +26,11 @@ class Dependencies:
         self.store, self.secrets, self.config = store, secrets, config
         self.observability, self.traffic = observability, traffic
         self.delivery = DeliveryRepository(store.engine)
+        from .suspension_data import SuspensionData
         self.resources = Resources(
             data, infra, secrets, store.config.data_allowed_networks
         )
+        self.suspension = SuspensionData(self)
 
     def relocation_guard(self, app, env, hosts, connection):
         """Use authoritative metadata; no host names, IPs or project IDs are guessed."""

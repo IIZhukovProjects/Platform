@@ -22,7 +22,7 @@ def test_v44_upgrade_creates_logs_and_index_and_repeated_startup_retains_data(tm
         assert 45 not in version_set(engine)
         assert ("delivery_step_logs" in inspect(engine).get_table_names()) is partial_table
         initialize(engine)
-        assert version_set(engine) == set(range(1, 46))
+        assert version_set(engine) == set(range(1, 47))
         assert "ix_delivery_step_logs_created" in {
             index["name"] for index in inspect(engine).get_indexes("delivery_step_logs")
         }

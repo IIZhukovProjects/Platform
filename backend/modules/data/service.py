@@ -134,6 +134,8 @@ class DataService:
         self.authorize_secret(principal, values["credentialRef"])
         with self.repository.transaction() as records:
             cluster = records.one("clusters", values["clusterId"])
+            from platform_backend.modules.delivery.suspension import require_mutable_data
+            require_mutable_data(records.connection, "clusters", cluster.id, exclusive=True)
             if cluster.phase == "archived":
                 raise DomainError(
                     "invalid_input",
@@ -174,6 +176,8 @@ class DataService:
         principal.require("data.resource.manage")
         with self.repository.transaction() as records:
             cluster = records.one("clusters", cluster_id)
+            from platform_backend.modules.delivery.suspension import require_mutable_data
+            require_mutable_data(records.connection, "clusters", cluster.id, exclusive=True)
             if cluster.phase == "archived":
                 raise DomainError("conflict", "Cluster is archived")
             expected = {
@@ -238,6 +242,10 @@ class DataService:
             self.authorize_secret(principal, changes["credentialRef"])
         with self.repository.transaction() as records:
             entity = records.one(kind, id)
+            from platform_backend.modules.delivery.suspension import require_mutable_data
+            require_mutable_data(records.connection, kind, id)
+            if kind == "connections":
+                require_mutable_data(records.connection, "clusters", entity.clusterId, exclusive=True)
             if entity.revision != revision:
                 raise DomainError(
                     "revision_mismatch", "Resource changed; reload before editing"
@@ -294,6 +302,10 @@ class DataService:
         )
         with self.repository.transaction() as records:
             entity = records.one(kind, id)
+            from platform_backend.modules.delivery.suspension import require_mutable_data
+            require_mutable_data(records.connection, kind, id)
+            if kind == "connections":
+                require_mutable_data(records.connection, "clusters", entity.clusterId, exclusive=True)
             if entity.revision != revision:
                 raise DomainError(
                     "revision_mismatch", "Resource changed; reload before editing"

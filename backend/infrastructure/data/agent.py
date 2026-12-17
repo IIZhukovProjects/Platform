@@ -16,6 +16,10 @@ class AgentTaskFailure(DomainError):
         super().__init__("unavailable", "Agent public proxy task failed: " + code)
 
 
+class TerminalAgentTaskFailed(DomainError):
+    """The agent persisted a terminal failed receipt; a new action attempt is safe."""
+
+
 class AgentTasks:
     def __init__(self, store):
         self.store = store
@@ -111,7 +115,8 @@ class AgentTasks:
                     "PUBLIC_PROXY_APPLY_FAILED",
                 }:
                     raise AgentTaskFailure(code)
-                raise DomainError(
+                failure = TerminalAgentTaskFailed if action.startswith("delivery-") and data["status"] == "failed" else DomainError
+                raise failure(
                     "unavailable",
                     "Agent task did not succeed: " + action + " (" + identity + ")",
                 )

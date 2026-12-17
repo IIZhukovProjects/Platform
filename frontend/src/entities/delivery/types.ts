@@ -37,10 +37,34 @@ export interface ActiveDelivery {
   instances: Instance[]
   gateway: { vpsId: string; ip: string; port: number }
 }
+export interface SuspensionCluster {
+  id: string
+  name: string
+  kind: string
+  stop: boolean
+  reason: string
+}
+export interface SuspensionState {
+  id: string
+  releaseId: string
+  commitSha: string
+  createdAt: number
+  phase: 'suspending' | 'suspended' | 'resuming'
+  data: { clusters: SuspensionCluster[] }
+}
+export interface SuspensionPlan {
+  id: string
+  baseRevision: number
+  releaseId: string
+  commitSha: string
+  clusters: SuspensionCluster[]
+  warnings: string[]
+}
 export interface DeliveryEnvironment {
   id: string
   revision: number
   configurationRevision: number
+  suspended?: SuspensionState | null
   configuration: DeliveryConfiguration | null
   active: ActiveDelivery | null
   operationId: string | null
@@ -106,7 +130,16 @@ export interface DeliveryOperation {
   id: string
   applicationId: string
   environmentId: string | null
-  kind: 'build' | 'deploy' | 'rollback' | 'recover' | 'relocate' | 'reconcile' | 'undeploy'
+  kind:
+    | 'build'
+    | 'deploy'
+    | 'rollback'
+    | 'recover'
+    | 'relocate'
+    | 'reconcile'
+    | 'undeploy'
+    | 'suspend'
+    | 'resume'
   status: string
   createdAt: number
   startedAt?: number | null
@@ -120,6 +153,7 @@ export interface Delivery {
   canDeploy: boolean
   canConfigure: boolean
   canUndeploy?: boolean
+  canSuspend?: boolean
   environments: DeliveryEnvironment[]
   operations: DeliveryOperation[]
   releases: Release[]
@@ -193,6 +227,8 @@ export const deliveryKinds = {
   relocate: 'Перенос реплик',
   reconcile: 'Сверка портов',
   undeploy: 'Снятие с эксплуатации',
+  suspend: 'Приостановка',
+  resume: 'Возобновление',
 }
 export const imageDigest = (image: Image) => image.reference.split('@').at(-1) ?? image.reference
 export const migrationStepLabel = (name: string) =>

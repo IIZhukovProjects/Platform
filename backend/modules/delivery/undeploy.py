@@ -25,6 +25,8 @@ def enqueue(service, actor, application, environment, expected_revision, deploym
                 raise DomainError("conflict", "Idempotency-Key belongs to another deployment")
             return previous
         state = records.environment(env.id)
+        from .suspension import require_running
+        require_running(state)
         if state["operationId"] or state["needsAttention"]:
             raise DomainError("conflict", "Finish or resume the current environment operation")
         if state["revision"] != expected_revision:
@@ -68,6 +70,8 @@ def execute(rollout, actor, context):
     active = ActiveEnvironment.model_validate(operation["request"]["active"])
     with service.repository.transaction() as records:
         state = records.environment(env.id)
+        from .suspension import require_running
+        require_running(state)
         already_deactivated = state.get("active") is None and any(
             step["name"] == "deactivate-environment" for step in operation["steps"])
         if state["operationId"] != operation["id"] or (not already_deactivated and
@@ -108,6 +112,8 @@ def execute(rollout, actor, context):
         with service.repository.transaction(write=True) as records:
             service.repository.check(records, operation["id"], context.owner)
             state = records.environment(env.id)
+            from .suspension import require_running
+            require_running(state)
             if state["operationId"] != operation["id"]:
                 raise DomainError("conflict", "Undeployment lost environment ownership")
             state.update(active=None, revision=state["revision"] + 1, clientsNeedRefresh=False, pendingReservations={})

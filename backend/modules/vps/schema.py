@@ -50,6 +50,7 @@ def initialize(engine):
         import_module("platform_backend.modules.dynamic_config.repository")
         import_module("platform_backend.modules.delivery.repository")
         import_module("platform_backend.modules.delivery.step_logs")
+        import_module("platform_backend.modules.delivery.suspension")
         from platform_backend.infrastructure.trace_jobs import contexts
 
         from platform_backend.modules.observability.personal_notifications import TABLES as notification_tables
@@ -57,8 +58,13 @@ def initialize(engine):
         existing = set(connection.execute(select(versions.c.version)).scalars())
         if not existing:
             metadata.create_all(connection)
-        for version in range(1, 46):
+        for version in range(1, 47):
             if version not in existing:
+                if version == 46:
+                    from platform_backend.modules.delivery.suspension import suspension_plans
+                    suspension_plans.create(connection, checkfirst=True)
+                    for index in suspension_plans.indexes:
+                        index.create(connection, checkfirst=True)
                 if version == 45:
                     from platform_backend.modules.delivery.step_logs import logs
                     logs.create(connection, checkfirst=True)

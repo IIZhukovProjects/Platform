@@ -529,7 +529,7 @@ class InfrastructureService:
             )
             return records.save("policies", model, new=previous is None)
 
-    def request(self, principal, cluster_id, action, payload, key, *, confirmation=None):
+    def request(self, principal, cluster_id, action, payload, key, *, confirmation=None, guard=None):
         permission = {
             "backup": "data.backup.request",
             "observe": "data.cluster.manage",
@@ -544,6 +544,11 @@ class InfrastructureService:
         }[action]
         with self.repository.transaction() as records:
             cluster = self._visible(principal, records, cluster_id, permission)
+            if guard is not None:
+                guard(records, cluster)
+            elif action in {"stop", "start", "decommission", "provision-resource", "create-grant", "revoke-grant"}:
+                from platform_backend.modules.delivery.suspension import require_mutable_data
+                require_mutable_data(records.connection, "clusters", cluster.id, exclusive=True)
             if action == "decommission":
                 if confirmation != (cluster.revision, cluster.name):
                     raise DomainError("conflict", "Cluster confirmation or revision does not match")
@@ -800,6 +805,9 @@ class InfrastructureService:
         principal.require("data.backup.manage")
         with self.repository.transaction() as records:
             artifact = records.one("backups", backup_id)
+            from platform_backend.infrastructure.delivery.suspension_data import backup_pinned
+            if action == "delete-backup-copy" and backup_pinned(records.connection, artifact.id):
+                raise DomainError("conflict", "Backup is retained by a suspended application")
             target = records.one("targets", payload["targetId"])
             cluster = records.catalog.one("clusters", artifact.clusterId)
             if action == "copy-backup":

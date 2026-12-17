@@ -57,6 +57,7 @@ import {
 } from './Shared'
 import './delivery.css'
 import { Undeployment } from './Undeployment'
+import { Suspensions } from './Suspensions'
 
 export function DeliveryWorkspace({
   application,
@@ -195,7 +196,7 @@ function EnvironmentContent({
   const newestRelease = releases.find(
     (release) => release.manifest.environments[environment.kind]?.enabled,
   )
-  const blocked = state.needsAttention || !!state.operationId
+  const blocked = state.needsAttention || !!state.operationId || !!state.suspended
   const operation = delivery.operations.find((row) => row.id === state.operationId)
   const root = deliveryRoot(application.id)
   const current = useResource<DeliveryOperation>(
@@ -214,7 +215,7 @@ function EnvironmentContent({
   const sameProjectName =
     application.name.trim().toLocaleLowerCase('ru') === projectName?.trim().toLocaleLowerCase('ru')
   const releaseAction =
-    !delivery.canDeploy || page !== 'overview' ? null : newestRelease ? (
+    !delivery.canDeploy || state.suspended || page !== 'overview' ? null : newestRelease ? (
       <ControlButton
         type="button"
         className="btn primary"
@@ -290,7 +291,7 @@ function EnvironmentContent({
             application={application}
             environment={environment}
             state={state}
-            allowed={delivery.canUndeploy === true}
+            allowed={delivery.canUndeploy === true && !state.suspended}
           />
         )}
       </div>
@@ -309,7 +310,7 @@ function EnvironmentContent({
           </p>
         )
       )}
-      {delivery.canDeploy && candidate && selected && (
+      {delivery.canDeploy && !state.suspended && candidate && selected && (
         <DeploymentPlanner
           key={selected.id + ':' + candidate.rollback}
           applicationId={application.id}
@@ -327,6 +328,12 @@ function EnvironmentContent({
       )}
       {page === 'overview' && (
         <>
+          <Suspensions
+            application={application}
+            environment={environment}
+            state={state}
+            allowed={delivery.canSuspend === true}
+          />
           <div className="delivery-overview">
             <section className="delivery-summary-card">
               <h2>Активный релиз</h2>
@@ -382,7 +389,9 @@ function EnvironmentContent({
                   Открыть операцию →
                 </Link>
               ) : (
-                <Empty>Выкладок пока нет</Empty>
+                <Empty>
+                  {state.suspended ? 'Работа приложения приостановлена' : 'Выкладок пока нет'}
+                </Empty>
               )}
             </section>
           </div>
@@ -407,8 +416,11 @@ function EnvironmentContent({
               operationId={activeOperation.id}
               applicationId={application.id}
               undeploy={activeOperation.kind === 'undeploy'}
+              suspension={activeOperation.kind === 'suspend' || activeOperation.kind === 'resume'}
               available={
                 (activeOperation.kind !== 'undeploy' || delivery.canUndeploy === true) &&
+                (!['suspend', 'resume'].includes(activeOperation.kind) ||
+                  delivery.canSuspend === true) &&
                 state.needsAttention &&
                 activeOperation.status === 'needs_attention' &&
                 state.operationId === activeOperation.id
@@ -447,7 +459,7 @@ function EnvironmentContent({
         </Panel>
       )}
       {page === 'settings' &&
-        (delivery.canDeploy && delivery.canConfigure ? (
+        (delivery.canDeploy && delivery.canConfigure && !state.suspended ? (
           <ConfigurationEditor
             placementModes={delivery.placementModes}
             application={application}
@@ -816,7 +828,7 @@ function Releases({
   showPlan: (id: string, rollback: boolean) => void
 }) {
   const prior = previouslyDeployed(delivery, environment.id)
-  const blocked = state.needsAttention || !!state.operationId
+  const blocked = state.needsAttention || !!state.operationId || !!state.suspended
   return (
     <Panel title="Релизы">
       <Table

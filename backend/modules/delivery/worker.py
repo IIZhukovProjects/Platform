@@ -179,7 +179,17 @@ class DeliveryWorker:
         if self.runner is not None:
             kinds.add("build")
         if self.rollout is not None:
-            kinds.update(("deploy", "rollback", "relocate", "recover", "undeploy"))
+            kinds.update(
+                (
+                    "deploy",
+                    "rollback",
+                    "relocate",
+                    "recover",
+                    "undeploy",
+                    "suspend",
+                    "resume",
+                )
+            )
         if self.reconciler is not None:
             kinds.add("reconcile")
         operation = repository.claim(self.owner, kinds)
@@ -223,6 +233,10 @@ class DeliveryWorker:
                     if factory is not None:
                         cache = factory(app.projectId, operation)
                     result = self.build(context, cache)
+                elif operation["kind"] in {"suspend", "resume"}:
+                    from .suspension import execute
+
+                    result = execute(self.rollout, actor, context)
                 elif operation["kind"] == "undeploy":
                     from .undeploy import execute
 
@@ -243,6 +257,10 @@ class DeliveryWorker:
             )
             error = str(exc) if isinstance(exc, DomainError) else "Delivery step failed"
             try:
+                if operation["kind"] == "suspend" and not operation.get("attention"):
+                    from .suspension import abort_preflight
+
+                    abort_preflight(context)
                 context.finish(
                     "needs_attention"
                     if operation.get("attention") or operation["kind"] == "recover"

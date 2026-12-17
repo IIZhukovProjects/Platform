@@ -36,6 +36,14 @@ class UndeploymentRequest(Model):
     deploymentId: str = Field(min_length=1, max_length=128)
 
 
+class SuspensionPlanRequest(Model):
+    expectedRevision: int = Field(ge=0)
+
+
+class ResumptionRequest(SuspensionPlanRequest):
+    suspensionId: str = Field(min_length=1, max_length=128)
+
+
 def create_router(service):
     router = APIRouter(prefix="/api/v1/applications/{application}", tags=["delivery"])
     Actor = Annotated[object, Depends(authenticated)]
@@ -103,6 +111,26 @@ def create_router(service):
         from platform_backend.modules.delivery.undeploy import resume
         return resume(service, actor, application, identity)
 
+    @router.post("/environments/{environment}/suspension-plans", status_code=201)
+    def suspension_plan(application: str, environment: str, body: SuspensionPlanRequest, actor: Actor):
+        from platform_backend.modules.delivery.suspension import plan
+        return plan(service, actor, application, environment, body.expectedRevision)
+
+    @router.post("/environments/{environment}/suspensions", status_code=202)
+    def suspension(application: str, environment: str, body: Confirmation, actor: Actor, key: Key):
+        from platform_backend.modules.delivery.suspension import suspend
+        return suspend(service, actor, application, environment, body.planId, key)
+
+    @router.post("/environments/{environment}/resumptions", status_code=202)
+    def resumption(application: str, environment: str, body: ResumptionRequest, actor: Actor, key: Key):
+        from platform_backend.modules.delivery.suspension import resume
+        return resume(service, actor, application, environment, body.expectedRevision, body.suspensionId, key)
+
+    @router.post("/suspensions/{identity}/retry", status_code=202)
+    def retry_suspension(application: str, identity: str, actor: Actor):
+        from platform_backend.modules.delivery.suspension import retry
+        return retry(service, actor, application, identity)
+
     @router.post("/environments/{environment}/relocation-plans", status_code=201)
     def relocation_plan(application: str, environment: str, body: RelocationRequest, actor: Actor) -> Plan:
         return service.relocation_plan(actor, application, environment, body.hosts, body.expectedRevision)
@@ -121,6 +149,7 @@ def create_router(service):
     def workflow_capabilities(actor: Actor):
         return {"contractVersion": 1, "undeployment": {"supported": True, "resumable": True, "retainsData": True,
                 "adminOnly": True, "allowed": actor.admin},
+                "suspension": {"supported": True, "mode": "warm", "requiresS3Backup": True, "retainsVolumes": True, "adminOnly": True, "allowed": actor.admin},
                 "secretDeclaration": "environment.services.<service>.environment.<variable>.secretRef.id"}
 
     @root.get('/api/v1/deployments')

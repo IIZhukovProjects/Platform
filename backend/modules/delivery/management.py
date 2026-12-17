@@ -59,6 +59,7 @@ class Delivery:
                 "canDeploy": actor.allows("application.deploy", [app.projectId]),
                 "canConfigure": actor.allows("application.delivery.configure"),
                 "canUndeploy": actor.admin,
+                "canSuspend": actor.admin,
                 "placementModes": ["auto", "manual"],
             }
 
@@ -134,6 +135,8 @@ class Delivery:
             if existing:
                 return existing
             state = records.environment(env.id)
+            from .suspension import require_running
+            require_running(state)
             if state["operationId"] or state["needsAttention"]:
                 if expected_revision is not None:
                     return None
@@ -152,6 +155,9 @@ class Delivery:
     def configure(self, actor, application, ident, configuration, expected):
         app, env = self.environment(actor, application, ident, "application.deploy")
         actor.require("application.delivery.configure")
+        with self.repository.transaction() as records:
+            from .suspension import require_running
+            require_running(records.environment(env.id))
         self.dependencies.validate_settings(app, env, configuration)
         # Zone assignment uses the shared catalog transaction. Do it outside the
         # delivery write transaction, especially for SQLite local/test setups.
@@ -159,6 +165,8 @@ class Delivery:
             self.dependencies.assign_observability(actor, app, configuration)
         with self.repository.transaction(write=True) as records:
             state = records.environment(env.id)
+            from .suspension import require_running
+            require_running(state)
             if state["operationId"]:
                 raise DomainError("conflict", "An environment operation is in progress")
             if expected != state["configurationRevision"]:
@@ -306,6 +314,8 @@ class Delivery:
         """Resolve modules and remote metadata with no delivery transaction held."""
         with self.repository.transaction() as records:
             state = records.environment(env.id)
+            from .suspension import require_running
+            require_running(state)
             release = records.one(releases, release_id)
             if not state["active"]:
                 raise DomainError("conflict", "An active deployment is required")
@@ -446,6 +456,8 @@ class Delivery:
         prepared = self.prepare_relocation(actor, app, env, previous.releaseId, hosts)
         with self.repository.transaction(write=True) as records:
             state = records.environment(env.id)
+            from .suspension import require_running
+            require_running(state)
             if state["revision"] != expected:
                 raise DomainError("revision_mismatch", "Environment changed")
             if state["operationId"] or state["needsAttention"] or not state["active"]:
@@ -486,6 +498,8 @@ class Delivery:
         app, env = self.environment(actor, application, ident, "application.deploy")
         with self.repository.transaction(write=True) as records:
             state = records.environment(env.id)
+            from .suspension import require_running
+            require_running(state)
             if state["operationId"] or state["needsAttention"]:
                 raise DomainError(
                     "conflict",
@@ -614,6 +628,8 @@ class Delivery:
             if kind == "relocate" and plan.requestedBy != actor.user_id:
                 raise DomainError("forbidden", "Relocation plan belongs to another actor")
             state = records.environment(env.id)
+            from .suspension import require_running
+            require_running(state)
             if state["operationId"] or state["needsAttention"]:
                 raise DomainError(
                     "conflict",
@@ -672,6 +688,8 @@ class Delivery:
                 raise DomainError("not_found", "Deployment operation not found")
             environment = failed["environmentId"]
             state = records.environment(environment)
+            from .suspension import require_running
+            require_running(state)
             if (
                 failed["status"] != "needs_attention"
                 or not state["needsAttention"]
