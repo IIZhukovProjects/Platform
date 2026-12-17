@@ -119,3 +119,12 @@ def test_ordinary_recovery_keeps_existing_cross_actor_authorization():
     records = SimpleNamespace(one=lambda table, identity: original if identity == "child" else plan)
     operation = {"actorId": "authorized-admin", "applicationId": "app", "environmentId": "env", "request": {"operationId": "child"}}
     assert recovery_migration_id(records, operation) is None
+
+
+def test_retry_from_an_earlier_step_does_not_authorize_new_child_failure(scenario):
+    s = scenario
+    s.step["childAttemptGeneration"] = 1
+    assert s.operation["retryGeneration"] == 1
+    with pytest.raises(DomainError, match="Explicit"):
+        s.provider.recover_delivery_child(s.actor, s.item, s.operation, s.step, s.child)
+    assert s.events == []
