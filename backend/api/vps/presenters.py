@@ -5,6 +5,7 @@ import json
 import time
 from datetime import datetime, timezone
 from platform_backend.modules.vps import repository
+from platform_backend.modules.vps.operation_errors import failure_message
 from platform_backend.modules.vps.repository import identifier
 
 
@@ -60,7 +61,7 @@ class VpsPresenter:
             if not job["error"]
             else {
                 "code": job["error"],
-                "message": "Operation did not complete successfully; inspect agent receipt",
+                "message": failure_message(job["error"], json.loads(job["result"])),
                 "retryable": job["status"] == "needs_attention",
                 "details": {},
             },

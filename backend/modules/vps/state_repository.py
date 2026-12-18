@@ -22,6 +22,7 @@ from sqlalchemy import (
 from .repository import metadata, hosts, identifier
 from .models import AGENT_VERSION
 from .projections import sanitize, public_spec
+from .operation_errors import failure_message
 
 agents = Table(
     "vps_agents",
@@ -470,7 +471,9 @@ def collapse_steps(events):
         if details.get("code"):
             value["error"] = {
                 "code": details["code"],
-                "message": "Step needs investigation",
+                "message": failure_message(
+                    details["code"], {"operationError": {"message": details.get("message")}}
+                ),
                 "retryable": False,
                 "details": {},
             }

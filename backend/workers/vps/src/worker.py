@@ -36,6 +36,7 @@ from platform_backend.modules.vps.repository import Store, agent_relay_credentia
 
 from .dispatch import create_dispatcher
 from .execution import JobExecution
+from platform_backend.modules.vps.operation_errors import failure_result, failure_message
 from .jobs import AgentCommandFailure, read_observation
 
 
@@ -209,7 +210,7 @@ def _execute(store, job, resolver):
             elif (retryable or inspection_unavailable) and job["fence"] < 3:
                 store.retry(job, min(30, 2 ** job["fence"]), error)
             else:
-                store.finish(job, "needs_attention", error=error)
+                store.finish(job, "needs_attention", failure_result(exc), error=error)
                 if job["kind"] == "vps.onboard":
                     store.save_host(job["host_id"], status="failed")
         finally:
@@ -230,6 +231,10 @@ def _execute(store, job, resolver):
                 if final["status"] == "queued"
                 else "failed",
                 attempt=job["fence"],
+                details={
+                    "code": final["error"],
+                    "message": failure_message(final["error"], json.loads(final["result"])),
+                } if final["error"] else {},
             )
             if (
                 final["status"] not in ("queued", "running")
