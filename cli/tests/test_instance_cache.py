@@ -69,7 +69,7 @@ def runtime(tmp_path, monkeypatch):
     rows = {role: row(role) for role in compose['services']}
     result = SimpleNamespace(root=root, live=live, canonical=canonical, credentials=credentials,
                              request=request, rows=rows, events=events, before=before,
-                             original_config=original_config, fail_candidate=False,
+                             original_config=original_config,
                              on_term=None, probe_identity={'database': 'platform', 'systemId': '7708026981054193700'},
                              probe_failure=False, image_environment=[], image_labels={'platform.source': 'a' * 40}, old_exists=False)
 
@@ -108,8 +108,6 @@ def runtime(tmp_path, monkeypatch):
         role = argv[-1]
         spec = json.loads((live / 'compose.json').read_text())['services'][role]
         is_new = spec['image'].endswith(('-new', '-new-image'))
-        if result.fail_candidate and is_new:
-            return SimpleNamespace(returncode=1)
         rows[role]['Id'] = role + ('-new' if is_new else '-restored')
         rows[role]['Image'] = spec['image'] if spec['image'].endswith('-image') else spec['image'] + '-image'
         rows[role]['State']['Running'] = True
@@ -155,17 +153,11 @@ def test_cache_apply_preserves_all_other_environment_workers_and_config_bytes(ru
     assert json.loads((runtime.root / 'state.json').read_text())['state'] == 'committed'
 
 
-@pytest.mark.parametrize('failed_apply', [False, True])
-def test_rollback_restores_both_files_and_protected_workers(runtime, failed_apply):
+def test_rollback_restores_both_files_and_protected_workers(runtime):
     before_workers = copy.deepcopy(runtime.rows['data-infra'])
     runtime.call('prepare')
-    runtime.fail_candidate = failed_apply
-    if failed_apply:
-        with pytest.raises(AssertionError, match='Compose failed'):
-            runtime.call('apply')
-    else:
-        runtime.call('apply')
-        runtime.call('rollback')
+    runtime.call('apply')
+    runtime.call('rollback')
     previous = json.loads(runtime.before)
     previous['services']['api']['image'] = 'api-old-image'
     assert json.loads((runtime.live / 'compose.json').read_text()) == previous
@@ -454,22 +446,11 @@ def test_configuration_only_pins_current_image_and_changes_only_database_url(run
     assert next(argv for argv in runtime.events if argv[:3] == ['docker', 'image', 'inspect'])[3] == 'worker-old-image'
 
 
-@pytest.mark.parametrize('automatic_failure', [False, True])
-def test_configuration_only_rollback_preserves_image_and_old_labels(runtime, monkeypatch, automatic_failure):
-    _, _, canonical = configuration_runtime(runtime)
+def test_configuration_only_rollback_preserves_image_and_old_labels(runtime):
+    configuration_runtime(runtime)
     runtime.call('prepare')
-    if automatic_failure:
-        original = remote.subprocess.run
-        def failed(argv, **kwargs):
-            spec = json.loads((runtime.live / 'compose.json').read_text())['services']['data-infra']
-            if spec['environment']['DATABASE_URL'] == canonical:
-                return SimpleNamespace(returncode=1)
-            return original(argv, **kwargs)
-        monkeypatch.setattr(remote.subprocess, 'run', failed)
-        with pytest.raises(AssertionError, match='Compose failed'):
-            runtime.call('apply')
-    else:
-        runtime.call('apply'); runtime.call('rollback')
+    runtime.call('apply')
+    runtime.call('rollback')
     expected = json.loads(runtime.before)
     expected['services']['data-infra']['image'] = 'worker-old-image'
     assert json.loads((runtime.live / 'compose.json').read_text()) == expected
@@ -616,7 +597,7 @@ def test_configuration_only_unknown_worker_after_compose_fails_closed(runtime, m
         foreign_worker(runtime)
         return SimpleNamespace(returncode=0 if compose_succeeds else 1)
     monkeypatch.setattr(remote.subprocess, 'run', run)
-    with pytest.raises(AssertionError, match='ownership changed'):
+    with pytest.raises(AssertionError, match='ownership changed' if compose_succeeds else 'Unexpected selected service'):
         runtime.call('apply')
     assert len(calls) == 1 and runtime.rows['data-infra']['Id'] == 'concurrently-replaced-worker'
     journal = json.loads((runtime.root / 'state.json').read_text())
@@ -757,3 +738,195 @@ def test_operator_adopt_readiness_failure_keeps_applying_proved_ownership(runtim
     journal = json.loads((runtime.root / 'state.json').read_text())
     assert journal['state'] == 'applying' and journal['ownedContainers'] == {'data-infra': identifier}
     assert runtime.rows['data-infra']['State']['Running'] is True
+
+
+def timeout_replacement(runtime, monkeypatch, *, drift=None):
+    original_run = remote.subprocess.run
+    role = 'api'
+    old = copy.deepcopy(runtime.rows[role])
+    attempts = []
+
+    def compose(argv, **kwargs):
+        attempts.append(argv)
+        if len(attempts) != 1:
+            return original_run(argv, **kwargs)
+        original_run(argv, **kwargs)
+        replacement = runtime.rows[role]
+        project = runtime.request['project']
+        name = f'{project}-{role}-1'
+        replacement.update(Name='/' + old['Id'][:12] + '_' + name)
+        replacement['Config']['Labels'].update({
+            'com.docker.compose.project': project,
+            'com.docker.compose.container-number': '1',
+            'com.docker.compose.oneoff': 'False',
+            'com.docker.compose.replace': role + '-1',
+        })
+        replacement['State'].update(Running=False, Status='created', StartedAt='zero')
+        runtime.rows[role] = old
+        runtime.rows[role + '-replacement'] = replacement
+        if drift:
+            drift()
+        raise remote.subprocess.TimeoutExpired(argv, kwargs['timeout'])
+
+    def converge():
+        if role + '-replacement' not in runtime.rows:
+            return
+        replacement = runtime.rows.pop(role + '-replacement')
+        replacement['Name'] = '/' + f"{runtime.request['project']}-{role}-1"
+        replacement['State'].update(Running=True, Status='running', StartedAt='new')
+        runtime.rows[role] = replacement
+
+    tick = [0]
+    monkeypatch.setattr(remote.time, 'monotonic', lambda: tick[0])
+    monkeypatch.setattr(remote.time, 'sleep', lambda seconds: tick.__setitem__(0, tick[0] + seconds))
+    monkeypatch.setattr(remote.subprocess, 'run', compose)
+    return attempts, converge
+
+
+def test_compose_timeout_recovers_the_already_accepted_replacement(runtime, monkeypatch):
+    runtime.call('prepare')
+    protected = {role: copy.deepcopy(row) for role, row in runtime.rows.items() if role != 'api'}
+    attempts, converge = timeout_replacement(runtime, monkeypatch)
+    tick = remote.time.sleep
+
+    def sleep(seconds):
+        tick(seconds)
+        converge()
+
+    monkeypatch.setattr(remote.time, 'sleep', sleep)
+    runtime.call('apply')
+    assert len(attempts) == 1
+    assert {role: runtime.rows[role] for role in protected} == protected
+    status = json.loads((runtime.root / 'state.json').read_text())
+    assert status['state'] == 'applied' and 'pendingCompose' not in status
+    runtime.call('confirm')
+
+
+def test_uncertain_replacement_blocks_timer_and_allows_explicit_recovery_after_restart(runtime, monkeypatch):
+    runtime.call('prepare')
+    attempts, converge = timeout_replacement(runtime, monkeypatch)
+    with pytest.raises(RuntimeError, match='outcome is unresolved'):
+        runtime.call('apply')
+    journal = runtime.root / 'state.json'
+    status = json.loads(journal.read_text())
+    assert status['state'] == 'needs_attention' and status['pendingCompose']['candidate']
+    runtime.call('auto-rollback')
+    assert len(attempts) == 1
+    with pytest.raises(RuntimeError, match='outcome is unresolved'):
+        runtime.call('rollback')
+    assert len(attempts) == 1
+    assert json.loads(journal.read_text()) == status
+
+    converge()
+    runtime.call('auto-rollback')
+    assert len(attempts) == 1
+    runtime.call('rollback')
+    assert len(attempts) == 2
+    assert json.loads(journal.read_text())['state'] == 'rolled-back'
+
+
+@pytest.mark.parametrize('damage,message', [
+    ('protected', 'Unselected service changed'),
+    ('fence', 'Superseded rollout'),
+    ('compose', 'Compose changed'),
+    ('foreign', 'Unexpected selected service'),
+])
+def test_timeout_convergence_rejects_foreign_changes_without_compensation(runtime, monkeypatch, damage, message):
+    runtime.call('prepare')
+
+    def drift():
+        if damage == 'protected':
+            runtime.rows['data-infra']['State']['StartedAt'] = 'foreign'
+        elif damage == 'fence':
+            (runtime.live / 'fence').write_text('999999999')
+        elif damage == 'compose':
+            with (runtime.live / 'compose.json').open('ab') as written:
+                written.write(b'\n')
+        else:
+            runtime.rows['api-replacement']['Name'] = '/foreign-operator-container'
+
+    attempts, _ = timeout_replacement(runtime, monkeypatch, drift=drift)
+    with pytest.raises(AssertionError, match=message):
+        runtime.call('apply')
+    assert len(attempts) == 1
+    assert json.loads((runtime.root / 'state.json').read_text())['state'] == 'needs_attention'
+
+
+def test_timed_out_rollback_can_finish_without_starting_a_second_rollback(runtime, monkeypatch):
+    runtime.call('prepare')
+    runtime.call('apply')
+    attempts, converge = timeout_replacement(runtime, monkeypatch)
+    with pytest.raises(RuntimeError, match='outcome is unresolved'):
+        runtime.call('rollback')
+    status = json.loads((runtime.root / 'state.json').read_text())
+    assert status['state'] == 'needs_attention' and status['pendingCompose']['candidate'] is False
+    converge()
+    runtime.call('rollback')
+    assert len(attempts) == 1
+    assert json.loads((runtime.root / 'state.json').read_text())['state'] == 'rolled-back'
+
+
+def test_cli_wait_records_compose_attention_without_waiting_for_timeout(monkeypatch):
+    class Node:
+        def read(self, path):
+            return b'{"state":"needs_attention","pendingCompose":{"candidate":true}}'
+
+    item = {'root': '/test-rollout'}
+    saved = []
+    monkeypatch.setattr(update.time, 'sleep', lambda *_: pytest.fail('needs_attention must stop polling'))
+    with pytest.raises(ClientError, match='Compose outcome requires attention'):
+        update.wait_applied(Node(), item, None, None, lambda: saved.append(copy.deepcopy(item)))
+    assert saved == [item] and item['status']['state'] == 'needs_attention'
+
+
+def test_nonzero_compose_can_accept_replacement_before_it_is_visible(runtime, monkeypatch):
+    runtime.call('prepare')
+    original_run = remote.subprocess.run
+    attempts = []
+    tick = [0]
+
+    def lost_connection(argv, **kwargs):
+        attempts.append((argv, kwargs))
+        return SimpleNamespace(returncode=1)
+
+    def advance(seconds):
+        tick[0] += seconds
+        if tick[0] == 1:
+            argv, kwargs = attempts[0]
+            original_run(argv, **kwargs)
+            replacement = runtime.rows['api']
+            project = runtime.request['project']
+            replacement['Name'] = f'/{project}-api-1'
+            replacement['Config']['Labels'].update({
+                'com.docker.compose.project': project,
+                'com.docker.compose.container-number': '1',
+                'com.docker.compose.oneoff': 'False',
+                'com.docker.compose.replace': 'api-1',
+            })
+            replacement['State'].update(Status='running', StartedAt='new')
+
+    monkeypatch.setattr(remote.subprocess, 'run', lost_connection)
+    monkeypatch.setattr(remote.time, 'monotonic', lambda: tick[0])
+    monkeypatch.setattr(remote.time, 'sleep', advance)
+    runtime.call('apply')
+    assert len(attempts) == 1
+    assert json.loads((runtime.root / 'state.json').read_text())['state'] == 'applied'
+
+
+def test_nonzero_compose_with_unchanged_placement_remains_unproven(runtime, monkeypatch):
+    runtime.call('prepare')
+    attempts = []
+    tick = [0]
+
+    def lost_connection(argv, **kwargs):
+        attempts.append(argv)
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(remote.subprocess, 'run', lost_connection)
+    monkeypatch.setattr(remote.time, 'monotonic', lambda: tick[0])
+    monkeypatch.setattr(remote.time, 'sleep', lambda seconds: tick.__setitem__(0, tick[0] + seconds))
+    with pytest.raises(RuntimeError, match='outcome is unresolved'):
+        runtime.call('apply')
+    assert len(attempts) == 1
+    assert json.loads((runtime.root / 'state.json').read_text())['state'] == 'needs_attention'
+    assert runtime.rows['api']['Id'] == 'api-old'

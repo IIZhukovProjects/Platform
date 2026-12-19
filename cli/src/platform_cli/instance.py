@@ -522,6 +522,8 @@ def add_commands(sub):
             command.add_argument('--component', choices=('all', 'ui', 'api', 'workers', 'vps', 'delivery', 'projects', 'documentation', 'data-access', 'data-infra', 'vpn'), default='all')
             command.add_argument('--on', nargs='+', help='Redeploy only selected VPS addresses')
             command.add_argument('--recovery', action='store_true', help='SSH recovery without a running API; save local and host rollout journals')
+            command.add_argument('--no-auto-rollback', action='store_true',
+                help='Single VPS only: leave rollback to the operator if confirmation is interrupted')
             command.add_argument('--remove-source-overrides', action='store_true', help='Remove reviewed Python/static source bind overrides on updated services')
             command.add_argument('--observability-reconcile-vps-ids', metavar='VPS_ID,...',
                 help='VPS-worker only: restrict observability host changes; empty string disables reconciliation')

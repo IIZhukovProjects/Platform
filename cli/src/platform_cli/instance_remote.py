@@ -459,6 +459,9 @@ def main():
     request = json.loads((root / 'request.json').read_text())
     live = Path(request['live'])
     project, selected = request['project'], request['images']
+    rollback_timer = request.get('rollbackTimer', True)
+    if type(rollback_timer) is not bool:
+        raise ValueError('rollbackTimer must be boolean')
     cache_enabled = request.get('cacheEnabled')
     if cache_enabled is not None and (type(cache_enabled) is not bool or set(selected) != {'api'}):
         raise ValueError('Cache configuration requires an API-only rollout')
@@ -489,9 +492,13 @@ def main():
         print((root / 'state.json').read_text() if (root / 'state.json').exists() else json.dumps({'state': 'prepared'}))
         return
 
-    def rows():
-        ids = command(['docker', 'ps', '-aq', '--filter', 'label=com.docker.compose.project=' + project]).decode().split()
-        values = json.loads(command(['docker', 'inspect', *ids])) if ids else []
+    def placement(timeout=120):
+        ids = command(['docker', 'ps', '-aq', '--filter', 'label=com.docker.compose.project=' + project],
+                      timeout=timeout).decode().split()
+        return json.loads(command(['docker', 'inspect', *ids], timeout=timeout)) if ids else []
+
+    def rows(timeout=120):
+        values = placement(timeout)
         result = {v['Config']['Labels']['com.docker.compose.service']: v for v in values}
         assert len(result) == len(values), 'Ambiguous service placement'
         return result
@@ -574,8 +581,8 @@ def main():
             assert value['Image'] == expected_image, 'Selected service image changed'
             assert signature(value, plan['before']['services'][role]) == expected_signature, 'Selected runtime changed'
 
-    def verify(plan, new):
-        current = rows()
+    def verify(plan, new, *, placement_timeout=120):
+        current = rows(placement_timeout)
         assert protected(current) == plan['protected'], 'Unselected service changed'
         selected_guard(plan, current, owned=True)
         assert all(v['State']['Running'] for v in current.values()), 'Service is not running'
@@ -605,13 +612,130 @@ def main():
                 assert response.status == 200; index_hash = digest(response.read())
         return {'containers': {role: current[role]['Id'] for role in selected}, 'indexHash': index_hash}
 
-    def apply(plan, new):
+    def settle_pending_compose(plan, state):
+        pending = state['pendingCompose']
+        new = pending['candidate']
+        phase = 'new' if new else 'old'
+        expected_hash = plan['candidateHash'] if new else plan.get('rollbackHash', plan['beforeHash'])
+        expected_signatures = plan.get('candidateSignatures', plan['signatures']) if new else plan['signatures']
+        deadline = time.monotonic() + 30
+        previous = None
+        seen_candidates = {}
+        while time.monotonic() < deadline:
+            assert int((live / 'fence').read_text()) == state['fence'], 'Superseded rollout'
+            assert digest((live / 'compose.json').read_bytes()) == expected_hash, 'Compose changed'
+            configuration_guard(plan)
+            if plan.get('registryFiles'):
+                registry_guard(root, plan['registryFiles'], phase=new)
+            try:
+                values = placement(timeout=min(3, max(0.1, deadline - time.monotonic())))
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                # Compose can remove a container between ps and inspect. This
+                # is no evidence about either the selected or protected roles.
+                previous = None
+                time.sleep(1)
+                continue
+            unselected = {}
+            matches = {}
+            for value in values:
+                labels = value['Config']['Labels']
+                role = labels['com.docker.compose.service']
+                if role not in selected:
+                    assert role not in unselected, 'Ambiguous unselected service placement'
+                    unselected[role] = value
+                    continue
+                origin = pending['origin'][role]
+                runtime_signature = signature(value, plan['before']['services'][role])
+                intended = (value['Image'] == plan['images'][role][phase]
+                            and runtime_signature == expected_signatures[role]
+                            and (not new or configuration_only or labels.get('platform.source') == request['source']))
+                name = value.get('Name', '').removeprefix('/')
+                canonical_names = (f'{project}-{role}-1', f'{project}_{role}_1')
+                owned = (labels.get('com.docker.compose.project') == project
+                         and labels.get('com.docker.compose.container-number') == '1'
+                         and labels.get('com.docker.compose.oneoff', '').lower() == 'false')
+                if value['Id'] == origin['id']:
+                    assert value['Image'] == origin['image'] and runtime_signature == origin['signature'], 'Selected origin changed'
+                else:
+                    # Compose v2 renames the old-ID-prefixed replacement after
+                    # removing the previous container.
+                    temporary_names = tuple(f"{origin['id'][:12]}_{item}" for item in canonical_names)
+                    predecessor_names = {f'{role}-1', f'{role}_1', *canonical_names}
+                    replacement = labels.get('com.docker.compose.replace') in predecessor_names
+                    assert owned and intended and replacement and name in (*canonical_names, *temporary_names), (
+                        'Unexpected selected service during Compose recovery')
+                    assert seen_candidates.setdefault(role, value['Id']) == value['Id'], 'Selected replacement changed'
+                matches.setdefault(role, []).append((value, intended and owned and name in canonical_names))
+                assert len(matches[role]) <= 2, 'Ambiguous selected service placement'
+            assert protected(unselected) == plan['protected'] and all(
+                value['State']['Running'] for value in unselected.values()), 'Unselected service changed'
+            database_guard(plan, unselected)
+            ready = {}
+            for role, records in matches.items():
+                if len(records) != 1:
+                    continue
+                value, intended = records[0]
+                status = value['State']
+                if intended and status['Running'] and status['Status'] == 'running' and not (
+                        status.get('Paused') or status.get('Restarting')):
+                    ready[role] = (value['Id'], status['StartedAt'])
+            if ready.keys() == selected.keys() and ready == previous:
+                assert int((live / 'fence').read_text()) == state['fence'], 'Superseded rollout'
+                assert digest((live / 'compose.json').read_bytes()) == expected_hash, 'Compose changed'
+                return {role: identity[0] for role, identity in ready.items()}
+            previous = ready
+            time.sleep(1)
+        raise RuntimeError('Compose outcome is unresolved; captured rollout requires attention')
+
+    def complete_apply(plan, new, fence):
+        deadline = time.monotonic() + 90
+        while True:
+            try:
+                result = verify(plan, new)
+                break
+            except Exception:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(2)
+        value = {'state': 'applied' if new else 'rolled-back', 'fence': fence, **result}
+        if strict_selected:
+            value.update(ownedMutation=True, ownedPhase='candidate' if new else 'rollback', ownedContainers=result['containers'])
+        write(root / 'state.json', value)
+        return value
+
+    def recover_pending_compose(plan, state):
+        try:
+            owned = settle_pending_compose(plan, state)
+            new = state['pendingCompose']['candidate']
+            if strict_selected:
+                state = {**state, 'ownedPhase': 'candidate' if new else 'rollback', 'ownedContainers': owned}
+                write(root / 'state.json', state)
+            # Verify readiness, runtime signature and exact recovered container
+            # identity before permitting subsequent mutation.
+            result = verify(plan, new, placement_timeout=3)
+            assert result['containers'] == owned, 'Selected service changed during Compose recovery'
+            expected_hash = plan['candidateHash'] if new else plan.get('rollbackHash', plan['beforeHash'])
+            assert int((live / 'fence').read_text()) == state['fence'], 'Superseded rollout'
+            assert digest((live / 'compose.json').read_bytes()) == expected_hash, 'Compose changed'
+        except Exception:
+            write(root / 'state.json', {**state, 'state': 'needs_attention'})
+            raise
+        value = {'state': 'applied' if new else 'rolled-back', 'fence': state['fence'], **result}
+        if strict_selected:
+            value.update(ownedMutation=True, ownedPhase='candidate' if new else 'rollback', ownedContainers=owned)
+        write(root / 'state.json', value)
+        return value
+
+    def apply(plan, new, *, recovered=None):
         state = json.loads((root / 'state.json').read_text())
         assert int((live / 'fence').read_text()) in (plan['fence'], state['fence']), 'Superseded rollout'
         allowed_hashes = (plan['beforeHash'], plan['candidateHash'], plan.get('rollbackHash', plan['beforeHash']))
         assert digest((live / 'compose.json').read_bytes()) in allowed_hashes, 'Compose changed'
-        assert protected(rows()) == plan['protected'], 'Unselected service changed'
-        selected_guard(plan, rows(), owned=not new)
+        current = rows()
+        assert protected(current) == plan['protected'], 'Unselected service changed'
+        selected_guard(plan, current, owned=not new)
+        if recovered is not None:
+            assert {role: current[role]['Id'] for role in selected} == recovered, 'Recovered service changed'
         configuration_guard(plan)
         if plan.get('registryFiles'):
             registry_guard(root, plan['registryFiles'])
@@ -647,12 +771,15 @@ def main():
         # before replacement so a concurrent operator edit is never overwritten.
         assert int((live / 'fence').read_text()) in (plan['fence'], state['fence']), 'Superseded rollout'
         assert digest((live / 'compose.json').read_bytes()) in allowed_hashes, 'Compose changed'
-        assert protected(rows()) == plan['protected'], 'Unselected service changed'
-        selected_guard(plan, rows(), owned=not new)
+        current = rows()
+        assert protected(current) == plan['protected'], 'Unselected service changed'
+        selected_guard(plan, current, owned=not new)
         configuration_guard(plan)
         if plan.get('registryFiles'):
             registry_guard(root, plan['registryFiles'])
-        database_guard(plan, rows())
+        database_guard(plan, current)
+        if recovered is not None:
+            assert {role: current[role]['Id'] for role in selected} == recovered, 'Recovered service changed'
         fence = (int((live / 'fence').read_text()) // 1_000_000 + 1) * 1_000_000 + 1
         write(live / 'fence', str(fence).encode()); write(root / 'state.json', {**state, 'fence': fence})
         if plan.get('configuration'):
@@ -665,11 +792,27 @@ def main():
         marker = live / 'bundle.hash'
         if marker.exists():
             assert not marker.is_symlink(); marker.unlink()
-        with (root / 'compose.log').open('ab') as log:
-            p = subprocess.run(['docker', 'compose', '--project-name', project, '--file', str(live / 'compose.json'),
-                'up', '--detach', '--no-deps', '--no-build', '--pull', 'never', *selected],
-                stdout=log, stderr=subprocess.STDOUT, timeout=180)
-        assert p.returncode == 0, 'Compose failed; inspect private rollout log'
+        journal = {**state, 'fence': fence, 'pendingCompose': {
+            'candidate': new,
+            'origin': {role: {'id': current[role]['Id'], 'image': current[role]['Image'],
+                              'started': current[role]['State']['StartedAt'],
+                              'signature': signature(current[role], plan['before']['services'][role])}
+                       for role in selected},
+        }}
+        write(root / 'state.json', journal)
+        try:
+            with (root / 'compose.log').open('ab') as log:
+                p = subprocess.run(['docker', 'compose', '--project-name', project, '--file', str(live / 'compose.json'),
+                    'up', '--detach', '--no-deps', '--no-build', '--pull', 'never', *selected],
+                    stdout=log, stderr=subprocess.STDOUT, timeout=180)
+        except subprocess.TimeoutExpired:
+            return recover_pending_compose(plan, journal)
+        if p.returncode != 0:
+            # A failed client can lose its daemon connection after an accepted
+            # request. Even unchanged placement does not prove no mutation.
+            return recover_pending_compose(plan, journal)
+        journal.pop('pendingCompose')
+        write(root / 'state.json', journal)
         if strict_selected:
             observed = rows()
             expected_signatures = plan['candidateSignatures'] if new else plan['signatures']
@@ -680,18 +823,7 @@ def main():
             write(root / 'state.json', {**journal, 'ownedPhase': 'candidate' if new else 'rollback',
                 'ownedContainers': {r: observed[r]['Id'] for r in selected}})
             selected_guard(plan, rows(), owned=True)
-        deadline = time.monotonic() + 90
-        while True:
-            try:
-                result = verify(plan, new); break
-            except Exception:
-                if time.monotonic() > deadline: raise
-                time.sleep(2)
-        value = {'state': 'applied' if new else 'rolled-back', 'fence': fence, **result}
-        if strict_selected:
-            value.update(ownedMutation=True, ownedPhase='candidate' if new else 'rollback', ownedContainers=result['containers'])
-        write(root / 'state.json', value)
-        return value
+        return complete_apply(plan, new, fence)
 
     with (live / 'lock').open('rb') as guard:
         fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -808,6 +940,8 @@ def main():
                 plan['candidateSignatures'] = {'vps': signature(planned, before['services']['vps'])}
             write(root / 'plan.json', plan)
             provenance = {'configurationOnly': True, 'codeUpdated': False, 'cliSource': request['cliSource']} if configuration_only else {'source': request['source']}
+            if not rollback_timer:
+                provenance['rollbackTimer'] = False
             print(json.dumps({'state': 'prepared', **provenance, 'roles': list(selected),
                               'protectedRoles': len(plan['protected']), 'images': images}))
             return
@@ -860,14 +994,18 @@ def main():
             configuration_guard(plan, before_only=True)
             credentials_guard(plan, rows())
             database_guard(plan, rows(), probe=True)
-            command(['systemd-run', '--unit', unit, '--on-active=15m', '/usr/bin/python3', __file__, str(root), 'rollback'])
+            if rollback_timer:
+                command(['systemd-run', '--unit', unit, '--on-active=15m', '/usr/bin/python3', __file__, str(root), 'auto-rollback'])
             write(root / 'state.json', {'state': 'applying', 'fence': plan['fence']})
             try: result = apply(plan, True)
             except BaseException:
                 journal = json.loads((root / 'state.json').read_text())
-                if strict_selected and not journal.get('ownedMutation'):
+                if journal.get('pendingCompose'):
+                    write(root / 'state.json', {**journal, 'state': 'needs_attention'})
+                elif strict_selected and not journal.get('ownedMutation'):
                     write(root / 'state.json', {**journal, 'state': 'aborted'})
-                    command(['systemctl', 'stop', unit + '.timer'])
+                    if rollback_timer:
+                        command(['systemctl', 'stop', unit + '.timer'])
                 else:
                     apply(plan, False)
                 raise
@@ -880,14 +1018,27 @@ def main():
                 print(json.dumps(state))
                 return
             result = {**state, 'state': 'committed'}; write(root / 'state.json', result)
-            command(['systemctl', 'stop', unit + '.timer'])
-        elif mode == 'rollback':
+            if rollback_timer:
+                command(['systemctl', 'stop', unit + '.timer'])
+        elif mode in ('rollback', 'auto-rollback'):
+            if mode == 'auto-rollback' and not rollback_timer:
+                return
+            recovered = None
             state = json.loads((root / 'state.json').read_text())
             if state['state'] in ('committed', 'rolled-back', 'aborted'): return
+            if state.get('pendingCompose'):
+                if mode == 'auto-rollback':
+                    write(root / 'state.json', {**state, 'state': 'needs_attention'})
+                    return
+                state = recover_pending_compose(plan, state)
+                if state['state'] == 'rolled-back':
+                    print(json.dumps(state))
+                    return
+                recovered = state['containers']
             if strict_selected and not state.get('ownedMutation'):
                 write(root / 'state.json', {**state, 'state': 'aborted'})
                 return
-            result = apply(plan, False)
+            result = apply(plan, False, recovered=recovered)
         elif mode == 'status':
             result = json.loads((root / 'state.json').read_text()) if (root / 'state.json').exists() else {'state': 'prepared'}
         else: raise ValueError('Unknown rollout action')

@@ -327,7 +327,11 @@ def wait_applied(node, item, topology, address, save):
         if status['state'] in ('applied', 'committed'): break
         if status['state'] == 'rolled-back': raise ClientError('Rollout was rolled back')
         if status['state'] == 'aborted': raise ClientError('Rollout aborted before owned runtime changes')
-        if time.monotonic() > deadline: raise ClientError('Rollout did not finish; independent rollback timer retained')
+        if status['state'] == 'needs_attention': raise ClientError('Compose outcome requires attention; inspect the saved rollout receipt')
+        if time.monotonic() > deadline:
+            if item.get('prepared', {}).get('rollbackTimer') is False:
+                raise ClientError('Rollout did not finish. No rollback timer. Inspect the receipt and use instance resume.')
+            raise ClientError('Rollout did not finish; independent rollback timer retained')
         time.sleep(3)
     if status.get('indexHash') and public_index(topology.url, address) != status['indexHash']:
         raise ClientError('Public ingress serves another UI artifact')
@@ -382,6 +386,7 @@ def resume(args, topology, state, profile):
 
 def redeploy(args, topology, state, profile, source, archive, *, helper=None):
     component = args.component
+    disable_timer = getattr(args, 'no_auto_rollback', False)
     registry_input = None
     configure_registry = getattr(args, 'configure_registry_pull', False)
     if configure_registry:
@@ -415,6 +420,8 @@ def redeploy(args, topology, state, profile, source, archive, *, helper=None):
         raise ClientError('--configuration-only requires one worker/VPS, --sync-database-endpoint and committed helper only')
     if not addresses or set(addresses) - set(topology.hosts):
         raise ClientError('--on must select VPS addresses from this installation')
+    if disable_timer and len(addresses) != 1:
+        raise ClientError('--no-auto-rollback requires a single target. Select one host with --on.')
     if configure_registry and len(addresses) != 1:
         raise ClientError('--configure-registry-pull requires exactly one selected VPS')
     if configure_registry:
@@ -427,6 +434,11 @@ def redeploy(args, topology, state, profile, source, archive, *, helper=None):
     history = args.config_dir / 'rollouts' / topology.name / (run_id + '.json')
     receipt = {'id': run_id, 'source': source, 'component': component, 'hosts': {}, 'state': 'preparing',
                'cliHelperHash': hashlib.sha256(Path(helper or instance_remote.__file__).read_bytes()).hexdigest()}
+    if disable_timer:
+        receipt['rollbackTimer'] = False
+        print(f'Warning: {run_id} has no automatic rollback timer. '
+              f'After interruption check the rollout and use platform instance resume {topology.name} {run_id}.',
+              flush=True)
     if configuration_only:
         receipt.update(configurationOnly=True, codeUpdated=False, cliSource=receipt.pop('source'))
     if cache_enabled is not None:
@@ -472,6 +484,8 @@ def redeploy(args, topology, state, profile, source, archive, *, helper=None):
             request = {'live': live, 'project': 'pd-' + runtime_id, 'source': source,
                 'images': images, 'removeOverrides': args.remove_source_overrides,
                 'uiUrl': ui_url(placement['services']['ui']) if 'ui' in roles else ''}
+            if disable_timer:
+                request['rollbackTimer'] = False
             if base_containers:
                 request['baseContainers'] = base_containers
             if configuration_only:
@@ -489,6 +503,8 @@ def redeploy(args, topology, state, profile, source, archive, *, helper=None):
                 request.update(registryPull=manifest, installationRoot=topology.root)
             node.put(json.dumps(request), root + '/request.json')
             prepared = json.loads(node.command('python3', root + '/rollout.py', root, 'prepare'))
+            if disable_timer and prepared.get('rollbackTimer') is not False:
+                raise ClientError('Remote helper did not acknowledge --no-auto-rollback. No apply scheduled.')
             receipt['hosts'][address] = {'root': root, 'prepared': prepared}
             save()
         if not receipt['hosts']:
@@ -511,7 +527,7 @@ def redeploy(args, topology, state, profile, source, archive, *, helper=None):
                     wait_applied(node, item, topology, address, save)
                 except BaseException:
                     receipt['state'] = 'needs_attention'; save()
-                    # No blind resubmission. The independent timer owns uncertain changes.
+                    # The saved receipt retains the last verified rollout state.
                     raise
             # Keep all rollback timers armed until every selected host passed.
             finish(nodes, receipt, save, state, profile)
