@@ -1,6 +1,8 @@
 """Queue leasing, retries and execution lanes for VPS operations."""
 
 import threading
+import logging
+import traceback
 import json
 from contextlib import contextmanager
 from uuid import uuid4
@@ -32,11 +34,13 @@ from platform_backend.modules.observability.recovery_staging import (
     INSPECT_WITNESS_KIND,
 )
 from platform_backend.modules.vps import service as state
+from platform_backend.modules.vps.operation_errors import (
+    failure_details, failure_message, failure_result,
+)
 from platform_backend.modules.vps.repository import Store, agent_relay_credentials
 
 from .dispatch import create_dispatcher
 from .execution import JobExecution
-from platform_backend.modules.vps.operation_errors import failure_result, failure_message
 from .jobs import AgentCommandFailure, read_observation
 
 
@@ -147,6 +151,22 @@ def prepare_agent_for_job(store, job):
     state.ensure_agent(store, job["host_id"])
 
 
+def log_operation_failure(job, error):
+    # Never use exc_info/str(error): DBAPI exceptions include SQL and bindings.
+    details = failure_details(failure_result(error))
+    frames = traceback.extract_tb(error.__traceback__, limit=-8)
+    location = " > ".join(
+        f"{frame.filename.rsplit('/', 1)[-1]}:{frame.name}:{frame.lineno}"
+        for frame in frames
+    ) or "-"
+    logging.getLogger(__name__).warning(
+        "VPS operation attempt failed: operation_id=%s kind=%s host_id=%s attempt=%s "
+        "error_type=%s sqlstate=%s location=%s",
+        job["id"], job["kind"], job["host_id"], job["fence"],
+        type(error).__name__, details.get("sqlState", "-"), location,
+    )
+
+
 def _execute(store, job, resolver):
     with lease_heartbeat(store, job) as execution:
         try:
@@ -161,6 +181,7 @@ def _execute(store, job, resolver):
         except LeaseLost:
             return True
         except ReceiptWaitExpired as exc:
+            log_operation_failure(job, exc)
             from .control import control_retry_delay
 
             delay = control_retry_delay(store, job, exc)
@@ -174,12 +195,15 @@ def _execute(store, job, resolver):
                     error="RECEIPT_WAIT_EXPIRED",
                 )
         except AgentTaskFailure as exc:
+            log_operation_failure(job, exc)
             store.finish(job, "needs_attention", error=exc.error_code)
         except AgentCommandFailure as exc:
+            log_operation_failure(job, exc)
             store.finish(
                 job, exc.status, exc.result, error="AGENT_COMMAND_" + exc.status.upper()
             )
         except Exception as exc:
+            log_operation_failure(job, exc)
             import httpx
             import paramiko
 
@@ -234,6 +258,7 @@ def _execute(store, job, resolver):
                 details={
                     "code": final["error"],
                     "message": failure_message(final["error"], json.loads(final["result"])),
+                    **failure_details(json.loads(final["result"])),
                 } if final["error"] else {},
             )
             if (

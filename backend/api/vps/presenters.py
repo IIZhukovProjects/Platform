@@ -5,7 +5,7 @@ import json
 import time
 from datetime import datetime, timezone
 from platform_backend.modules.vps import repository
-from platform_backend.modules.vps.operation_errors import failure_message
+from platform_backend.modules.vps.operation_errors import failure_message, failure_details
 from platform_backend.modules.vps.repository import identifier
 
 
@@ -63,7 +63,7 @@ class VpsPresenter:
                 "code": job["error"],
                 "message": failure_message(job["error"], json.loads(job["result"])),
                 "retryable": job["status"] == "needs_attention",
-                "details": {},
+                "details": failure_details(json.loads(job["result"])),
             },
         )
         from platform_backend.modules.vps.service import operation_steps

@@ -1,5 +1,7 @@
 """Bounded public failure reasons; never expose raw exception/HTTP payloads."""
 
+import re
+
 FALLBACK = "Operation did not complete successfully; inspect agent receipt"
 MESSAGES = {
     "AgentControlUnavailable": "The assigned agent management channel is unavailable or could not be verified.",
@@ -34,14 +36,62 @@ DOMAIN_MESSAGES = frozenset({
 def failure_result(error):
     """Store a public reason alongside the existing stable job error code."""
     from platform_backend.common.errors import DomainError
+    from sqlalchemy.exc import DBAPIError
 
+    if isinstance(error, DBAPIError):
+        kind = type(error).__name__
+        detail = {"exceptionType": kind if kind in DATABASE_ERROR_TYPES else "DBAPIError"}
+        original = error.orig
+        code = getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
+        if isinstance(code, str) and re.fullmatch(r"[0-9A-Z]{5}", code):
+            detail["sqlState"] = code
+        return {"operationError": detail}
     if isinstance(error, DomainError) and str(error) in DOMAIN_MESSAGES:
         return {"operationError": {"message": str(error)}}
     return {}
 
 
 def failure_message(code, result=None):
+    database = failure_details(result)
+    if database:
+        return DATABASE_MESSAGES.get(database.get("sqlState"), DATABASE_FALLBACK)
+    if code in DATABASE_ERROR_TYPES:
+        return DATABASE_FALLBACK
     detail = result.get("operationError") if isinstance(result, dict) else None
     if isinstance(detail, dict) and isinstance(detail.get("message"), str) and detail["message"] in DOMAIN_MESSAGES:
         return detail["message"]
     return MESSAGES.get(code, FALLBACK)
+
+
+DATABASE_ERROR_TYPES = frozenset({
+    "DBAPIError", "DatabaseError", "OperationalError", "InterfaceError",
+    "IntegrityError", "InternalError", "ProgrammingError", "DataError",
+    "NotSupportedError",
+})
+DATABASE_MESSAGES = {
+    "40P01": "PostgreSQL detected a deadlock and rolled back the transaction.",
+    "40001": "PostgreSQL could not serialize the transaction.",
+    "55P03": "A required PostgreSQL lock could not be acquired.",
+    "57014": "The database statement was canceled (timeout or cancellation).",
+    "53300": "PostgreSQL has reached its connection limit.",
+    "57P01": "PostgreSQL terminated the connection during administrative shutdown.",
+    "08001": "A connection to PostgreSQL could not be established.",
+    "08003": "The PostgreSQL connection is no longer available.",
+    "08006": "The PostgreSQL connection failed.",
+}
+DATABASE_FALLBACK = "The database operation failed; inspect the worker log using this operation ID."
+
+
+def failure_details(result):
+    """Only typed metadata is public; ignore stored SQL, parameters and text."""
+    detail = result.get("operationError") if isinstance(result, dict) else None
+    if not isinstance(detail, dict):
+        return {}
+    kind = detail.get("exceptionType")
+    if not isinstance(kind, str) or kind not in DATABASE_ERROR_TYPES:
+        return {}
+    value = {"exceptionType": kind}
+    code = detail.get("sqlState")
+    if isinstance(code, str) and re.fullmatch(r"[0-9A-Z]{5}", code):
+        value["sqlState"] = code
+    return value
