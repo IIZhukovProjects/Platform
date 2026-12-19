@@ -1,6 +1,8 @@
 """Queue leasing, retries and execution lanes for VPS operations."""
 
 import threading
+import logging
+import traceback
 import json
 from contextlib import contextmanager
 from uuid import uuid4
@@ -32,6 +34,9 @@ from platform_backend.modules.observability.recovery_staging import (
     INSPECT_WITNESS_KIND,
 )
 from platform_backend.modules.vps import service as state
+from platform_backend.modules.vps.operation_errors import (
+    failure_details, failure_message, failure_result,
+)
 from platform_backend.modules.vps.repository import Store, agent_relay_credentials
 
 from .dispatch import create_dispatcher
@@ -146,7 +151,49 @@ def prepare_agent_for_job(store, job):
     state.ensure_agent(store, job["host_id"])
 
 
+# These handlers bind native task IDs to the immutable job ID/payload. A retry
+# reauthorizes before every I/O boundary and observes the same durable receipt.
+DATABASE_RETRY_KINDS = frozenset({
+    "internet.transport.dispatch", "internet.relay.dispatch",
+    "internet.wg-forward.dispatch", "agent.control.apply",
+})
+DATABASE_RETRY_STATES = frozenset({
+    "40P01", "40001", "55P03", "57014", "53300",
+    "08000", "08001", "08003", "08006", "08007", "08P01",
+    "57P01", "57P02", "57P03",
+})
+
+
+def database_retry_delay(job, error):
+    from sqlalchemy.exc import OperationalError
+
+    if (job["kind"] not in DATABASE_RETRY_KINDS or job["fence"] >= 3
+            or not isinstance(error, OperationalError)):
+        return None
+    details = failure_details(failure_result(error))
+    if details.get("sqlState") not in DATABASE_RETRY_STATES:
+        return None
+    return min(30, 2 ** job["fence"])
+
+
+def log_operation_failure(job, error):
+    # Never use exc_info/str(error): DBAPI exceptions include SQL and bindings.
+    details = failure_details(failure_result(error))
+    frames = traceback.extract_tb(error.__traceback__, limit=-8)
+    location = " > ".join(
+        f"{frame.filename.rsplit('/', 1)[-1]}:{frame.name}:{frame.lineno}"
+        for frame in frames
+    ) or "-"
+    logging.getLogger(__name__).warning(
+        "VPS operation attempt failed: operation_id=%s kind=%s host_id=%s attempt=%s "
+        "error_type=%s sqlstate=%s location=%s",
+        job["id"], job["kind"], job["host_id"], job["fence"],
+        type(error).__name__, details.get("sqlState", "-"), location,
+    )
+
+
 def _execute(store, job, resolver):
+    attempt_failure = {}
     with lease_heartbeat(store, job) as execution:
         try:
             with guarded(execution), resolver_scope(resolver):
@@ -160,6 +207,7 @@ def _execute(store, job, resolver):
         except LeaseLost:
             return True
         except ReceiptWaitExpired as exc:
+            log_operation_failure(job, exc)
             from .control import control_retry_delay
 
             delay = control_retry_delay(store, job, exc)
@@ -173,12 +221,16 @@ def _execute(store, job, resolver):
                     error="RECEIPT_WAIT_EXPIRED",
                 )
         except AgentTaskFailure as exc:
+            log_operation_failure(job, exc)
             store.finish(job, "needs_attention", error=exc.error_code)
         except AgentCommandFailure as exc:
+            log_operation_failure(job, exc)
             store.finish(
                 job, exc.status, exc.result, error="AGENT_COMMAND_" + exc.status.upper()
             )
         except Exception as exc:
+            attempt_failure = failure_result(exc)
+            log_operation_failure(job, exc)
             import httpx
             import paramiko
 
@@ -204,12 +256,23 @@ def _execute(store, job, resolver):
                 if inspection_unavailable
                 else type(exc).__name__
             )
-            if delay is not None:
+            database_delay = database_retry_delay(job, exc)
+            if database_delay is not None:
+                if store.retry(job, database_delay, "DATABASE_TRANSIENT_RETRY"):
+                    # retry releases ownership; finally must not finalize that
+                    # job. Preserve this attempt's diagnostic event explicitly.
+                    state.step(
+                        store, job["id"], job["kind"], "queued", attempt=job["fence"],
+                        details={"code": "DATABASE_TRANSIENT_RETRY",
+                                 "message": failure_message("DATABASE_TRANSIENT_RETRY", attempt_failure),
+                                 **failure_details(attempt_failure)},
+                    )
+            elif delay is not None:
                 store.retry(job, delay, "CONTROL_CHANNEL_RETRY")
             elif (retryable or inspection_unavailable) and job["fence"] < 3:
                 store.retry(job, min(30, 2 ** job["fence"]), error)
             else:
-                store.finish(job, "needs_attention", error=error)
+                store.finish(job, "needs_attention", attempt_failure, error=error)
                 if job["kind"] == "vps.onboard":
                     store.save_host(job["host_id"], status="failed")
         finally:
@@ -230,6 +293,11 @@ def _execute(store, job, resolver):
                 if final["status"] == "queued"
                 else "failed",
                 attempt=job["fence"],
+                details={
+                    "code": final["error"],
+                    "message": failure_message(final["error"], attempt_failure or json.loads(final["result"])),
+                    **failure_details(attempt_failure or json.loads(final["result"])),
+                } if final["error"] else {},
             )
             if (
                 final["status"] not in ("queued", "running")
