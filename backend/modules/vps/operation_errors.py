@@ -4,6 +4,7 @@ import re
 
 FALLBACK = "Operation did not complete successfully; inspect agent receipt"
 MESSAGES = {
+    "DATABASE_TRANSIENT_RETRY": "A temporary database failure occurred; the same operation is scheduled for retry.",
     "AgentControlUnavailable": "The assigned agent management channel is unavailable or could not be verified.",
     "RECEIPT_WAIT_EXPIRED": "No final agent receipt was confirmed before the deadline. The task may still be running; inspect it before retrying.",
     "ConnectTimeout": "Connection to the agent timed out.",

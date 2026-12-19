@@ -124,7 +124,7 @@ def test_legacy_pgcode_and_unknown_valid_state_are_preserved():
 
 def test_database_metadata_reaches_worker_log_operation_and_step(store, monkeypatch, caplog):
     from platform_vps_worker import worker
-    operation = store.enqueue("vps_one", "internet.transport.dispatch", {}, "database-failure-context")
+    operation = store.enqueue("vps_one", "custom.diagnostic", {}, "database-failure-context")
     def fail(*args):
         raise database_failure()
     monkeypatch.setattr(worker, "run_job", fail)
@@ -136,7 +136,7 @@ def test_database_metadata_reaches_worker_log_operation_and_step(store, monkeypa
     assert value["error"]["details"]["sqlState"] == "40P01"
     log = next(x for x in caplog.records if "VPS operation attempt failed" in x.message)
     assert operation["id"] in log.message
-    for token in ["kind=internet.transport.dispatch", "host_id=vps_one", "attempt=1", "sqlstate=40P01"]:
+    for token in ["kind=custom.diagnostic", "host_id=vps_one", "attempt=1", "sqlstate=40P01"]:
         assert token in log.message
     assert "test_operation_errors.py:fail:" in log.message
     assert "location=" in log.message
@@ -150,3 +150,123 @@ def test_stored_extra_database_fields_are_not_public():
     value = VpsPresenter(None).operation(job("OperationalError", result), steps=[], summary=True)
     assert "private-sql" not in json.dumps(value)
     assert "secret" not in json.dumps(value)
+
+
+@pytest.mark.parametrize("kind", ["internet.transport.dispatch", "internet.relay.dispatch",
+                                  "internet.wg-forward.dispatch", "agent.control.apply"])
+@pytest.mark.parametrize("code", ["40P01", "40001", "55P03", "57014", "08006"])
+def test_only_durable_native_dispatches_retry_known_temporary_database_failure(kind, code):
+    from platform_vps_worker.worker import database_retry_delay
+    assert database_retry_delay({"kind": kind, "fence": 1}, database_failure(code)) == 2
+    assert database_retry_delay({"kind": kind, "fence": 2}, database_failure(code)) == 4
+    assert database_retry_delay({"kind": kind, "fence": 3}, database_failure(code)) is None
+
+
+@pytest.mark.parametrize("kind,code", [("vps.command", "40P01"), ("vps.upgrade-agent", "40P01"),
+    ("internet.transport.dispatch", None), ("internet.transport.dispatch", "28P01"),
+    ("internet.transport.dispatch", "23505")])
+def test_unsafe_or_unclassified_database_failures_are_not_retried(kind, code):
+    from platform_vps_worker.worker import database_retry_delay
+    assert database_retry_delay({"kind": kind, "fence": 1}, database_failure(code)) is None
+
+
+def test_transient_database_retry_keeps_exact_operation_and_input(store, monkeypatch):
+    from platform_vps_worker import worker
+    operation = store.enqueue("vps_one", "internet.transport.dispatch", {"batchId": "immutable"}, "db-same-task")
+    attempts = []
+    delays = []
+    retry = store.retry
+    def immediately(job, delay, error):
+        delays.append(delay)
+        return retry(job, 0, error)
+    def run(_, job):
+        attempts.append((job["id"], job["input"], job["fence"]))
+        if len(attempts) == 1:
+            raise database_failure()
+        return {"receipt": {"status": "configured"}}
+    monkeypatch.setattr(store, "retry", immediately)
+    monkeypatch.setattr(worker, "run_job", run)
+    assert worker.once(store, "test")
+    queued = store.get_job(operation["id"])
+    assert queued["status"] == "queued" and queued["error"] == "DATABASE_TRANSIENT_RETRY"
+    step = VpsPresenter(store).operation(queued)["steps"][-1]
+    assert step["error"]["details"]["sqlState"] == "40P01"
+    assert worker.once(store, "test")
+    final = store.get_job(operation["id"])
+    assert final["status"] == "succeeded"
+    assert delays == [2]
+    assert attempts[0][:2] == attempts[1][:2] and [a[2] for a in attempts] == [1, 2]
+
+
+def test_transient_database_retry_stops_after_three_attempts(store, monkeypatch):
+    from platform_vps_worker import worker
+    operation = store.enqueue("vps_one", "internet.transport.dispatch", {}, "db-bounded-retry")
+    retry = store.retry
+    monkeypatch.setattr(store, "retry", lambda job, delay, error: retry(job, 0, error))
+    def fail(*args):
+        raise database_failure()
+    monkeypatch.setattr(worker, "run_job", fail)
+    for _ in range(3):
+        assert worker.once(store, "test")
+    final = store.get_job(operation["id"])
+    assert final["status"] == "needs_attention" and final["fence"] == 3
+    assert failure_details(json.loads(final["result"]))["sqlState"] == "40P01"
+    assert not worker.once(store, "test")
+
+
+@pytest.mark.parametrize("revoke_before_retry", [False, True])
+def test_database_failure_after_native_success_observes_same_task_without_second_post(store, monkeypatch, revoke_before_retry):
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from platform_vps_worker import worker
+    from platform_vps_worker.transport import dispatch_transport
+    operation = store.enqueue("vps_one", "internet.transport.dispatch", {}, "db-after-native-ack")
+    authority = {"nodeId": "vps_one", "allocation": {"id": "link_immutable"},
+                 "generation": 1, "sequence": 7}
+    tasks = {}
+    posts = []
+    service = SimpleNamespace(acks=0, revoked=False)
+    def authorize(job, read_keys=False):
+        if service.revoked:
+            raise DomainError("forbidden", "Transport controller authority was revoked or superseded")
+        return SimpleNamespace(authority=deepcopy(authority), operation="configure",
+                               command={"operation": "configure", "immutable": "payload"})
+    def acknowledge(job, result):
+        service.acks += 1
+        if service.acks == 1:
+            raise database_failure()
+        return {"receipt": result}
+    service.authorize_job = authorize
+    service.acknowledge = acknowledge
+    class Missing(Exception):
+        status_code = 404
+    class Native:
+        def request(self, method, path, body=None):
+            if path.endswith("/capabilities"):
+                return {"version": 1, "features": ["internet-transport-v1"]}
+            if method == "GET":
+                identity = path.rsplit("/", 1)[-1]
+                if identity not in tasks:
+                    raise Missing()
+                return deepcopy(tasks[identity])
+            posts.append(deepcopy(body))
+            result = {"taskId": body["taskId"], "status": "succeeded", "result": {"status": "configured"}}
+            tasks[body["taskId"]] = result
+            return deepcopy(result)
+        def close(self):
+            pass
+    retry = store.retry
+    monkeypatch.setattr(store, "retry", lambda job, delay, error: retry(job, 0, error))
+    monkeypatch.setattr(worker, "run_job", lambda store, job: dispatch_transport(
+        store, job, service=service, client_factory=lambda node: Native(), pause=lambda _: None))
+    assert worker.once(store, "test")
+    assert store.get_job(operation["id"])["status"] == "queued"
+    assert len(posts) == 1
+    service.revoked = revoke_before_retry
+    assert worker.once(store, "test")
+    final = store.get_job(operation["id"])
+    assert len(posts) == 1
+    if revoke_before_retry:
+        assert final["status"] == "needs_attention" and service.acks == 1
+    else:
+        assert final["status"] == "succeeded" and service.acks == 2
