@@ -111,5 +111,6 @@ class ControllerTransports:
             with probe_transaction(self.service.store, batches, ident,
                     authorize=lambda c:current_scope(self.service,c,workload)) as (connection,scope):
                 return self._status(connection,scope,ident,probe_key,accepted_only)
-        with transaction(self.service.store,read_authority=True) as connection:
-            return self._status(connection,current_scope(self.service,connection,workload),ident,None,accepted_only)
+        from .inventory_projection import controller_projection
+        return controller_projection(self.service,workload,
+            lambda connection,scope:self._status(connection,scope,ident,None,accepted_only))

@@ -175,11 +175,12 @@ def test_schema38_upgrade_preserves_existing_config_jobs_and_transports(system):
     from platform_backend.modules.network.egress_repository import Records
     with system.store.engine.begin() as c:
         before=Records(c).config();jobs=[tuple(r) for r in c.execute(select(repository.jobs))]
+        before_versions=list(c.scalars(select(versions.c.version).order_by(versions.c.version)))
         intents.drop(c);policies.drop(c);c.execute(delete(versions).where(versions.c.version==38))
     initialize(system.store.engine);initialize(system.store.engine)
     with system.store.engine.connect() as c:
         assert Records(c).config()==before and jobs==[tuple(r) for r in c.execute(select(repository.jobs))]
-        assert c.scalar(select(func.max(versions.c.version)))==38
+        assert list(c.scalars(select(versions.c.version).order_by(versions.c.version)))==before_versions
 
 
 @pytest.mark.skipif(not __import__('os').environ.get('PLATFORM_TEST_POSTGRES_URL'),reason='Set PLATFORM_TEST_POSTGRES_URL')

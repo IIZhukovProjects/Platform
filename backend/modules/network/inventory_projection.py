@@ -4,7 +4,7 @@ from platform_backend.infrastructure.database import inventory_projection, autho
 from platform_backend.modules.vps.control_routes import transaction
 
 
-def controller_inventory(service, workload, build):
+def controller_projection(service, workload, build, *, deadline=None):
     from .transport_controller import current_scope
     def live_scope(connection):
         # Freeze catalog before reading controller/catalog relationships.
@@ -22,6 +22,11 @@ def controller_inventory(service, workload, build):
         after = live_scope(connection)
         if before != projected or after != projected:
             raise DomainError("revision_mismatch", "Controller scope changed during inventory")
-        if service.clock() >= result["validUntil"]:
+        if deadline is not None and service.clock() >= deadline(result):
             raise DomainError("unavailable", "Inventory expired during authorization")
     return result
+
+
+def controller_inventory(service, workload, build):
+    return controller_projection(service, workload, build,
+        deadline=lambda result: result["validUntil"])
