@@ -23,6 +23,9 @@ def receipt_transaction(store, table, identity, *, user_owned=False):
                 if user_owned:
                     # Session/role mutations retain their exclusive identity lock.
                     authority_advisory_lock(connection, 721410)
+                # Catalog/key authority precedes every host/receipt row lock.
+                # A catalog writer may enqueue work against the same host.
+                authority_advisory_lock(connection, 721411)
                 row = connection.execute(select(table.c.id).where(
                     table.c.id == identity).with_for_update()).first()
                 if row is None:

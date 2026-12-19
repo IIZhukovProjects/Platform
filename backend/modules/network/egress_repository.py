@@ -226,6 +226,7 @@ class EgressRepository:
     def transaction(self, *, read_authority=False):
         with authority_transaction(self.engine, read_authority=read_authority) as connection:
             authority_advisory_lock(connection, 721430)
+            authority_advisory_lock(connection, 721411)
             if self.engine.dialect.name == "sqlite":
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
             yield Records(connection)
