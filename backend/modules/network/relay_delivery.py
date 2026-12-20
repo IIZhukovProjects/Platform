@@ -456,8 +456,13 @@ class RelayDelivery:
             'probe':None if not probe else {'id':probe['id'],'issuedAt':probe['issued_at'],'expiresAt':probe['expires_at'],
                 'pending':self.probe_pending(c,probe),'operationId':probe['job_id']}}
     def get(self,w,ident):
-        with transaction(self.store,read_authority=True) as c:
-            self.scope(c,w);row=self.row(c,ident);self.scoped(c,w,row);return self.view(c,row)
+        from .inventory_projection import controller_projection
+        def build(c,scope):
+            row=self.row(c,ident)
+            if json.loads(row['controller'])!=scope:
+                raise DomainError('forbidden','Relay delivery belongs to another controller scope')
+            return self.view(c,row)
+        return controller_projection(self.service,w,build)
 
 
     def retired_components(self,c,known):

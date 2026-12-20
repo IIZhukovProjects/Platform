@@ -35,6 +35,7 @@ def transaction(store, *, read_authority=False):
     with authority_transaction(store.engine,read_authority=read_authority) as connection:
         if store.engine.dialect.name=="sqlite":connection.exec_driver_sql("BEGIN IMMEDIATE")
         authority_advisory_lock(connection, 721430)
+        authority_advisory_lock(connection, 721411)
         yield connection
 
 

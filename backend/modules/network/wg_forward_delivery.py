@@ -275,7 +275,13 @@ class WGForwardDelivery:
             operationStatus=c.scalar(select(repository.jobs.c.status).where(repository.jobs.c.id==row['job_id'])),
             confirmed=confirmed,current=current,grantDigest=authority(grant)['grantDigest'])
     def get(self,w,ident):
-        with transaction(self.store,read_authority=True) as c:self.scope(c,w);row=self.row(c,ident);self.own(c,w,row);return self.view(c,row)
+        from .inventory_projection import controller_projection
+        def build(c,scope):
+            row=self.row(c,ident)
+            if json.loads(row['controller'])!=scope:
+                raise DomainError('forbidden','WG forward operation belongs to another controller')
+            return self.view(c,row)
+        return controller_projection(self.service,w,build)
     def inventory(self,w):
         from .inventory_projection import controller_inventory
         def build(c,scope):

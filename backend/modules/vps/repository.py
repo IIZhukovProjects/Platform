@@ -34,7 +34,7 @@ from sqlalchemy import (
     insert,
 )
 
-from platform_backend.infrastructure.database import metadata
+from platform_backend.infrastructure.database import metadata, authority_is_read
 from platform_backend.settings import Settings
 from platform_backend.infrastructure.execution import checkpoint
 from sqlalchemy import event
@@ -306,10 +306,14 @@ class Store:
         ):
             if connection is None and self.engine.dialect.name == "sqlite":
                 c.exec_driver_sql("BEGIN IMMEDIATE")
-            # Match migration admission's host-row lock, without inverting
-            # domain advisory locks held by callers of this shared enqueue.
+            # Appending a queue row does not modify the host. A shared authority
+            # scope already freezes its metadata: upgrading SHARE to UPDATE here
+            # deadlocks independent probes/forward renewals on their common exit.
+            # SHARE still excludes migration admission and host metadata writers;
+            # ordinary enqueue retains its existing exclusive admission path.
             if self.engine.dialect.name == "postgresql":
-                c.execute(select(hosts.c.id).where(hosts.c.id == host_id).with_for_update()).first()
+                c.execute(select(hosts.c.id).where(hosts.c.id == host_id)
+                    .with_for_update(read=authority_is_read(c))).first()
             previous = (
                 c.execute(select(jobs).where(jobs.c.idempotency == scope))
                 .mappings()
