@@ -25,6 +25,22 @@ def fingerprint(value):
     ).hexdigest()
 
 
+CANCELLABLE_KINDS = {"build", "deploy", "rollback"}
+
+
+def can_cancel(operation, state):
+    if operation["status"] != "failed" or operation["kind"] not in CANCELLABLE_KINDS:
+        return False
+    if not operation["environmentId"]:
+        return operation["kind"] == "build"
+    state = state or {}
+    return (
+        not state.get("needsAttention")
+        and not state.get("operationId")
+        and (state.get("active") or {}).get("deploymentId") != operation["id"]
+    )
+
+
 class Delivery:
     def __init__(self, repository, catalog, source, dependencies):
         self.repository, self.catalog = repository, catalog
@@ -102,6 +118,9 @@ class Delivery:
                     continue
                 public = {k: row.get(k) for k in ('id', 'applicationId', 'environmentId', 'kind',
                     'status', 'createdAt', 'startedAt', 'finishedAt', 'error')}
+                public["canCancel"] = actor.allows(
+                    "application.deploy", [app.projectId]
+                ) and can_cancel(row, values["states"].get(row["environmentId"]))
                 public['steps'] = [{k: s.get(k) for k in ('name', 'status', 'startedAt', 'finishedAt')}
                                    for s in row.get('steps', [])]
                 public['result'] = (dict(releaseId=row['result'].get('releaseId'))
@@ -120,12 +139,42 @@ class Delivery:
                     applications=apps, environments=envs, deliveries=deliveries)
 
     def operation(self, actor, application, ident):
-        self.app(actor, application, "application.read")
+        app = self.app(actor, application, "application.read")
         with self.repository.transaction() as records:
             operation = records.one(jobs, ident)
-        if operation["applicationId"] != application:
-            raise DomainError("not_found", "Operation not found in application")
+            if operation["applicationId"] != application:
+                raise DomainError("not_found", "Operation not found in application")
+            env_id = operation["environmentId"]
+            state = (
+                records.environment(env_id)
+                if env_id and operation["status"] == "failed"
+                else None
+            )
+        operation["canCancel"] = actor.allows(
+            "application.deploy", [app.projectId]
+        ) and can_cancel(operation, state)
         return operation
+
+    def cancel_failed(self, actor, application, ident):
+        self.app(actor, application, "application.deploy")
+        with self.repository.transaction(write=True) as records:
+            operation = records.one(jobs, ident)
+            if operation["applicationId"] != application:
+                raise DomainError("not_found", "Operation not found in application")
+            if operation["status"] == "cancelled" and operation.get("cancelledAt") is not None:
+                return {"id": ident, "status": "cancelled"}
+            env_id = operation["environmentId"]
+            state = records.environment(env_id) if env_id else None
+            if not can_cancel(operation, state):
+                raise DomainError(
+                    "conflict",
+                    "Only failed operations that no longer control an environment can be cancelled",
+                )
+            operation.update(
+                status="cancelled", cancelledAt=time.time(), cancelledBy=actor.user_id
+            )
+            records.save(jobs, ident, operation, status="cancelled")
+        return {"id": ident, "status": "cancelled"}
 
     def reconcile(self, actor, application, ident, key, *, expected_revision=None):
         app, env = self.environment(actor, application, ident, "application.deploy")

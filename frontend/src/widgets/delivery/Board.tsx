@@ -26,6 +26,7 @@ import { $session, allows } from '../../entities/session/model'
 import { useResource } from '../../shared/api/model'
 import { Busy, Empty, ErrorNotice, Panel } from '../../shared/ui'
 import { DeliveryStatus } from './Shared'
+import { CancelFailedDelivery } from './CancelFailed'
 import './delivery.css'
 
 type DeliveryRow = {
@@ -115,23 +116,31 @@ export function DeliveryBoard({
       {attention.length > 0 && (
         <Panel title="Текущие операции и ошибки" className="delivery-board-attention">
           <ul>
-            {attention.map(({ project, application, environment, operation }) => (
-              <li key={operation.id}>
-                <Link to={deploymentOperationLink(application.id, operation.id)}>
-                  <Rocket size={16} aria-hidden="true" />
-                  <span>
-                    <strong>{deliveryKinds[operation.kind]}</strong>
-                    <small>
-                      {[!projectView && project.name, application.name, environment?.kind]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </small>
-                  </span>
-                  <DeliveryStatus value={operation.status} />
-                  <ChevronRight size={15} aria-hidden="true" />
-                </Link>
-              </li>
-            ))}
+            {attention.map(({ project, application, environment, operation }) => {
+              const context = [
+                !projectView && project.name !== application.name && project.name,
+                application.name,
+                environment?.kind,
+              ]
+                .filter(Boolean)
+                .join(' · ')
+              return (
+                <li key={operation.id}>
+                  <div className="delivery-board-attention-row">
+                    <Link to={deploymentOperationLink(application.id, operation.id)}>
+                      <Rocket size={16} aria-hidden="true" />
+                      <span>
+                        <strong>{deliveryKinds[operation.kind]}</strong>
+                        <small>{context}</small>
+                      </span>
+                      <DeliveryStatus value={operation.status} />
+                      <ChevronRight size={15} aria-hidden="true" />
+                    </Link>
+                    <CancelFailedDelivery operation={operation} context={context} />
+                  </div>
+                </li>
+              )
+            })}
           </ul>
         </Panel>
       )}
@@ -142,12 +151,12 @@ export function DeliveryBoard({
       ) : !summary.data ? (
         summary.loading && <Busy />
       ) : (
-        <div className="delivery-board-grid">
+        <div className="delivery-board-list">
           {boards.flatMap(({ project, applications, rows }) =>
             projectView ? (
               applications.length ? (
                 applications.map((application) => (
-                  <BoardCard
+                  <DeploymentGroup
                     key={application.id}
                     title={application.name}
                     to={catalogPath('applications', application.id)}
@@ -161,7 +170,7 @@ export function DeliveryBoard({
                 </Panel>
               )
             ) : (
-              <BoardCard
+              <DeploymentGroup
                 key={project.id}
                 title={project.name}
                 to={projectDeploymentLink(project.id)}
@@ -175,7 +184,7 @@ export function DeliveryBoard({
   )
 }
 
-function BoardCard({
+function DeploymentGroup({
   title,
   to,
   rows,
@@ -228,27 +237,27 @@ function ApplicationDelivery({ row, projectView }: { row: DeliveryRow; projectVi
   return (
     <li className="delivery-board-application">
       <Link className="delivery-board-environment-link" to={url}>
-        <span className="delivery-board-environment-copy">
-          <span className="delivery-board-app-heading">
-            {!projectView && <strong>{application.name}</strong>}
-            <span className="delivery-board-env" data-environment={environment.kind}>
-              {environment.kind}
-            </span>
+        <span className="delivery-board-app-heading">
+          {!projectView && <strong>{application.name}</strong>}
+          <span className="delivery-board-env" data-environment={environment.kind}>
+            {environment.kind}
           </span>
-          <small>
-            {state?.active ? (
-              <>
-                Активен <code>{activeSha?.slice(0, 12) ?? state.active.releaseId}</code>
-              </>
-            ) : state ? (
-              'Нет активного релиза'
-            ) : (
-              'Статус недоступен'
-            )}
-          </small>
+        </span>
+        <small className="delivery-board-release">
+          {state?.active ? (
+            <>
+              Активен <code>{activeSha?.slice(0, 12) ?? state.active.releaseId}</code>
+            </>
+          ) : state ? (
+            'Нет активного релиза'
+          ) : (
+            'Статус недоступен'
+          )}
+        </small>
+        <span className="delivery-board-operation-status">
           {state?.needsAttention ? (
             <DeliveryStatus value="needs_attention" />
-          ) : operation ? (
+          ) : operation && operation.status !== 'succeeded' && operation.status !== 'cancelled' ? (
             <DeliveryStatus value={operation.status} />
           ) : state?.operationId ? (
             <small>Выполняется операция</small>

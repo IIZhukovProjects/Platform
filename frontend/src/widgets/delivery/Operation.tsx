@@ -20,6 +20,7 @@ import { invalidate, useResource } from '../../shared/api/model'
 import { Busy, Empty, ErrorNotice, Heading, KV, Panel, date, useCommand } from '../../shared/ui'
 import { DeliveryStatus, elapsed, retryable } from './Shared'
 import { Pipeline } from './Pipeline'
+import { CancelFailedDelivery } from './CancelFailed'
 
 export function OperationJournal({
   operation,
@@ -267,13 +268,15 @@ export function DeliveryOperationDetail({
         title={operation ? deliveryKinds[operation.kind] : 'Операция деплоя'}
         subtitle={[app.data?.name, env?.kind].filter(Boolean).join(' · ')}
         actions={
-          releaseTargetUrl &&
-          scopedTarget && (
-            <ButtonLink className="btn primary" to={releaseTargetUrl(scopedTarget)}>
-              <Play size={16} />
-              Подготовить выкладку
-            </ButtonLink>
-          )
+          <>
+            {releaseTargetUrl && scopedTarget && (
+              <ButtonLink className="btn primary" to={releaseTargetUrl(scopedTarget)}>
+                <Play size={16} />
+                Подготовить выкладку
+              </ButtonLink>
+            )}
+            {operation && <CancelFailedDelivery key={operation.id} operation={operation} />}
+          </>
         }
       />
       <ErrorNotice error={query.error} retry={query.reload} />
@@ -329,6 +332,7 @@ export function DeliveryOperationDetail({
               <code>{operation.id}</code>
             </KV>
             <KV label="В очереди с">{date(operation.createdAt)}</KV>
+            {operation.cancelledAt && <KV label="Отменено">{date(operation.cancelledAt)}</KV>}
             <KV label="Длительность">{elapsed(operation.startedAt, operation.finishedAt)}</KV>
             {operation.result?.releaseId && (
               <KV label="Релиз">

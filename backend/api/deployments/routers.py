@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, Query
+from fastapi import APIRouter, Depends, Header, Query, Response
 from platform_backend.api.common.security import authenticated
 from platform_backend.common.models import Model
 from platform_backend.modules.delivery import project_lifecycle
@@ -72,6 +72,12 @@ def create_router(service):
         from platform_backend.modules.delivery.step_logs import page
         operation = service.operation(actor, application, identity)
         return page(service.repository.engine, operation, step, cursor, limit)
+
+    @router.post("/delivery/operations/{identity}/cancel")
+    def cancel_failed(application: str, identity: str, actor: Actor, response: Response):
+        result = service.cancel_failed(actor, application, identity)
+        response.headers["X-Platform-Operation-Id"] = result["id"]
+        return result
 
     @router.post("/delivery/operations/{identity}/recovery", status_code=202)
     def recover(application: str, identity: str, actor: Actor, key: Key):

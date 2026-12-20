@@ -141,6 +141,8 @@ export interface DeliveryOperation {
     | 'suspend'
     | 'resume'
   status: string
+  canCancel?: boolean
+  cancelledAt?: number
   createdAt: number
   startedAt?: number | null
   finishedAt?: number | null
