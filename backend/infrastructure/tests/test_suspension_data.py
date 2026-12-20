@@ -272,8 +272,11 @@ def test_shared_or_protected_clusters_are_never_stopped(setup, case):
                     ),
                 )
             )
+    s.data["policies"].clear()
     plan = inspect(s)
     assert not plan["clusters"][0]["stop"]
+    assert plan["clusters"][0]["backupTargetIds"] == []
+    assert s.adapter.backup(s.actor, plan, s.context)["dataBackups"] == {}
     s.adapter.stop(s.actor, plan, s.context)
     assert not s.calls
 

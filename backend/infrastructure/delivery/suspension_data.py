@@ -108,8 +108,23 @@ class SuspensionData:
             consumers=sorted(consumers),
             backupStorage=protects_backup,
         )
-        if not require_backup:
-            return dict(id=cluster.id, stop=reason is None, ownership=digest(proof))
+        entry = dict(
+            id=cluster.id,
+            revision=cluster.revision,
+            kind=cluster.kind,
+            name=cluster.name,
+            stop=reason is None,
+            reason=reason or "Exclusively owned managed cluster; volumes retained",
+            phase=cluster.phase,
+            backupTargetIds=[],
+            ownership=digest(proof),
+        )
+        if entry["stop"] and require_backup:
+            entry["backupTargetIds"] = self._backup_targets(records, cluster, targets)
+        return entry
+
+    @staticmethod
+    def _backup_targets(records, cluster, targets):
         policies = [
             p for p in records.all("policies", cluster_id=cluster.id) if p.enabled
         ]
@@ -135,17 +150,7 @@ class SuspensionData:
                 "Configure an active independent S3 backup destination for "
                 + cluster.name,
             )
-        return dict(
-            id=cluster.id,
-            revision=cluster.revision,
-            kind=cluster.kind,
-            name=cluster.name,
-            stop=reason is None,
-            reason=reason or "Exclusively owned managed cluster; volumes retained",
-            phase=cluster.phase,
-            backupTargetIds=sorted(s3),
-            ownership=digest(proof),
-        )
+        return sorted(s3)
 
     def inspect(self, actor, app, env, manifest, config, *, resource_ids=()):
         actor.require("application.deploy", [app.projectId])
@@ -175,14 +180,18 @@ class SuspensionData:
                 else:
                     cluster = records.catalog.one("clusters", ident)
                 self.data._require(actor, "data.cluster.read", cluster)
-                self.data._require(actor, "data.backup.request", cluster)
-                if cluster.phase not in ("ready", "degraded", "registered"):
-                    raise DomainError(
-                        "conflict", "Data cluster is not available for a fresh backup"
-                    )
-                entry = self._entry(records, cluster, app, env)
+                entry = self._entry(records, cluster, app, env, require_backup=False)
                 if entry["stop"]:
                     self.data._require(actor, "data.cluster.manage", cluster)
+                    self.data._require(actor, "data.backup.request", cluster)
+                    if cluster.phase not in ("ready", "degraded", "registered"):
+                        raise DomainError(
+                            "conflict",
+                            "Data cluster is not available for a fresh backup",
+                        )
+                    entry["backupTargetIds"] = self._backup_targets(
+                        records, cluster, records.all("targets")
+                    )
                 clusters[cluster.id] = entry
         return dict(
             applicationId=app.id,
@@ -274,6 +283,8 @@ class SuspensionData:
             "dataBackups", {}
         )
         for entry in plan["clusters"]:
+            if not entry["stop"]:
+                continue
             cluster = self.data.get(actor, "clusters", entry["id"])
             self.data._require(actor, "data.backup.request", cluster)
             job_id = self._child(actor, entry, "backup", plan, context)

@@ -375,11 +375,19 @@ def execute(rollout, actor, context):
                 resource_ids=snapshot["data"].get("resourceIds", ()),
             )
             expected = {
-                c["id"]: (c["stop"], c["ownership"], c["backupTargetIds"])
+                c["id"]: (
+                    c["stop"],
+                    c["ownership"],
+                    c["backupTargetIds"] if c["stop"] else [],
+                )
                 for c in snapshot["data"]["clusters"]
             }
             current = {
-                c["id"]: (c["stop"], c["ownership"], c["backupTargetIds"])
+                c["id"]: (
+                    c["stop"],
+                    c["ownership"],
+                    c["backupTargetIds"] if c["stop"] else [],
+                )
                 for c in current_data["clusters"]
             }
             if expected != current:
