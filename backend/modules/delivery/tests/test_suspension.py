@@ -123,7 +123,10 @@ def scenario(api):
             assert action == "restore"
             with service.repository.transaction() as records:
                 assert (
-                    records.environment(env)["pendingReservations"]["one"]["memory"] > 0
+                    records.environment(operation["environmentId"])[
+                        "pendingReservations"
+                    ]["one"]["memory"]
+                    > 0
                 )
             self.running = True
             return dict(ip="10.77.0.1", port=19000, containerId="b" * 64)

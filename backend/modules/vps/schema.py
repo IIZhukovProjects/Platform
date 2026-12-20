@@ -51,6 +51,7 @@ def initialize(engine):
         import_module("platform_backend.modules.delivery.repository")
         import_module("platform_backend.modules.delivery.step_logs")
         import_module("platform_backend.modules.delivery.suspension")
+        import_module("platform_backend.modules.delivery.project_lifecycle")
         import_module("platform_backend.modules.vps.migration_state")
         from platform_backend.infrastructure.trace_jobs import contexts
 
@@ -59,8 +60,11 @@ def initialize(engine):
         existing = set(connection.execute(select(versions.c.version)).scalars())
         if not existing:
             metadata.create_all(connection)
-        for version in range(1, 48):
+        for version in range(1, 49):
             if version not in existing:
+                if version == 48:
+                    from platform_backend.modules.delivery.project_lifecycle import batches
+                    batches.create(connection, checkfirst=True)
                 if version == 47:
                     from .migration_state import TABLES as migration_tables
                     metadata.create_all(connection, tables=migration_tables)

@@ -1,4 +1,4 @@
-import { Label, Skeleton, Tooltip } from '@gravity-ui/uikit'
+import { Checkbox, Label, Skeleton, Tooltip } from '@gravity-ui/uikit'
 import { confirmAction } from '../../shared/ui/Confirmations'
 import { ButtonLink, ControlButton, ControlInput } from '../../shared/ui/controls'
 import { projectDeploymentLink } from '../../entities/delivery/types'
@@ -28,6 +28,7 @@ import { PageBreadcrumb } from '../../shared/ui/PageBreadcrumb'
 import './catalog-navigation.css'
 import { ProjectForm, ApplicationForm } from './Forms'
 import { ProjectSettings } from './ProjectSettings'
+import { ProjectLifecycle } from './ProjectLifecycle'
 
 export function ProjectsPage() {
   const session = useUnit($session),
@@ -35,9 +36,15 @@ export function ProjectsPage() {
     query = useResource<Project[]>('/projects')
   const [creating, setCreating] = useState(false),
     [q, setQ] = useState('')
+  const [params, setParams] = useSearchParams()
+  const activeFirst = params.get('activeFirst') !== 'false'
+  const activity = useResource<string[]>(activeFirst ? '/project-delivery-activity' : null, 15000)
+  const activeProjects = new Set(activity.data)
   const projects = (query.data ?? []).filter((p) =>
     (p.name + ' ' + p.slug).toLocaleLowerCase().includes(q.toLocaleLowerCase()),
   )
+  if (activeFirst)
+    projects.sort((a, b) => Number(activeProjects.has(b.id)) - Number(activeProjects.has(a.id)))
   return (
     <>
       <Heading
@@ -74,6 +81,17 @@ export function ProjectsPage() {
           value={q}
           onChange={(e) => setQ(e.target.value)}
         />
+        <Checkbox
+          checked={activeFirst}
+          onUpdate={(checked) => {
+            const next = new URLSearchParams(params)
+            if (checked) next.delete('activeFirst')
+            else next.set('activeFirst', 'false')
+            setParams(next, { replace: true })
+          }}
+        >
+          Активные сначала
+        </Checkbox>
       </div>
       <ErrorNotice error={query.error} retry={query.reload} stale={!!query.data} />
       {query.error && !query.data ? null : query.loading && !query.data ? (
@@ -317,6 +335,7 @@ function ProjectDetails({ projectId }: { projectId: string }) {
             )}
             {!tab ? (
               <>
+                {session?.session.permissions.includes('*') && <ProjectLifecycle root={root} />}
                 <ErrorNotice error={apps.error} retry={apps.reload} />
                 <ErrorNotice error={repos.error} retry={repos.reload} />
                 <section className="project-app-section" aria-labelledby="project-apps-title">

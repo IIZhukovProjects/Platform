@@ -175,35 +175,39 @@ def suspend(service, actor, application, environment, plan_id, key):
                     "conflict", "Idempotency-Key belongs to another suspension plan"
                 )
             return existing
-        candidate = records.one(suspension_plans, plan_id)
-        if (candidate["applicationId"], candidate["environmentId"]) != (app.id, env.id):
-            raise DomainError("not_found", "Suspension plan not found in environment")
-        if candidate["requestedBy"] != actor.user_id:
-            raise DomainError("forbidden", "Suspension plan belongs to another actor")
-        state = records.environment(env.id)
-        require_running(state)
-        if (
-            state["operationId"]
-            or state["needsAttention"]
-            or baseline(state) != candidate["baseline"]
-            or candidate["expiresAt"] < time.time()
-        ):
-            raise DomainError("revision_mismatch", "Suspension plan is stale")
-        operation = records.queue(
-            app.id, actor.user_id, "suspend", {"planId": plan_id}, idem, env.id
-        )
-        snapshot = deepcopy(candidate)
-        snapshot.update(id=operation["id"], createdAt=time.time(), phase="suspending")
-        snapshot["data"]["suspensionId"] = operation["id"]
-        state.update(
-            suspended=snapshot,
-            operationId=operation["id"],
-            sequence=state.get("sequence", 0) + 1,
-        )
-        operation["sequence"] = state["sequence"]
-        records.save(jobs, operation["id"], operation)
-        records.save_environment(state)
-        return operation
+        return queue_suspension(records, actor, app, env, plan_id, idem)
+
+
+def queue_suspension(records, actor, app, env, plan_id, idem):
+    candidate = records.one(suspension_plans, plan_id)
+    if (candidate["applicationId"], candidate["environmentId"]) != (app.id, env.id):
+        raise DomainError("not_found", "Suspension plan not found in environment")
+    if candidate["requestedBy"] != actor.user_id:
+        raise DomainError("forbidden", "Suspension plan belongs to another actor")
+    state = records.environment(env.id)
+    require_running(state)
+    if (
+        state["operationId"]
+        or state["needsAttention"]
+        or baseline(state) != candidate["baseline"]
+        or candidate["expiresAt"] < time.time()
+    ):
+        raise DomainError("revision_mismatch", "Suspension plan is stale")
+    operation = records.queue(
+        app.id, actor.user_id, "suspend", {"planId": plan_id}, idem, env.id
+    )
+    snapshot = deepcopy(candidate)
+    snapshot.update(id=operation["id"], createdAt=time.time(), phase="suspending")
+    snapshot["data"]["suspensionId"] = operation["id"]
+    state.update(
+        suspended=snapshot,
+        operationId=operation["id"],
+        sequence=state.get("sequence", 0) + 1,
+    )
+    operation["sequence"] = state["sequence"]
+    records.save(jobs, operation["id"], operation)
+    records.save_environment(state)
+    return operation
 
 
 def resume(
@@ -219,37 +223,39 @@ def resume(
                     "conflict", "Idempotency-Key belongs to another suspension"
                 )
             return existing
-        state = records.environment(env.id)
-        snapshot = state.get("suspended")
-        if state["revision"] != expected_revision:
-            raise DomainError(
-                "revision_mismatch", "Environment changed; inspect it again"
-            )
-        if (
-            not snapshot
-            or snapshot["id"] != suspension_id
-            or snapshot["phase"] != "suspended"
-            or state["active"]
-            or state["operationId"]
-            or state["needsAttention"]
-        ):
-            raise DomainError(
-                "conflict", "A fully suspended idle environment is required"
-            )
-        operation = records.queue(
-            app.id,
-            actor.user_id,
-            "resume",
-            {"suspensionId": suspension_id},
-            idem,
-            env.id,
+        return queue_resumption(
+            records, actor, app, env, expected_revision, suspension_id, idem
         )
-        snapshot["phase"] = "resuming"
-        state.update(operationId=operation["id"], sequence=state.get("sequence", 0) + 1)
-        operation["sequence"] = state["sequence"]
-        records.save(jobs, operation["id"], operation)
-        records.save_environment(state)
-        return operation
+
+
+def queue_resumption(records, actor, app, env, expected_revision, suspension_id, idem):
+    state = records.environment(env.id)
+    snapshot = state.get("suspended")
+    if state["revision"] != expected_revision:
+        raise DomainError("revision_mismatch", "Environment changed; inspect it again")
+    if (
+        not snapshot
+        or snapshot["id"] != suspension_id
+        or snapshot["phase"] != "suspended"
+        or state["active"]
+        or state["operationId"]
+        or state["needsAttention"]
+    ):
+        raise DomainError("conflict", "A fully suspended idle environment is required")
+    operation = records.queue(
+        app.id,
+        actor.user_id,
+        "resume",
+        {"suspensionId": suspension_id},
+        idem,
+        env.id,
+    )
+    snapshot["phase"] = "resuming"
+    state.update(operationId=operation["id"], sequence=state.get("sequence", 0) + 1)
+    operation["sequence"] = state["sequence"]
+    records.save(jobs, operation["id"], operation)
+    records.save_environment(state)
+    return operation
 
 
 def retry(service, actor, application, identity):

@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, Query
 from platform_backend.api.common.security import authenticated
 from platform_backend.common.models import Model
+from platform_backend.modules.delivery import project_lifecycle
 from platform_backend.modules.delivery.contracts import Plan, TargetSettings
 from pydantic import Field
 
@@ -42,6 +43,14 @@ class SuspensionPlanRequest(Model):
 
 class ResumptionRequest(SuspensionPlanRequest):
     suspensionId: str = Field(min_length=1, max_length=128)
+
+
+class ProjectLifecycleRequest(Model):
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class ProjectSuspensionRequest(ProjectLifecycleRequest):
+    plans: dict[str, str]
 
 
 def create_router(service):
@@ -156,6 +165,26 @@ def create_router(service):
     def overview(actor: Actor, projectId: str | None = None,
                  applicationId: str | None = None, vpsId: str | None = None):
         return service.overview(actor, projectId, applicationId, vpsId)
+
+    @root.get("/api/v1/project-delivery-activity")
+    def project_activity(actor: Actor):
+        return project_lifecycle.active_projects(service, actor)
+
+    @root.get("/api/v1/projects/{id}/delivery-lifecycle")
+    def project_status(id: str, actor: Actor):
+        return project_lifecycle.status(service, actor, id)
+
+    @root.post("/api/v1/projects/{id}/delivery-lifecycle/suspension-plan", status_code=201)
+    def project_suspension_plan(id: str, body: ProjectLifecycleRequest, actor: Actor):
+        return project_lifecycle.preview(service, actor, id, body.revision)
+
+    @root.post("/api/v1/projects/{id}/delivery-lifecycle/suspensions", status_code=202)
+    def project_suspend(id: str, body: ProjectSuspensionRequest, actor: Actor, key: Key):
+        return project_lifecycle.submit(service, actor, id, "suspend", body.revision, key, body.plans)
+
+    @root.post("/api/v1/projects/{id}/delivery-lifecycle/resumptions", status_code=202)
+    def project_resume(id: str, body: ProjectLifecycleRequest, actor: Actor, key: Key):
+        return project_lifecycle.submit(service, actor, id, "resume", body.revision, key)
 
     root.include_router(router)
     return root
