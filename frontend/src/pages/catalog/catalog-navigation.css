@@ -578,3 +578,71 @@ a.project-card {
   min-width: 32px;
   padding: 0;
 }
+
+.project-lifecycle-body {
+  max-width: none;
+}
+.project-lifecycle-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+@media (max-width: 600px) {
+  .project-lifecycle-summary {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+.project-lifecycle-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  margin: 0;
+}
+.project-lifecycle-counts > div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.project-lifecycle-counts dt {
+  color: var(--muted);
+}
+.project-lifecycle-counts dd {
+  margin: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.project-lifecycle-details {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+  display: grid;
+  gap: 12px;
+}
+.project-lifecycle-details h3 {
+  font-size: 15px;
+}
+.project-lifecycle-details ul {
+  padding-inline-start: 20px;
+}
+.project-lifecycle-details ul ul {
+  margin-top: 6px;
+}
+
+.project-list-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 200px);
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+.project-list-controls > * {
+  min-width: 0;
+  width: 100%;
+}
+@media (max-width: 600px) {
+  .project-list-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

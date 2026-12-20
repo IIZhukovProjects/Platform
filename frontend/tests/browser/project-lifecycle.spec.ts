@@ -7,7 +7,7 @@ test.beforeEach(async ({ page }) => {
   })
 })
 
-test('active projects sort first by default and the switch restores catalog order', async ({
+test('active projects sort first by default and the select restores catalog order', async ({
   page,
 }) => {
   const projects = [
@@ -19,15 +19,23 @@ test('active projects sort first by default and the switch restores catalog orde
     route.fulfill({ json: ['active'] }),
   )
   await page.goto('/projects')
-  const toggle = page.getByRole('checkbox', { name: 'Активные сначала' })
+  const sort = page.getByRole('combobox', { name: 'Сортировка проектов' })
   const cards = page.locator('.project-card h2')
-  await expect(toggle).toBeChecked()
+  await expect(sort).toHaveText('Активные сначала')
   await expect(cards).toHaveText(['Active project', 'Idle project'])
-  await toggle.press('Space')
+  await sort.click()
+  await page.getByRole('option', { name: 'Порядок каталога' }).click()
   await expect(cards).toHaveText(['Idle project', 'Active project'])
   await page.reload()
-  await expect(toggle).not.toBeChecked()
+  await expect(sort).toHaveText('Порядок каталога')
   await expect(cards).toHaveText(['Idle project', 'Active project'])
+  for (const width of [1440, 900, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 })
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+  }
+  await sort.click()
+  await page.getByRole('option', { name: 'Активные сначала' }).click()
+  await expect(cards).toHaveText(['Active project', 'Idle project'])
 })
 
 test('project suspension confirms all environments and resume submits one operation', async ({
@@ -102,7 +110,29 @@ test('project suspension confirms all environments and resume submits one operat
     return route.fulfill({ status: 202, json: {} })
   })
   await page.goto(root)
-  await page.getByRole('button', { name: 'Приостановить проект', exact: true }).click()
+  const heading = page.getByRole('heading', { name: 'Работа проекта' })
+  await expect(page.getByRole('heading', { name: 'Приложения' })).toBeVisible()
+  await expect(heading).toHaveCount(0)
+  await page.getByRole('button', { name: 'Настройки проекта' }).click()
+  await expect(page).toHaveURL(root + '/settings')
+  await expect(heading).toBeVisible()
+  const pause = page.getByRole('button', { name: 'Приостановить проект', exact: true })
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 })
+    const panel = page.locator('.panel').filter({ has: heading })
+    await expect
+      .poll(() =>
+        panel.evaluate((card) => {
+          const inside = card.querySelector('.project-lifecycle-summary button')
+          if (!inside) return 0
+          const frame = card.getBoundingClientRect()
+          const button = inside.getBoundingClientRect()
+          return Math.min(button.left - frame.left, frame.right - button.right)
+        }),
+      )
+      .toBeGreaterThanOrEqual(12)
+  }
+  await pause.click()
   await expect(page.getByText('First service · prod', { exact: true })).toBeVisible()
   await expect(page.getByText('Second service · test', { exact: true })).toBeVisible()
   expect(stopped).toBe(0)

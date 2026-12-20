@@ -1,6 +1,6 @@
-import { Checkbox, Label, Skeleton, Tooltip } from '@gravity-ui/uikit'
+import { Label, Skeleton, Tooltip } from '@gravity-ui/uikit'
 import { confirmAction } from '../../shared/ui/Confirmations'
-import { ButtonLink, ControlButton, ControlInput } from '../../shared/ui/controls'
+import { ButtonLink, ControlButton, ControlInput, ControlSelect } from '../../shared/ui/controls'
 import { projectDeploymentLink } from '../../entities/delivery/types'
 import { projectMonitorRights } from '../../entities/observability/access'
 import { useState } from 'react'
@@ -73,7 +73,7 @@ export function ProjectsPage() {
           onSaved={(p) => navigate(catalogPath('projects', p.id))}
         />
       )}
-      <div className="filters">
+      <div className="project-list-controls">
         <ControlInput
           type="search"
           aria-label="Поиск проектов"
@@ -81,17 +81,19 @@ export function ProjectsPage() {
           value={q}
           onChange={(e) => setQ(e.target.value)}
         />
-        <Checkbox
-          checked={activeFirst}
-          onUpdate={(checked) => {
+        <ControlSelect
+          aria-label="Сортировка проектов"
+          value={activeFirst ? 'active' : 'catalog'}
+          onChange={(event) => {
             const next = new URLSearchParams(params)
-            if (checked) next.delete('activeFirst')
+            if (event.target.value === 'active') next.delete('activeFirst')
             else next.set('activeFirst', 'false')
             setParams(next, { replace: true })
           }}
         >
-          Активные сначала
-        </Checkbox>
+          <option value="active">Активные сначала</option>
+          <option value="catalog">Порядок каталога</option>
+        </ControlSelect>
       </div>
       <ErrorNotice error={query.error} retry={query.reload} stale={!!query.data} />
       {query.error && !query.data ? null : query.loading && !query.data ? (
@@ -335,7 +337,6 @@ function ProjectDetails({ projectId }: { projectId: string }) {
             )}
             {!tab ? (
               <>
-                {session?.session.permissions.includes('*') && <ProjectLifecycle root={root} />}
                 <ErrorNotice error={apps.error} retry={apps.reload} />
                 <ErrorNotice error={repos.error} retry={repos.reload} />
                 <section className="project-app-section" aria-labelledby="project-apps-title">
@@ -438,6 +439,7 @@ function ProjectDetails({ projectId }: { projectId: string }) {
                   canEdit={can('project.update')}
                   onReload={() => void reload()}
                 />
+                {session?.session.permissions.includes('*') && <ProjectLifecycle root={root} />}
                 {can('project.delete') && (
                   <Panel title="Удаление проекта" className="desktop-control">
                     <div className="form">
