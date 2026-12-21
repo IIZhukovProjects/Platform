@@ -611,11 +611,13 @@ class ClusterProvisioner:
                 ),
             )
 
-    def start(self, ctx):
+    def start(self, ctx, *, before_ready=None):
         cluster, nodes = self.context(ctx)
         for node in nodes:
             self.agents.call(node, "start", {}, ctx, "start")
         self.wait_ready(ctx)
+        if before_ready is not None:
+            before_ready()
         with ctx.transaction() as records:
             current = records.catalog.one("clusters", cluster.id)
             records.catalog.save(

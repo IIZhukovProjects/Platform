@@ -197,12 +197,11 @@ function DeploymentGroup({
 }) {
   return (
     <section className="delivery-board-project" aria-label={title}>
-      <h2 className="delivery-board-project-heading">
-        <Link to={to}>
-          {title}
-          <ChevronRight size={17} aria-hidden="true" />
-        </Link>
-      </h2>
+      <header className="delivery-board-project-heading">
+        <h2>
+          <Link to={to}>{title}</Link>
+        </h2>
+      </header>
       {rows.length ? (
         <ul className="delivery-board-rows">
           {rows.map((row) => (
@@ -236,62 +235,73 @@ function ApplicationDelivery({ row, projectView }: { row: DeliveryRow; projectVi
   }
   return (
     <li className="delivery-board-application">
-      <Link className="delivery-board-environment-link" to={url}>
-        <span className="delivery-board-app-heading">
-          {!projectView && <strong>{application.name}</strong>}
-          <span className="delivery-board-env" data-environment={environment.kind}>
-            {environment.kind}
+      <details className="delivery-board-environment">
+        <summary className="delivery-board-environment-summary">
+          <span className="delivery-board-app-heading">
+            {!projectView && <strong>{application.name}</strong>}
+            <span className="delivery-board-env" data-environment={environment.kind}>
+              {environment.kind}
+            </span>
           </span>
-        </span>
-        <small className="delivery-board-release">
-          {state?.active ? (
-            <>
-              Активен <code>{activeSha?.slice(0, 12) ?? state.active.releaseId}</code>
-            </>
-          ) : state ? (
-            'Нет активного релиза'
-          ) : (
-            'Статус недоступен'
+          <span className="delivery-board-operation-status">
+            {state?.needsAttention ? (
+              <DeliveryStatus value="needs_attention" />
+            ) : operation &&
+              operation.status !== 'succeeded' &&
+              operation.status !== 'cancelled' ? (
+              <DeliveryStatus value={operation.status} />
+            ) : state?.operationId ? (
+              <small>Выполняется операция</small>
+            ) : state?.suspendedPhase === 'suspended' ? (
+              <span className="delivery-board-state">Приостановлено</span>
+            ) : state?.active ? (
+              <span className="delivery-board-state is-active">Активно</span>
+            ) : (
+              <span className="delivery-board-state">
+                {state ? 'Без релиза' : 'Статус недоступен'}
+              </span>
+            )}
+          </span>
+          <ChevronRight size={15} aria-hidden="true" />
+        </summary>
+        <div className="delivery-board-environment-detail">
+          {state?.active && (
+            <small className="delivery-board-release">
+              Активный коммит <code>{activeSha?.slice(0, 12) ?? state.active.releaseId}</code>
+            </small>
           )}
-        </small>
-        <span className="delivery-board-operation-status">
-          {state?.needsAttention ? (
-            <DeliveryStatus value="needs_attention" />
-          ) : operation && operation.status !== 'succeeded' && operation.status !== 'cancelled' ? (
-            <DeliveryStatus value={operation.status} />
-          ) : state?.operationId ? (
-            <small>Выполняется операция</small>
-          ) : null}
-        </span>
-        <ChevronRight size={17} aria-hidden="true" />
-      </Link>
-      {components.size > 0 && (
-        <ul className="delivery-board-services">
-          {[...components].map(([component, count]) => {
-            const steps = stepsByComponent.get(component)
-            const failure = steps?.some((step) => step.status === 'failed')
-            const running = steps?.some((step) => step.status === 'running')
-            const ready =
-              steps?.filter(
-                (step) => step.name.startsWith('readiness/') && step.status === 'succeeded',
-              ).length ?? 0
-            const status = failure ? 'failed' : running ? 'running' : undefined
-            return (
-              <li key={component}>
-                <Link to={deliveryServiceLink(opUrl && steps?.length ? opUrl : url, component)}>
-                  <code>{component}</code>
-                  <small>
-                    Активных реплик: {count}
-                    {ready > 0 && ' · Проверок готовности пройдено: ' + ready}
-                  </small>
-                  {status && <DeliveryStatus value={status} />}
-                  <ChevronRight size={13} aria-hidden="true" />
-                </Link>
-              </li>
-            )
-          })}
-        </ul>
-      )}
+          <Link className="text-link" to={url}>
+            Открыть окружение →
+          </Link>
+        </div>
+        {components.size > 0 && (
+          <ul className="delivery-board-services">
+            {[...components].map(([component, count]) => {
+              const steps = stepsByComponent.get(component)
+              const failure = steps?.some((step) => step.status === 'failed')
+              const running = steps?.some((step) => step.status === 'running')
+              const ready =
+                steps?.filter(
+                  (step) => step.name.startsWith('readiness/') && step.status === 'succeeded',
+                ).length ?? 0
+              const status = failure ? 'failed' : running ? 'running' : undefined
+              return (
+                <li key={component}>
+                  <Link to={deliveryServiceLink(opUrl && steps?.length ? opUrl : url, component)}>
+                    <code>{component}</code>
+                    <small>
+                      Активных реплик: {count}
+                      {ready > 0 && ' · Проверок готовности пройдено: ' + ready}
+                    </small>
+                    {status && <DeliveryStatus value={status} />}
+                    <ChevronRight size={13} aria-hidden="true" />
+                  </Link>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </details>
     </li>
   )
 }

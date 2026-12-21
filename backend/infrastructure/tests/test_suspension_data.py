@@ -281,14 +281,14 @@ def test_shared_or_protected_clusters_are_never_stopped(setup, case):
     assert not s.calls
 
 
-def test_missing_s3_backup_blocks_preflight_and_old_backup_cannot_satisfy_new_job(
+def test_missing_backup_blocks_preflight_and_old_backup_cannot_satisfy_new_job(
     setup,
 ):
     s = setup
     s.data["targets"][0] = s.data["targets"][0].model_copy(
         update={"status": "archived"}
     )
-    with pytest.raises(DomainError, match="S3 backup destination"):
+    with pytest.raises(DomainError, match="VPS or independent S3 backup destination"):
         inspect(s)
     s.data["targets"][0] = s.data["targets"][0].model_copy(update={"status": "active"})
     plan = inspect(s)
@@ -514,3 +514,59 @@ def test_backup_delete_copy_worker_rejects_already_queued_pinned_copy(setup):
     with pytest.raises(DomainError, match="retained by a suspended"):
         manager.delete_copy(ctx)
     assert removed == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "engine", "resource_kind"),
+    [("s3", "garage", "s3-bucket"), ("kv", "valkey", "kv-namespace")],
+)
+def test_suspension_uses_vps_copy_and_fences_the_exact_resume_backup(
+    setup, kind, engine, resource_kind
+):
+    s = setup
+    cluster = s.data["clusters"][0]
+    s.data["clusters"][0] = cluster.model_copy(update={"kind": kind, "engine": engine})
+    resource = s.data["resources"][0]
+    s.data["resources"][0] = resource.model_copy(update={"kind": resource_kind})
+    dst = s.data["targets"][0]
+    s.data["targets"][0] = dst.model_copy(
+        update={
+            "kind": "vps",
+            "resourceId": None,
+            "vpsId": "other",
+            "directory": "backups",
+        }
+    )
+    plan = inspect(s)
+    assert plan["clusters"][0]["backupTargetIds"] == ["target"]
+    assert plan["clusters"][0]["restoreBackup"] is True
+    evidence = s.adapter.backup(s.actor, plan, s.context)
+    stopped = s.adapter.stop(s.actor, plan, s.context)
+    plan.update(evidence)
+    plan.update(stopped)
+    plan["suspensionId"] = s.context.operation["id"]
+    resume = SimpleNamespace(
+        operation={"id": "resume_one", "request": {}},
+        check=lambda: None,
+        persist=lambda: None,
+    )
+    s.adapter.start(s.actor, plan, resume)
+    s.adapter.start(s.actor, plan, resume)
+    assert s.calls == ["backup", "stop", "start"]
+    assert s.jobs["job_1"]["digest"] == digest(
+        [cluster.id, "backup", {"suspensionLogicalKv": True} if kind == "kv" else {}]
+    )
+    assert s.jobs["job_3"]["digest"] == digest(
+        [
+            cluster.id,
+            "start",
+            {
+                "suspensionRestore": {
+                    "backupId": evidence["dataBackups"][cluster.id],
+                    "environmentId": s.env.id,
+                    "suspensionId": s.context.operation["id"],
+                    "operationId": resume.operation["id"],
+                }
+            },
+        ]
+    )

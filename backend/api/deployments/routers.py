@@ -164,7 +164,8 @@ def create_router(service):
     def workflow_capabilities(actor: Actor):
         return {"contractVersion": 1, "undeployment": {"supported": True, "resumable": True, "retainsData": True,
                 "adminOnly": True, "allowed": actor.admin},
-                "suspension": {"supported": True, "mode": "warm", "requiresS3Backup": True, "retainsVolumes": True, "adminOnly": True, "allowed": actor.admin},
+                "suspension": {"supported": True, "mode": "warm", "requiresS3Backup": False, "backupDestinationKinds": ["vps", "s3"],
+                               "retainsVolumes": True, "adminOnly": True, "allowed": actor.admin},
                 "secretDeclaration": "environment.services.<service>.environment.<variable>.secretRef.id"}
 
     @root.get('/api/v1/deployments')

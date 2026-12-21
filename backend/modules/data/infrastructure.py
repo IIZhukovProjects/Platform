@@ -565,6 +565,10 @@ class InfrastructureService:
         }[action]
         with self.repository.transaction() as records:
             cluster = self._visible(principal, records, cluster_id, permission)
+            if "suspensionRestore" in payload:
+                if action != "start" or guard is None:
+                    raise DomainError("forbidden", "Restoration requires a suspension plan")
+                self.data._require(principal, "data.restore", cluster)
             if action != "observe":
                 for node in records.all("nodes"):
                     if node.clusterId == cluster_id:

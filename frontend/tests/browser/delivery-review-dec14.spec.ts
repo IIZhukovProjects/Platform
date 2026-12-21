@@ -196,6 +196,11 @@ test('project cards open stable deployment navigation and the chosen release use
     await projectRead
     await route.fulfill({ json: project })
   })
+  await card
+    .locator('details')
+    .filter({ has: page.locator(`a[href="${url}"]`) })
+    .locator('summary')
+    .click()
   await card.locator(`a[href="${url}"]`).click()
   await expect(
     page.getByRole('heading', { name: `${app.name} · ${environment.kind}`, exact: true }),

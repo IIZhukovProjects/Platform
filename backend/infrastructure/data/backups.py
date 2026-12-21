@@ -124,6 +124,9 @@ class BackupManager:
             targets = [records.one("targets", id) for id in policy.targetIds]
             if any(t.status != "active" for t in targets):
                 raise DomainError("conflict", "Backup destination is archived")
+        logical_kv = cluster.kind == "kv" and (
+            not nodes or ctx.request.get("suspensionLogicalKv") is True
+        )
         if not ctx.request.get("backupId"):
             key = os.urandom(32)
             secret = self.secrets.create(
@@ -144,7 +147,7 @@ class BackupManager:
                 keyRef=secret.id,
                 status="running",
                 consistency="best-effort"
-                if cluster.kind == "s3" or (cluster.kind == "kv" and not nodes)
+                if cluster.kind == "s3" or logical_kv
                 else "consistent",
                 copies={t.id: "pending" for t in targets},
             )
@@ -161,13 +164,12 @@ class BackupManager:
         writer = EncryptedWriter(self, ctx, artifact, targets, key, storage_id)
         try:
             logical = cluster.kind == "postgresql" and not nodes
-            logical_kv = cluster.kind == "kv" and not nodes
             if logical or logical_kv:
                 resources = self._catalog(cluster.id)
                 if not resources:
                     raise DomainError(
                         "conflict",
-                        "Register databases before backing up an external PostgreSQL cluster",
+                        "Register resources before creating a logical backup",
                     )
 
                 def connection_for(resource):
@@ -462,6 +464,116 @@ class BackupManager:
                 raise DomainError(
                     "unavailable", "No readable verified backup copy remains"
                 )
+
+    def start_from_suspension(self, ctx):
+        """Replay the paused environment's archive into its exclusive cluster."""
+        from sqlalchemy import select
+        from platform_backend.modules.delivery.repository import environments
+
+        request = ctx.request["suspensionRestore"]
+        replayed = ctx.request.get("suspensionRestoreApplied") == request["backupId"]
+        with ctx.transaction() as records:
+            cluster = records.catalog.one("clusters", ctx.job["clusterId"])
+            raw = records.connection.scalar(
+                select(environments.c.payload).where(
+                    environments.c.id == request["environmentId"]
+                )
+            )
+            state = json.loads(raw) if raw else {}
+            snapshot = state.get("suspended") or {}
+            entry = next(
+                (
+                    entry
+                    for entry in snapshot.get("data", {}).get("clusters", [])
+                    if entry["id"] == cluster.id
+                    and entry["stop"]
+                    and entry.get("restoreBackup")
+                ),
+                None,
+            )
+            if (
+                cluster.management != "managed"
+                or cluster.kind not in {"s3", "kv"}
+                or (
+                    cluster.phase != "stopped"
+                    and not (cluster.phase == "ready" and replayed)
+                )
+                or not entry
+                or state.get("operationId") != request["operationId"]
+                or snapshot.get("id") != request["suspensionId"]
+                or snapshot.get("phase") != "resuming"
+                or snapshot.get("dataBackups", {}).get(cluster.id)
+                != request["backupId"]
+            ):
+                raise DomainError("conflict", "Suspension no longer owns this restore")
+            artifact = records.one("backups", request["backupId"])
+            expected_format = "s3-tar" if cluster.kind == "s3" else "logical-kv-v1"
+            if (
+                artifact.clusterId != cluster.id
+                or artifact.sourceJobId
+                != snapshot["dataJobs"].get("backup/" + cluster.id)
+                or artifact.status not in {"ready", "degraded"}
+                or not artifact.verifiedAt
+                or artifact.manifest.get("format") != expected_format
+            ):
+                raise DomainError(
+                    "conflict", "The saved backup does not match the suspension"
+                )
+            targets = [
+                records.one("targets", identity)
+                for identity in entry["backupTargetIds"]
+                if artifact.copies.get(identity) == "verified"
+            ]
+            targets = [target for target in targets if target.status == "active"]
+            if not targets:
+                raise DomainError("conflict", "No verified suspension backup remains")
+            live = {
+                resource.name: resource
+                for resource in records.catalog.all("resources")
+                if resource.clusterId == cluster.id and resource.status != "archived"
+            }
+            saved = ctx.service.store.decrypt(artifact.manifest["catalog"])["resources"]
+            if {r["name"]: r["kind"] for r in saved} != {
+                name: resource.kind for name, resource in live.items()
+            } or (
+                cluster.kind == "s3"
+                and any(not r.writeConnectionId for r in live.values())
+            ):
+                raise DomainError("conflict", "Data resources changed since suspension")
+            resources = {name: resource.id for name, resource in live.items()}
+            if cluster.phase == "ready" and replayed:
+                return
+
+        def replay():
+            if replayed:
+                return
+            if cluster.kind == "s3":
+                self._restore_s3(ctx, artifact, targets, resources)
+            else:
+
+                def destination(namespace):
+                    if namespace not in resources:
+                        raise DomainError(
+                            "conflict", "Backup references an unknown namespace"
+                        )
+                    return self.provisioner._administration(cluster)
+
+                self.logical_kv.restore_archive(
+                    IteratorReader(self.decrypted_available(artifact, targets)),
+                    destination,
+                    ctx,
+                )
+            with ctx.transaction() as records:
+                current = records.one("backups", artifact.id)
+                records.save(
+                    "backups", current.model_copy(update={"lastRestoreAt": now()})
+                )
+            ctx.request["suspensionRestoreApplied"] = artifact.id
+            ctx.save()
+
+        # Keep the catalog stopped and the application offline until replay
+        # succeeds. Existing volumes are retained throughout recovery.
+        self.provisioner.start(ctx, before_ready=replay)
 
     def restore(self, ctx):
         with ctx.transaction() as records:

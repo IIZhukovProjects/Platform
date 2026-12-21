@@ -126,7 +126,7 @@
 
 .delivery-breadcrumb svg,
 .delivery-board-project-heading svg,
-.delivery-board-environment-link > svg {
+.delivery-board-environment-summary > svg {
   flex: none;
 }
 
@@ -149,44 +149,30 @@
 }
 
 .delivery-board-list {
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  overflow: hidden;
-  background: var(--surface);
+  display: grid;
+  gap: 10px;
 }
 
 .delivery-board-project {
   min-width: 0;
-}
-
-.delivery-board-project + .delivery-board-project {
-  border-top: 1px solid var(--line);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  overflow: hidden;
 }
 
 .delivery-board-project-heading {
-  margin: 0;
   background: var(--surface-secondary, var(--bg));
-  font-size: 15px;
-  line-height: 1.4;
+  padding: 8px 14px;
 }
 
-.delivery-board-project-heading a {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 16px;
+.delivery-board-project-heading h2 {
+  margin: 0;
+  font-size: 15px;
   overflow-wrap: anywhere;
 }
 
-.delivery-board-project-heading svg,
-.delivery-board-environment-link > svg {
-  color: var(--muted);
-}
-
 .delivery-board-project-heading a:hover,
-.delivery-board-environment-link:hover strong,
-.delivery-board-environment-link:hover > svg,
 .delivery-board-services a:hover {
   color: var(--accent);
 }
@@ -201,28 +187,36 @@
   border-top: 1px solid var(--line);
 }
 
-.delivery-board-environment-link {
+.delivery-board-environment-summary {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 150px) auto;
-  grid-template-areas: 'application release status arrow';
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto) auto;
   align-items: center;
-  gap: 6px 12px;
-  min-height: 46px;
-  padding: 8px 16px;
+  gap: 8px;
+  list-style: none;
+  padding: 7px 14px;
+  min-height: 38px;
   overflow-wrap: anywhere;
+  cursor: pointer;
 }
 
-.delivery-board-environment-link:hover,
-.delivery-board-environment-link:focus-visible {
+.delivery-board-environment-summary::-webkit-details-marker {
+  display: none;
+}
+
+.delivery-board-environment-summary:hover,
+.delivery-board-environment-summary:focus-visible {
   background: var(--surface-hover, var(--accent-soft));
 }
 
-.delivery-board-environment-link > svg {
-  grid-area: arrow;
+.delivery-board-environment-summary > svg {
+  color: var(--muted);
+}
+
+.delivery-board-environment[open] > summary > svg {
+  transform: rotate(90deg);
 }
 
 .delivery-board-app-heading {
-  grid-area: application;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -250,38 +244,49 @@
   color: var(--accent);
 }
 
-.delivery-board-release {
-  grid-area: release;
-  min-width: 0;
+.delivery-board-environment-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  padding: 0 14px 9px;
+  overflow-wrap: anywhere;
 }
 
 .delivery-board-operation-status {
-  grid-area: status;
   min-width: 0;
 }
 
 .delivery-board-release,
 .delivery-board-operation-status > small,
+.delivery-board-state,
 .delivery-board-empty {
   color: var(--muted);
   font-size: 12px;
 }
 
-.delivery-board-empty {
-  margin: 0;
-  padding: 10px 16px;
+.delivery-board-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
-@media (max-width: 900px) {
-  .delivery-board-environment-link {
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas:
-      'application arrow'
-      'release status';
-  }
-  .delivery-board-operation-status:empty {
-    display: none;
-  }
+.delivery-board-state::before {
+  content: '';
+  background: currentColor;
+  border-radius: 50%;
+  width: 6px;
+  height: 6px;
+  flex: none;
+}
+
+.delivery-board-state.is-active {
+  color: var(--green);
+}
+
+.delivery-board-empty {
+  margin: 0;
+  padding: 10px 14px;
 }
 
 .delivery-board-services,

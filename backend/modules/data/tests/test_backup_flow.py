@@ -193,3 +193,138 @@ def test_failed_backup_preserves_previous_verified_copies(setup, monkeypatch):
     assert sum(b.status == "failed" for b in backups) == 1
     ready = next(b for b in backups if b.status == "ready")
     assert b"".join(manager.decrypted(ready, target))
+
+
+@pytest.mark.parametrize(
+    ("kind", "engine", "resource_kind"),
+    [
+        ("s3", "garage", "s3-bucket"),
+        ("kv", "valkey", "kv-namespace"),
+    ],
+)
+def test_resume_replays_only_the_pinned_vps_archive_before_marking_ready(
+    setup, monkeypatch, kind, engine, resource_kind
+):
+    from sqlalchemy import insert
+    from platform_backend.modules.data.catalog import Connection, Resource
+    from platform_backend.modules.delivery.repository import environments
+
+    manager, service, target, context, _agents = setup
+    original, nodes = manager.provisioner.context(None)
+    cluster = original.model_copy(
+        update={"kind": kind, "engine": engine, "phase": "ready"}
+    )
+    timestamp = now()
+    resource = Resource(
+        id="dr_saved",
+        revision=1,
+        createdAt=timestamp,
+        updatedAt=timestamp,
+        clusterId=cluster.id,
+        kind=resource_kind,
+        name="saved",
+        writeConnectionId="dc_saved",
+    )
+    with service.repository.transaction() as records:
+        if kind == "kv":
+            connection = Connection(
+                id="dc_saved",
+                revision=1,
+                createdAt=timestamp,
+                updatedAt=timestamp,
+                name="KV administration",
+                clusterId=cluster.id,
+                purpose="administration",
+                host="localhost",
+                port=6379,
+                database="0",
+                credentialRef=manager.provisioner._administration(cluster)[0].credentialRef,
+            )
+            records.catalog.save("connections", connection, new=True)
+            cluster = cluster.model_copy(update={"adminConnectionId": connection.id})
+        records.catalog.save("clusters", cluster)
+        records.catalog.save("resources", resource, new=True)
+    manager.provisioner.context = lambda ctx: (cluster, nodes)
+    payload = b"saved archive bytes"
+    monkeypatch.setattr(
+        manager, "_s3_archive", lambda _cluster, writer, ctx: writer.write(payload)
+    )
+    monkeypatch.setattr(
+        manager.logical_kv,
+        "archive",
+        lambda resources, get, writer, ctx: writer.write(payload),
+    )
+    backup = context()
+    if kind == "kv":
+        backup.request["suspensionLogicalKv"] = True
+    manager.backup(backup)
+    artifact_id = backup.request["backupId"]
+    with service.repository.transaction() as records:
+        records.catalog.save(
+            "clusters", cluster.model_copy(update={"phase": "stopped"})
+        )
+        records.connection.execute(
+            insert(environments).values(
+                id="env",
+                payload=json.dumps(
+                    {
+                        "id": "env",
+                        "operationId": "resume",
+                        "suspended": {
+                            "id": "pause",
+                            "phase": "resuming",
+                            "data": {
+                                "clusters": [
+                                    {
+                                        "id": cluster.id,
+                                        "restoreBackup": True,
+                                        "stop": True,
+                                        "backupTargetIds": [target.id],
+                                    }
+                                ]
+                            },
+                            "dataJobs": {"backup/" + cluster.id: backup.job["id"]},
+                            "dataBackups": {cluster.id: artifact_id},
+                        },
+                    }
+                ),
+            )
+        )
+    restored = []
+
+    def start(ctx, *, before_ready):
+        with ctx.transaction() as records:
+            assert records.catalog.one("clusters", cluster.id).phase == "stopped"
+        before_ready()
+        assert restored == [payload]
+        with ctx.transaction() as records:
+            records.catalog.save(
+                "clusters", cluster.model_copy(update={"phase": "ready"})
+            )
+
+    def s3_replay(ctx, artifact, destinations, resources):
+        assert resources == {"saved": resource.id}
+        restored.append(b"".join(manager.decrypted_available(artifact, destinations)))
+
+    manager.provisioner.start = start
+    monkeypatch.setattr(manager, "_restore_s3", s3_replay)
+    monkeypatch.setattr(
+        manager.logical_kv,
+        "restore_archive",
+        lambda reader, get, ctx: restored.append(reader.read()),
+    )
+    resume = context()
+    resume.job["clusterId"] = cluster.id
+    resume.request["suspensionRestore"] = {
+        "backupId": "wrong",
+        "environmentId": "env",
+        "suspensionId": "pause",
+        "operationId": "resume",
+    }
+    with pytest.raises(DomainError, match="no longer owns"):
+        manager.start_from_suspension(resume)
+    assert not restored
+    resume.request["suspensionRestore"]["backupId"] = artifact_id
+    manager.start_from_suspension(resume)
+    manager.start_from_suspension(resume)
+    assert restored == [payload]

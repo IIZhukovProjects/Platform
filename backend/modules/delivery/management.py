@@ -104,7 +104,8 @@ class Delivery:
                 state = values['states'].get(env.id, {})
                 active = state.get('active')
                 states.append(dict(id=env.id, operationId=state.get('operationId'),
-                    needsAttention=state.get('needsAttention', False), active=(dict(
+                    needsAttention=state.get('needsAttention', False),
+                    suspendedPhase=(state.get("suspended") or {}).get("phase"), active=(dict(
                         releaseId=active['releaseId'], deploymentId=active.get('deploymentId'),
                         instances=[{k: i[k] for k in ('id', 'component', 'serviceId', 'vpsId', 'ip', 'port', 'resources') if k in i}
                             for i in active['instances'] if not vps_id or i.get('vpsId') == vps_id]) if active else None)))

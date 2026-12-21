@@ -498,7 +498,11 @@ def execute(rollout, actor, context):
         with context.step("start-preserved-data"):
             data.start(
                 actor,
-                {**snapshot["data"], "dataJobs": snapshot.get("dataJobs", {})},
+                {
+                    **snapshot["data"],
+                    "dataJobs": snapshot.get("dataJobs", {}),
+                    "dataBackups": snapshot.get("dataBackups", {}),
+                },
                 context,
             )
         manifest, declared, config, services, _, versions = inspect_bindings(

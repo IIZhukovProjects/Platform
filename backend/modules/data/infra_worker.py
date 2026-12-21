@@ -78,7 +78,11 @@ class InfrastructureWorker:
             "backup": backup_manager.backup,
             "observe": provisioner.observe,
             "stop": provisioner.stop,
-            "start": provisioner.start,
+            "start": lambda ctx: (
+                backup_manager.start_from_suspension(ctx)
+                if "suspensionRestore" in ctx.request
+                else provisioner.start(ctx)
+            ),
             "decommission": provisioner.decommission,
             "copy-backup": backup_manager.copy,
             "delete-backup-copy": backup_manager.delete_copy,
@@ -145,6 +149,8 @@ class InfrastructureWorker:
                 cluster = records.catalog.one("clusters", job["clusterId"])
                 self.service.data._require(actor, permission, cluster)
             ctx = Context(self.service, job, cancelled)
+            if job["action"] == "start" and "suspensionRestore" in ctx.request:
+                self.service.data._require(actor, "data.restore", cluster)
             attempted = True
             self.handlers[job["action"]](ctx)
             self.repository.finish(job, "succeeded")

@@ -167,6 +167,7 @@ export type DeliveryStateSummary = Pick<
   DeliveryEnvironment,
   'id' | 'operationId' | 'needsAttention'
 > & {
+  suspendedPhase?: SuspensionState['phase'] | null
   active: { releaseId: string; deploymentId?: string; instances: DeliveryInstanceSummary[] } | null
 }
 export interface DeliverySummary {

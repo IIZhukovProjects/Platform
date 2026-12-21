@@ -117,6 +117,7 @@ class SuspensionData:
             reason=reason or "Exclusively owned managed cluster; volumes retained",
             phase=cluster.phase,
             backupTargetIds=[],
+            restoreBackup=reason is None and cluster.kind in {"s3", "kv"},
             ownership=digest(proof),
         )
         if entry["stop"] and require_backup:
@@ -133,24 +134,28 @@ class SuspensionData:
                 "conflict", "Configure one enabled backup policy for " + cluster.name
             )
         policy = policies[0]
-        s3 = []
+        allowed = []
         for ident in policy.targetIds:
             target = next((t for t in targets if t.id == ident), None)
-            if target and target.kind == "s3" and target.status == "active":
+            if target is None or target.status != "active":
+                continue
+            if target.kind == "vps":
+                allowed.append(target.id)
+            elif target.kind == "s3":
                 bucket = records.catalog.one("resources", target.resourceId)
                 if (
                     bucket.clusterId != cluster.id
                     and bucket.status != "archived"
                     and bucket.writeConnectionId
                 ):
-                    s3.append(target.id)
-        if not s3:
+                    allowed.append(target.id)
+        if not allowed:
             raise DomainError(
                 "conflict",
-                "Configure an active independent S3 backup destination for "
+                "Configure an active VPS or independent S3 backup destination for "
                 + cluster.name,
             )
-        return sorted(s3)
+        return sorted(allowed)
 
     def inspect(self, actor, app, env, manifest, config, *, resource_ids=()):
         actor.require("application.deploy", [app.projectId])
@@ -184,6 +189,8 @@ class SuspensionData:
                 if entry["stop"]:
                     self.data._require(actor, "data.cluster.manage", cluster)
                     self.data._require(actor, "data.backup.request", cluster)
+                    if entry["restoreBackup"]:
+                        self.data._require(actor, "data.restore", cluster)
                     if cluster.phase not in ("ready", "degraded", "registered"):
                         raise DomainError(
                             "conflict",
@@ -205,8 +212,9 @@ class SuspensionData:
         request = context.operation.setdefault("request", {})
         return request.setdefault("dataJobs", dict(plan.get("dataJobs", {})))
 
-    def _child(self, actor, entry, action, plan, context, *, guard=None):
+    def _child(self, actor, entry, action, plan, context, *, guard=None, payload=None):
         context.check()
+        payload = payload or {}
         receipts = self._jobs(plan, context)
         slot = action + "/" + entry["id"]
         key = (
@@ -220,7 +228,7 @@ class SuspensionData:
                     hashlib.sha256((actor.user_id + ":" + key).encode()).hexdigest()
                 )
             if old:
-                expected = digest([entry["id"], action, {}])
+                expected = digest([entry["id"], action, payload])
                 if (
                     old["clusterId"] != entry["id"]
                     or old["action"] != action
@@ -235,7 +243,7 @@ class SuspensionData:
                     actor,
                     entry["id"],
                     action,
-                    {},
+                    payload,
                     key,
                     **({"guard": guard} if guard else {}),
                 ).id
@@ -274,7 +282,7 @@ class SuspensionData:
         if not valid:
             raise DomainError(
                 "conflict",
-                "Suspension requires a verified S3 copy from its own backup job",
+                "Suspension requires a verified copy from its own backup job",
             )
         return valid[0].id
 
@@ -287,7 +295,12 @@ class SuspensionData:
                 continue
             cluster = self.data.get(actor, "clusters", entry["id"])
             self.data._require(actor, "data.backup.request", cluster)
-            job_id = self._child(actor, entry, "backup", plan, context)
+            payload = (
+                {"suspensionLogicalKv": True}
+                if entry.get("restoreBackup") and entry["kind"] == "kv"
+                else {}
+            )
+            job_id = self._child(actor, entry, "backup", plan, context, payload=payload)
             backups[entry["id"]] = self._verified(actor, entry, job_id)
             context.persist()
         return dict(dataJobs=dict(self._jobs(plan, context)), dataBackups=dict(backups))
@@ -374,7 +387,29 @@ class SuspensionData:
                         "conflict", "Another data operation is in progress"
                     )
 
-            self._child(actor, entry, "start", plan, context, guard=guard)
+            payload = {}
+            if entry.get("restoreBackup"):
+                backup_job = receipts.get("backup/" + entry["id"])
+                backup_id = (plan.get("dataBackups") or {}).get(entry["id"])
+                if (
+                    not backup_job
+                    or not backup_id
+                    or self._verified(actor, entry, backup_job) != backup_id
+                ):
+                    raise DomainError(
+                        "conflict", "The saved suspension backup is unavailable"
+                    )
+                payload = {
+                    "suspensionRestore": {
+                        "backupId": backup_id,
+                        "environmentId": plan["environmentId"],
+                        "suspensionId": plan["suspensionId"],
+                        "operationId": context.operation["id"],
+                    }
+                }
+            self._child(
+                actor, entry, "start", plan, context, guard=guard, payload=payload
+            )
         return dict(dataJobs=dict(receipts))
 
 
