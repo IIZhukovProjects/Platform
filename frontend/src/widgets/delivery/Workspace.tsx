@@ -332,6 +332,7 @@ function EnvironmentContent({
             application={application}
             environment={environment}
             state={state}
+            currentOperation={activeOperation}
             allowed={delivery.canSuspend === true}
           />
           <div className="delivery-overview">
@@ -410,7 +411,7 @@ function EnvironmentContent({
           {lastOperation && (
             <OperationJournal operation={lastOperation} compact component={component} />
           )}
-          {activeOperation && delivery.canDeploy && (
+          {activeOperation && delivery.canDeploy && !state.suspended && (
             <Recovery
               key={activeOperation.id}
               operationId={activeOperation.id}

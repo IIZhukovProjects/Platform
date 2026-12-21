@@ -109,15 +109,11 @@ test('suspension previews shared cluster policy before any destructive request',
     })
   })
   await page.goto(m.url)
-  await page.getByRole('button', { name: 'Приостановить приложение', exact: true }).click()
+  await page.getByRole('button', { name: 'Выключить приложение', exact: true }).click()
   await expect(page.getByText('Shared KV', { exact: false })).toBeVisible()
-  await expect(page.getByText('Используется другими приложениями', { exact: false })).toBeVisible()
+  await expect(page.getByText('Оставить работающим', { exact: false })).toBeVisible()
   expect(applied).toBe(0)
-  await page.getByRole('button', { name: 'Подтвердить приостановку', exact: true }).click()
-  await page
-    .getByRole('dialog')
-    .getByRole('button', { name: /Подтвердить/ })
-    .click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Выключить', exact: true }).click()
   await expect.poll(() => applied).toBe(1)
 })
 
@@ -138,14 +134,10 @@ test('suspended app restores saved release and hides release/config/undeploy con
     })
   })
   await page.goto(m.url)
-  await expect(page.getByText('a'.repeat(40), { exact: true })).toBeVisible()
+  await expect(page.getByText('a'.repeat(12), { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Снять с эксплуатации' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Запустить релиз' })).toHaveCount(0)
-  await page.getByRole('button', { name: 'Возобновить приложение', exact: true }).click()
-  await page
-    .getByRole('dialog')
-    .getByRole('button', { name: /Подтвердить/ })
-    .click()
+  await page.getByRole('button', { name: 'Включить приложение', exact: true }).click()
   await expect.poll(() => resumed).toBe(true)
   await page.goto(m.url + '/settings')
   await expect(page.getByRole('button', { name: /Сохранить/ })).toHaveCount(0)
@@ -154,9 +146,9 @@ test('suspended app restores saved release and hides release/config/undeploy con
 test('old API does not expose unsupported suspension action', async ({ page }) => {
   const m = await setup(page, false, false)
   await page.goto(m.url)
-  await expect(
-    page.getByRole('button', { name: 'Приостановить приложение', exact: true }),
-  ).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Выключить приложение', exact: true })).toHaveCount(
+    0,
+  )
 })
 
 test('failed resume retries the same operation instead of starting another resume', async ({
@@ -206,13 +198,11 @@ test('failed resume retries the same operation instead of starting another resum
     })
   })
   await page.goto(m.url)
-  await expect(
-    page.getByRole('button', { name: 'Возобновить приложение', exact: true }),
-  ).toBeDisabled()
+  await expect(page.getByRole('button', { name: 'Включить приложение', exact: true })).toHaveCount(
+    0,
+  )
+  await expect(page.getByText('Включение прервано', { exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Журнал операции' })).toBeVisible()
   await page.getByRole('button', { name: 'Продолжить операцию', exact: true }).click()
-  await page
-    .getByRole('dialog')
-    .getByRole('button', { name: /Подтвердить/ })
-    .click()
   await expect.poll(() => retried).toBe(1)
 })

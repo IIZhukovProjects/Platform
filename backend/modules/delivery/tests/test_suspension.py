@@ -263,6 +263,33 @@ def test_pause_restore_exact_release_without_build_migration_or_provision(scenar
     assert not current["pendingReservations"]
 
 
+
+def test_resume_adopts_republished_gateway_port(scenario):
+    s = scenario
+    operation = pause(s)
+    assert s.worker.tick()
+    current = state(s)
+    gateway = Gateway.model_validate(s.active["gateway"])
+    new_gateway = gateway.model_copy(update={"port": gateway.port + 1})
+    s.worker.rollout.routes.gateway = lambda *args: new_gateway
+    with s.service.repository.transaction(write=True) as records:
+        release = records.one(releases, s.active["releaseId"])
+        release["manifest"]["components"]["frontend"]["clients"] = {
+            "BACKEND_URL": "frontend"
+        }
+        records.save(releases, release["id"], release)
+    resumed = s.client.post(
+        s.env_path + "/resumptions",
+        json={"expectedRevision": current["revision"], "suspensionId": operation["id"]},
+        headers={"Idempotency-Key": "republished-gateway"},
+    )
+    assert resumed.status_code == 202
+    assert s.worker.tick()
+    current = state(s)
+    assert current["active"] == {**s.active, "gateway": new_gateway.model_dump()}
+    assert current["suspended"] is None
+    assert current["clientsNeedRefresh"] is True
+
 def test_stale_plan_and_non_admin_are_rejected_before_effects(scenario):
     s = scenario
     candidate = preview(s)

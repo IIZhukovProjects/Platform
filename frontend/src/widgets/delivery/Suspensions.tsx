@@ -1,5 +1,5 @@
-import { useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Dialog } from '@gravity-ui/uikit'
+import { Link } from 'react-router-dom'
 import type { Application, Environment } from '../../entities/catalog/types'
 import {
   deliveryRoot,
@@ -9,145 +9,215 @@ import {
   type SuspensionPlan,
 } from '../../entities/delivery/types'
 import { ErrorNotice, Panel, useCommand } from '../../shared/ui'
+import { DeliveryStatus } from './Shared'
 import { ControlButton } from '../../shared/ui/controls'
-import { confirmAction } from '../../shared/ui/Confirmations'
 
 export function Suspensions({
   application,
   environment,
   state,
   allowed,
+  currentOperation,
 }: {
   application: Application
   environment: Environment
   state: DeliveryEnvironment
   allowed: boolean
+  currentOperation?: DeliveryOperation
 }) {
   const preview = useCommand()
   const mutation = useCommand()
-  const navigate = useNavigate()
   const plan = preview.result as SuspensionPlan | undefined
-  const operation = mutation.result as DeliveryOperation | undefined
   const suspended = state.suspended
-  useEffect(() => {
-    if (operation?.id) navigate(deploymentOperationLink(application.id, operation.id))
-  }, [application.id, navigate, operation?.id])
   if (!allowed && !suspended) return null
   const root = deliveryRoot(application.id) + '/environments/' + encodeURIComponent(environment.id)
   const blocked = !!state.operationId || state.needsAttention || mutation.busy || preview.busy
   const currentPlan = plan && plan.baseRevision === state.revision && !suspended ? plan : undefined
+  const interrupted = !!suspended && state.needsAttention
+  const canRetry =
+    allowed &&
+    interrupted &&
+    currentOperation?.id === state.operationId &&
+    currentOperation?.status === 'needs_attention' &&
+    (currentOperation.kind === 'resume' || currentOperation.kind === 'suspend')
+  const paused = suspended?.phase === 'suspended'
   return (
     <section className="delivery-suspensions">
       {suspended ? (
         <Panel
-          title={
-            suspended.phase === 'suspended'
-              ? 'Приложение приостановлено'
-              : suspended.phase === 'suspending'
-                ? 'Приостановка приложения'
-                : 'Возобновление приложения'
-          }
+          title="Работа приложения"
+          action={interrupted ? <DeliveryStatus value="needs_attention" /> : undefined}
         >
-          <p>
-            {suspended.phase === 'suspending'
-              ? 'Идёт приостановка.'
-              : suspended.phase === 'resuming'
-                ? 'Идёт возобновление.'
-                : 'Контейнеры остановлены. Данные и резервные копии сохранены.'}
-          </p>
-          <p>
-            Последний коммит: <code>{suspended.commitSha}</code>. Возобновление использует
-            сохранённый релиз без новой сборки.
-          </p>
-          {suspended.data.clusters.map((cluster) => (
-            <p key={cluster.id}>
-              {cluster.name}:{' '}
-              {cluster.stop ? 'выделенный кластер остановлен' : 'общий кластер продолжает работу'}
-              {cluster.reason ? ' · ' + cluster.reason : ''}
-            </p>
-          ))}
-          <ControlButton
-            type="button"
-            className="btn primary"
-            disabled={!allowed || blocked || suspended.phase !== 'suspended'}
-            onClick={async () => {
-              if (await confirmAction('Возобновить приложение из сохранённого релиза?'))
-                void mutation.run(
-                  root + '/resumptions',
-                  {
-                    method: 'POST',
-                    body: { expectedRevision: state.revision, suspensionId: suspended.id },
-                  },
-                  'delivery:resume:' + suspended.id + ':' + state.revision,
-                )
-            }}
-          >
-            Возобновить приложение
-          </ControlButton>
+          <div className="form delivery-suspension-body">
+            <div className="delivery-suspension-summary">
+              <div>
+                <h3>
+                  {interrupted
+                    ? suspended.phase === 'resuming'
+                      ? 'Включение прервано'
+                      : 'Выключение прервано'
+                    : paused
+                      ? 'Приложение выключено'
+                      : suspended.phase === 'resuming'
+                        ? 'Приложение включается'
+                        : 'Приложение выключается'}
+                </h3>
+                <p className="muted">
+                  {interrupted
+                    ? currentOperation?.error?.includes('Private gateway')
+                      ? 'Сбой при подключении приватного шлюза.'
+                      : 'Операцию можно продолжить с сохранённого шага.'
+                    : 'Сохранённый релиз '}
+                  {!interrupted && (
+                    <code title={suspended.commitSha}>{suspended.commitSha.slice(0, 12)}</code>
+                  )}
+                </p>
+              </div>
+              {canRetry ? (
+                <ControlButton
+                  type="button"
+                  className="btn primary"
+                  disabled={mutation.busy}
+                  onClick={() =>
+                    void mutation.run(
+                      deliveryRoot(application.id) +
+                        '/suspensions/' +
+                        encodeURIComponent(currentOperation.id) +
+                        '/retry',
+                      { method: 'POST' },
+                      'delivery:recovery:' + currentOperation.id,
+                    )
+                  }
+                >
+                  Продолжить операцию
+                </ControlButton>
+              ) : paused && allowed && !blocked ? (
+                <ControlButton
+                  type="button"
+                  className="btn primary"
+                  onClick={() =>
+                    void mutation.run(
+                      root + '/resumptions',
+                      {
+                        method: 'POST',
+                        body: { expectedRevision: state.revision, suspensionId: suspended.id },
+                      },
+                      'delivery:resume:' + suspended.id + ':' + state.revision,
+                    )
+                  }
+                >
+                  Включить приложение
+                </ControlButton>
+              ) : null}
+            </div>
+            {paused && !interrupted && suspended.data.clusters.length > 0 && (
+              <ul className="delivery-suspension-clusters">
+                {suspended.data.clusters.map((cluster) => (
+                  <li key={cluster.id}>
+                    <span>{cluster.name}</span>
+                    <span className="muted">
+                      {cluster.stop ? 'Остановлен, данные сохранены' : 'Продолжает работать'}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {interrupted && state.operationId && (
+              <Link
+                className="text-link"
+                to={deploymentOperationLink(application.id, state.operationId)}
+              >
+                Журнал операции
+              </Link>
+            )}
+          </div>
         </Panel>
       ) : (
         state.active && (
           <>
-            <ControlButton
-              type="button"
-              className="btn"
-              disabled={blocked}
-              onClick={() =>
-                void preview.run(root + '/suspension-plans', {
-                  method: 'POST',
-                  body: { expectedRevision: state.revision },
-                })
-              }
-            >
-              Приостановить приложение
-            </ControlButton>
+            <Panel title="Работа приложения">
+              <div className="form delivery-suspension-body">
+                <div className="delivery-suspension-summary">
+                  <div>
+                    <h3>Приложение включено</h3>
+                    <p className="muted">При выключении релиз и данные сохранятся.</p>
+                  </div>
+                  <ControlButton
+                    type="button"
+                    className="btn"
+                    disabled={blocked}
+                    onClick={() =>
+                      void preview.run(root + '/suspension-plans', {
+                        method: 'POST',
+                        body: { expectedRevision: state.revision },
+                      })
+                    }
+                  >
+                    Выключить приложение
+                  </ControlButton>
+                </div>
+              </div>
+            </Panel>
             {currentPlan && (
-              <Panel title="План приостановки">
-                <p>
-                  Приложение станет недоступно. До остановки выделенных кластеров Platform создаст
-                  резервные копии на VPS или в S3. Тома сохранятся для возобновления.
-                </p>
-                <p>
-                  Релиз <code>{currentPlan.commitSha}</code>
-                </p>
-                {currentPlan.clusters.map((cluster) => (
-                  <p key={cluster.id}>
-                    <strong>{cluster.name}</strong> ({cluster.kind}):{' '}
-                    {cluster.stop
-                      ? 'остановить после резервного копирования'
-                      : 'оставить работающим'}
-                    {cluster.reason ? ' · ' + cluster.reason : ''}
+              <Dialog
+                open
+                maxWidth="s"
+                fullWidth
+                aria-labelledby="delivery-suspension-confirmation"
+                onOpenChange={(open) => {
+                  if (!open && !mutation.busy) preview.reset()
+                }}
+              >
+                <Dialog.Header
+                  caption="Выключить приложение?"
+                  id="delivery-suspension-confirmation"
+                />
+                <Dialog.Body>
+                  <p>
+                    Приложение станет недоступно. Platform сохранит релиз, тома и свежую резервную
+                    копию выделенных кластеров.
                   </p>
-                ))}
-                {currentPlan.warnings.map((warning, index) => (
-                  <p role="note" key={index}>
-                    {warning}
-                  </p>
-                ))}
-                <ControlButton
-                  type="button"
-                  className="btn danger"
-                  disabled={blocked}
-                  onClick={async () => {
-                    if (await confirmAction('Приостановить приложение по этому плану?'))
-                      void mutation.run(
+                  <ul className="delivery-suspension-clusters">
+                    {currentPlan.clusters.map((cluster) => (
+                      <li key={cluster.id}>
+                        <span>{cluster.name}</span>
+                        <span className="muted">
+                          {cluster.stop
+                            ? 'Остановить после резервного копирования'
+                            : 'Оставить работающим'}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  {currentPlan.warnings.map((warning, index) => (
+                    <p role="note" key={index}>
+                      {warning}
+                    </p>
+                  ))}
+                  <ErrorNotice error={mutation.error} />
+                </Dialog.Body>
+                <Dialog.Footer
+                  textButtonApply="Выключить"
+                  textButtonCancel="Отмена"
+                  propsButtonApply={{
+                    view: 'outlined-danger',
+                    disabled: blocked,
+                    loading: mutation.busy,
+                  }}
+                  propsButtonCancel={{ disabled: mutation.busy }}
+                  onClickButtonCancel={preview.reset}
+                  onClickButtonApply={async () => {
+                    if (
+                      await mutation.run(
                         root + '/suspensions',
                         { method: 'POST', body: { planId: currentPlan.id } },
                         'delivery:suspend:' + currentPlan.id,
                       )
+                    )
+                      preview.reset()
                   }}
-                >
-                  Подтвердить приостановку
-                </ControlButton>
-                <ControlButton
-                  type="button"
-                  className="btn"
-                  disabled={mutation.busy}
-                  onClick={preview.reset}
-                >
-                  Отмена
-                </ControlButton>
-              </Panel>
+                />
+              </Dialog>
             )}
             {plan && !currentPlan && (
               <p role="status">Окружение изменилось. Подготовьте новый план.</p>
@@ -156,7 +226,7 @@ export function Suspensions({
         )
       )}
       <ErrorNotice error={preview.error} />
-      <ErrorNotice error={mutation.error} />
+      <ErrorNotice error={currentPlan ? undefined : mutation.error} />
     </section>
   )
 }

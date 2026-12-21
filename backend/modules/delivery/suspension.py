@@ -580,7 +580,7 @@ def execute(rollout, actor, context):
                     context.check,
                 )
                 restored.append(endpoint)
-        with context.step("resume-private-gateway"):
+        with context.step("resume-private-gateway") as result:
             gateway = route_action(
                 context,
                 "resume-gateway",
@@ -593,8 +593,8 @@ def execute(rollout, actor, context):
                     suffix,
                 ),
             )
-            if gateway != active.gateway:
-                raise DomainError("conflict", "Private gateway publication changed")
+            if (gateway.vpsId, gateway.ip) != (active.gateway.vpsId, active.gateway.ip):
+                raise DomainError("conflict", "Private gateway host or address changed")
             for key, component in manifest.components.items():
                 rollout.agents.ready(
                     f"http://{gateway.ip}:{gateway.port}/{key}{component.readiness}",
@@ -607,6 +607,9 @@ def execute(rollout, actor, context):
                     operation, env, gateway, context.check, suffix
                 ),
             )
+            result["port"] = gateway.port
+            if gateway.port != active.gateway.port:
+                result["previousPort"] = active.gateway.port
         with context.step("resume-public-ingress"):
             if config.ingressPoolId:
                 edge = rollout.routes.traffic.repository.one(config.ingressPoolId)
@@ -633,10 +636,11 @@ def execute(rollout, actor, context):
                 operationId=operation["id"], result=final_result
             )
             state.update(
-                active=active.model_dump(),
+                active=active.model_copy(update={"gateway": gateway}).model_dump(),
                 suspended=None,
                 revision=state["revision"] + 1,
-                clientsNeedRefresh=False,
+                clientsNeedRefresh=gateway.port != active.gateway.port
+                and any(component.clients for component in manifest.components.values()),
             )
             records.save_environment(state)
     operation.pop("attention", None)
