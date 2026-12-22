@@ -144,3 +144,39 @@ def test_inventory_carries_durable_deny_even_when_batch_is_owned_by_an_operator(
     c.delivery.issue(CONTROL,a['id'],1,0,'operator-deny',operation='withdraw')
     item=next(item for item in c.inventory(w)['links'] if item['allocation']['id']==a['id'])
     assert item['denied'] and item['delivery'] is None and item['sequence']==1
+
+
+@pytest.mark.parametrize('case,expected', [
+    ('reboot', True), ('older-boot', False), ('stale-sample', False),
+    ('wrong-agent', False), ('pending-configure', False), ('fresh-proof', False),
+])
+def test_inventory_only_requests_reissue_for_fresh_boot_after_transport_grant(system, case, expected):
+    from platform_backend.modules.vps.repository import hosts, jobs as queue
+    from platform_backend.modules.vps.state_repository import agents
+
+    c, allocation, workload, _ = controller(system)
+    t0 = c.delivery.clock()
+    one = issue(c, allocation, workload)
+    apply_all(system, c.delivery, one, Native(c.delivery))
+    now = t0 + 15
+    c.service.clock = c.delivery.clock = lambda: now
+    if case == 'fresh-proof':
+        probe = c.status(workload, one['id'], probe_key='after-boot')
+        apply_all(system, c.delivery, probe, Native(c.delivery), True)
+    with system.store.engine.begin() as conn:
+        state = conn.execute(select(agents).where(agents.c.host_id == 'de')).mappings().one()
+        for task in one['operations']:
+            status = 'running' if case == 'pending-configure' and task['nodeId'] == 'de' else 'succeeded'
+            conn.execute(update(queue).where(queue.c.id == task['operationId']).values(status=status))
+        boot = t0 - 20 if case == 'older-boot' else t0 + 5
+        seen = now - 121 if case == 'stale-sample' else now
+        if case == 'stale-sample':
+            c.service.clock = c.delivery.clock = lambda: now + 130
+            seen = now
+        agent = 'different-agent' if case == 'wrong-agent' else state['remote_identity']
+        observation = {'bootedAt': boot, 'observedAt': seen,
+                       'agent': {'identity': agent, 'version': state['observed_version']}}
+        conn.execute(update(hosts).where(hosts.c.id == 'de').values(observation=json.dumps(observation)))
+    item = next(i for i in c.inventory(workload)['links'] if i['allocation']['id'] == allocation['id'])
+    assert item['delivery'].get('rebootRequiresReissue', False) is expected
+    assert 'bootedAt' not in item['delivery']
